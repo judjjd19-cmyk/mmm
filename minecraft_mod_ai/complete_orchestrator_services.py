@@ -160,7 +160,8 @@ def run_playtest(
             condition = params.get("condition")
             spec = condition if isinstance(condition, dict) else {"type": condition}
             type_name = spec.get("type")
-            if type_name not in MineflayerBridge.WAIT_FOR_CONDITIONS:
+            if (not isinstance(type_name, str)
+                    or type_name not in MineflayerBridge.WAIT_FOR_CONDITIONS):
                 raise CompleteProductionError(
                     "PLAYTEST_CONDITION_UNSUPPORTED: " + str(type_name)
                 )

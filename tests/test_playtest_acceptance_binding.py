@@ -156,6 +156,9 @@ def test_preexisting_assertion_is_not_evidence_of_new_game_effect(monkeypatch):
 
 @pytest.mark.parametrize("invalid_params,expected", [
     ({"condition": "inventory_has_token"}, "PLAYTEST_CONDITION_UNSUPPORTED"),
+    ({"condition": {"type": []}}, "PLAYTEST_CONDITION_UNSUPPORTED"),
+    ({"condition": {"type": {"forged": "inventory_contains"}}},
+     "PLAYTEST_CONDITION_UNSUPPORTED"),
     ({"condition": {"type": "inventory_contains"}}, "PLAYTEST_CONDITION_INCOMPLETE"),
     ({"condition": {"type": "block_at", "x": 1, "y": 64, "z": 1}},
      "PLAYTEST_CONDITION_INCOMPLETE"),
