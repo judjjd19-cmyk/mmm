@@ -559,3 +559,55 @@ def test_large_numeric_literal_and_numeric_comparison_use_lossless_java_bigdecim
     assert rendered == 'new java.math.BigDecimal("9007199254740993")'
     small = compile_state_expr_ir({"kind": "number", "value": "3"})
     assert small == 'Double.valueOf("3")'
+
+
+
+def test_unrelated_global_write_does_not_require_player_owner_context(tmp_path):
+    """Player invariants may not freeze an unrelated server-owned world state."""
+    javac, java = shutil.which("javac"), shutil.which("java")
+    if not javac or not java:
+        pytest.skip("JDK required")
+    section = _state_section(
+        variables=[
+            {"name": "credits", "owner": "player", "type": "long",
+             "unit": "credits", "default": "0", "domain": "integer >= 0"},
+            {"name": "world_phase", "owner": "server", "type": "int",
+             "unit": "phase", "default": "0", "domain": "integer >= 0"},
+        ],
+        invariants=[{
+            "condition": {
+                "kind": "compare", "op": ">=",
+                "left": {"kind": "state_ref", "name": "credits"},
+                "right": {"kind": "number", "value": "0"},
+            },
+            "enforcement": "no negative credits",
+        }],
+    )
+    src = render_production_state_java(section, package_name="proof")
+    assert 'java.util.Set.of("credits")' in src
+    (tmp_path / "AuthoredStateModel.java").write_text(src, encoding="utf-8")
+    (tmp_path / "MixedOwnerProbe.java").write_text(r"""package proof;
+public class MixedOwnerProbe {
+    static void check(boolean value) { if (!value) throw new AssertionError(); }
+    public static void main(String[] args) {
+        AuthoredStateModel.setState("world_phase", 5L);
+        check(((Number)AuthoredStateModel.getState("world_phase")).intValue() == 5);
+        var player = java.util.Map.<String,Object>of("player", "player-1");
+        try {
+            AuthoredStateModel.setState("credits", -1L, player);
+            throw new AssertionError("negative player state accepted");
+        } catch (IllegalStateException expected) {}
+        check(((Number)AuthoredStateModel.getState("credits",player)).longValue() == 0);
+    }
+}""", encoding="utf-8")
+    compiled = subprocess.run(
+        [javac, "-d", str(tmp_path), str(tmp_path / "AuthoredStateModel.java"),
+         str(tmp_path / "MixedOwnerProbe.java")],
+        capture_output=True, text=True, check=False, timeout=40,
+    )
+    assert compiled.returncode == 0, compiled.stderr
+    executed = subprocess.run(
+        [java, "-cp", str(tmp_path), "proof.MixedOwnerProbe"],
+        capture_output=True, text=True, check=False, timeout=40,
+    )
+    assert executed.returncode == 0, executed.stderr
