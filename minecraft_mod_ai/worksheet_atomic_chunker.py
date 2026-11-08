@@ -580,6 +580,15 @@ def worksheet_chunk_prompt(
         and "default" in projection["inputs"]
         else ""
     )
+    cooldown_note = (
+        "For behavior_contract.ordering_and_timing.cooldown: use JSON null "
+        "if the original request specifies no cooldown or timing mechanic; "
+        "never fabricate a numerical waiting period."
+        if key == "behavior_contract"
+        and "ordering_and_timing" in projection
+        and "cooldown" in projection["ordering_and_timing"]
+        else ""
+    )
     return "\n".join(
         item for item in (
             f"ENGINEERING WORKSHEET — concern chunk {chunk_index}/{chunk_count}:",
@@ -594,6 +603,7 @@ def worksheet_chunk_prompt(
             "Return exactly the active concern key and no sibling control metadata.",
             "Never use N/A, none, TODO, TBD, unknown, same-as-above, or another placeholder as the authored content.",
             explicit_null_note,
+            cooldown_note,
             "DO NOT output JSON Schema keywords (never output 'type', 'properties', 'required', or 'additionalProperties').",
             state_instruction,
             "Return only the values for the host-constrained JSON page; do not echo or describe the schema.",

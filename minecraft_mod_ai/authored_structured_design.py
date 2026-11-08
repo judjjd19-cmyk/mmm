@@ -692,8 +692,12 @@ def _generate_authored_chunk(
             on_additional_call=on_additional_call,
         )
         value = _normalize_authored_nullable_absence(value, schema)
+        from .planning_timing_provenance import invented_numeric_timing_fields
+
         missing = _unresolved_authored_page(
             value, schema, section=page.section, section_context=section_context,
+        ) + invented_numeric_timing_fields(
+            prompt, section=page.section, concern=concern, value=value,
         )
         if not missing:
             return dict(value)
@@ -730,6 +734,21 @@ def _generate_authored_page_value(
     on_additional_call: Any = None,
 ) -> Any:
     from .fixed_template_generation import generate_fixed_template_value
+
+    if (page.section == "behavior_contract"
+            and page.concerns[0] == "ordering_and_timing"):
+        from .planning_timing_provenance import original_request_has_timing
+
+        row_schema = schema["properties"]["ordering_and_timing"]
+        fields = tuple(row_schema["items"]["required"])
+        # This column is host-required, but no cooldown mechanic is implied.
+        # Avoid a model turn which can only invent a cooldown when the user
+        # did not request any timing mechanic. Do not touch other fields.
+        if fields == ("cooldown",) and not original_request_has_timing(prompt):
+            count = row_schema.get("minItems")
+            if type(count) is not int or count != row_schema.get("maxItems"):
+                raise ValueError("UNSPECIFIED_COOLDOWN_REQUIRES_FIXED_ROWS")
+            return {"ordering_and_timing": [{"cooldown": None} for _ in range(count)]}
 
     if page.section == "state_model":
         from .planner_state_authoring import (

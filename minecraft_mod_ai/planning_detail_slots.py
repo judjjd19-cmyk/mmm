@@ -46,6 +46,21 @@ def record_field_schema(section: str, concern: str, field: str) -> dict:
                 "Never invent a gameplay default to complete a record."
             ),
         }
+    if (section, concern, field) == (
+        "behavior_contract", "ordering_and_timing", "cooldown"
+    ):
+        # No gameplay cooldown is implied by the mere existence of the worksheet
+        # column. Null represents a genuinely unspecified cooldown, not "none"
+        # text or an invented numeric constraint.
+        return {
+            "type": ["string", "null"],
+            "minLength": 1,
+            "maxLength": 512,
+            "description": (
+                "Use JSON null if the original request does not specify a cooldown. "
+                "Never invent timing values, costs, or gameplay restrictions."
+            ),
+        }
     if (
         section == "integration"
         and concern == "initialization_order"
