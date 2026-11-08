@@ -122,7 +122,7 @@ def _member_has_potential_effect(member, *, program=None, seen=None):
         return any(_node_has_potential_effect(node, local_names) for node in nodes)
     # A generated helper call is only evidence when its reachable
     # implementation actually has an effect. Do not certify no-op chains.
-    from .incremental_java_dependency_guard import _resolved_target
+    from .incremental_java_dependency_guard import _targets
     members = program.get("members") or ()
     by_id = {row["id"]: row for row in members}
     seen = set() if seen is None else set(seen)
@@ -130,12 +130,12 @@ def _member_has_potential_effect(member, *, program=None, seen=None):
         return False
     seen.add(member["id"])
     for node in nodes:
-        if node.get("op") == "call":
-            target = _resolved_target(node, members)
-            if target in by_id:
-                if _member_has_potential_effect(by_id[target], program=program, seen=seen):
-                    return True
-                continue
+        targets = _targets(node, members)
+        for target in targets:
+            if _member_has_potential_effect(by_id[target], program=program, seen=seen):
+                return True
+        if node.get("op") == "call" and targets:
+            continue  # Calls to no-op generated helpers are not effects.
         if _node_has_potential_effect(node, local_names):
             return True
     return False

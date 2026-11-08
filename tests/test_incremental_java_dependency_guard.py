@@ -147,3 +147,37 @@ def test_lookup_duplicate_is_memoized_and_stops_no_progress_search():
                    "deepcopy": deepcopy})
     lookup(b); lookup(b)
     assert b.api.calls == 1 and ("m3", 0) in b._exhausted_lookup_epochs
+
+
+def test_generated_method_calls_inside_value_expressions_are_graph_edges():
+    from minecraft_mod_ai.incremental_java_dependency_guard import _record_generated_call, _targets
+    current = method("m3", "current", status="authoring")
+    child = method("m2", "child", body=[{"id": "n1", "op": "call", "target_member_id": "m3"}])
+    parent = method("m1", "parent", body=[{
+        "id": "n2", "op": "return", "value": "child()", "invoked_generated_member_ids": ["m2"]
+    }])
+    b = builder(current, child, parent)
+    b.drafts = [{"id": "n3", "op": "assign"}]
+    _record_generated_call(b, "m2")
+    _record_generated_call(b, "m2")
+    assert b.drafts[0]["invoked_generated_member_ids"] == ["m2"]
+    assert _targets(b.drafts[0], b.program["members"]) == ["m2"]
+    assert not selectable_generated_call(b, row(parent))
+
+
+def test_helper_value_selector_must_validate_active_and_cyclic_declarations():
+    source = (Path(__file__).parents[1] /
+              "minecraft_mod_ai/incremental_java_values.py").read_text()
+    module = ast.parse(source)
+    cls = next(n for n in module.body if isinstance(n, ast.ClassDef) and n.name == "ValueAuthor")
+    finish = next(n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == "_finish_helper")
+    namespace = {"__name__": "minecraft_mod_ai.incremental_java_values",
+                 "__package__": "minecraft_mod_ai", "finish_new_members": lambda *args: None}
+    exec(compile(ast.Module(body=[finish], type_ignores=[]), "finish_helper", "exec"), namespace)
+    current = method("m3", "current", status="authoring")
+    another = method("m2", "other")
+    b = builder(current, another)
+    b.pending, b.value_stack = [], []
+    author = SimpleNamespace(builder=b)
+    assert namespace["_finish_helper"](author, another, 0)["id"] == "m2"
+    assert namespace["_finish_helper"](author, current, 0) is None

@@ -40,6 +40,31 @@ def _resolved_target(node, members):
     return candidates[0] if len(candidates) == 1 else None
 
 
+def _record_generated_call(builder, identifier):
+    """Retain generated helper calls embedded in Java value expressions."""
+    ids = {row["id"] for row in (builder.program or {}).get("members", ())}
+    if identifier not in ids or not getattr(builder, "drafts", ()):
+        return
+    node = builder.drafts[-1]
+    used = node.setdefault("invoked_generated_member_ids", [])
+    if identifier not in used:
+        used.append(identifier)
+
+
+def _targets(node, members):
+    valid = {row["id"] for row in members}
+    explicit = node.get("target_member_id")
+    result = [explicit] if explicit in valid else []
+    for identity in node.get("invoked_generated_member_ids") or ():
+        if identity in valid and identity not in result:
+            result.append(identity)
+    if node.get("op") == "call":
+        inferred = _resolved_target(node, members)
+        if inferred and inferred not in result:
+            result.append(inferred)
+    return result
+
+
 def _reaches(members, start, destination):
     by_id = {member["id"]: member for member in members}
     pending, seen = [start], set()
@@ -51,9 +76,8 @@ def _reaches(members, start, destination):
             continue
         seen.add(current)
         for node in walk_nodes(by_id[current].get("body") or ()):
-            if node.get("op") == "call":
-                target = _resolved_target(node, members)
-                if target and target not in seen:
+            for target in _targets(node, members):
+                if target not in seen:
                     pending.append(target)
     return False
 

@@ -170,4 +170,6 @@ def select_call(author, node, *, nonvoid=False, reference=False):
     node.update(method=selected["name"], call_contract=_signature(selected))
     if any(member["id"] == selected.get("id") for member in author.builder.program["members"]):
         node["target_member_id"] = selected["id"]
+        from .incremental_java_dependency_guard import _record_generated_call
+        _record_generated_call(author.builder, selected["id"])
     return receiver

@@ -195,6 +195,7 @@ class ValueAuthor:
         return self._finish_helper(member, before)
 
     def _finish_helper(self, member, before):
+        from .incremental_java_dependency_guard import selectable_generated_call
         if member.get("implementation_status") == "authoring":
             return None
         builder = self.builder
@@ -204,7 +205,9 @@ class ValueAuthor:
             finish_new_members(builder, before)
         finally:
             builder.value_stack = previous
-        return {"kind": "METHOD", "owner": member["owner"], "name": member["name"], **member["metadata"]}
+        contract = {"id": member["id"], "kind": "METHOD", "owner": member["owner"],
+                    "name": member["name"], **member["metadata"]}
+        return contract if selectable_generated_call(builder, contract) else None
 
     def _generated_owner(self, owner):
         from .incremental_java_values_catalog import generated_type
@@ -218,6 +221,8 @@ class ValueAuthor:
         return self._helper_value(contract) if contract is not None else None
 
     def _helper_value(self, contract):
+        from .incremental_java_dependency_guard import _record_generated_call
+        _record_generated_call(self.builder, contract.get("id"))
         receiver = contract["owner"] if contract.get("static") else "this"
         self.frame.update(receiver=receiver, receiver_type=contract["owner"], method=contract["name"], call_contract=_signature(contract))
         return self._invoke(self.frame)
