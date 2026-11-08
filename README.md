@@ -1,6 +1,6 @@
 # M.M.M Make Mincraft Mode
 
-[![Open in Google Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/jujumelona/M.M.M-Make-Mincraft-Mode/blob/main/M.M.M_Make_Mincraft_Mode_Colab.ipynb)
+[M.M.M Colab notebook (GitLab source)](https://gitlab.com/judjjd19/mmm/-/blob/main/M.M.M_Make_Mincraft_Mode_Colab.ipynb)
 
 M.M.M turns a natural-language request into a Minecraft Java on the host-selected executable target mod plan, lets the user revise and approve that plan, then creates or patches the mod project. It does **not** produce standalone maps, world saves, world ZIPs, schematics, Litematica files, or external Builder block-delta jobs.
 
@@ -21,6 +21,33 @@ Every request starts from the same production baseline and adds only the capabil
 The full method matrix is in [docs/MOD_DEVELOPMENT_METHODS.md](docs/MOD_DEVELOPMENT_METHODS.md).
 
 ## Google Colab
+
+The M.M.M source repository is **GitLab** `judjjd19/mmm`. Download the
+canonical `.ipynb` from GitLab and choose **File → Upload notebook** in Colab.
+Cell 2 clones/fetches GitLab `main` at `/content/mmm-gitlab`, refuses dirty local
+checkouts, and never destructively resets the workspace. Reopen the notebook
+when the GitLab `main` changes, then restart the runtime.
+
+**Persistent prebuilt caches**: opt in with `PERSIST_BUILD_CACHE` (default
+`True`). Verified Gradle distributions and wrapper JARs plus the
+runtime-verified CUDA `llama-server` binary and adjacent libraries are stored in
+`/content/drive/MyDrive/M.M.M-build-cache`. First run may need to build the
+pinned native source (`ALLOW_FIRST_NATIVE_BUILD=True`). Subsequent sessions
+restore exact version/CUDA-architecture archives with SHA-256 validation and
+re-run the native executable/version check. Run notebook cell `6.5` after
+production (including failed production) to preserve downloaded pinned Gradle
+archives. Local Gradle workspaces and dependency caches remain outside Drive to
+avoid slow file I/O; only validated archives are copied to Drive.
+
+GitLab's Generic Package Registry endpoints are configured as **optional
+prebuilt sources**, but no binary packages have been published yet. The
+notebook does not depend on them: it uses your Drive cache, verified official
+Gradle download fallbacks and a first-run pinned native source build. We do
+not launch recurring CI runners, mirror third-party sites or use CI as a
+general-purpose compute service to populate this cache. GitLab CI cache and
+artifacts are reserved for development/build/test jobs; this design does not
+require GitLab-hosted runner minutes or automatic `.gitlab-ci.yml` jobs.
+
 
 The repository has one canonical notebook: [`M.M.M_Make_Mincraft_Mode_Colab.ipynb`](M.M.M_Make_Mincraft_Mode_Colab.ipynb).
 
@@ -57,7 +84,7 @@ GameTest and runtime evidence remain independent acceptance gates.
 Successful model calls emit a compact completion line; failures and periodic progress
 remain visible. Set `MMM_LLAMA_LIFECYCLE_VERBOSE=1` for detailed transport lifecycle logs.
 
-The notebook does not require an engine ZIP. The setup cell clones or fast-forwards the official GitHub `main`, verifies that the checkout exactly matches `origin/main`, and prints the commit actually used. If a Colab tab predates an engine/setup change, reopen the notebook and restart the runtime before running the cells again.
+The notebook does not require an engine ZIP. The setup cell safely clones or fast-forwards the official GitLab `main` (`https://gitlab.com/judjjd19/mmm.git`), verifies the checkout, and prints the actual commit used. It does not perform destructive `reset --hard` or `git clean`. If a Colab tab predates an engine/setup change, reopen the notebook and restart the runtime before running the cells again.
 
 The checked-in notebook currently exposes these model profiles:
 

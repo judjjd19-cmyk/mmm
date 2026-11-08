@@ -17,9 +17,11 @@ from typing import Any
 from .platform_catalog import PlatformAdapter, adapter_for_target, executable_loaders
 
 GRADLE_CACHE_RELEASE_TAG = "gradle-runtime-cache-v1-immutable"
+# Optional GitLab Generic Package Registry mirror. Official Gradle sources remain
+# the verified fallback; persistent Colab archives live in user-owned Drive.
 GRADLE_CACHE_RELEASE_BASE = (
-    "https://github.com/jujumelona/M.M.M-Make-Mincraft-Mode/releases/download/"
-    + GRADLE_CACHE_RELEASE_TAG
+    "https://gitlab.com/api/v4/projects/88654908/packages/generic/"
+    "mmm-gradle-wrapper/" + GRADLE_CACHE_RELEASE_TAG
 )
 # Artifact-integrity compatibility ledgers, never target-support authorities.
 GRADLE_DISTRIBUTION_SHA256S = {

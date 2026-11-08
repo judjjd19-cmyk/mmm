@@ -577,6 +577,20 @@ def _prepare_native_source(source_dir: Path) -> None:
         raise RuntimeError("native llama-server source commit verification failed")
 
 
+
+def _persist_native_server(path: str, *, cuda_arch: str) -> None:
+    root = os.environ.get("MMM_COLAB_BAKED_CACHE_DIR", "").strip()
+    if not root:
+        return
+    try:
+        from tools.colab_baked_cache import save_native_archive
+        cache = save_native_archive(Path(root), binary=Path(path), cuda_arch=cuda_arch, source_ref=LLAMA_SERVER_SOURCE_REF)
+        print("native llama-server: saved persistent cache", cache, flush=True)
+    except (OSError, ValueError, RuntimeError) as exc:
+        # Cache write must not invalidate a verified working runtime.
+        print("native llama-server: cache save unavailable:", str(exc)[:300], flush=True)
+
+
 def _ensure_native_server(torch: Any) -> str:
     _activate_cuda_runtime_library_path(torch)
     existing = _find_verified_native_server()
@@ -589,6 +603,23 @@ def _ensure_native_server(torch: Any) -> str:
 
     major, minor = torch.cuda.get_device_capability(0)
     cuda_arch = str(int(major) * 10 + int(minor))
+    _drive_root = os.environ.get("MMM_COLAB_BAKED_CACHE_DIR", "").strip()
+    if _drive_root:
+        try:
+            from tools.colab_baked_cache import restore_native_archive
+            _saved = restore_native_archive(Path(_drive_root), cuda_arch=cuda_arch, source_ref=LLAMA_SERVER_SOURCE_REF)
+            if _saved is not None:
+                os.environ["MMM_LLAMA_SERVER_BIN"] = str(_saved)
+                os.environ["LD_LIBRARY_PATH"] = str(_saved.parent) + ":" + os.environ.get("LD_LIBRARY_PATH", "")
+                verified, description = _verify_native_server(_saved)
+                if verified:
+                    os.environ["MMM_LLAMA_SERVER_DISTRIBUTION"] = "user-drive-cache"
+                    print("native llama-server: verified persistent cache", description, flush=True)
+                    return str(_saved)
+                print("native llama-server: cache rejected:", description, flush=True)
+                os.environ.pop("MMM_LLAMA_SERVER_BIN", None)
+        except (OSError, ValueError, RuntimeError) as exc:
+            print("native llama-server: cache restore unavailable:", str(exc)[:300], flush=True)
     prebuilt_error: BaseException | None = None
     try:
         prebuilt = _ensure_prebuilt_native_server(cuda_arch=cuda_arch)
@@ -604,6 +635,7 @@ def _ensure_native_server(torch: Any) -> str:
                 "prebuilt native llama-server failed final setup verification: " + detail
             )
         os.environ["MMM_LLAMA_SERVER_BIN"] = resolved
+        _persist_native_server(resolved, cuda_arch=cuda_arch)
         print("native llama-server: using verified prebuilt", resolved, flush=True)
         return resolved
 
@@ -616,7 +648,7 @@ def _ensure_native_server(torch: Any) -> str:
         raise RuntimeError(
             f"verified prebuilt native llama-server unavailable for CUDA SM{cuda_arch}; "
             "automatic source compilation is disabled to prevent long Colab rebuilds. "
-            "Wait for/fix the matching prebuilt release asset. Emergency source compilation "
+            "Publish or restore a matching prebuilt asset, or use the explicit first-build option. "
             "is available only with MMM_LLAMA_ALLOW_SOURCE_BUILD=1. Cause: "
             + cause
         ) from prebuilt_error
@@ -685,6 +717,7 @@ def _ensure_native_server(torch: Any) -> str:
     os.environ["MMM_LLAMA_SERVER_BIN"] = resolved
     os.environ["MMM_LLAMA_SERVER_SOURCE_DIR"] = str(source_dir)
     os.environ["MMM_LLAMA_SERVER_DISTRIBUTION"] = "source-build"
+    _persist_native_server(resolved, cuda_arch=cuda_arch)
     print("native llama-server: installed", detail, flush=True)
     return resolved
 
@@ -1318,7 +1351,7 @@ def assert_setup_state(
     if tracked_changes:
         raise RuntimeError(
             "Tracked engine source changed after setup. Rerun setup cell 2 from a "
-            "clean GitHub checkout."
+            "clean GitLab checkout."
         )
     if receipt.get("process_id") != os.getpid():
         raise RuntimeError(

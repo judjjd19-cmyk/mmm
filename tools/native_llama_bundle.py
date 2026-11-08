@@ -14,9 +14,11 @@ from pathlib import Path
 
 BUNDLE_SCHEMA_VERSION = "mmm/native-llama-cuda-bundle-v4-immutable"
 BUNDLE_RELEASE_TAG = "native-llama-d812350-cuda12.4-max-v4-immutable"
+# GitLab Generic Package Registry (optional published immutable binary).
+# If absent, Colab uses verified user-owned Drive cache or pinned source build.
 BUNDLE_RELEASE_BASE = (
-    "https://github.com/jujumelona/M.M.M-Make-Mincraft-Mode/releases/download/"
-    + BUNDLE_RELEASE_TAG
+    "https://gitlab.com/api/v4/projects/88654908/packages/generic/"
+    "mmm-native-llama/" + BUNDLE_RELEASE_TAG
 )
 BUNDLE_NAME_PREFIX = "llama-d812350-cuda12.4-max"
 SUPPORTED_CUDA_ARCHES = frozenset({"75", "80", "89"})
@@ -119,7 +121,7 @@ def _write_cache_receipt(install_dir: Path, archive_sha256: str) -> None:
 
 
 def _published_archive_sha256(url: str, cache_parent: Path) -> str | None:
-    """Return the published immutable bundle SHA when GitHub is reachable.
+    """Return the published immutable bundle SHA when the registry is reachable.
 
     A temporary network failure must not make an already cryptographically validated
     local bundle unusable. When the checksum endpoint is reachable, it is authoritative
