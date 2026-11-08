@@ -29,6 +29,24 @@ def record_field_schema(section: str, concern: str, field: str) -> dict:
         return deepcopy(properties[field])
 
     if (
+        section == "behavior_contract"
+        and concern == "inputs"
+        and field == "default"
+    ):
+        # A caller-supplied argument normally has no default. Null records this
+        # absence explicitly; a string records a user- or design-authored default.
+        # Do not invent a value merely to satisfy the worksheet record shape.
+        return {
+            "type": ["string", "null"],
+            "minLength": 1,
+            "maxLength": 512,
+            "description": (
+                "Explicit JSON null if this input has no default and must be "
+                "provided by its source; otherwise a concrete authored default. "
+                "Never invent a gameplay default to complete a record."
+            ),
+        }
+    if (
         section == "integration"
         and concern == "initialization_order"
         and field == "prerequisite"

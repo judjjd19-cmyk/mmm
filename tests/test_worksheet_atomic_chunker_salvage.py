@@ -89,3 +89,44 @@ def test_missing_array_field_is_not_silently_set_to_empty():
             payloads.append({concern: []})
     with pytest.raises(ValueError, match="FIELD_UNAUTHORED"):
         merge_worksheet_section_chunks("authority_and_network", payloads, set(), page_specs=chunks)
+
+
+def test_explicit_no_input_default_survives_final_worksheet_merge():
+    from minecraft_mod_ai.planning_detail_slots import record_field_schema
+    from minecraft_mod_ai.planning_detail_template import validate_worksheet_section
+    from minecraft_mod_ai.worksheet_atomic_chunker import WorksheetConcernChunk
+    from jsonschema import Draft202012Validator
+
+    assert "null" in record_field_schema("behavior_contract", "inputs", "default")["type"]
+    pages = pack_section_concerns("behavior_contract")
+    data = []
+    for chunk in pages:
+        concern = chunk[0]
+        selected_fields = chunk.field_projection[concern]
+        if concern != "inputs":
+            data.append({concern: []})
+            continue
+        values = {"name": "ship_section", "type": "string", "unit": "section_id",
+                  "range": "valid section identifiers", "default": None, "source": "player"}
+        data.append({"inputs": [{field: values[field] for field in selected_fields}]})
+    result = merge_worksheet_section_chunks("behavior_contract", data, set(), page_specs=pages)
+    assert result["specification"]["inputs"][0]["default"] is None
+    assert validate_worksheet_section(result, set(), "behavior_contract")
+
+
+def test_missing_nullable_input_default_is_not_synthesized():
+    from minecraft_mod_ai.worksheet_atomic_chunker import WorksheetConcernChunk
+    import pytest
+    pages = pack_section_concerns("behavior_contract")
+    data = []
+    for chunk in pages:
+        concern = chunk[0]
+        fields = chunk.field_projection[concern]
+        if concern != "inputs":
+            data.append({concern: []})
+            continue
+        values = {"name": "ship_section", "type": "string", "unit": "section_id",
+                  "range": "valid section identifiers", "source": "player"}
+        data.append({"inputs": [{field: values[field] for field in fields if field in values}]})
+    with pytest.raises(ValueError, match="FIELD_UNAUTHORED"):
+        merge_worksheet_section_chunks("behavior_contract", data, set(), page_specs=pages)

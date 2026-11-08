@@ -488,13 +488,56 @@ _UNAUTHORED_TEXT = frozenset({
     "n/a", "na", "none", "not applicable", "not-applicable", "todo", "tbd",
     "unknown", "same as above", "same-as-above",
 })
+# The decoder may represent an explicit absence as a string. Only a field
+# whose canonical schema admits JSON null may use that absence; this is never
+# a license to invent a default for a nonnullable gameplay value.
+_EXPLICIT_NULL_SPELLINGS = frozenset({"none", "null", "no default", "no prerequisite"})
+
+
+def _field_allows_null(schema: Mapping[str, Any]) -> bool:
+    raw = schema.get("type")
+    return raw == "null" or (
+        isinstance(raw, (list, tuple)) and "null" in raw
+    )
+
+
+def _normalize_authored_nullable_absence(
+    value: Any, schema: Mapping[str, Any],
+) -> Any:
+    """Normalize explicit model 'none' only when the field contract admits null.
+
+    Do not synthesize a missing property, convert arbitrary placeholders,
+    or rewrite any non-nullable gameplay field.
+    """
+    if not isinstance(value, Mapping):
+        return value
+    converted: dict[str, Any] | None = None
+    for concern, concern_schema in schema.get("properties", {}).items():
+        rows = value.get(concern)
+        if not isinstance(rows, list):
+            continue
+        props = concern_schema.get("items", {}).get("properties", {})
+        for index, row in enumerate(rows):
+            if not isinstance(row, Mapping):
+                continue
+            for field, field_schema in props.items():
+                if field not in row or not _field_allows_null(field_schema):
+                    continue
+                item = row[field]
+                if (not isinstance(item, str)
+                        or item.strip().casefold() not in _EXPLICIT_NULL_SPELLINGS):
+                    continue
+                if converted is None:
+                    converted = deepcopy(value)
+                converted[concern][index][field] = None
+    return converted if converted is not None else value
 
 
 def _unresolved_authored_page(value: Any, schema: Mapping[str, Any]) -> tuple[str, ...]:
-    """Reject semantically empty model pages before they enter the worksheet.
+    """Reject missing/empty semantic fields, except explicit schema-valid nulls.
 
-    An omitted or placeholder gameplay field is a missing work obligation,
-    never a reason to synthesize arbitrary rules, cooldowns or world state.
+    A nullable field is still required in the model's JSON object. Distinguish
+    a model-authored absence from omitted fields and non-nullable placeholders.
     """
     problems = []
     for concern, concern_schema in schema.get("properties", {}).items():
@@ -503,6 +546,7 @@ def _unresolved_authored_page(value: Any, schema: Mapping[str, Any]) -> tuple[st
             problems.append(f"{concern}: missing record array")
             continue
         item_schema = concern_schema.get("items", {})
+        properties = item_schema.get("properties", {})
         for index, row in enumerate(rows):
             if not isinstance(row, Mapping):
                 problems.append(f"{concern}[{index}]: missing record object")
@@ -512,6 +556,11 @@ def _unresolved_authored_page(value: Any, schema: Mapping[str, Any]) -> tuple[st
                     problems.append(f"{concern}[{index}].{field}: missing")
                     continue
                 item = row[field]
+                field_schema = properties.get(field, {})
+                if item is None:
+                    if not _field_allows_null(field_schema):
+                        problems.append(f"{concern}[{index}].{field}: unauthored")
+                    continue
                 if isinstance(item, str) and (
                     not item.strip() or item.strip().casefold() in _UNAUTHORED_TEXT
                 ):
@@ -589,6 +638,7 @@ def _generate_authored_chunk(
             section_context=section_context,
             on_additional_call=on_additional_call,
         )
+        value = _normalize_authored_nullable_absence(value, schema)
         missing = _unresolved_authored_page(value, schema)
         if not missing:
             return dict(value)

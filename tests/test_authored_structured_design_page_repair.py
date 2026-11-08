@@ -50,3 +50,52 @@ def test_persistent_blank_response_is_not_misreported_as_implemented(monkeypatch
     page = design._PlannerPageRequest("behavior_contract", 1, 3, page_spec, {}, ())
     with pytest.raises(ValueError, match="PAGE_UNAUTHORED"):
         design._generate_authored_chunk(object(), "task", page=page, record_counts={"actors": 1})
+
+
+def test_model_none_is_explicit_absence_only_for_nullable_field():
+    from minecraft_mod_ai.planning_detail_slots import record_field_schema
+    from minecraft_mod_ai.worksheet_atomic_chunker import worksheet_chunk_schema, WorksheetConcernChunk
+    input_default = record_field_schema("behavior_contract", "inputs", "default")
+    assert "null" in input_default["type"]
+    page = WorksheetConcernChunk(("inputs",), {"inputs": ("default",)})
+    schema = worksheet_chunk_schema("behavior_contract", page, record_counts={"inputs": 1})
+    raw = {"inputs": [{"default": "none"}]}
+    normalized = design._normalize_authored_nullable_absence(raw, schema)
+    assert normalized == {"inputs": [{"default": None}]}
+    assert raw["inputs"][0]["default"] == "none"  # no in-place mutation
+    assert design._unresolved_authored_page(normalized, schema) == ()
+    assert design._unresolved_authored_page({"inputs": [{}]}, schema)
+    assert design._unresolved_authored_page({"inputs": [{"default": "TODO"}]}, schema)
+    assert design._unresolved_authored_page({"inputs": [{"default": ""}]}, schema)
+    assert design._unresolved_authored_page({"inputs": [{"default": "free"}]}, schema) == ()
+
+
+def test_model_none_in_nonnullable_field_is_not_silently_accepted():
+    from minecraft_mod_ai.worksheet_atomic_chunker import worksheet_chunk_schema, WorksheetConcernChunk
+    page = WorksheetConcernChunk(("inputs",), {"inputs": ("name",)})
+    schema = worksheet_chunk_schema("behavior_contract", page, record_counts={"inputs": 1})
+    result = design._normalize_authored_nullable_absence({"inputs": [{"name": "none"}]}, schema)
+    assert result["inputs"][0]["name"] == "none"
+    assert design._unresolved_authored_page(result, schema)
+    assert design._unresolved_authored_page({"inputs": [{"name": None}]}, schema)
+
+
+def test_actual_trace_shape_does_not_trigger_repeated_authored_page_retry(monkeypatch):
+    from minecraft_mod_ai.worksheet_atomic_chunker import WorksheetConcernChunk
+    page = WorksheetConcernChunk(("inputs",), {"inputs": ("range", "default", "source")})
+    section_page = design._PlannerPageRequest(
+        "behavior_contract", 1, 3, page, {}, (),
+    )
+    calls = []
+    def model(router, prompt, messages, page, schema, state_symbols,
+              *, section_context, on_additional_call):
+        calls.append(schema)
+        return {"inputs": [{"range": "section_id", "default": "none", "source": "player"}]}
+    monkeypatch.setattr(design, "_generate_authored_page_value", model)
+    result = design._generate_authored_chunk(
+        object(), "A game mod with modular spacecraft sections.",
+        page=section_page, record_counts={"inputs": 1},
+        on_additional_call=lambda: pytest.fail("a semantic no-default must not retry"),
+    )
+    assert calls and len(calls) == 1
+    assert result["inputs"][0]["default"] is None

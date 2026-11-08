@@ -567,6 +567,16 @@ def worksheet_chunk_prompt(
             )
             + " in the same row order; do not add, remove, or reorder records."
         )
+    explicit_null_note = (
+        "For behavior_contract.inputs.default: use JSON null if the input is "
+        "supplied by its caller and has no authored default. This is a deliberate "
+        "absence, not a missing answer; do not invent a cost, ID, cooldown or "
+        "other gameplay default."
+        if key == "behavior_contract"
+        and "inputs" in projection
+        and "default" in projection["inputs"]
+        else ""
+    )
     return "\n".join(
         item for item in (
             f"ENGINEERING WORKSHEET — concern chunk {chunk_index}/{chunk_count}:",
@@ -580,6 +590,7 @@ def worksheet_chunk_prompt(
             "Do not invent external facts; do not omit mandatory gameplay values. Host never invents field defaults.",
             "Return exactly the active concern key and no sibling control metadata.",
             "Never use N/A, none, TODO, TBD, unknown, same-as-above, or another placeholder as the authored content.",
+            explicit_null_note,
             "DO NOT output JSON Schema keywords (never output 'type', 'properties', 'required', or 'additionalProperties').",
             state_instruction,
             "Return only the values for the host-constrained JSON page; do not echo or describe the schema.",
@@ -732,7 +743,8 @@ def merge_worksheet_section_chunks(
                 if isinstance(raw_value, Mapping):
                     clean_item[field_name] = deepcopy(raw_value)
                     continue
-                if raw_value is None and isinstance(raw_type, list) and "null" in raw_type:
+                if (field_name in item and raw_value is None
+                        and isinstance(raw_type, list) and "null" in raw_type):
                     clean_item[field_name] = None
                     continue
                 val = str(raw_value or "").strip()
