@@ -230,13 +230,13 @@ def _ensure_node(cache_root: Path) -> Path:
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60,
             check=False, text=True, errors="replace",
         )
+        if completed.returncode:
+            raise FabricTemplateProviderError(
+                "Official Node bootstrap archive extraction failed: "
+                + (completed.stdout or "")[-3000:]
+            )
     except (OSError, subprocess.SubprocessError) as exc:
         raise FabricTemplateProviderError(f"Official Node bootstrap failed: {exc}") from exc
-    if completed.returncode:
-        raise FabricTemplateProviderError(
-            "Official Node bootstrap archive extraction failed: "
-            + (completed.stdout or "")[-3000:]
-        )
     finally:
         archive.unlink(missing_ok=True)
     if not binary.is_file() or not _runtime_version(binary).startswith("v22."):
