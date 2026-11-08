@@ -305,7 +305,9 @@ def _runtime_evidence(
     expected_acceptance_tests: Sequence[str] = (),
 ) -> EvidenceResult | None:
     """Do not promote a playtest's overall PASS over failed live assertions."""
-    if not isinstance(runtime, Mapping) or not _objective_pass(playtest):
+    if (not isinstance(runtime, Mapping)
+            or runtime.get('status') != 'PASS'
+            or not _objective_pass(playtest)):
         return None
     if playtest.get('schema_version') != 'mmm/playtest-result-v3':
         return None

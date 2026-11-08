@@ -129,6 +129,7 @@ def _baseline_inputs(tmp_path: Path) -> dict:
             "findings": [],
         },
         "runtime_receipt": {
+            "status": "PASS",
             "artifact_sha256": _digest("a"),
             "prepared": {
                 "schema_version": "mmm/runtime-instance-v1",
@@ -405,6 +406,10 @@ def test_runtime_quality_cannot_promote_failed_wait_for_with_overall_pass(
     missing["playtest_receipt"]["results"].pop(2)
     missing["playtest_receipt"]["results"].append({"action": "inventory"})
     assert "runtime" not in _compile_call(compiled, design, missing)
+
+    failed_runtime = copy.deepcopy(inputs)
+    failed_runtime["runtime_receipt"]["status"] = "FAIL"
+    assert "runtime" not in _compile_call(compiled, design, failed_runtime)
 
     mismatched = copy.deepcopy(inputs)
     mismatched["runtime_receipt"]["artifact_sha256"] = _digest("a")
