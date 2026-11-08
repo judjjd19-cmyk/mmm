@@ -324,9 +324,10 @@ class ProjectIndex:
     ) -> bytes:
         """Read an indexed text file once and safely reuse its immutable snapshot.
 
-        Cache hits are accepted only while the path still resolves to the same file
-        identity/size/mtime tuple. Paginated source reads additionally retain the
-        existing index SHA-256 guard so a stale cursor can never hide an edit.
+        Non-paginated cache hits use file identity and metadata for speed.
+        Paginated reads always rehash actual disk bytes, even with identical
+        metadata: the previous in-memory hash check could certify stale bytes
+        after same-size edits whose mtime had been restored.
         """
 
         path = self.root / item.path
@@ -345,34 +346,17 @@ class ProjectIndex:
                 cached.mtime_ns,
                 cached.ctime_ns,
             )
-            if cached_signature == current_signature:
-                verified = cached.verified_sha256
-                if verify_sha256 and verified is None:
-                    verified = "sha256:" + hashlib.sha256(cached.content).hexdigest()
-                    if verified != item.sha256:
-                        self._drop_source_cache(item.path)
-                        raise ValueError(
-                            "Project source changed after its context index was built: "
-                            f"{item.path}"
-                        )
-                    cached = _SourceCacheEntry(
-                        device=cached.device,
-                        inode=cached.inode,
-                        size_bytes=cached.size_bytes,
-                        mtime_ns=cached.mtime_ns,
-                        ctime_ns=cached.ctime_ns,
-                        verified_sha256=verified,
-                        content=cached.content,
-                    )
-                elif verify_sha256 and verified != item.sha256:
-                    self._drop_source_cache(item.path)
-                    raise ValueError(
-                        "Project source changed after its context index was built: "
-                        f"{item.path}"
-                    )
+            if cached_signature == current_signature and not verify_sha256:
+                # Fast non-paginated context reads reuse a verified source snapshot
+                # while its filesystem identity is unchanged.
                 self._source_cache.pop(item.path, None)
                 self._source_cache[item.path] = cached
                 return cached.content
+            # An explicit SHA-256 verification must read the current file.
+            # Filesystems can reuse ctime granularity during a same-size edit,
+            # and mtime can be restored. Rehashing *cached bytes* would only
+            # verify the old copy, never detect an adversarial/stale cursor.
+            # This is deliberately stronger than the metadata-only fast path.
             self._drop_source_cache(item.path)
 
         with path.open("rb") as stream:

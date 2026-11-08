@@ -96,7 +96,9 @@ def test_paginated_context_reads_large_source_once(
 
     assert pages > 1
     assert "".join(fragments) == original
-    assert calls["count"] == 1
+    # Each cursor page revalidates actual disk bytes: cached SHA-256 of the
+    # previous page cannot establish that source has remained unchanged.
+    assert calls["count"] == pages
 
 
 def test_paginated_context_cache_does_not_hide_stale_source(
@@ -155,3 +157,36 @@ def test_cached_source_identity_detects_same_size_edit_with_restored_mtime(
             byte_budget=4096,
             cursor=first["next_cursor"] or "",
         )
+
+
+
+def test_paginated_source_detects_same_stat_metadata_collision(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    """Prove source identity without relying on the host's ctime granularity."""
+    source = tmp_path / "src/main/java/example/Collision.java"
+    source.parent.mkdir(parents=True)
+    original = "package example; final class Collision { int value = 1; }\n"
+    changed = original.replace("value = 1", "value = 2")
+    source.write_text(original, encoding="utf-8")
+    index = ProjectIndex(tmp_path)
+    index.select_page(query="Collision", byte_budget=4096)
+
+    # Filesystems often change ctime on write. Force the worst case where
+    # every path stat continues reporting the previously recorded signature.
+    before = source.stat()
+    source.write_text(changed, encoding="utf-8")
+    real_stat = Path.stat
+
+    def preserved_stat(path, *args, **kwargs):
+        if path == source:
+            return before
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", preserved_stat)
+    with pytest.raises(
+        ValueError,
+        match="Project source changed after its context index was built",
+    ):
+        index.select_page(query="Collision", byte_budget=4096)
