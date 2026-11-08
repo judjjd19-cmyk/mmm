@@ -16,7 +16,8 @@ from minecraft_mod_ai.planning_detail_slots import DETAIL_RECORDS
 from minecraft_mod_ai.scale_policy import ScalePolicy
 from minecraft_mod_ai.typed_host_capabilities import typed_host_capability_contracts
 from minecraft_mod_ai.spec import ContentKind, ContentSpec, ModSpec
-from minecraft_mod_ai.host_version_catalog import host_target
+from dataclasses import replace
+from test_resolved_version_context import target_fixture
 from minecraft_mod_ai.platform_resolver import lock_from_adapter
 from minecraft_mod_ai.work_graph import _is_typed_host_module, _module_shards, _node
 
@@ -32,7 +33,9 @@ def _project(root: Path) -> Path:
         # A typed-host source test needs a coherent Fabric target, not an
         # unrelated item/recipe backend capability.
         contents=(),
-        platform=lock_from_adapter(host_target("1.21.1")),
+        platform=lock_from_adapter(replace(
+            target_fixture(), deterministic_module_kinds=frozenset({"item"}),
+        )),
     )
     FabricProjectGenerator().generate(spec, root)
     return root
