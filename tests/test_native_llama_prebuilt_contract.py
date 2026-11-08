@@ -110,7 +110,10 @@ def test_gitlab_pipeline_publishes_immutable_sm_packages() -> None:
     yml = (ROOT / ".gitlab-ci.yml").read_text(encoding="utf-8")
     script = (ROOT / "tools" / "gitlab_ci_bake_cuda.sh").read_text(encoding="utf-8")
     publisher = (ROOT / "tools" / "gitlab_ci_bake.py").read_text(encoding="utf-8")
-    assert "bake_native_llama_cuda" in yml
+    for arch in ("75", "80", "89"):
+        assert f"bake_native_llama_cuda_sm{arch}:" in yml
+        assert f'MMM_CUDA_ARCH: "{arch}"' in yml
+    assert ".native_cuda_bundle_template:" in yml
     assert "when: manual" in yml
     assert "MMM_CUDA_ARCH" in yml
     assert "nvidia/cuda:12.4.1-devel-ubuntu22.04" in yml

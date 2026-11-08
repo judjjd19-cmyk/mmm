@@ -16,12 +16,11 @@ bake_gradle_dependencies:
   rules:
     - when: manual
       allow_failure: true
-bake_native_llama_cuda:
+.native_cuda_bundle_template:
   stage: bake
   image: nvidia/cuda:12.4.1-devel-ubuntu22.04
   timeout: 55m
   variables:
-    MMM_CUDA_ARCH: "75"
     DEBIAN_FRONTEND: noninteractive
   before_script:
     - apt-get update -qq
@@ -31,3 +30,18 @@ bake_native_llama_cuda:
   rules:
     - when: manual
       allow_failure: true
+
+bake_native_llama_cuda_sm75:
+  extends: .native_cuda_bundle_template
+  variables:
+    MMM_CUDA_ARCH: "75"
+
+bake_native_llama_cuda_sm80:
+  extends: .native_cuda_bundle_template
+  variables:
+    MMM_CUDA_ARCH: "80"
+
+bake_native_llama_cuda_sm89:
+  extends: .native_cuda_bundle_template
+  variables:
+    MMM_CUDA_ARCH: "89"

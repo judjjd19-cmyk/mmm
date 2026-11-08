@@ -36,9 +36,11 @@ linkage, and the pinned `llama.cpp` source revision.
 
 [Open GitLab pipelines](https://gitlab.com/judjjd19/mmm/-/pipelines) to create
 a pipeline on `main`, then start the manual `bake_gradle_dependencies` job
-and `bake_native_llama_cuda` for each required CUDA architecture. For SM80 or
-SM89 set the pipeline variable `MMM_CUDA_ARCH` to `80` or `89`; the default
-is SM75. GitLab.com may require
+and the relevant native job: `bake_native_llama_cuda_sm75` (T4),
+`bake_native_llama_cuda_sm80` (A100), or
+`bake_native_llama_cuda_sm89` (L4). These are independent fixed jobs;
+pipeline variables or extra permissions to set them are not needed.
+GitLab.com may require
 [identity verification](https://docs.gitlab.com/ci/debugging/) before the
 GitLab-hosted runner can run these jobs; use **Verify my account** in the
 pipeline error banner.
