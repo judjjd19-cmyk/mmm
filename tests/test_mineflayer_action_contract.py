@@ -118,3 +118,12 @@ def test_top_level_bridge_is_executable_module_forwarder() -> None:
     assert facade.read_text(encoding="utf-8").strip() == (
         'import "../../minecraft_mod_ai/integrations/mineflayer/bridge.mjs";'
     )
+
+
+
+def test_minimal_timeout_baseline_evaluates_predicate_at_least_once() -> None:
+    source = _bridge_source()
+    assert "let firstProbe = true;" in source
+    assert "while (firstProbe || Date.now() - started < timeoutMs)" in source
+    assert "firstProbe = false;" in source
+    assert "Math.min(WAIT_POLL_MS, remainingMs)" in source

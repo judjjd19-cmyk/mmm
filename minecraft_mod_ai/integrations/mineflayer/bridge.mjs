@@ -317,7 +317,12 @@ async function waitFor(params) {
   const timeoutMs = boundedInteger(params.timeout_ms ?? 30000, "wait timeout", 1, 60000);
   const started = Date.now();
 
-  while (Date.now() - started < timeoutMs) {
+  // A one-millisecond baseline probe must still inspect its predicate at
+  // least once. Otherwise a timer tick can skip the loop and falsely report
+  // that an already-satisfied outcome was absent before the action.
+  let firstProbe = true;
+  while (firstProbe || Date.now() - started < timeoutMs) {
+    firstProbe = false;
     if (type === "inventory_contains") {
       const raw = safeRegistryName(spec.item ?? spec.name, "inventory item");
       const shortName = localRegistryName(raw);
