@@ -423,6 +423,10 @@ def compile_state_expr_ir(
         if isinstance(val, bool):
             return "Boolean.TRUE" if val else "Boolean.FALSE"
         if isinstance(val, (int, float)):
+            if isinstance(val, float) and not math.isfinite(val):
+                raise ValueError("STRUCTURED_STATE_EXPRESSION: nonfinite numeric literal")
+            if isinstance(val, int) and abs(val) > 2**53:
+                return f"new java.math.BigDecimal({_java_string(str(val))})"
             return f"Double.valueOf({val})"
         return _java_string(str(val))
 
@@ -495,6 +499,8 @@ def compile_state_expr_ir(
             raise ValueError(
                 f"STRUCTURED_STATE_EXPRESSION: invalid number literal {value!r}"
             )
+        if re.fullmatch(r"-?[0-9]+", value) and abs(int(value)) > 2**53:
+            return f"new java.math.BigDecimal({_java_string(value)})"
         return f"Double.valueOf({_java_string(value)})"
 
     if kind == "call":
@@ -1598,6 +1604,8 @@ private static final java.util.Map<String, Object> $mmmDefaults =
         new java.util.concurrent.ConcurrentHashMap<>();
 private static final java.util.Map<String, String> $mmmScopedOwners =
         new java.util.concurrent.ConcurrentHashMap<>();
+private static final java.util.Map<String, String> $mmmDeclaredTypes =
+        new java.util.concurrent.ConcurrentHashMap<>();
 private static final java.util.Map<String, java.util.Map<String, Object>> $mmmScopedState =
         new java.util.concurrent.ConcurrentHashMap<>();
 
@@ -1697,6 +1705,99 @@ private static void $mmmAtomicStateAction(
     }
 }
 
+/**
+ * Parse numeric operands without first rounding a long to IEEE-754 double.
+ * That rounding silently corrupts counters and currency above 2^53.
+ */
+private static java.math.BigDecimal $mmmDecimal(Object value) {
+    if (value == null) {
+        throw new IllegalArgumentException("STRUCTURED_STATE_NUMBER_INVALID: null");
+    }
+    if (value instanceof java.math.BigDecimal decimal) return decimal;
+    if (value instanceof java.math.BigInteger integer) {
+        return new java.math.BigDecimal(integer);
+    }
+    if (value instanceof Byte || value instanceof Short
+            || value instanceof Integer || value instanceof Long) {
+        return java.math.BigDecimal.valueOf(((Number) value).longValue());
+    }
+    if (value instanceof Float || value instanceof Double) {
+        double numeric = ((Number) value).doubleValue();
+        if (!Double.isFinite(numeric)) {
+            throw new IllegalArgumentException(
+                    "STRUCTURED_STATE_NUMBER_INVALID: nonfinite operand");
+        }
+        return java.math.BigDecimal.valueOf(numeric);
+    }
+    if (value instanceof Boolean bool) {
+        return bool ? java.math.BigDecimal.ONE : java.math.BigDecimal.ZERO;
+    }
+    if (value instanceof String text) {
+        try {
+            return new java.math.BigDecimal(text.trim());
+        } catch (NumberFormatException ex) {
+            throw new IllegalArgumentException(
+                    "STRUCTURED_STATE_NUMBER_INVALID: invalid decimal", ex);
+        }
+    }
+    throw new IllegalArgumentException(
+            "STRUCTURED_STATE_NUMBER_INVALID: unsupported operand type "
+            + value.getClass().getName());
+}
+
+private static Object $mmmTypedValue(String name, Object value) {
+    String declared = $mmmDeclaredTypes.get(name);
+    if (declared == null) {
+        throw new IllegalArgumentException(
+                "STRUCTURED_STATE_UNDECLARED_WRITE: " + name);
+    }
+    if (value == null) return null;
+    return switch (declared) {
+        case "int", "long" -> {
+            final long number;
+            try {
+                number = $mmmDecimal(value).longValueExact();
+            } catch (ArithmeticException ex) {
+                throw new IllegalArgumentException(
+                        "STRUCTURED_STATE_INTEGER_RANGE_OR_FRACTION: " + name, ex);
+            }
+            if ("int".equals(declared)) {
+                try {
+                    Math.toIntExact(number);
+                } catch (ArithmeticException ex) {
+                    throw new IllegalArgumentException(
+                            "STRUCTURED_STATE_INTEGER_RANGE_OR_FRACTION: " + name, ex);
+                }
+            }
+            yield Long.valueOf(number);
+        }
+        case "double" -> {
+            double number = $mmmDecimal(value).doubleValue();
+            if (!Double.isFinite(number)) {
+                throw new IllegalArgumentException(
+                        "STRUCTURED_STATE_NUMBER_INVALID: nonfinite state " + name);
+            }
+            yield Double.valueOf(number);
+        }
+        case "boolean" -> {
+            if (!(value instanceof Boolean)) {
+                throw new IllegalArgumentException(
+                        "STRUCTURED_STATE_TYPE_MISMATCH: " + name + " expects boolean");
+            }
+            yield value;
+        }
+        case "string" -> {
+            if (!(value instanceof String)) {
+                throw new IllegalArgumentException(
+                        "STRUCTURED_STATE_TYPE_MISMATCH: " + name + " expects string");
+            }
+            yield value;
+        }
+        default -> throw new IllegalArgumentException(
+                "STRUCTURED_STATE_TYPE_UNSUPPORTED: " + declared);
+    };
+}
+
 public static synchronized Object getState(String name) {
     if ($mmmScopedOwners.containsKey(name)) {
         throw new IllegalArgumentException("State owner context required: " + name);
@@ -1716,10 +1817,11 @@ public static synchronized void setState(String name, Object value) {
         $mmmAtomicStateAction("setState", null, () -> setState(name, value));
         return;
     }
-    if (value == null) {
+    Object typed = $mmmTypedValue(name, value);
+    if (typed == null) {
         $mmmState.remove(name);
     } else {
-        $mmmState.put(name, value);
+        $mmmState.put(name, typed);
     }
 }
 
@@ -1743,23 +1845,19 @@ public static synchronized void setState(
         $mmmAtomicStateAction("setState", context, () -> setState(name, value, context));
         return;
     }
+    Object typed = $mmmTypedValue(name, value);
     String owner = $mmmScopedOwners.get(name);
     if (owner == null) {
-        setState(name, value);
-        if (context != null) {
-            try {
-                if (value == null) context.remove(name);
-                else context.put(name, value);
-            } catch (UnsupportedOperationException ignored) {
-                // Immutable event contexts are valid; the authoritative write is complete.
-            }
-        }
+        setState(name, typed);
+        // The event input map is not a state store. Preserve its original
+        // untrusted values so later context_ref reads cannot be overwritten by
+        // the host's authoritative state writes.
         return;
     }
     String identity = $mmmOwnerIdentity(name, owner, context);
     var values = $mmmScopedState.computeIfAbsent(name, key -> new java.util.HashMap<>());
-    if (value == null) values.remove(identity);
-    else values.put(identity, value);
+    if (typed == null) values.remove(identity);
+    else values.put(identity, typed);
 }
 
 private static String $mmmOwnerIdentity(
@@ -1856,40 +1954,18 @@ private static Object $mmmContext(
 }
 
 private static double $mmmNumber(Object value) {
-    if (value == null) {
+    double converted = $mmmDecimal(value).doubleValue();
+    if (!Double.isFinite(converted)) {
         throw new IllegalArgumentException(
-                "STRUCTURED_STATE_NUMBER_INVALID: null numeric operand");
+                "STRUCTURED_STATE_NUMBER_INVALID: nonfinite number");
     }
-    double parsed;
-    if (value instanceof Number number) {
-        parsed = number.doubleValue();
-    } else if (value instanceof Boolean bool) {
-        parsed = bool ? 1.0d : 0.0d;
-    } else {
-        try {
-            parsed = Double.parseDouble(String.valueOf(value));
-        } catch (NumberFormatException ex) {
-            throw new IllegalArgumentException(
-                    "STRUCTURED_STATE_NUMBER_INVALID: " + value, ex);
-        }
-    }
-    if (!Double.isFinite(parsed)) {
-        throw new IllegalArgumentException(
-                "STRUCTURED_STATE_NUMBER_INVALID: nonfinite numeric operand");
-    }
-    return parsed;
+    return converted;
 }
 
 private static boolean $mmmTruthy(Object value) {
-    if (value == null) {
-        return false;
-    }
-    if (value instanceof Boolean bool) {
-        return bool;
-    }
-    if (value instanceof Number number) {
-        return number.doubleValue() != 0.0d;
-    }
+    if (value == null) return false;
+    if (value instanceof Boolean bool) return bool;
+    if (value instanceof Number) return $mmmDecimal(value).signum() != 0;
     String text = String.valueOf(value);
     return !text.isBlank() && !"false".equalsIgnoreCase(text) && !"0".equals(text);
 }
@@ -1898,19 +1974,23 @@ private static Object $mmmArithmetic(String op, Object left, Object right) {
     if ("+".equals(op) && (left instanceof String || right instanceof String)) {
         return String.valueOf(left) + String.valueOf(right);
     }
-    double l = $mmmNumber(left);
-    double r = $mmmNumber(right);
+    var lhs = $mmmDecimal(left);
+    var rhs = $mmmDecimal(right);
     return switch (op) {
-        case "+" -> l + r;
-        case "-" -> l - r;
-        case "*" -> l * r;
+        case "+" -> lhs.add(rhs);
+        case "-" -> lhs.subtract(rhs);
+        case "*" -> lhs.multiply(rhs);
         case "/" -> {
-            if (r == 0.0d) throw new ArithmeticException("STRUCTURED_STATE_DIVISION_BY_ZERO");
-            yield l / r;
+            if (rhs.signum() == 0) {
+                throw new ArithmeticException("STRUCTURED_STATE_DIVISION_BY_ZERO");
+            }
+            yield lhs.divide(rhs, java.math.MathContext.DECIMAL128);
         }
         case "%" -> {
-            if (r == 0.0d) throw new ArithmeticException("STRUCTURED_STATE_MODULO_BY_ZERO");
-            yield l % r;
+            if (rhs.signum() == 0) {
+                throw new ArithmeticException("STRUCTURED_STATE_MODULO_BY_ZERO");
+            }
+            yield lhs.remainder(rhs, java.math.MathContext.DECIMAL128);
         }
         default -> throw new IllegalArgumentException(
                 "STRUCTURED_STATE_ARITHMETIC_OPERATOR_INVALID: " + op);
@@ -1919,45 +1999,39 @@ private static Object $mmmArithmetic(String op, Object left, Object right) {
 
 private static boolean $mmmEquals(Object left, Object right) {
     if (left instanceof Number && right instanceof Number) {
-        return Double.compare($mmmNumber(left), $mmmNumber(right)) == 0;
+        return $mmmDecimal(left).compareTo($mmmDecimal(right)) == 0;
     }
     return java.util.Objects.equals(left, right);
 }
 
 private static int $mmmCompare(Object left, Object right) {
     if (left instanceof Number || right instanceof Number) {
-        return Double.compare($mmmNumber(left), $mmmNumber(right));
+        return $mmmDecimal(left).compareTo($mmmDecimal(right));
     }
     return String.valueOf(left).compareTo(String.valueOf(right));
 }
 
-private static double $mmmSumValue(Object value) {
-    if (value == null) {
-        return 0.0d;
-    }
+private static java.math.BigDecimal $mmmSumValue(Object value) {
+    if (value == null) return java.math.BigDecimal.ZERO;
     if (value instanceof java.lang.Iterable<?> iterable) {
-        double total = 0.0d;
-        for (Object item : iterable) {
-            total += $mmmSumValue(item);
-        }
+        var total = java.math.BigDecimal.ZERO;
+        for (Object item : iterable) total = total.add($mmmSumValue(item));
         return total;
     }
     if (value instanceof java.util.Map<?, ?> map) {
-        double total = 0.0d;
-        for (Object item : map.values()) {
-            total += $mmmSumValue(item);
-        }
+        var total = java.math.BigDecimal.ZERO;
+        for (Object item : map.values()) total = total.add($mmmSumValue(item));
         return total;
     }
     if (value.getClass().isArray()) {
-        double total = 0.0d;
+        var total = java.math.BigDecimal.ZERO;
         int length = java.lang.reflect.Array.getLength(value);
         for (int index = 0; index < length; index++) {
-            total += $mmmSumValue(java.lang.reflect.Array.get(value, index));
+            total = total.add($mmmSumValue(java.lang.reflect.Array.get(value, index)));
         }
         return total;
     }
-    return $mmmNumber(value);
+    return $mmmDecimal(value);
 }
 
 private static int $mmmSize(Object value) {
@@ -1986,27 +2060,28 @@ private static Object $mmmFunction(
 ) {
     return switch (name) {
         case "sum" -> {
-            double total = 0.0d;
-            for (Object arg : args) {
-                total += $mmmSumValue(arg);
-            }
+            var total = java.math.BigDecimal.ZERO;
+            for (Object arg : args) total = total.add($mmmSumValue(arg));
             yield total;
         }
         case "min" -> {
-            double result = Double.POSITIVE_INFINITY;
+            java.math.BigDecimal result = null;
             for (Object arg : args) {
-                result = Math.min(result, $mmmNumber(arg));
+                var number = $mmmDecimal(arg);
+                result = result == null ? number : result.min(number);
             }
-            yield result == Double.POSITIVE_INFINITY ? 0.0d : result;
+            yield result == null ? java.math.BigDecimal.ZERO : result;
         }
         case "max" -> {
-            double result = Double.NEGATIVE_INFINITY;
+            java.math.BigDecimal result = null;
             for (Object arg : args) {
-                result = Math.max(result, $mmmNumber(arg));
+                var number = $mmmDecimal(arg);
+                result = result == null ? number : result.max(number);
             }
-            yield result == Double.NEGATIVE_INFINITY ? 0.0d : result;
+            yield result == null ? java.math.BigDecimal.ZERO : result;
         }
-        case "abs" -> Math.abs(args.isEmpty() ? 0.0d : $mmmNumber(args.get(0)));
+        case "abs" -> args.isEmpty()
+                ? java.math.BigDecimal.ZERO : $mmmDecimal(args.get(0)).abs();
         case "count", "size", "len" ->
                 args.isEmpty() ? 0 : $mmmSize(args.get(0));
         default -> throw new IllegalArgumentException(
@@ -2139,6 +2214,9 @@ def render_state_model_concern(
                     f"STRUCTURED_STATE_VARIABLE_NAME: {name!r} is not a stable identifier"
                 )
             default = _default_value(record)
+            lines.append(
+                f"    $mmmDeclaredTypes.put({_java_string(name)}, {_java_string(record['type'])});"
+            )
             owner = str(record.get("owner") or "").strip()
             if owner == "player":
                 lines.append(
