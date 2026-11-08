@@ -170,6 +170,9 @@ def restore_native_archive(drive_root: Path, *, cuda_arch: str, source_ref: str)
     if not re.fullmatch(r"[0-9a-f]{64}", sha) or _sha256(archive) != sha:
         raise RuntimeError("persistent native cache archive checksum mismatch")
     dest = Path(os.environ.get("MMM_NATIVE_RUNTIME_CACHE_DIR", "/content/mmm-verified-native")) / key
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if dest.is_symlink():
+        raise RuntimeError("native cache destination must not be a symlink")
     with zipfile.ZipFile(archive) as stored:
         records = stored.infolist()
         names = [entry.filename for entry in records]
@@ -186,7 +189,7 @@ def restore_native_archive(drive_root: Path, *, cuda_arch: str, source_ref: str)
         total = sum(info.file_size for info in records)
         if total > MAX_NATIVE_CACHE_BYTES:
             raise RuntimeError("native cache archive exceeds size cap")
-        with tempfile.TemporaryDirectory(prefix="mmm-cache-unpack-") as tmp:
+        with tempfile.TemporaryDirectory(prefix="mmm-cache-unpack-", dir=dest.parent) as tmp:
             stage = Path(tmp) / "bundle"
             for entry in records:
                 name = entry.filename
