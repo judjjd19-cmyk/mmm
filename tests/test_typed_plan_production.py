@@ -16,6 +16,8 @@ from minecraft_mod_ai.planning_detail_slots import DETAIL_RECORDS
 from minecraft_mod_ai.scale_policy import ScalePolicy
 from minecraft_mod_ai.typed_host_capabilities import typed_host_capability_contracts
 from minecraft_mod_ai.spec import ContentKind, ContentSpec, ModSpec
+from minecraft_mod_ai.host_version_catalog import host_target
+from minecraft_mod_ai.platform_resolver import lock_from_adapter
 from minecraft_mod_ai.work_graph import _is_typed_host_module, _module_shards, _node
 
 
@@ -35,6 +37,7 @@ def _project(root: Path) -> Path:
                 display_name_ko="마커",
             ),
         ),
+        platform=lock_from_adapter(host_target("1.21.1")),
     )
     FabricProjectGenerator().generate(spec, root)
     return root

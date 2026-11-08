@@ -67,7 +67,9 @@ def test_checkpoint_does_not_seed_again_or_discard_accepted_program_work():
     program = deepcopy(builder.program)
     restored = builder_for(spec, program=program)
     assert restored.program == program
-    assert not restored.pending
+    # A restored pending member is unfinished work, not a completed method.
+    # Checkpoint restoration must not duplicate callbacks or erase work.
+    assert {m["id"] for m in restored.pending} == {m["id"] for m in builder.pending}
     assert len(restored.program["members"]) == 2
 
 
@@ -218,7 +220,8 @@ def test_real_structured_callbacks_execute_original_ui_input_with_two_actions(tm
         "name": "effect", "return_type": "int", "access": 1})
     builder = builder_for(spec, [*effect_steps(1), *effect_steps(2), ("kind", {"op": "complete"}),
                                 ("kind", {"op": "complete"})], api=api, behaviors=[
-        {"behavior_id": "first", "intent": "Original source effect"},
+        {"behavior_id": "first", "source_requirement_id": "feature_a",
+         "intent": "Original source effect"},
         {"behavior_id": "other", "intent": "Retain separate non UI work"}])
     source, program = builder.finish()
     assert all(row["implementation_status"] == "complete" for row in program["members"] if row["kind"] == "method")
