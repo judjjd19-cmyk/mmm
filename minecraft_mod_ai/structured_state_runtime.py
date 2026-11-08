@@ -116,6 +116,7 @@ def is_explicit_unselected_string_state_default(
         or value.strip().casefold() not in {"", "none"}
         or not isinstance(variable, Mapping)
         or str(variable.get("type") or "").strip().casefold() != "string"
+        or ("default" in variable and variable["default"] != value)
     ):
         return False
 
