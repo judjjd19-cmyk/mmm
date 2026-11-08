@@ -723,6 +723,15 @@ def _author_condition_right(
             f"STATE_CONDITION_DECISION: invalid right source {source!r}"
         )
 
+    # A negated character class containing escaped brackets can make the
+    # pinned llama.cpp PEG decoder reject an otherwise valid short JSON string.
+    # Constrain its type and length in the decoder, but validate the original
+    # scalar-only semantic pattern after inference. The two contracts must not
+    # be conflated: an invalid literal is still rejected by the host.
+    transport_schema = deepcopy(value_schema)
+    if source == "string":
+        transport_schema["properties"]["value"].pop("pattern", None)
+
     raw_value = _author_condition_object(
         router,
         prompt,
@@ -731,12 +740,22 @@ def _author_condition_right(
         index=index,
         current=current,
         symbols=symbols,
-        schema=value_schema,
+        schema=transport_schema,
         instruction=(
             f"Choose only the {source} value for comparison term {term_index + 1}."
         ),
         description=f"Choose condition term {term_index + 1} right operand value.",
     )
+    if source == "string":
+        semantic_errors = tuple(
+            Draft202012Validator(value_schema).iter_errors(raw_value)
+        )
+        if semantic_errors:
+            raise ValueError(
+                "STATE_CONDITION_DECISION_INVALID: "
+                f"{concern}[{index}].{field} term {term_index + 1}: "
+                + "; ".join(error.message for error in semantic_errors[:3])
+            )
     value = raw_value["value"]
     if source == "state":
         return {"kind": "state_ref", "name": str(value)}
