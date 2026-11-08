@@ -157,6 +157,11 @@ def run_playtest(
         if name not in observational and name != "wait_for":
             has_interaction = True
         if name == "wait_for":
+            if not has_interaction:
+                raise CompleteProductionError(
+                    "A playtest assertion must follow a gameplay interaction; "
+                    "a preexisting condition does not prove that the action worked."
+                )
             has_assertion = True
             if expected_tests:
                 if not acceptance_test or acceptance_test not in expected_set:

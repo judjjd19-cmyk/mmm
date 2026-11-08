@@ -149,7 +149,7 @@ def _baseline_inputs(tmp_path: Path) -> dict:
             "assertion_count": 1,
             "results": [
                 {"action": "connect"},
-                {"action": "use", "timestamp": "2026-08-02T00:00:01Z"},
+                {"action": "use_item", "timestamp": "2026-08-02T00:00:01Z"},
                 {"action": "wait_for", "matched": True},
             ],
         },

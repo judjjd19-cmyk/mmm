@@ -84,3 +84,15 @@ def test_playtest_rejects_unapproved_acceptance_test_reference(monkeypatch) -> N
 
     with pytest.raises(CompleteProductionError, match="bind to one approved"):
         services.run_playtest(actions, ("approved",))
+
+
+
+def test_wait_for_before_any_interaction_cannot_certify_existing_world_state(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(services, "MineflayerBridge", _Bridge)
+    with pytest.raises(CompleteProductionError, match="assertion must follow"):
+        services.run_playtest((
+            {"action": "wait_for", "params": {"condition": "inventory_contains"}},
+            {"action": "walk_to", "params": {"x": 1, "y": 64, "z": 1}},
+        ))

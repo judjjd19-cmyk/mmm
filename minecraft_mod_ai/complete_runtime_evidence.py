@@ -10,6 +10,7 @@ from typing import Any
 
 from .complete_orchestrator_support import CompleteProductionError, file_sha256
 from .runtime_manager import MinecraftRuntimeManager
+from .mineflayer_bridge import MineflayerBridge
 
 
 def runtime_visual_download_artifacts(
@@ -248,6 +249,7 @@ def playtest_evidence_passed(
         action = row.get("action")
         status = row.get("status")
         if (not isinstance(action, str) or not action
+                or action not in MineflayerBridge.ACTIONS
                 or (isinstance(status, str) and status.upper() in {"FAIL", "ERROR"})
                 or row.get("ok") is False or row.get("success") is False):
             return False
@@ -259,7 +261,7 @@ def playtest_evidence_passed(
                 or observation.get("error")):
             return False
         if action == "wait_for":
-            if observation.get("matched") is not True:
+            if observed_interactions == 0 or observation.get("matched") is not True:
                 return False
             observed_assertions += 1
             title = row.get("acceptance_test")
