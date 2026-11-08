@@ -381,3 +381,56 @@ def test_quality_gap_diagnostics_never_replace_missing_runtime_evidence(
     evidence = _compile_call(compiled, design, inputs, missing_reasons=reasons)
     assert "runtime" not in evidence
     assert "Minecraft runtime and interactive playtest" in reasons["runtime"]
+
+
+
+def test_runtime_quality_cannot_promote_failed_wait_for_with_overall_pass(
+    tmp_path: Path,
+) -> None:
+    design = _research_design()
+    compiled = _compile(design)
+    inputs = _baseline_inputs(tmp_path)
+
+    # Control: a real matched wait_for is eligible for runtime evidence.
+    assert "runtime" in _compile_call(compiled, design, inputs)
+
+    falsified = copy.deepcopy(inputs)
+    falsified["playtest_receipt"]["results"][2]["matched"] = False
+    assert falsified["playtest_receipt"]["status"] == "PASS"
+    assert "runtime" not in _compile_call(compiled, design, falsified)
+
+    missing = copy.deepcopy(inputs)
+    missing["playtest_receipt"]["results"].pop(2)
+    missing["playtest_receipt"]["results"].append({"action": "inventory"})
+    assert "runtime" not in _compile_call(compiled, design, missing)
+
+    mismatched = copy.deepcopy(inputs)
+    mismatched["runtime_receipt"]["artifact_sha256"] = _digest("a")
+    mismatched["playtest_receipt"]["artifact_sha256"] = _digest("b")
+    assert "runtime" not in _compile_call(compiled, design, mismatched)
+
+    failed_result = copy.deepcopy(inputs)
+    failed_result["playtest_receipt"]["results"][1]["status"] = "FAIL"
+    assert "runtime" not in _compile_call(compiled, design, failed_result)
+
+
+def test_runtime_quality_binds_public_acceptance_before_pass(tmp_path: Path) -> None:
+    from minecraft_mod_ai.quality_evidence import _runtime_evidence
+
+    inputs = _baseline_inputs(tmp_path)
+    runtime = inputs["runtime_receipt"]
+    playtest = inputs["playtest_receipt"]
+    assert _runtime_evidence(runtime, playtest, ()) is not None
+    assert _runtime_evidence(runtime, playtest, ("observed expected effect",)) is None
+
+    bound = copy.deepcopy(playtest)
+    bound["acceptance_tests"] = ["observed expected effect"]
+    bound["covered_acceptance_tests"] = ["observed expected effect"]
+    bound["acceptance_test_results"] = [{
+        "test": "observed expected effect",
+        "status": "PASS",
+        "evidence": {"matched": True},
+    }]
+    assert _runtime_evidence(runtime, bound, ("observed expected effect",)) is not None
+    bound["acceptance_test_results"][0]["status"] = "FAIL"
+    assert _runtime_evidence(runtime, bound, ("observed expected effect",)) is None

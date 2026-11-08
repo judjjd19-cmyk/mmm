@@ -16,6 +16,7 @@ from .production_contract import (
     validate_production_contract,
 )
 from .acceptance_contracts import public_acceptance_values
+from .complete_runtime_evidence import playtest_evidence_passed
 
 _SHA256 = re.compile('^(?:sha256:)?[0-9a-f]{64}$')
 _FORBIDDEN_COMPLETION_FIELDS = {'all_passed', 'complete', 'completion', 'overall_status'}
@@ -73,7 +74,7 @@ def compile_quality_evidence(contract: Mapping[str, Any], proposal_hash: str, *,
     gametest = _gametest_evidence(build_report)
     jar = _jar_evidence(build_report, jar_validation)
     research = _research_evidence(game_design)
-    runtime = _runtime_evidence(runtime_receipt, playtest_receipt)
+    runtime = _runtime_evidence(runtime_receipt, playtest_receipt, acceptance_tests)
     # A live Fabric GameTest that asserts exact item/block registries and the
     # server-visible recipe resource may cover the content-only runtime dimension.
     # It cannot substitute for client, multiplayer, persistence or custom script
@@ -298,8 +299,15 @@ def _managed_content_runtime_evidence(
             sources + [receipt])
 
 
-def _runtime_evidence(runtime: Mapping[str, Any] | None, playtest: Mapping[str, Any] | None) -> EvidenceResult | None:
+def _runtime_evidence(
+    runtime: Mapping[str, Any] | None,
+    playtest: Mapping[str, Any] | None,
+    expected_acceptance_tests: Sequence[str] = (),
+) -> EvidenceResult | None:
+    """Do not promote a playtest's overall PASS over failed live assertions."""
     if not isinstance(runtime, Mapping) or not _objective_pass(playtest):
+        return None
+    if playtest.get('schema_version') != 'mmm/playtest-result-v3':
         return None
     prepared = runtime.get('prepared')
     server = runtime.get('server')
@@ -308,6 +316,32 @@ def _runtime_evidence(runtime: Mapping[str, Any] | None, playtest: Mapping[str, 
     assertions = _positive_int(playtest.get('assertion_count'))
     if not isinstance(prepared, Mapping) or prepared.get('schema_version') != 'mmm/runtime-instance-v1' or prepared.get('disposable') is not True or (not isinstance(server, Mapping)) or (server.get('schema_version') != 'mmm/runtime-status-v1') or (server.get('server_running') is not True) or (_positive_int(server.get('server_log_lines')) is None) or (interactions is None) or (assertions is None) or (not _is_sequence(results)) or (len(results) < interactions + assertions):
         return None
+    if not playtest_evidence_passed(
+        dict(playtest), expected_acceptance_tests,
+    ):
+        return None
+    # run_playtest owns the wait_for assertion contract. Never trust a claimed
+    # assertion_count if the actual action result was absent or unmatched.
+    matched_assertions = 0
+    for item in results:
+        if not isinstance(item, Mapping):
+            return None
+        if item.get('status') in {'FAIL', 'ERROR'} or item.get('ok') is False:
+            return None
+        if item.get('action') == 'wait_for':
+            result = item.get('result', item)
+            if not isinstance(result, Mapping) or result.get('matched') is not True:
+                return None
+            matched_assertions += 1
+    if matched_assertions != assertions:
+        return None
+    runtime_artifact = runtime.get('artifact_sha256')
+    playtest_artifact = playtest.get('artifact_sha256')
+    if runtime_artifact is not None or playtest_artifact is not None:
+        if (not isinstance(runtime_artifact, str)
+                or not runtime_artifact
+                or runtime_artifact != playtest_artifact):
+            return None
     refs = [_evidence_ref('minecraft-runtime', {'minecraft_version': prepared.get('minecraft_version'), 'disposable': True, 'server_log_lines': server.get('server_log_lines')}), _evidence_ref('runtime-playtest', {'interaction_count': interactions, 'assertion_count': assertions, 'results_sha256': _canonical_sha256(_stable_value(results))})]
     return (refs, [runtime, playtest])
 
