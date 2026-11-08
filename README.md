@@ -25,6 +25,21 @@ Every request starts from the same production baseline and adds only the capabil
 The full method matrix is in [docs/MOD_DEVELOPMENT_METHODS.md](docs/MOD_DEVELOPMENT_METHODS.md).
 
 
+
+### Colab native server while GitLab CI identity verification is pending
+
+The GitLab CI CUDA package may not exist yet (HTTP 404) because the GitLab
+account has not completed CI identity verification. A missing package is
+handled as a **cache miss**, not a corrupted binary. The notebook defaults to
+\`ALLOW_FIRST_NATIVE_BUILD=True\` and \`PERSIST_BUILD_CACHE=True\`: use a
+verified CI prebuilt first; otherwise restore an architecture/source-specific
+Google Drive build cache; finally compile the pinned source **once** and save
+its verified executable and adjacent libraries for later sessions. The Drive
+contains only the build cache and run outputs, not the source repository.
+Once a CI package is published, it remains the preferred prebuilt source.
+If a published asset fails its SHA-256 or native manifest/ABI checks, setup
+fails rather than silently accepting it or compiling a substitute.
+
 ### GitLab CI prebuilt dependency cache (canonical)
 
 M.M.M builds pinned Gradle runtime archives and pinned CUDA llama-server binaries

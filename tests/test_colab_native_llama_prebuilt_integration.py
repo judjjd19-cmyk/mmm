@@ -69,7 +69,7 @@ def test_prebuilt_failure_uses_source_build_only_when_explicitly_enabled(
     monkeypatch.setattr(
         module,
         "_ensure_prebuilt_native_server",
-        lambda *, cuda_arch: (_ for _ in ()).throw(RuntimeError("no release")),
+        lambda *, cuda_arch: None,
     )
     monkeypatch.setenv("MMM_LLAMA_SERVER_SOURCE_DIR", str(source))
     monkeypatch.delenv("MMM_LLAMA_ALLOW_SOURCE_BUILD", raising=False)
@@ -98,7 +98,7 @@ def test_prebuilt_failure_uses_source_build_only_when_explicitly_enabled(
     resolved = module._ensure_native_server(_fake_torch())
 
     assert resolved == str(final_binary.resolve())
-    assert probed == ["git", "cmake", "nvcc"]
+    assert probed == ["git", "cmake", "nvcc", "git", "cmake", "nvcc"]
     assert commands[0][:2] == ["cmake", "-S"]
     assert "-DGGML_CUDA_GRAPHS=ON" in commands[0]
     assert "-DGGML_CUDA_CUB_3DOT2=ON" in commands[0]
@@ -193,3 +193,30 @@ def test_native_server_activates_cuda_runtime_before_bundle_probe(
 
     assert events[:3] == ["cuda-path", "existing-probe", "prebuilt-probe"]
 
+
+
+def test_missing_gitlab_prebuilt_does_not_mask_corrupt_asset(monkeypatch):
+    module = _load_setup_module()
+    monkeypatch.setattr(module, "_find_verified_native_server", lambda: None)
+    monkeypatch.setattr(module, "_ensure_prebuilt_native_server",
+                        lambda *, cuda_arch: (_ for _ in ()).throw(
+                            RuntimeError("prebuilt native llama archive checksum mismatch")))
+    monkeypatch.setenv("MMM_LLAMA_ALLOW_SOURCE_BUILD", "1")
+    monkeypatch.setattr(module, "_prepare_native_source",
+                        lambda _: pytest.fail("must not compile after checksum mismatch"))
+    with pytest.raises(RuntimeError, match="checksum mismatch"):
+        module._ensure_native_server(_fake_torch())
+
+
+def test_absent_prebuilt_and_opted_in_source_build_reuses_verified_binary(
+        monkeypatch, tmp_path):
+    module = _load_setup_module()
+    archive = tmp_path / "native" / "llama-server"
+    archive.parent.mkdir()
+    archive.write_bytes(b"verified")
+    archive.chmod(0o755)
+    monkeypatch.setattr(module, "_find_verified_native_server", lambda: archive)
+    monkeypatch.setattr(module, "_ensure_prebuilt_native_server",
+                        lambda **kw: pytest.fail("cached binary must be first"))
+    monkeypatch.setattr(module, "_verify_native_server", lambda _: (True, "test version"))
+    assert module._ensure_native_server(_fake_torch()) == str(archive.resolve())

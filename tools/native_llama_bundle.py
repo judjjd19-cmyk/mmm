@@ -9,6 +9,7 @@ import subprocess
 import tarfile
 import tempfile
 import urllib.request
+import urllib.error
 from collections.abc import Callable
 from pathlib import Path
 
@@ -393,7 +394,16 @@ def ensure_prebuilt_native_server(
         checksum = temp / (archive.name + ".sha256")
         expected_archive_sha = published_archive_sha
         if expected_archive_sha is None:
-            expected_archive_sha = _read_expected_sha256(url, checksum)
+            try:
+                expected_archive_sha = _read_expected_sha256(url, checksum)
+            except urllib.error.HTTPError as exc:
+                if exc.code == 404 and not custom_url:
+                    # The GitLab CI job has not published this architecture
+                    # yet. A missing asset is not a checksum or ABI failure.
+                    print("native llama-server: GitLab package not yet published",
+                          f"SM{cuda_arch}", flush=True)
+                    return None
+                raise
         _download(url, archive)
         actual_archive_sha = _sha256(archive)
         if actual_archive_sha != expected_archive_sha:

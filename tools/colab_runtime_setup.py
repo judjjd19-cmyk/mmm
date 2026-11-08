@@ -621,12 +621,9 @@ def _ensure_native_server(torch: Any) -> str:
                 os.environ.pop("MMM_LLAMA_SERVER_BIN", None)
         except (OSError, ValueError, RuntimeError) as exc:
             print("native llama-server: cache restore unavailable:", str(exc)[:300], flush=True)
-    prebuilt_error: BaseException | None = None
-    try:
-        prebuilt = _ensure_prebuilt_native_server(cuda_arch=cuda_arch)
-    except Exception as exc:
-        prebuilt_error = exc
-        prebuilt = None
+    # Missing published files return None. Malformed, checksum-failing or
+    # incompatible packages must fail closed, never be obscured by a rebuild.
+    prebuilt = _ensure_prebuilt_native_server(cuda_arch=cuda_arch)
 
     if prebuilt:
         resolved = str(Path(prebuilt).expanduser().resolve())
@@ -641,18 +638,13 @@ def _ensure_native_server(torch: Any) -> str:
         return resolved
 
     if not _env_enabled("MMM_LLAMA_ALLOW_SOURCE_BUILD", False):
-        cause = (
-            f"{type(prebuilt_error).__name__}: {prebuilt_error}"
-            if prebuilt_error is not None
-            else "no compatible verified prebuilt bundle was returned"
-        )
         raise RuntimeError(
             f"verified prebuilt native llama-server unavailable for CUDA SM{cuda_arch}; "
-            "automatic source compilation is disabled to prevent long Colab rebuilds. "
-            "Publish or restore a matching prebuilt asset, or use the explicit first-build option. "
-            "is available only with MMM_LLAMA_ALLOW_SOURCE_BUILD=1. Cause: "
-            + cause
-        ) from prebuilt_error
+            "no matching GitLab CI package or verified persistent cache was found. "
+            "automatic source compilation is disabled. Set "
+            "ALLOW_FIRST_NATIVE_BUILD=True in notebook cell 1 for a one-time "
+            "pinned-source build until the GitLab CI package is published."
+        )
 
     print(
         "native llama-server: explicit emergency source-build fallback enabled",
@@ -661,9 +653,14 @@ def _ensure_native_server(torch: Any) -> str:
     )
     for tool in ("git", "cmake", "nvcc"):
         if shutil.which(tool) is None:
-            raise RuntimeError(
-                f"native llama-server CUDA build requires {tool!r}, but it is unavailable"
-            )
+            if tool == "nvcc" and _env_enabled("MMM_LLAMA_BOOTSTRAP_NVCC", True):
+                from tools.colab_cuda_toolchain import ensure_native_cuda_compiler
+                ensure_native_cuda_compiler(torch)
+            if shutil.which(tool) is None:
+                raise RuntimeError(
+                    f"native llama-server CUDA build requires {tool!r}, "
+                    "but it is unavailable after toolchain discovery/bootstrap"
+                )
 
     source_dir = _native_source_dir()
     _prepare_native_source(source_dir)
