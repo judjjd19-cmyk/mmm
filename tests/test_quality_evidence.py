@@ -129,6 +129,7 @@ def _baseline_inputs(tmp_path: Path) -> dict:
             "findings": [],
         },
         "runtime_receipt": {
+            "artifact_sha256": _digest("a"),
             "prepared": {
                 "schema_version": "mmm/runtime-instance-v1",
                 "minecraft_version": "1.20.1",
@@ -143,6 +144,7 @@ def _baseline_inputs(tmp_path: Path) -> dict:
         "playtest_receipt": {
             "schema_version": "mmm/playtest-result-v3",
             "status": "PASS",
+            "artifact_sha256": _digest("a"),
             "interaction_count": 1,
             "assertion_count": 1,
             "results": [
@@ -408,6 +410,11 @@ def test_runtime_quality_cannot_promote_failed_wait_for_with_overall_pass(
     mismatched["runtime_receipt"]["artifact_sha256"] = _digest("a")
     mismatched["playtest_receipt"]["artifact_sha256"] = _digest("b")
     assert "runtime" not in _compile_call(compiled, design, mismatched)
+
+    missing_artifact = copy.deepcopy(inputs)
+    missing_artifact["runtime_receipt"].pop("artifact_sha256")
+    missing_artifact["playtest_receipt"].pop("artifact_sha256")
+    assert "runtime" not in _compile_call(compiled, design, missing_artifact)
 
     failed_result = copy.deepcopy(inputs)
     failed_result["playtest_receipt"]["results"][1]["status"] = "FAIL"

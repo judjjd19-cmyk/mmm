@@ -379,11 +379,10 @@ def _runtime_evidence(
                 return None
     runtime_artifact = runtime.get('artifact_sha256')
     playtest_artifact = playtest.get('artifact_sha256')
-    if runtime_artifact is not None or playtest_artifact is not None:
-        if (not isinstance(runtime_artifact, str)
-                or not runtime_artifact
-                or runtime_artifact != playtest_artifact):
-            return None
+    if (not isinstance(runtime_artifact, str)
+            or re.fullmatch(r'sha256:[0-9a-f]{64}', runtime_artifact) is None
+            or runtime_artifact != playtest_artifact):
+        return None
     refs = [_evidence_ref('minecraft-runtime', {'minecraft_version': prepared.get('minecraft_version'), 'disposable': True, 'server_log_lines': server.get('server_log_lines')}), _evidence_ref('runtime-playtest', {'interaction_count': interactions, 'assertion_count': assertions, 'results_sha256': _canonical_sha256(_stable_value(results))})]
     return (refs, [runtime, playtest])
 
