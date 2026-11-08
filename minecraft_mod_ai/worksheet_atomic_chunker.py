@@ -31,7 +31,10 @@ from .planning_detail_template import (
     _section_description,
     validate_worksheet_section,
 )
-from .structured_state_runtime import constrain_state_record_schema
+from .structured_state_runtime import (
+    constrain_state_record_schema,
+    is_explicit_unselected_string_state_default,
+)
 
 _PLACEHOLDERS = frozenset({
     "n/a",
@@ -747,17 +750,28 @@ def merge_worksheet_section_chunks(
                         and isinstance(raw_type, list) and "null" in raw_type):
                     clean_item[field_name] = None
                     continue
-                val = str(raw_value or "").strip()
+                # The already-authored, typed state row is the only authority
+                # permitted to classify "none" / "" as a real no-selection default.
+                # The same predicate is used by authored_structured_design.
+                if (
+                    key == "state_model"
+                    and concern == "variables"
+                    and field_name == "default"
+                    and is_explicit_unselected_string_state_default(raw_value, item)
+                ):
+                    clean_item[field_name] = raw_value
+                    continue
+
+                val = str(raw_value if raw_value is not None else "").strip()
                 if not val or val.casefold() in _PLACEHOLDERS:
                     # Empty arrays and null prerequisites must be explicitly
                     # authored, never inferred from omitted/placeholder fields.
                     raise ValueError(
-                            "DETAILED_PLAN_WORKSHEET_FIELD_UNAUTHORED: "
-                            f"{key}.{concern}.{field_name}; model record is blank or "
-                            "missing. Do not invent default mechanics; reauthor "
-                            "the missing field from the original requirement."
-                        )
-                    continue
+                        "DETAILED_PLAN_WORKSHEET_FIELD_UNAUTHORED: "
+                        f"{key}.{concern}.{field_name}; model record is blank or "
+                        "missing. Do not invent default mechanics; reauthor "
+                        "the missing field from the original requirement."
+                    )
                 clean_item[field_name] = val
             cleaned_records.append(clean_item)
         merged_specification[concern] = cleaned_records

@@ -565,13 +565,12 @@ def _state_default_is_explicit_absence(
         or isinstance(rows, (str, bytes, bytearray))
         or index >= len(rows)
         or not isinstance(rows[index], Mapping)
-        or str(rows[index].get("type") or "").strip().casefold() != "string"
     ):
         return False
 
-    from .structured_state_runtime import state_variable_default_schema
+    from .structured_state_runtime import is_explicit_unselected_string_state_default
 
-    return Draft202012Validator(state_variable_default_schema("string")).is_valid(item)
+    return is_explicit_unselected_string_state_default(item, rows[index])
 
 
 def _unresolved_authored_page(

@@ -101,6 +101,29 @@ def state_variable_default_schema(
     return schema
 
 
+def is_explicit_unselected_string_state_default(
+    value: Any,
+    variable: Mapping[str, Any],
+) -> bool:
+    """Shared owner of no-selection defaults in the planner and worksheet merge.
+
+    The literal 'none' or an empty string is meaningful only for a declared
+    string state variable. Reject missing, non-string, and other placeholder
+    values instead of repairing them or weakening their schema.
+    """
+    if (
+        not isinstance(value, str)
+        or value.strip().casefold() not in {"", "none"}
+        or not isinstance(variable, Mapping)
+        or str(variable.get("type") or "").strip().casefold() != "string"
+    ):
+        return False
+
+    from jsonschema import Draft202012Validator
+
+    return Draft202012Validator(state_variable_default_schema("string")).is_valid(value)
+
+
 def constrain_state_record_schema(
     concern: str,
     schema: Mapping[str, Any],
