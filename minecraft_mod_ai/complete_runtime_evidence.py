@@ -2,6 +2,7 @@ from __future__ import annotations
 
 """Runtime evidence collection and release-gate predicates."""
 
+import re
 import shutil
 from collections.abc import Iterable
 from pathlib import Path
@@ -221,27 +222,74 @@ def playtest_evidence_passed(
     playtest_receipt: dict[str, Any] | None,
     expected_acceptance_tests: Iterable[str] = (),
 ) -> bool:
-    if (
-        not isinstance(playtest_receipt, dict)
-        or playtest_receipt.get("status") != "PASS"
-        or int(playtest_receipt.get("interaction_count", 0)) <= 0
-        or int(playtest_receipt.get("assertion_count", 0)) <= 0
-    ):
+    """Require observed gameplay actions and machine-checked assertions.
+
+    A caller-supplied PASS string or assertion_count is not execution proof.
+    Each approved acceptance claim must be linked to a matched wait_for result
+    from this very playtest session.
+    """
+    if not isinstance(playtest_receipt, dict) or playtest_receipt.get("status") != "PASS":
+        return False
+    interactions = playtest_receipt.get("interaction_count")
+    assertions = playtest_receipt.get("assertion_count")
+    if (type(interactions) is not int or interactions <= 0
+            or type(assertions) is not int or assertions <= 0
+            or playtest_receipt.get("schema_version") != "mmm/playtest-result-v3"):
+        return False
+    results = playtest_receipt.get("results")
+    if not isinstance(results, list):
+        return False
+    observed_interactions = 0
+    observed_assertions = 0
+    matched_acceptance: dict[str, list[dict[str, Any]]] = {}
+    for row in results:
+        if not isinstance(row, dict):
+            return False
+        action = row.get("action")
+        status = row.get("status")
+        if (not isinstance(action, str) or not action
+                or (isinstance(status, str) and status.upper() in {"FAIL", "ERROR"})
+                or row.get("ok") is False or row.get("success") is False):
+            return False
+        observation = row.get("result", row)
+        if not isinstance(observation, dict):
+            return False
+        if (observation.get("ok") is False
+                or observation.get("success") is False
+                or observation.get("error")):
+            return False
+        if action == "wait_for":
+            if observation.get("matched") is not True:
+                return False
+            observed_assertions += 1
+            title = row.get("acceptance_test")
+            if isinstance(title, str):
+                matched_acceptance.setdefault(title, []).append(observation)
+        elif action not in {"connect", "disconnect", "inventory", "status"}:
+            observed_interactions += 1
+    if observed_assertions != assertions or observed_interactions != interactions:
         return False
 
+    accepted = playtest_receipt.get("acceptance_test_results", [])
+    if not isinstance(accepted, list) or any(
+        not isinstance(item, dict) or item.get("status") != "PASS"
+        for item in accepted
+    ):
+        return False
     expected = tuple(str(value) for value in expected_acceptance_tests)
     if not expected:
         return True
-    return (
-        playtest_receipt.get("acceptance_tests") == list(expected)
-        and playtest_receipt.get("covered_acceptance_tests") == list(expected)
-        and isinstance(playtest_receipt.get("acceptance_test_results"), list)
-        and {
-            str(item.get("test"))
-            for item in playtest_receipt["acceptance_test_results"]
-            if isinstance(item, dict) and item.get("status") == "PASS"
-        }
-        >= set(expected)
+    if (len(expected) != len(set(expected))
+            or playtest_receipt.get("acceptance_tests") != list(expected)
+            or playtest_receipt.get("covered_acceptance_tests") != list(expected)):
+        return False
+    return all(
+        any(
+            item.get("test") == title
+            and any(item.get("evidence") == actual for actual in matched_acceptance.get(title, ()))
+            for item in accepted
+        )
+        for title in expected
     )
 
 
@@ -271,10 +319,12 @@ def runtime_verification_passed(
     ):
         return False
 
+    artifact_sha = runtime_receipt.get("artifact_sha256")
     if (
-        not isinstance(playtest_receipt, dict)
-        or playtest_receipt.get("artifact_sha256")
-        != runtime_receipt.get("artifact_sha256")
+        not isinstance(artifact_sha, str)
+        or re.fullmatch(r"sha256:[0-9a-f]{64}", artifact_sha) is None
+        or not isinstance(playtest_receipt, dict)
+        or playtest_receipt.get("artifact_sha256") != artifact_sha
     ):
         return False
 

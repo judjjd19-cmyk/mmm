@@ -654,10 +654,16 @@ def test_required_runtime_needs_live_client_playtest_and_visual_evidence(tmp_pat
         "client": {"client_running": True},
     }
     playtest = {
+        "schema_version": "mmm/playtest-result-v3",
         "status": "PASS",
         "interaction_count": 1,
         "assertion_count": 1,
         "artifact_sha256": artifact_sha,
+        "results": [
+            {"action": "connect", "result": {"connected": True}},
+            {"action": "walk_to", "result": {"moved": True}},
+            {"action": "wait_for", "result": {"matched": True}},
+        ],
     }
     visual = {
         "status": "PASS",
@@ -676,6 +682,29 @@ def test_required_runtime_needs_live_client_playtest_and_visual_evidence(tmp_pat
         required=True,
         runtime_receipt=runtime,
         playtest_receipt=playtest,
+        visual_receipt=visual,
+    )
+    assert not _runtime_verification_passed(
+        required=True,
+        runtime_receipt={**runtime, "artifact_sha256": ""},
+        playtest_receipt={**playtest, "artifact_sha256": ""},
+        visual_receipt={**visual, "artifact_sha256": ""},
+    )
+    assert not _runtime_verification_passed(
+        required=True,
+        runtime_receipt=runtime,
+        playtest_receipt={**playtest, "results": []},
+        visual_receipt=visual,
+    )
+    fake_action = {**playtest, "results": [
+        {"action": "connect", "result": {"connected": True}},
+        {"action": "inventory", "result": {"items": []}},
+        {"action": "wait_for", "result": {"matched": True}},
+    ]}
+    assert not _runtime_verification_passed(
+        required=True,
+        runtime_receipt=runtime,
+        playtest_receipt=fake_action,
         visual_receipt=visual,
     )
     assert not _runtime_verification_passed(
