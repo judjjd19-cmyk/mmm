@@ -173,6 +173,19 @@ audit_all_structured_sources:
     - when: manual
       allow_failure: false
 
+audit_state_runtime_execution:
+  stage: verify
+  image: python:3.13-slim
+  timeout: 20m
+  before_script:
+    - apt-get update -qq && apt-get install -y -qq --no-install-recommends default-jdk-headless
+    - python -m pip install --disable-pip-version-check -e ".[dev]"
+  script:
+    - python -m pytest -q --tb=short tests/test_production_state_compiler.py tests/test_state_symbol_table_and_concern_validation.py tests/test_host_typed_state_access.py
+  rules:
+    - when: manual
+      allow_failure: false
+
 bake_gradle_dependencies:
   stage: bake
   image: python:3.13-slim
