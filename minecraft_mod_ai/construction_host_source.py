@@ -125,6 +125,8 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
     checkpoint = root / ".mmm" / "construction_host_files" / (identifier + ".json")
     candidate = root / ".mmm" / "construction_host_candidates" / (identifier + ".json")
     partial_checkpoint = root / ".mmm" / "construction_host_partials" / (identifier + ".json")
+    mirror_root = os.environ.get("MMM_INCREMENTAL_CHECKPOINT_ROOT", "").strip()
+    partial_mirror = (Path(mirror_root).expanduser().resolve() / (identifier + ".json")) if mirror_root else None
     proof_path = root / ".mmm" / "construction_host_mutations" / (identifier + ".json")
     from .runtime_mutation_author import verify_native_runtime_mutation_coverage
     required_native = not direct_feature and any(
@@ -195,6 +197,8 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
             pending = _read_checkpoint(candidate, identifier)
             if direct_feature and not pending:
                 saved_partial = _read_checkpoint(partial_checkpoint, identifier)
+                if not saved_partial and partial_mirror is not None:
+                    saved_partial = _read_checkpoint(partial_mirror, identifier)
                 if saved_partial:
                     if set(saved_partial) != {"program_json"}:
                         raise HostJavaConstructionError("JAVA_INCREMENTAL_PARTIAL_CHECKPOINT_INVALID")
@@ -270,6 +274,7 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                             "incremental_state": incremental_state,
                             "incremental_partial_checkpoint_path": str(partial_checkpoint),
                             "incremental_partial_checkpoint_identity": identifier,
+                            "incremental_partial_checkpoint_mirror_path": str(partial_mirror) if partial_mirror else "",
                         },
                         behaviors=behavior_rows, legacy_author=compose_first_pass_java,
                     )
@@ -343,6 +348,11 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
         _save_checkpoint(checkpoint, identifier, {"source": source})
         candidate.unlink(missing_ok=True)
         partial_checkpoint.unlink(missing_ok=True)
+        if partial_mirror is not None:
+            try:
+                partial_mirror.unlink(missing_ok=True)
+            except OSError:
+                pass  # A stale mirror is never a success receipt; identity is checked.
         print("CONSTRUCTION HOST JAVA AUTHOR: " + json.dumps({
             "target_path": spec["target_path"], "owner": owner,
             "target_compilation_verified": True,

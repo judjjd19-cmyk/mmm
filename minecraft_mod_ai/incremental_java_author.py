@@ -209,9 +209,18 @@ class IncrementalJavaBuilder:
         if target and identity:
             from pathlib import Path
             from .construction_direct_writer import _save_checkpoint
-            _save_checkpoint(Path(target), identity, {
+            payload = {
                 "program_json": json.dumps(self.program, ensure_ascii=False, separators=(",", ":")),
-            })
+            }
+            _save_checkpoint(Path(target), identity, payload)
+            mirror = self.context.get("incremental_partial_checkpoint_mirror_path")
+            if mirror:
+                try:
+                    _save_checkpoint(Path(mirror), identity, payload)
+                except (OSError, RuntimeError) as exc:
+                    # A temporarily disconnected Drive must not abort Java
+                    # construction. The verified local checkpoint remains usable.
+                    print("JAVA_INCREMENTAL_MIRROR_UNAVAILABLE:", str(exc)[:180], flush=True)
 
     def allocate(self, prefix):
         self.counters[prefix] = self.counters.get(prefix, 0) + 1

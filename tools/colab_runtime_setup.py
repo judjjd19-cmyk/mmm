@@ -1290,6 +1290,12 @@ def setup_colab_runtime(
         torch = installed_torch
 
     output_root = _configure_output(save_to_google_drive)
+    if save_to_google_drive:
+        os.environ["MMM_INCREMENTAL_CHECKPOINT_ROOT"] = str(
+            Path(output_root) / ".mmm-progress" / "java"
+        )
+    else:
+        os.environ.pop("MMM_INCREMENTAL_CHECKPOINT_ROOT", None)
     os.environ["MMM_BLOCKBENCH_WORKSPACE_ROOT"] = "/content"
     os.environ["MMM_ECOSYSTEM_DISCOVERY"] = "auto"
     if profile == REMOTE_PROFILE:

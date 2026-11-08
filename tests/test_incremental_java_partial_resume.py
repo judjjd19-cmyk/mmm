@@ -78,3 +78,36 @@ def test_resume_ignores_completed_methods_and_does_not_schedule_fields():
     pending = eval(compile(ast.Expression(expr), "pending", "eval"),
                    {"deque": deque}, {"self": instance})
     assert [entry["id"] for entry in pending] == ["m2"]
+
+
+def test_drive_checkpoint_mirror_failure_preserves_local_progress(tmp_path):
+    import json
+    import ast
+    from types import ModuleType, SimpleNamespace
+    from unittest.mock import patch
+    data = {"schema": "mmm/incremental-java-v1", "members": [method("m1")]}
+    primary = tmp_path / "local.json"
+    mirror = tmp_path / "drive" / "mirror.json"
+    b = SimpleNamespace(program=data, _incremental_state={}, context={
+        "incremental_partial_checkpoint_path": str(primary),
+        "incremental_partial_checkpoint_mirror_path": str(mirror),
+        "incremental_partial_checkpoint_identity": "stable",
+    })
+    fake = ModuleType("minecraft_mod_ai.construction_direct_writer")
+    seen = []
+    def save(path, identity, members):
+        seen.append(str(path))
+        if path == mirror:
+            raise OSError("Drive disconnected")
+        path.write_text(json.dumps({"identity": identity, "members": members}))
+    fake._save_checkpoint = save
+    scope = {"json": json, "__name__": "minecraft_mod_ai.incremental_java_author",
+             "__package__": "minecraft_mod_ai"}
+    exec(compile(ast.Module(body=[_author_function("_persist_partial_program")],
+                            type_ignores=[]), "checkpoint", "exec"), scope)
+    with patch.dict("sys.modules", {"minecraft_mod_ai.construction_direct_writer": fake}):
+        scope["_persist_partial_program"](b)
+    assert seen == [str(primary), str(mirror)]
+    assert json.loads(primary.read_text())["members"]["program_json"] == json.dumps(
+        data, ensure_ascii=False, separators=(",", ":")
+    )
