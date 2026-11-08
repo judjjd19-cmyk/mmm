@@ -218,7 +218,10 @@ def test_bundle_loader_rejects_archive_path_traversal(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("reported", "accepted"),
     [
+        ("version: 0.6.0-dev (build 1, commit d812350)\nbuilt with GNU 13.3.0 for Linux x86_64", True),
         ("version: 0.6.0-dev (build 1, commit d81235049)\nbuilt with GNU 11.4.0", True),
+        ("version: 0.6.0-dev (build 1, commit d81235)\nbuilt with GNU 13.3.0", False),
+        ("version: 0.6.0-dev (build 1, commit d812351)\nbuilt with GNU 13.3.0", False),
         ("version: 11429 (test)", True),
         ("llama-server b11102", True),
         ("version: 11101 (old)", False),
@@ -246,3 +249,5 @@ def test_mimo_version_probe_uses_verified_commit_not_reset_build_number(
     assert ok is accepted, detail
     if accepted and "commit d81235049" in reported:
         assert "pinned-commit:d81235049" in detail
+    if accepted and "commit d812350)" in reported:
+        assert "pinned-commit:d812350" in detail

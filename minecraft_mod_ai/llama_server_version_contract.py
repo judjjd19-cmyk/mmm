@@ -19,7 +19,11 @@ def mimo_server_version_compatible(
 ) -> tuple[bool, str]:
     """Allow the pinned source commit or an explicit legacy b11102+ build."""
     raw = reported.strip()
-    commit = re.search(r"\bcommit\s+([0-9a-f]{8,40})\b", raw, re.I)
+    # llama.cpp --version abbreviates the pinned d812350... commit to seven
+    # hex digits on current builds. This version string is not provenance:
+    # the CI bundle must still pass full 40-char source manifest and SHA-256
+    # checks before any binary is trusted.
+    commit = re.search(r"\bcommit\s+([0-9a-f]{7,40})\b", raw, re.I)
     if commit:
         short_sha = commit.group(1).lower()
         if pinned_commit.lower().startswith(short_sha):
