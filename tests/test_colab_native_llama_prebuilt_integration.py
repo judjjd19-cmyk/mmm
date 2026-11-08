@@ -54,60 +54,20 @@ def test_prebuilt_success_never_touches_source_build_toolchain(monkeypatch, tmp_
     assert os.environ["MMM_LLAMA_SERVER_BIN"] == str(binary.resolve())
 
 
-def test_prebuilt_failure_uses_source_build_only_when_explicitly_enabled(
-    monkeypatch,
-    tmp_path: Path,
+def test_unpublished_ci_package_fails_explicitly_without_colab_compilation(
+    monkeypatch, tmp_path: Path,
 ) -> None:
     module = _load_setup_module()
-    source = tmp_path / "llama.cpp"
-    final_binary = source / "build" / "bin" / "llama-server"
-    final_binary.parent.mkdir(parents=True)
-    final_binary.write_bytes(b"source")
-    final_binary.chmod(0o755)
-
-    monkeypatch.setattr(module, "_find_verified_native_server", lambda: None)
-    monkeypatch.setattr(
-        module,
-        "_ensure_prebuilt_native_server",
-        lambda *, cuda_arch: None,
-    )
-    monkeypatch.setenv("MMM_LLAMA_SERVER_SOURCE_DIR", str(source))
-    monkeypatch.delenv("MMM_LLAMA_ALLOW_SOURCE_BUILD", raising=False)
-
-    with pytest.raises(RuntimeError, match="automatic source compilation is disabled"):
-        module._ensure_native_server(_fake_torch())
-
+    monkeypatch.setattr(module, "_ensure_prebuilt_native_server",
+                        lambda *, cuda_arch: None)
     monkeypatch.setenv("MMM_LLAMA_ALLOW_SOURCE_BUILD", "1")
-    monkeypatch.setattr(module, "_prepare_native_source", lambda _source: None)
-
-    probed: list[str] = []
-
-    def fake_which(name: str):
-        probed.append(name)
-        return f"/usr/bin/{name}"
-
-    monkeypatch.setattr(module.shutil, "which", fake_which)
-    commands: list[list[str]] = []
-    monkeypatch.setattr(
-        module,
-        "_run_logged",
-        lambda command, *, cwd=None: commands.append(list(command)),
-    )
-    monkeypatch.setattr(module, "_verify_native_server", lambda _path: (True, "verified"))
-
-    resolved = module._ensure_native_server(_fake_torch())
-
-    assert resolved == str(final_binary.resolve())
-    assert probed == ["git", "cmake", "nvcc"]
-    assert commands[0][:2] == ["cmake", "-S"]
-    assert "-DGGML_CUDA_GRAPHS=ON" in commands[0]
-    assert "-DGGML_CUDA_CUB_3DOT2=ON" in commands[0]
-    assert "-DGGML_CUDA_FA=ON" in commands[0]
-    assert "-DGGML_LTO=ON" in commands[0]
-    assert "-DCMAKE_CUDA_ARCHITECTURES=75" in commands[0]
-    assert commands[1][:3] == ["cmake", "--build", str(source / "build")]
-    assert os.environ["MMM_LLAMA_SERVER_SOURCE_DIR"] == str(source)
-    assert os.environ["MMM_LLAMA_SERVER_DISTRIBUTION"] == "source-build"
+    monkeypatch.setenv("MMM_COLAB_BAKED_CACHE_DIR", str(tmp_path / "drive"))
+    monkeypatch.setattr(module, "_prepare_native_source",
+                        lambda *_: pytest.fail("Colab must not compile CUDA"))
+    monkeypatch.setattr(module.shutil, "which",
+                        lambda *_: pytest.fail("Colab must not query toolchains"))
+    with pytest.raises(RuntimeError, match="GITLAB_CI_NATIVE_PACKAGE_UNPUBLISHED: CUDA SM75"):
+        module._ensure_native_server(_fake_torch())
 
 
 def test_bundle_loader_is_source_local_and_exposes_verified_installer() -> None:
@@ -191,7 +151,7 @@ def test_native_server_activates_cuda_runtime_before_bundle_probe(
 
     module._ensure_native_server(_fake_torch())
 
-    assert events[:3] == ["cuda-path", "existing-probe", "prebuilt-probe"]
+    assert events == ["cuda-path", "prebuilt-probe"]
 
 
 
@@ -208,40 +168,15 @@ def test_missing_gitlab_prebuilt_does_not_mask_corrupt_asset(monkeypatch):
         module._ensure_native_server(_fake_torch())
 
 
-def test_absent_prebuilt_and_opted_in_source_build_reuses_verified_binary(
-        monkeypatch, tmp_path):
+def test_unmanaged_existing_binary_never_bypasses_ci_manifest(monkeypatch, tmp_path):
     module = _load_setup_module()
-    archive = tmp_path / "native" / "llama-server"
-    archive.parent.mkdir()
-    archive.write_bytes(b"verified")
-    archive.chmod(0o755)
-    monkeypatch.setattr(module, "_find_verified_native_server", lambda: archive)
+    local = tmp_path / "llama-server"
+    local.write_bytes(b"not a GitLab CI package")
+    local.chmod(0o755)
+    monkeypatch.setattr(module, "_find_verified_native_server", lambda: local)
     monkeypatch.setattr(module, "_ensure_prebuilt_native_server",
-                        lambda **kw: pytest.fail("cached binary must be first"))
-    monkeypatch.setattr(module, "_verify_native_server", lambda _: (True, "test version"))
-    assert module._ensure_native_server(_fake_torch()) == str(archive.resolve())
+                        lambda *, cuda_arch: None)
+    with pytest.raises(RuntimeError, match="GITLAB_CI_NATIVE_PACKAGE_UNPUBLISHED"):
+        module._ensure_native_server(_fake_torch())
 
 
-def test_pinned_llama_source_uses_shallow_fetch_not_full_repository_clone(monkeypatch, tmp_path):
-    module = _load_setup_module()
-    checkout = tmp_path / "llama.cpp"
-    commands = []
-    monkeypatch.setattr(module, "_git_head",
-                        lambda _: module.LLAMA_SERVER_SOURCE_REF)
-    monkeypatch.setattr(module, "_run_logged",
-                        lambda command, **kwargs: commands.append(command))
-    module._prepare_native_source(checkout)
-    assert commands[0] == ["git", "init", str(checkout)]
-    assert commands[1][-2:] == ["origin", module.LLAMA_SERVER_SOURCE_REPOSITORY]
-    assert all("clone" not in command for command in commands)
-
-
-def test_existing_unrelated_source_directory_is_never_removed(monkeypatch, tmp_path):
-    module = _load_setup_module()
-    source = tmp_path / "llama.cpp"
-    source.mkdir()
-    sentinel = source / "user-work.txt"
-    sentinel.write_text("preserve", encoding="utf-8")
-    with pytest.raises(RuntimeError, match="Refusing to delete"):
-        module._prepare_native_source(source)
-    assert sentinel.read_text() == "preserve"

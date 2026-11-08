@@ -57,7 +57,7 @@ def test_notebook_default_build_fallback_is_explicit_and_persistent():
     )
     config = next(cell for cell in notebook["cells"] if cell.get("id") == "configuration")
     source = "".join(config["source"])
-    assert "PERSIST_BUILD_CACHE = True" in source
-    assert "ALLOW_FIRST_NATIVE_BUILD = True" in source
+    assert "PERSIST_BUILD_CACHE" not in source
+    assert "ALLOW_FIRST_NATIVE_BUILD" not in source
     assert "SAVE_TO_GOOGLE_DRIVE = True" in source
     assert "REPO_URL" not in source  # repo checkout is handled in cell 2

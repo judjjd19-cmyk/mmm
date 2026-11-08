@@ -31,26 +31,26 @@ def _load_colab_setup():
     return module
 
 
-def test_runtime_requires_verified_prebuilt_before_emergency_source_toolchain() -> None:
+def test_runtime_requires_gitlab_ci_native_package_without_drive_or_build() -> None:
     source = (ROOT / "tools" / "colab_runtime_setup.py").read_text(encoding="utf-8")
+    install = source[source.index("def _ensure_native_server("):
+                     source.index("def _native_numpy_constraints(")]
+    assert "_ensure_prebuilt_native_server(cuda_arch=cuda_arch)" in install
+    assert "GITLAB_CI_NATIVE_PACKAGE_UNPUBLISHED" in install
+    assert "restore_native_archive" not in install
+    assert "save_native_archive" not in install
+    assert "_prepare_native_source" not in install
+    assert "cmake" not in install
+    assert "_find_verified_native_server" not in install
 
-    prebuilt = source.index("ensure_prebuilt_native_server")
-    source_toolchain = source.index('for tool in ("git", "cmake", "nvcc")')
-    assert prebuilt < source_toolchain
-    assert "using verified prebuilt" in source
-    assert "MMM_LLAMA_ALLOW_SOURCE_BUILD" in source
-    assert "automatic source compilation is disabled" in source
-    assert "falling back to pinned source build" not in source
 
-
-def test_emergency_source_build_enables_max_cuda_path() -> None:
-    source = (ROOT / "tools" / "colab_runtime_setup.py").read_text(encoding="utf-8")
-    fallback = source[source.index('for tool in ("git", "cmake", "nvcc")') :]
-    assert '"-DGGML_CUDA=ON"' in fallback
-    assert '"-DGGML_CUDA_GRAPHS=ON"' in fallback
-    assert '"-DGGML_CUDA_CUB_3DOT2=ON"' in fallback
-    assert '"-DGGML_CUDA_FA=ON"' in fallback
-    assert '"-DGGML_LTO=ON"' in fallback
+def test_gitlab_ci_native_builder_preserves_full_cuda_runtime_flags() -> None:
+    script = (ROOT / "tools" / "gitlab_ci_bake_cuda.sh").read_text(encoding="utf-8")
+    for flag in ("-DBUILD_SHARED_LIBS=ON", "-DGGML_CUDA=ON",
+                 "-DGGML_CUDA_GRAPHS=ON", "-DGGML_CUDA_CUB_3DOT2=ON",
+                 "-DGGML_CUDA_FA=ON", "-DGGML_LTO=ON"):
+        assert flag in script
+    assert 'cmake --build /tmp/mmm-llama-source/build' in script
 
 
 def test_colab_project_install_reuses_satisfied_packages_and_prefers_wheels() -> None:
@@ -106,74 +106,23 @@ def test_runtime_package_never_rebuilds_native_llama() -> None:
     assert not (runtime_root / "llama_server_max_performance.py").exists()
 
 
-def test_bundle_workflows_are_parallel_graph_enabled_cuda_builds() -> None:
-    worker = (
-        ROOT / ".github" / "workflows" / "build-native-llama-cuda.yml"
-    ).read_text(encoding="utf-8")
-    launcher = (
-        ROOT / ".github" / "workflows" / "build-native-llama-cuda-all.yml"
-    ).read_text(encoding="utf-8")
-
-    assert "workflow_call:" in worker
-    assert "cuda_arch:" in worker
-    assert "nvidia/cuda:12.4.1-devel-ubuntu22.04" in worker
-    assert "BUNDLE_SCHEMA: mmm/native-llama-cuda-bundle-v4-immutable" in worker
-    assert "RELEASE_TAG: native-llama-d812350-cuda12.4-max-v4-immutable" in worker
-    assert "-DBUILD_SHARED_LIBS=ON" in worker
-    assert "-DGGML_CUDA=ON" in worker
-    assert "-DGGML_CUDA_GRAPHS=ON" in worker
-    assert "-DGGML_CUDA_CUB_3DOT2:BOOL=ON" in worker
-    assert "-DGGML_CUDA_FA=ON" in worker
-    assert "-DGGML_LTO=ON" in worker
-    assert '"cuda_graphs": True' in worker
-    assert "sha256sum -c" in worker
-    assert "gh git" in worker
-    assert "gh --version" in worker
-    assert "Publish immutable architecture asset" in worker
-    assert "actions/cache@v4" in worker
-    assert "--clobber" not in worker
-    assert "immutable release is incomplete" in worker
-
-    # Packaging stores one real copy per shared object and reconstructs aliases later.
-    assert "Package one copy of each shared library" in worker
-    assert "resolved = entry.resolve(strict=True)" in worker
-    assert '"aliases": dict(sorted(aliases.items()))' in worker
-    assert "bundle must contain regular files only" in worker
-    assert "cp -L" not in worker
-
-    # One launcher creates three independent reusable-workflow jobs concurrently.
-    assert 'cuda_arch: ["75", "80", "89"]' in launcher
-    assert "fail-fast: false" in launcher
-    assert "uses: ./.github/workflows/build-native-llama-cuda.yml" in launcher
-    assert "cuda_arch: ${{ matrix.cuda_arch }}" in launcher
-    assert "contents: write" in launcher
-    assert "cancel-in-progress: true" in launcher
-
-    # Native compilation must not run for unrelated main commits.
-    assert "paths:" in launcher
-    assert "- .github/workflows/build-native-llama-cuda-all.yml" in launcher
-    assert "- .github/workflows/build-native-llama-cuda.yml" in launcher
-    assert "- tools/native_llama_bundle.py" in launcher
-
-    for arch in ("75", "80", "89"):
-        assert not (
-            ROOT / ".github" / "workflows" / f"build-native-llama-sm{arch}.yml"
-        ).exists()
-
-
-def test_bundle_workflow_uses_driver_stub_only_for_linking() -> None:
-    workflow = (
-        ROOT / ".github" / "workflows" / "build-native-llama-cuda.yml"
-    ).read_text(encoding="utf-8")
-
-    assert "stub_dir=/usr/local/cuda/lib64/stubs" in workflow
-    assert 'test -f "$stub_dir/libcuda.so"' in workflow
-    assert 'ln -sf libcuda.so "$stub_dir/libcuda.so.1"' in workflow
-    assert "-Wl,-rpath-link,/usr/local/cuda/lib64/stubs" in workflow
-    assert "Shared library: [libcuda.so.1]" in workflow
-    assert "forbidden runtime path to the CI CUDA stub" in workflow
-    assert "test ! -e bundle/bin/libcuda.so" in workflow
-    assert "test ! -e bundle/bin/libcuda.so.1" in workflow
+def test_gitlab_pipeline_publishes_immutable_sm_packages() -> None:
+    yml = (ROOT / ".gitlab-ci.yml").read_text(encoding="utf-8")
+    script = (ROOT / "tools" / "gitlab_ci_bake_cuda.sh").read_text(encoding="utf-8")
+    publisher = (ROOT / "tools" / "gitlab_ci_bake.py").read_text(encoding="utf-8")
+    assert "bake_native_llama_cuda" in yml
+    assert "when: manual" in yml
+    assert "MMM_CUDA_ARCH" in yml
+    assert "nvidia/cuda:12.4.1-devel-ubuntu22.04" in yml
+    assert 'case "$MMM_CUDA_ARCH" in 75|80|89)' in script
+    assert "stub_dir=/usr/local/cuda/lib64/stubs" in script
+    assert 'ln -sf libcuda.so "$stub_dir/libcuda.so.1"' in script
+    assert "-Wl,-rpath-link,/usr/local/cuda/lib64/stubs" in script
+    assert "readelf -d" in script
+    assert "GITLAB_ID = \"88654908\"" in publisher
+    assert "CI_JOB_TOKEN" in publisher
+    assert 'publish("mmm-native-llama", BUNDLE_RELEASE_TAG, archive)' in publisher
+    assert "CUDA driver stubs must never enter runtime bundle" in publisher
 
 
 def test_bundle_loader_requires_graph_enabled_immutable_manifest(tmp_path: Path) -> None:

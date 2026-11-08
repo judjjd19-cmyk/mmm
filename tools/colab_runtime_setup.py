@@ -579,14 +579,6 @@ def _prepare_native_source(source_dir: Path) -> None:
 def _ensure_native_server(torch: Any) -> str:
     """Require a verified GitLab CI CUDA build; never build or read Drive cache."""
     _activate_cuda_runtime_library_path(torch)
-    existing = _find_verified_native_server()
-    if existing is not None:
-        resolved = str(existing)
-        os.environ["MMM_LLAMA_SERVER_BIN"] = resolved
-        os.environ.setdefault("MMM_LLAMA_SERVER_DISTRIBUTION", "existing")
-        print("native llama-server: available", resolved, flush=True)
-        return resolved
-
     major, minor = torch.cuda.get_device_capability(0)
     cuda_arch = str(int(major) * 10 + int(minor))
     prebuilt = _ensure_prebuilt_native_server(cuda_arch=cuda_arch)

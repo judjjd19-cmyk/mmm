@@ -54,5 +54,10 @@ def test_notebook_defaults_to_ci_cache_without_cuda_compilation():
     notebook = json.loads((Path(__file__).parents[1] / "M.M.M_Make_Mincraft_Mode_Colab.ipynb").read_text(encoding="utf-8"))
     config = next(c for c in notebook["cells"] if c.get("id") == "configuration")
     text = "".join(config["source"])
-    assert "ALLOW_FIRST_NATIVE_BUILD = True" in text
-    assert "PERSIST_BUILD_CACHE = True" in text
+    assert "ALLOW_FIRST_NATIVE_BUILD" not in text
+    assert "PERSIST_BUILD_CACHE" not in text
+    assert "CACHE_DRIVE_DIR" not in text
+    setup = next(c for c in notebook["cells"] if c.get("id") == "setup")
+    setup_text = "".join(setup["source"])
+    assert 'os.environ["MMM_LLAMA_ALLOW_SOURCE_BUILD"] = "0"' in setup_text
+    assert "restore_gradle_archives" not in setup_text

@@ -33,9 +33,9 @@ def test_colab_uses_gitlab_and_safe_main_update():
     assert "--ff-only" in install
     assert '"clean", "-fd"' not in install
     assert '"reset", "--hard"' not in install
-    assert "MMM_COLAB_BAKED_CACHE_DIR" in install
+    assert "restore_gradle_archives" not in install
     assert "MMM_LLAMA_ALLOW_SOURCE_BUILD" in install
-    assert "save_gradle_archives" in "\n".join(_cell(notebook, x) for x in range(len(notebook["cells"])))
+    assert "save_gradle_archives" not in "\n".join(_cell(notebook, x) for x in range(len(notebook["cells"])))
 
 
 def test_runtime_uses_gitlab_packages_not_suspended_owner():
@@ -45,8 +45,9 @@ def test_runtime_uses_gitlab_packages_not_suspended_owner():
         assert "gitlab.com/api/v4/projects/88654908/packages/generic" in source
         assert "github.com/jujumelona/M.M.M" not in source
     runtime = (ROOT / "tools" / "colab_runtime_setup.py").read_text(encoding="utf-8")
-    assert "restore_native_archive" in runtime
-    assert "save_native_archive" in runtime
+    native_setup = runtime[runtime.index("def _ensure_native_server"):runtime.index("def _native_numpy_constraints")]
+    assert "restore_native_archive" not in native_setup
+    assert "save_native_archive" not in native_setup
 
 
 def test_native_archive_preserves_provenance_and_detects_tampering(tmp_path, monkeypatch):
