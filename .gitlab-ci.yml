@@ -12,7 +12,7 @@ verify_planner_semantics:
     - python -m pip install --disable-pip-version-check "pytest>=8,<10" "jsonschema>=4.23,<5" "PyYAML>=6,<7" "httpx>=0.27,<1"
   script:
     - python -m py_compile minecraft_mod_ai/planning_detail_slots.py minecraft_mod_ai/authored_structured_design.py minecraft_mod_ai/worksheet_atomic_chunker.py minecraft_mod_ai/planner_state_authoring.py minecraft_mod_ai/model_adapters/llama_cpp_adapter.py tests/test_planner_state_literal_transport_recovery.py tests/test_llama_native_schema_replay_contract.py
-    - python -m pytest --noconftest -q tests/test_authored_structured_design_page_repair.py tests/test_worksheet_atomic_chunker_salvage.py tests/test_authored_structured_projection.py tests/test_core_worksheet_cardinality_regression.py tests/test_planning_detail_host_structure.py tests/test_worksheet_atomic_chunker.py tests/test_planner_state_authoring.py tests/test_planner_state_literal_transport_recovery.py tests/test_llama_native_schema_replay_contract.py tests/test_state_semantic_output_recovery.py
+    - python -m pytest --noconftest -q tests/test_authored_structured_design_page_repair.py tests/test_worksheet_atomic_chunker_salvage.py tests/test_authored_structured_projection.py tests/test_core_worksheet_cardinality_regression.py tests/test_planning_detail_host_structure.py tests/test_worksheet_atomic_chunker.py tests/test_planner_state_authoring.py tests/test_planner_state_literal_transport_recovery.py tests/test_llama_native_schema_replay_contract.py tests/test_state_semantic_output_recovery.py tests/test_state_default_literal_absence_regression.py
   rules:
     - when: manual
       allow_failure: true

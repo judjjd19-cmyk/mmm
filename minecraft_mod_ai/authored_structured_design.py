@@ -533,8 +533,55 @@ def _normalize_authored_nullable_absence(
     return converted if converted is not None else value
 
 
-def _unresolved_authored_page(value: Any, schema: Mapping[str, Any]) -> tuple[str, ...]:
-    """Reject missing/empty semantic fields, except explicit schema-valid nulls.
+def _state_default_is_explicit_absence(
+    item: Any,
+    *,
+    section: str | None,
+    concern: str,
+    field: str,
+    index: int,
+    section_context: Mapping[str, Any] | None,
+) -> bool:
+    """Admit an unselected *string state* without weakening semantic placeholders.
+
+    A state variable's default is stored as a typed scalar literal. For a string
+    variable, "" and "none" are legitimate no-selection values. A worksheet
+    description/actor/cost must still reject these as unauthored prose; numeric,
+    boolean and collection state defaults are never allowed to use this escape.
+    Preserve the authored literal rather than silently inventing a replacement.
+    """
+    if (
+        section != "state_model"
+        or concern != "variables"
+        or field != "default"
+        or not isinstance(item, str)
+        or item.strip().casefold() not in {"", "none"}
+        or not isinstance(section_context, Mapping)
+    ):
+        return False
+    rows = section_context.get("variables")
+    if (
+        not isinstance(rows, Sequence)
+        or isinstance(rows, (str, bytes, bytearray))
+        or index >= len(rows)
+        or not isinstance(rows[index], Mapping)
+        or str(rows[index].get("type") or "").strip().casefold() != "string"
+    ):
+        return False
+
+    from .structured_state_runtime import state_variable_default_schema
+
+    return Draft202012Validator(state_variable_default_schema("string")).is_valid(item)
+
+
+def _unresolved_authored_page(
+    value: Any,
+    schema: Mapping[str, Any],
+    *,
+    section: str | None = None,
+    section_context: Mapping[str, Any] | None = None,
+) -> tuple[str, ...]:
+    """Reject unauthored fields without mistaking valid state defaults for prose.
 
     A nullable field is still required in the model's JSON object. Distinguish
     a model-authored absence from omitted fields and non-nullable placeholders.
@@ -563,6 +610,13 @@ def _unresolved_authored_page(value: Any, schema: Mapping[str, Any]) -> tuple[st
                     continue
                 if isinstance(item, str) and (
                     not item.strip() or item.strip().casefold() in _UNAUTHORED_TEXT
+                ) and not _state_default_is_explicit_absence(
+                    item,
+                    section=section,
+                    concern=concern,
+                    field=field,
+                    index=index,
+                    section_context=section_context,
                 ):
                     problems.append(f"{concern}[{index}].{field}: unauthored")
     return tuple(problems)
@@ -639,7 +693,9 @@ def _generate_authored_chunk(
             on_additional_call=on_additional_call,
         )
         value = _normalize_authored_nullable_absence(value, schema)
-        missing = _unresolved_authored_page(value, schema)
+        missing = _unresolved_authored_page(
+            value, schema, section=page.section, section_context=section_context,
+        )
         if not missing:
             return dict(value)
         if page.section == "state_model" or attempt == 2:
