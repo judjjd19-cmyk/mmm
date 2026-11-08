@@ -320,6 +320,15 @@ def _runtime_evidence(
         dict(playtest), expected_acceptance_tests,
     ):
         return None
+    acceptance_rows = playtest.get('acceptance_test_results')
+    if acceptance_rows is not None and (
+        not _is_sequence(acceptance_rows)
+        or any(
+            not isinstance(row, Mapping) or row.get('status') != 'PASS'
+            for row in acceptance_rows
+        )
+    ):
+        return None
     # run_playtest owns the wait_for assertion contract. Never trust a claimed
     # assertion_count if the actual action result was absent or unmatched.
     matched_assertions = 0

@@ -413,6 +413,12 @@ def test_runtime_quality_cannot_promote_failed_wait_for_with_overall_pass(
     failed_result["playtest_receipt"]["results"][1]["status"] = "FAIL"
     assert "runtime" not in _compile_call(compiled, design, failed_result)
 
+    failed_acceptance = copy.deepcopy(inputs)
+    failed_acceptance["playtest_receipt"]["acceptance_test_results"] = [{
+        "test": "visible player effect", "status": "FAIL", "evidence": {},
+    }]
+    assert "runtime" not in _compile_call(compiled, design, failed_acceptance)
+
 
 def test_runtime_quality_binds_public_acceptance_before_pass(tmp_path: Path) -> None:
     from minecraft_mod_ai.quality_evidence import _runtime_evidence
