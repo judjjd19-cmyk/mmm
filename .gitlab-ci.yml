@@ -1,0 +1,33 @@
+workflow:
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api"'
+    - when: never
+stages: [bake]
+bake_gradle_dependencies:
+  stage: bake
+  image: python:3.13-slim
+  timeout: 55m
+  before_script:
+    - apt-get update -qq
+    - apt-get install -y -qq --no-install-recommends curl ca-certificates
+  script:
+    - python -m py_compile tools/gitlab_ci_bake.py minecraft_mod_ai/verified_scaffold_registry.py
+    - python tools/gitlab_ci_bake.py gradle
+  rules:
+    - when: manual
+      allow_failure: true
+bake_native_llama_cuda:
+  stage: bake
+  image: nvidia/cuda:12.4.1-devel-ubuntu22.04
+  timeout: 55m
+  variables:
+    MMM_CUDA_ARCH: "75"
+    DEBIAN_FRONTEND: noninteractive
+  before_script:
+    - apt-get update -qq
+    - apt-get install -y -qq --no-install-recommends git cmake ninja-build g++ gcc python3 curl ca-certificates libcurl4-openssl-dev
+  script:
+    - bash tools/gitlab_ci_bake_cuda.sh
+  rules:
+    - when: manual
+      allow_failure: true
