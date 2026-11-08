@@ -196,3 +196,54 @@ def test_network_with_only_ship_or_team_state_fails_before_source_generation():
                 "sync_interval_ticks": 20, "max_payload_bytes": 4096,
             },
         )
+
+
+
+@pytest.mark.parametrize("version", ["1.21.1", "26.2"])
+def test_authored_network_sync_does_not_disclose_unrequested_player_state(version):
+    from minecraft_mod_ai.typed_plan_production import _network_policy_files
+
+    section = {
+        "specification": {
+            "variables": [
+                {"name": "credits", "owner": "player", "type": "long",
+                 "default": "9007199254740993", "unit": "credits", "domain": "nonnegative"},
+                {"name": "private_token", "owner": "player", "type": "string",
+                 "default": "hidden", "unit": "token", "domain": "secret"},
+                {"name": "hull", "owner": "ship", "type": "int",
+                 "default": "100", "unit": "health", "domain": "0..100"},
+            ],
+            "invariants": [], "transitions": [], "updates": [],
+            "initialization": [], "cleanup": [], "concurrency": [],
+            "inapplicable_concerns": [],
+        },
+        "constraint_evidence_refs": [],
+    }
+    kwargs = dict(
+        package_name="proof", mod_id="proofmod", state_section=section,
+        config={"__covers": ["authority_and_network.synchronization"],
+                "sync_interval_ticks": 20, "max_payload_bytes": 4096},
+        minecraft_version=version,
+    )
+    files = _network_policy_files(
+        **kwargs,
+        synchronization_records=[{
+            "state": "credits", "recipients": ["owner"], "trigger": "change",
+        }],
+    )
+    server = files["src/main/java/proof/AuthoredNetworkSync.java"]
+    assert 'getState("credits", context)' in server
+    assert 'getState("private_token", context)' not in server
+    assert 'getState("hull", context)' not in server
+
+    for bad, error in [
+        ([{"state": "hull", "recipients": ["owner"]}],
+         "TYPED_NETWORK_SYNC_OWNER_UNSUPPORTED"),
+        ([{"state": "credits", "recipients": ["all"]}],
+         "TYPED_NETWORK_SYNC_RECIPIENT_UNSUPPORTED"),
+        ([{"state": "no_such_key", "recipients": ["owner"]}],
+         "TYPED_NETWORK_SYNC_UNDECLARED_STATE"),
+        ([], "TYPED_NETWORK_SYNC_AUTHORITY_REQUIRED"),
+    ]:
+        with pytest.raises(ValueError, match=error):
+            _network_policy_files(**kwargs, synchronization_records=bad)
