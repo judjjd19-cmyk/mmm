@@ -60,13 +60,14 @@ Cell 2 clones/fetches GitLab `main` at `/content/mmm-gitlab`, refuses dirty loca
 checkouts, and never destructively resets the workspace. Reopen the notebook
 when the GitLab `main` changes, then restart the runtime.
 
-**Cache location and lifecycle**: GitLab CI's Generic Package Registry
-remains the preferred immutable binary source. When it has not published the
-required CUDA architecture yet, Colab restores a verified user-owned Drive
-build cache or runs one explicit pinned-source build. Default options are
-`PERSIST_BUILD_CACHE=True`, `ALLOW_FIRST_NATIVE_BUILD=True`, and
-`SAVE_TO_GOOGLE_DRIVE=True`. The repository code always comes from GitLab,
-not Drive. Disable the fallback manually when CI packages are available.
+**Cache location and lifecycle**: The pinned native runtime and Gradle
+archives are produced by manual GitLab CI jobs and published to the
+versioned GitLab Generic Package Registry. Colab downloads verified native
+bundles for the detected CUDA architecture. It does **not** read/write
+Google Drive build caches and does **not** compile `llama.cpp`. If a required
+native package is not published yet, Colab reports the missing GitLab
+package instead of silently building it. `SAVE_TO_GOOGLE_DRIVE=True` controls
+saving the **generated mod output**, not dependency caches.
 
 **First CI run prerequisite**: GitLab.com Free accounts may require account
 identity verification before shared-runner pipelines can be created. An
@@ -120,7 +121,7 @@ The checked-in notebook currently exposes these model profiles:
 - `Qwen3.8-27B_18GB`
 - `fast_test`
 
-The optional local CUDA llama-server cell uses the same resolved planner configuration. Google Drive storage is enabled by default, and resumable runs reuse completed work instead of rebuilding it unnecessarily.
+The native CUDA llama-server is fetched from the GitLab CI Generic Package Registry. Google Drive output saving is optional and never used for CUDA or Gradle build dependency caches. Resumable model-generation work is independent of build binary distribution.
 
 `PERFORMANCE_MODE` defaults to `Auto`. On a cold or cache-invalid run, the engine measures the live CPU, system RAM, and GPU budget, probes one, two, and—when feasible—four shared llama-server slots, and keeps the best deterministic candidate that clears the minimum-gain gate; an exactly matching cached decision is reused. `Latency` favors one request at a time; `Throughput` favors concurrent independent planning and implementation pages. All slots share one resident model, and each batch is merged and validated deterministically. Large projects remain paginated instead of using an unbounded single model response.
 
