@@ -129,6 +129,8 @@ public final class AuthoredNetworkSync {{
     client = f"""package {package_name};
 
 import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
+import com.google.gson.ToNumberPolicy;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import net.fabricmc.api.ClientModInitializer;
@@ -137,7 +139,8 @@ import java.nio.charset.StandardCharsets;
 
 // MMM:TYPED_NETWORK_CLIENT_OWNER
 public final class AuthoredNetworkClient implements ClientModInitializer {{
-    private static final Gson GSON = new Gson();
+    private static final Gson GSON = new GsonBuilder()
+            .setObjectToNumberStrategy(ToNumberPolicy.BIG_DECIMAL).create();
     private static final int MAX_PAYLOAD_BYTES = {max_bytes};
     private static JsonObject snapshot = new JsonObject();
 

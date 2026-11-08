@@ -584,14 +584,27 @@ public final class AuthoredNetworkSync {{
             "at least one canonical state variable."
         )
 
-    # Concrete transport fields are host-owned canonical state identifiers. The
-    # authority_and_network worksheet describes policy and intent only; its prose
-    # fields must never be reinterpreted as executable state keys.
-    fields = [name for name, _type_name in state_contracts]
-    field_types = {
-        name: type_name
-        for name, type_name in state_contracts
+    # A server-to-player payload has only the receiving player's UUID.
+    # Reading ship/team/colony state from that context throws at runtime, and
+    # broadcasting server-owned data would disclose state without an explicit
+    # recipient policy. Never claim unsupported owner scopes were synchronized.
+    # The network transport currently supports the player's own state only.
+    canonical_variables = normalize_structured_state_section(
+        state_section
+    )["specification"]["variables"]
+    player_state = {
+        str(row["name"]).strip(): str(row["type"]).strip()
+        for row in canonical_variables
+        if str(row.get("owner") or "").strip() == "player"
     }
+    if not player_state:
+        raise ValueError(
+            "TYPED_NETWORK_PLAYER_STATE_REQUIRED: server-to-player synchronization "
+            "requires player-owned state. Ship/team/global state requires a "
+            "separately authorized recipient and owner-identity transport."
+        )
+    fields = list(player_state)
+    field_types = player_state
 
     interval = int(config["sync_interval_ticks"])
     max_bytes = int(config["max_payload_bytes"])
@@ -699,6 +712,7 @@ public final class AuthoredNetworkSync {{
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
+import com.google.gson.ToNumberPolicy;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import net.fabricmc.api.ClientModInitializer;
@@ -709,7 +723,8 @@ import net.minecraft.util.Identifier;
 public final class AuthoredNetworkClient implements ClientModInitializer {{
     private static final Identifier CHANNEL =
             new Identifier({json.dumps(mod_id)}, {json.dumps(channel_path)});
-    private static final Gson GSON = new GsonBuilder().create();
+    private static final Gson GSON = new GsonBuilder()
+            .setObjectToNumberStrategy(ToNumberPolicy.BIG_DECIMAL).create();
     private static final int MAX_PAYLOAD_BYTES = {max_bytes};
     private static JsonObject snapshot = new JsonObject();
 

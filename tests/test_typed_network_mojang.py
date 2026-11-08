@@ -124,3 +124,75 @@ def test_mojang_network_retirement_refuses_to_delete_user_source(tmp_path):
     with pytest.raises(ValueError, match="TYPED_PLAN_OWNERSHIP_CONFLICT"):
         _retire_host_owned_legacy_network_client(tmp_path, "demo.mod", "26.2")
     assert old.exists()
+
+
+
+@pytest.mark.parametrize("version", ["1.21.1", "26.2"])
+def test_network_sync_only_reads_the_recipient_player_state(version):
+    from minecraft_mod_ai.typed_plan_production import _network_policy_files
+
+    section = {
+        "specification": {
+            "variables": [
+                {"name": "credits", "owner": "player", "type": "long",
+                 "default": "9007199254740993", "unit": "credits", "domain": "nonnegative"},
+                {"name": "hull", "owner": "ship", "type": "int",
+                 "default": "100", "unit": "health", "domain": "0..100"},
+                {"name": "team_points", "owner": "team", "type": "int",
+                 "default": "0", "unit": "points", "domain": "nonnegative"},
+                {"name": "server_secret", "owner": "server", "type": "string",
+                 "default": "hidden", "unit": "flag", "domain": "internal"},
+            ],
+            "invariants": [], "transitions": [], "updates": [],
+            "initialization": [], "cleanup": [], "concurrency": [],
+            "inapplicable_concerns": [],
+        },
+        "constraint_evidence_refs": [],
+    }
+    produced = _network_policy_files(
+        package_name="proof", mod_id="proofmod",
+        state_section=section,
+        config={
+            "__covers": ["authority_and_network.synchronization"],
+            "sync_interval_ticks": 20, "max_payload_bytes": 4096,
+        },
+        minecraft_version=version,
+    )
+    server = produced["src/main/java/proof/AuthoredNetworkSync.java"]
+    client_path = (
+        "src/client/java/proof/AuthoredNetworkClient.java"
+        if version.startswith("26.") else
+        "src/main/java/proof/AuthoredNetworkClient.java"
+    )
+    client = produced[client_path]
+    assert 'getState("credits", context)' in server
+    for name in ("hull", "team_points", "server_secret"):
+        assert f'getState("{name}", context)' not in server
+    assert ".setObjectToNumberStrategy(ToNumberPolicy.BIG_DECIMAL)" in client
+    assert "GSON.fromJson(snapshot.get(key), Object.class)" in client
+
+
+def test_network_with_only_ship_or_team_state_fails_before_source_generation():
+    from minecraft_mod_ai.typed_plan_production import _network_policy_files
+
+    section = {
+        "specification": {
+            "variables": [{
+                "name": "hull", "owner": "ship", "type": "int",
+                "default": "100", "unit": "health", "domain": "0..100",
+            }],
+            "invariants": [], "transitions": [], "updates": [],
+            "initialization": [], "cleanup": [], "concurrency": [],
+            "inapplicable_concerns": [],
+        },
+        "constraint_evidence_refs": [],
+    }
+    with pytest.raises(ValueError, match="TYPED_NETWORK_PLAYER_STATE_REQUIRED"):
+        _network_policy_files(
+            package_name="proof", mod_id="proofmod",
+            state_section=section,
+            config={
+                "__covers": ["authority_and_network.synchronization"],
+                "sync_interval_ticks": 20, "max_payload_bytes": 4096,
+            },
+        )
