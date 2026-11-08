@@ -185,3 +185,44 @@ def test_invalid_wait_for_contract_fails_before_bot_connect(
             {"action": "walk_to", "params": {"x": 1, "y": 64, "z": 1}},
             {"action": "wait_for", "params": invalid_params},
         ))
+
+
+
+def test_each_gameplay_phase_uses_its_own_preaction_baseline(monkeypatch):
+    """Window closed initially, then opened, then closed: both checks are valid."""
+    from minecraft_mod_ai.complete_runtime_evidence import playtest_evidence_passed
+
+    class StatefulWindowBridge(_Bridge):
+        def __init__(self):
+            self.opened = False
+
+        def call(self, action, **params):
+            if action == "wait_for":
+                name = params["condition"]["type"]
+                actual = self.opened if name == "window_open" else not self.opened
+                return {"matched": actual, "type": name}
+            if action == "open_container":
+                self.opened = True
+                return {"ok": True}
+            if action == "use_item":
+                self.opened = False
+                return {"ok": True}
+            return {"ok": True, "action": action}
+
+    monkeypatch.setattr(services, "MineflayerBridge", StatefulWindowBridge)
+    approved = ("window opens", "window closes")
+    receipt = services.run_playtest((
+        {"action": "open_container", "params": {"x": 1, "y": 64, "z": 1}},
+        {"action": "wait_for", "acceptance_test": approved[0],
+         "params": {"condition": {"type": "window_open"}}},
+        {"action": "use_item", "params": {}},
+        {"action": "wait_for", "acceptance_test": approved[1],
+         "params": {"condition": {"type": "window_closed"}}},
+    ), approved)
+    assert [row["result"]["matched"] for row in receipt["results"]
+            if row["action"] == "wait_for"] == [True, True]
+    assert all(
+        row["precondition"]["matched"] is False for row in receipt["results"]
+        if row["action"] == "wait_for"
+    )
+    assert playtest_evidence_passed(receipt, approved)

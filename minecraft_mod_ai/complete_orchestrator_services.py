@@ -223,26 +223,46 @@ def run_playtest(
                 username="MMMTestBot",
             ),
         })
-        # A condition already true before the player interaction cannot
-        # certify that the generated mod actually caused the outcome.
-        # Probe every assertion once before any gameplay action, using the
-        # same read-only Mineflayer condition with a minimal bounded timeout.
+        # Every action phase owns its preconditions. Probe immediately
+        # BEFORE that phase's first gameplay interaction, not only at session
+        # connect: later assertions (e.g. open then close a window) may be
+        # initially true and only become false after an earlier action.
         preconditions: dict[int, dict[str, Any]] = {}
-        for index, (name, params, acceptance_test) in enumerate(normalized):
-            if name != "wait_for":
-                continue
-            baseline = bridge.call("wait_for", **{**params, "timeout_ms": 1})
-            if baseline.get("matched") is not False:
-                raise CompleteProductionError(
-                    "PLAYTEST_PREEXISTING_OUTCOME: wait_for condition already "
-                    "satisfied before the gameplay action; use an observable "
-                    "state transition, not a static postcondition. "
-                    + str(acceptance_test or params.get("condition") or "")
-                )
-            preconditions[index] = baseline
         acceptance_results: list[dict[str, Any]] = []
+        need_phase_baseline = True
         for index, (name, params, acceptance_test) in enumerate(normalized):
+            gameplay_action = name not in observational and name != "wait_for"
+            if gameplay_action and need_phase_baseline:
+                phase_assertions: list[int] = []
+                saw_assertion = False
+                for future in range(index + 1, len(normalized)):
+                    future_name = normalized[future][0]
+                    if future_name == "wait_for":
+                        phase_assertions.append(future)
+                        saw_assertion = True
+                    elif (saw_assertion and future_name not in observational):
+                        break
+                for future in phase_assertions:
+                    _, future_params, future_acceptance = normalized[future]
+                    baseline = bridge.call(
+                        "wait_for", **{**future_params, "timeout_ms": 1}
+                    )
+                    if baseline.get("matched") is not False:
+                        raise CompleteProductionError(
+                            "PLAYTEST_PREEXISTING_OUTCOME: wait_for condition "
+                            "already satisfied before its gameplay action phase; "
+                            "use a state transition, not a static postcondition. "
+                            + str(
+                                future_acceptance
+                                or future_params.get("condition")
+                                or ""
+                            )
+                        )
+                    preconditions[future] = baseline
+                need_phase_baseline = False
             result = bridge.call(name, **params)
+            if name == "wait_for":
+                need_phase_baseline = True
             if name == "wait_for" and result.get("matched") is not True:
                 raise CompleteProductionError(
                     "Mineflayer wait_for returned without a matched condition."
