@@ -1,5 +1,7 @@
 # M.M.M Make Mincraft Mode
 
+[![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/drive/1trnGrzXgNWzxosI6jxUKmZtd5w0MTBNc)
+
 [M.M.M Colab notebook (GitLab source)](https://gitlab.com/judjjd19/mmm/-/blob/main/M.M.M_Make_Mincraft_Mode_Colab.ipynb)
 
 M.M.M turns a natural-language request into a Minecraft Java on the host-selected executable target mod plan, lets the user revise and approve that plan, then creates or patches the mod project. It does **not** produce standalone maps, world saves, world ZIPs, schematics, Litematica files, or external Builder block-delta jobs.
