@@ -53,41 +53,22 @@ def test_model_facing_chunk_requires_complete_bounded_field_page() -> None:
     assert not validator.is_valid({"actors": [oversized]})
 
 
-def test_merge_salvages_partial_chunk_and_host_fills_omissions() -> None:
-    merged = merge_worksheet_section_chunks(
-        "behavior_contract",
-        _behavior_chunks(
-            actors=[{"name": "player"}],
-            inputs_marker="wrong scalar shape",
-        ),
-        set(),
-    )
+def test_missing_required_gameplay_field_is_never_invented() -> None:
+    import pytest
 
-    actors = merged["specification"]["actors"]
-    assert len(actors) == 1
-    assert actors[0]["name"] == "player"
-    assert actors[0]["role"]
-    assert actors[0]["authority"]
-
-    assert merged["specification"]["inputs"] == []
-    inapplicable = {
-        row["concern"]: row["reason"]
-        for row in merged["specification"]["inapplicable_concerns"]
-    }
-    assert "inputs" in inapplicable
-    assert inapplicable["inputs"]
+    with pytest.raises(ValueError, match=r"FIELD_UNAUTHORED: behavior_contract.actors"):
+        merge_worksheet_section_chunks(
+            "behavior_contract",
+            _behavior_chunks(actors=[{"name": "player"}], inputs_marker="wrong scalar shape"),
+            set(),
+        )
 
 
-def test_merge_combines_multiple_partial_records_for_one_concern() -> None:
-    merged = merge_worksheet_section_chunks(
-        "behavior_contract",
-        _behavior_chunks(
-            actors=[{"name": "player"}, {"name": "server"}],
-        ),
-        set(),
-    )
-
-    assert [row["name"] for row in merged["specification"]["actors"]] == [
-        "player",
-        "server",
-    ]
+def test_merge_rejects_multiple_partial_records_without_inventing_roles():
+    import pytest
+    with pytest.raises(ValueError, match=r"FIELD_UNAUTHORED: behavior_contract.actors.role"):
+        merge_worksheet_section_chunks(
+            "behavior_contract",
+            _behavior_chunks(actors=[{"name": "player"}, {"name": "server"}]),
+            set(),
+        )

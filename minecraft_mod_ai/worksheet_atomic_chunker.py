@@ -46,31 +46,7 @@ _PLACEHOLDERS = frozenset({
     "same-as-above",
 })
 
-_CANONICAL_FIELD_DEFAULTS: dict[str, str] = {
-    "authority": "server",
-    "unit": "count",
-    "range": "any",
-    "default": "standard",
-    "source": "environment",
-    "visibility": "public",
-    "side_effect": "state update",
-    "rejection": "action denied without state change",
-    "preserved_state": "all state preserved",
-    "cooldown": "immediate (0 ticks)",
-    "frequency": "on demand",
-    "order": "sequential",
-    "non_goal": "out of current requirement scope",
-    "limit": "bounded by system memory and tick rate",
-    "enforcement": "strict runtime assertion",
-    "rollback": "restore prior snapshot",
-    "commit": "atomic state commit",
-    "time_bound": "under 1 tick (50ms)",
-    "memory_bound": "bounded collection",
-    "determinism": "deterministic calculation",
-    "reentrancy_rule": "thread-safe / non-reentrant",
-    "trust_boundary": "client-server boundary validation",
-    "dirty_rule": "mark dirty on mutation",
-}
+# Do not create user gameplay mechanics from synthetic worksheet defaults.
 
 
 class WorksheetConcernChunk(tuple):
@@ -601,7 +577,7 @@ def worksheet_chunk_prompt(
             "Fill exactly the shown field for the host-fixed record rows.",
             cardinality_text,
             "Fill every shown field for every returned row. Keep each value concise and concrete; do not restate the prompt.",
-            "Do not invent external facts; the host normalizes harmless omissions only after all field pages are merged.",
+            "Do not invent external facts; do not omit mandatory gameplay values. Host never invents field defaults.",
             "Return exactly the active concern key and no sibling control metadata.",
             "Never use N/A, none, TODO, TBD, unknown, same-as-above, or another placeholder as the authored content.",
             "DO NOT output JSON Schema keywords (never output 'type', 'properties', 'required', or 'additionalProperties').",
@@ -769,9 +745,11 @@ def merge_worksheet_section_chunks(
                     ):
                         clean_item[field_name] = "no prerequisite"
                     else:
-                        clean_item[field_name] = _CANONICAL_FIELD_DEFAULTS.get(
-                            field_name,
-                            f"standard {field_name}",
+                        raise ValueError(
+                            "DETAILED_PLAN_WORKSHEET_FIELD_UNAUTHORED: "
+                            f"{key}.{concern}.{field_name}; model record is blank or "
+                            "missing. Do not invent default mechanics; reauthor "
+                            "the missing field from the original requirement."
                         )
                     continue
                 clean_item[field_name] = val
