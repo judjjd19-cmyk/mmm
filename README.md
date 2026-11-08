@@ -1,8 +1,10 @@
 # M.M.M Make Mincraft Mode
 
-[![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/drive/1trnGrzXgNWzxosI6jxUKmZtd5w0MTBNc)
+[M.M.M Colab 노트북 파일 바로 받기 (GitLab main)](https://gitlab.com/judjjd19/mmm/-/raw/main/M.M.M_Make_Mincraft_Mode_Colab.ipynb)
 
-[M.M.M Colab notebook (GitLab source)](https://gitlab.com/judjjd19/mmm/-/blob/main/M.M.M_Make_Mincraft_Mode_Colab.ipynb)
+Colab에서 **파일 → 노트북 업로드**로 열 수 있습니다. Google Colab은 GitHub 노트북은 직접 열 수 있지만 GitLab 노트북을 동일한 형태의 1-click URL로 불러오는 기능은 공식 지원하지 않습니다. 따라서 동작하지 않는 Open in Colab 배지는 표시하지 않습니다.
+
+[GitLab에서 노트북 원본 보기](https://gitlab.com/judjjd19/mmm/-/blob/main/M.M.M_Make_Mincraft_Mode_Colab.ipynb)
 
 M.M.M turns a natural-language request into a Minecraft Java on the host-selected executable target mod plan, lets the user revise and approve that plan, then creates or patches the mod project. It does **not** produce standalone maps, world saves, world ZIPs, schematics, Litematica files, or external Builder block-delta jobs.
 
