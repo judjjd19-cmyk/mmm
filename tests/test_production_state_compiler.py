@@ -435,3 +435,115 @@ def test_state_defaults_reject_jvm_invalid_numeric_values(
     )
     with pytest.raises(ValueError, match="STRUCTURED_STATE_VARIABLE_DEFAULT"):
         normalize_structured_state_section(section)
+
+
+
+def test_large_integer_currency_keeps_exact_value_and_rejects_invalid_writes(tmp_path):
+    """Real compiled Java probe: state and input remain separate and exact."""
+    javac, java = shutil.which("javac"), shutil.which("java")
+    if not javac or not java:
+        pytest.skip("JDK required")
+    initial = "9007199254740993"  # 2**53+1: not representable as a double
+    max_long = "9223372036854775807"
+    section = _state_section(
+        variables=[{
+            "name": "credits", "owner": "player", "type": "long",
+            "unit": "credits", "default": initial, "domain": "integer >= 0",
+        }],
+        invariants=[{
+            "condition": {"kind": "compare", "op": ">=",
+                          "left": {"kind": "state_ref", "name": "credits"},
+                          "right": {"kind": "number", "value": "0"}},
+            "enforcement": "no negative balance",
+        }],
+        updates=[
+            {"trigger": "income", "owner": "server", "mutation": [{
+                "target": "credits", "operator": "+=",
+                "value": {"kind": "number", "value": "1"},
+            }]},
+            {"trigger": "fractional", "owner": "server", "mutation": [{
+                "target": "credits", "operator": "+=",
+                "value": {"kind": "number", "value": "0.5"},
+            }]},
+            {"trigger": "too_much", "owner": "server", "mutation": [{
+                "target": "credits", "operator": "+=",
+                "value": {"kind": "number", "value": "100"},
+            }]},
+            {"trigger": "bad_input", "owner": "server", "mutation": [{
+                "target": "credits", "operator": "=",
+                "value": {"kind": "context_ref", "name": "amount"},
+            }]},
+        ],
+    )
+    source = render_production_state_java(section, package_name="proof")
+    assert "java.math.BigDecimal" in source
+    (tmp_path / "AuthoredStateModel.java").write_text(source, encoding="utf-8")
+    (tmp_path / "ExactCurrencyProbe.java").write_text(r"""package proof;
+public class ExactCurrencyProbe {
+    static void check(boolean value) {
+        if (!value) throw new AssertionError("incorrect currency arithmetic/state");
+    }
+    static long credits(java.util.Map<String,Object> ctx) {
+        return ((Number) AuthoredStateModel.getState("credits",ctx)).longValue();
+    }
+    public static void main(String[] args) {
+        var ctx = new java.util.HashMap<String,Object>();
+        ctx.put("player","player-1");
+        ctx.put("credits",999L);
+        check(credits(ctx) == 9007199254740993L);
+        AuthoredStateModel.applyUpdate("income",ctx);
+        check(credits(ctx) == 9007199254740994L);
+        check(((Number)ctx.get("credits")).longValue() == 999L);
+        try {
+            AuthoredStateModel.applyUpdate("fractional",ctx);
+            throw new AssertionError("fractional integer permitted");
+        } catch (IllegalArgumentException expected) {
+            check(expected.getMessage().contains("INTEGER_RANGE_OR_FRACTION"));
+        }
+        check(credits(ctx) == 9007199254740994L);
+        ctx.put("amount", "not a number");
+        try {
+            AuthoredStateModel.applyUpdate("bad_input",ctx);
+            throw new AssertionError("nonnumeric state write permitted");
+        } catch (IllegalArgumentException expected) {}
+        check(credits(ctx) == 9007199254740994L);
+        AuthoredStateModel.setState("credits", 9223372036854775807L, ctx);
+        check(credits(ctx) == 9223372036854775807L);
+        try {
+            AuthoredStateModel.applyUpdate("too_much",ctx);
+            throw new AssertionError("integer overflow permitted");
+        } catch (IllegalArgumentException expected) {
+            check(expected.getMessage().contains("INTEGER_RANGE_OR_FRACTION"));
+        }
+        check(credits(ctx) == 9223372036854775807L);
+        try {
+            AuthoredStateModel.setState("not_declared",100L,ctx);
+            throw new AssertionError("unknown state accepted");
+        } catch (IllegalArgumentException expected) {
+            check(expected.getMessage().contains("UNDECLARED_WRITE"));
+        }
+    }
+}
+""", encoding="utf-8")
+    built = subprocess.run(
+        [javac, "-d", str(tmp_path),
+         str(tmp_path / "AuthoredStateModel.java"),
+         str(tmp_path / "ExactCurrencyProbe.java")],
+        capture_output=True, text=True, timeout=40, check=False,
+    )
+    assert built.returncode == 0, built.stderr
+    executed = subprocess.run(
+        [java, "-cp", str(tmp_path), "proof.ExactCurrencyProbe"],
+        capture_output=True, text=True, timeout=40, check=False,
+    )
+    assert executed.returncode == 0, executed.stderr
+
+
+def test_large_numeric_literal_and_numeric_comparison_use_lossless_java_bigdecimal():
+    from minecraft_mod_ai.structured_state_runtime import compile_state_expr_ir
+
+    literal = {"kind": "number", "value": "9007199254740993"}
+    rendered = compile_state_expr_ir(literal)
+    assert rendered == 'new java.math.BigDecimal("9007199254740993")'
+    small = compile_state_expr_ir({"kind": "number", "value": "3"})
+    assert small == 'Double.valueOf("3")'
