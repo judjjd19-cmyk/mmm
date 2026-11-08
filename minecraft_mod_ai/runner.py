@@ -753,23 +753,28 @@ class GradleRunner:
             archive.unlink()
         if not archive.is_file():
             temporary = archive.with_suffix(".zip.part")
-            url = (
-                "https://services.gradle.org/distributions/"
-                f"gradle-{gradle_version}-bin.zip"
+            from .gradle_registry_cache import fetch_pinned_gradle_distribution
+
+            from_gitlab = fetch_pinned_gradle_distribution(
+                gradle_version, gradle_sha256, temporary
             )
-            request = urllib.request.Request(
-                url,
-                headers={"User-Agent": "minecraft-mod-ai/0.8"},
-            )
-            try:
-                with urllib.request.urlopen(
-                    request, timeout=self.download_timeout_seconds
-                ) as response, temporary.open("wb") as output:
-                    shutil.copyfileobj(response, output)
-            except Exception:
-                if temporary.exists():
-                    temporary.unlink()
-                raise
+            if not from_gitlab:
+                url = (
+                    "https://services.gradle.org/distributions/"
+                    f"gradle-{gradle_version}-bin.zip"
+                )
+                request = urllib.request.Request(
+                    url,
+                    headers={"User-Agent": "minecraft-mod-ai/0.8"},
+                )
+                try:
+                    with urllib.request.urlopen(
+                        request, timeout=self.download_timeout_seconds
+                    ) as response, temporary.open("wb") as output:
+                        shutil.copyfileobj(response, output)
+                except Exception:
+                    temporary.unlink(missing_ok=True)
+                    raise
             if _sha256(temporary) != gradle_sha256:
                 temporary.unlink(missing_ok=True)
                 raise BuildRunnerError("Gradle distribution SHA-256 verification failed.")

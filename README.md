@@ -20,6 +20,26 @@ Every request starts from the same production baseline and adds only the capabil
 
 The full method matrix is in [docs/MOD_DEVELOPMENT_METHODS.md](docs/MOD_DEVELOPMENT_METHODS.md).
 
+
+### GitLab CI prebuilt dependency cache (canonical)
+
+M.M.M builds pinned Gradle runtime archives and pinned CUDA llama-server binaries
+in **manually triggered GitLab CI jobs**, then publishes SHA-256-verified outputs
+to the project's GitLab **Generic Package Registry**. Open
+[Build > Pipelines](https://gitlab.com/judjjd19/mmm/-/pipelines), create a
+pipeline from `main`, then play `bake_gradle_dependencies` or
+`bake_native_llama_cuda`. Native CI defaults to SM75 (Colab T4); for
+SM80/SM89 set the `MMM_CUDA_ARCH` pipeline variable to 80/89.
+
+The notebook downloads the **matching prebuilt packages first**, refuses
+incorrect hashes/manifest/architecture, and **does not compile native CUDA**
+by default (`ALLOW_FIRST_NATIVE_BUILD=False`). Gradle falls back to the
+verified official distribution when a cache entry is not yet published;
+only Gradle downloads are allowed as fallback. Previously supported Drive
+build caches remain available as an optional legacy fallback, not required.
+No scheduled CI, push-triggered CI, or automatic third-party mirror is used;
+trigger these jobs manually only when pinned runtime versions change.
+
 ## Google Colab
 
 The M.M.M source repository is **GitLab** `judjjd19/mmm`. Download the
