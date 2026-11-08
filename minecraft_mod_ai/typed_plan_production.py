@@ -552,6 +552,7 @@ def _network_policy_files(
     state_section: Mapping[str, Any],
     config: Mapping[str, Any],
     minecraft_version: str = "",
+    synchronization_records: Sequence[Mapping[str, Any]] | None = None,
 ) -> dict[str, str]:
     stateful = network_sync_requires_state(
         tuple(config.get("__covers", ()))
@@ -603,6 +604,48 @@ public final class AuthoredNetworkSync {{
             "requires player-owned state. Ship/team/global state requires a "
             "separately authorized recipient and owner-identity transport."
         )
+    if synchronization_records is not None:
+        if not synchronization_records:
+            raise ValueError(
+                "TYPED_NETWORK_SYNC_AUTHORITY_REQUIRED: a stateful network module "
+                "must name its exact state and recipient in the authored "
+                "authority_and_network.synchronization records"
+            )
+        declared_names = {
+            str(row["name"]).strip(): str(row.get("owner") or "").strip()
+            for row in canonical_variables
+        }
+        requested_fields: set[str] = set()
+        for index, row in enumerate(synchronization_records):
+            if not isinstance(row, Mapping):
+                raise ValueError(
+                    f"TYPED_NETWORK_SYNC_RECORD_INVALID: synchronization[{index}]"
+                )
+            state_key = str(row.get("state") or "").strip()
+            if state_key not in declared_names:
+                raise ValueError(
+                    f"TYPED_NETWORK_SYNC_UNDECLARED_STATE: {state_key!r}"
+                )
+            recipients = row.get("recipients")
+            if (not isinstance(recipients, Sequence)
+                    or isinstance(recipients, (str, bytes, bytearray))
+                    or tuple(recipients) != ("owner",)):
+                raise ValueError(
+                    f"TYPED_NETWORK_SYNC_RECIPIENT_UNSUPPORTED: {state_key!r}"
+                )
+            if declared_names[state_key] != "player":
+                raise ValueError(
+                    "TYPED_NETWORK_SYNC_OWNER_UNSUPPORTED: "
+                    + state_key + " requires a verified owner identity/recipient "
+                    "transport, not a guessed player UUID"
+                )
+            requested_fields.add(state_key)
+        # Do not publish unrelated player variables: the authored
+        # synchronization policy, not the variable catalog, grants visibility.
+        player_state = {
+            key: kind for key, kind in player_state.items()
+            if key in requested_fields
+        }
     fields = list(player_state)
     field_types = player_state
 
@@ -1004,6 +1047,12 @@ def validate_typed_plan_generation_contract(
         raw_network_sync,
         raw_resource_policy,
     ) = _normalized_typed_host_configs(config)
+    raw_structured = config.get("typed_plan_structured_sections")
+    structured = (
+        dict(raw_structured)
+        if isinstance(raw_structured, Mapping)
+        else {}
+    )
     state_authority_present = isinstance(raw_state, Mapping) and bool(raw_state)
 
     if raw_state_store is not None:
@@ -1041,6 +1090,9 @@ def validate_typed_plan_generation_contract(
                 ),
                 config=raw_network_sync,
                 minecraft_version=str(config.get("minecraft_version") or ""),
+                synchronization_records=_structured_rows(
+                    structured, "authority_and_network", "synchronization"
+                ),
             )
         )
 
@@ -1241,6 +1293,9 @@ def generate_typed_plan_module(
                 ),
                 config=raw_network_sync,
                 minecraft_version=str(config.get("minecraft_version") or ""),
+                synchronization_records=_structured_rows(
+                    structured, "authority_and_network", "synchronization"
+                ),
             )
         )
 
