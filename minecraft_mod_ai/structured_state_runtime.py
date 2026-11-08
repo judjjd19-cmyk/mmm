@@ -10,6 +10,7 @@ secondary DSL, model callback, or Java-source fallback on this path.
 from collections.abc import Mapping, Sequence
 from copy import deepcopy
 import json
+import math
 import re
 from typing import Any
 
@@ -1392,6 +1393,24 @@ def validate_state_concern(
             if family == "number" and re.fullmatch(_STATE_NUMBER_PATTERN, default) is None:
                 raise ValueError(
                     f"STRUCTURED_STATE_VARIABLE_DEFAULT: {name!r} requires a numeric default"
+                )
+            type_name = str(record.get("type") or "").strip()
+            if type_name in {"int", "long"}:
+                if re.fullmatch(_STATE_INTEGER_PATTERN, default) is None:
+                    raise ValueError(
+                        f"STRUCTURED_STATE_VARIABLE_DEFAULT: {name!r} requires an integer default"
+                    )
+                minimum, maximum = (
+                    (-(2**31), 2**31 - 1) if type_name == "int"
+                    else (-(2**63), 2**63 - 1)
+                )
+                if not minimum <= int(default) <= maximum:
+                    raise ValueError(
+                        f"STRUCTURED_STATE_VARIABLE_DEFAULT: {name!r} integer default out of range"
+                    )
+            elif type_name == "double" and not math.isfinite(float(default)):
+                raise ValueError(
+                    f"STRUCTURED_STATE_VARIABLE_DEFAULT: {name!r} requires finite double default"
                 )
             if family == "boolean" and default.casefold() not in {"true", "false"}:
                 raise ValueError(

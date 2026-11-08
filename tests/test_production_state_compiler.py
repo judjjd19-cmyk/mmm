@@ -412,3 +412,26 @@ public class ShadowingProbe {
         capture_output=True, text=True, check=False, timeout=35,
     )
     assert executed.returncode == 0, executed.stderr
+
+
+
+@pytest.mark.parametrize("value_type, invalid_default", [
+    ("int", "1.5"),
+    ("int", "2147483648"),
+    ("int", "-2147483649"),
+    ("long", "9223372036854775808"),
+    ("long", "-9223372036854775809"),
+    ("double", "1e309"),
+    ("double", "-1e309"),
+])
+def test_state_defaults_reject_jvm_invalid_numeric_values(
+    value_type, invalid_default,
+):
+    section = _state_section(
+        variables=[{
+            "name": "balance", "owner": "player", "type": value_type,
+            "unit": "currency", "default": invalid_default, "domain": "numeric",
+        }],
+    )
+    with pytest.raises(ValueError, match="STRUCTURED_STATE_VARIABLE_DEFAULT"):
+        normalize_structured_state_section(section)
