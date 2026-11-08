@@ -1627,7 +1627,9 @@ private record $mmmTransition(
         String toState
 ) {}
 
-private record $mmmInvariant($mmmGuard guard, String enforcement) {}
+private record $mmmInvariant(
+        $mmmGuard guard, String enforcement, java.util.Set<String> stateRefs
+) {}
 private record $mmmTriggeredAction(String trigger, $mmmAction action, String owner) {}
 private record $mmmCleanupAction(
         String event,
@@ -1650,6 +1652,32 @@ private static final java.util.List<String[]> $mmmConcurrency =
 
 private static final ThreadLocal<Boolean> $mmmInsideTransaction =
         ThreadLocal.withInitial(() -> Boolean.FALSE);
+private static final ThreadLocal<java.util.Set<String>> $mmmTouchedStates =
+        ThreadLocal.withInitial(java.util.HashSet::new);
+
+private static java.util.List<String> $mmmChangedInvariantFailures(
+        java.util.Map<String, Object> context
+) {
+    var touched = $mmmTouchedStates.get();
+    var failed = new java.util.ArrayList<String>();
+    for ($mmmInvariant invariant : $mmmInvariants) {
+        if (!invariant.stateRefs().isEmpty()
+                && java.util.Collections.disjoint(invariant.stateRefs(), touched)) {
+            // An unrelated owner cannot be invalidated by this write.
+            continue;
+        }
+        if (context == null) {
+            for (String name : invariant.stateRefs()) {
+                if ($mmmScopedOwners.containsKey(name)) {
+                    throw new IllegalArgumentException(
+                            "STRUCTURED_STATE_INVARIANT_CONTEXT_REQUIRED: " + name);
+                }
+            }
+        }
+        if (!invariant.guard().test(context)) failed.add(invariant.enforcement());
+    }
+    return failed;
+}
 
 /**
  * Atomically apply a host-owned state transition. No partially applied
@@ -1676,12 +1704,14 @@ private static void $mmmAtomicStateAction(
     var previousContext = context == null
             ? null : new java.util.HashMap<String, Object>(context);
     $mmmInsideTransaction.set(Boolean.TRUE);
+    $mmmTouchedStates.get().clear();
     try {
         action.run();
-        if (!invariantsHold(context)) {
+        var failures = $mmmChangedInvariantFailures(context);
+        if (!failures.isEmpty()) {
             throw new IllegalStateException(
                     "STRUCTURED_STATE_INVARIANT_VIOLATION: " + operation
-                    + ": " + invariantFailures(context));
+                    + ": " + failures);
         }
     } catch (RuntimeException | Error failure) {
         $mmmState.clear();
@@ -1702,6 +1732,7 @@ private static void $mmmAtomicStateAction(
         throw failure;
     } finally {
         $mmmInsideTransaction.remove();
+        $mmmTouchedStates.remove();
     }
 }
 
@@ -1823,6 +1854,9 @@ public static synchronized void setState(String name, Object value) {
     } else {
         $mmmState.put(name, typed);
     }
+    if (Boolean.TRUE.equals($mmmInsideTransaction.get())) {
+        $mmmTouchedStates.get().add(name);
+    }
 }
 
 public static synchronized Object getState(
@@ -1858,6 +1892,9 @@ public static synchronized void setState(
     var values = $mmmScopedState.computeIfAbsent(name, key -> new java.util.HashMap<>());
     if (typed == null) values.remove(identity);
     else values.put(identity, typed);
+    if (Boolean.TRUE.equals($mmmInsideTransaction.get())) {
+        $mmmTouchedStates.get().add(name);
+    }
 }
 
 private static String $mmmOwnerIdentity(
@@ -2281,13 +2318,33 @@ def render_state_model_concern(
         lines.append("}")
         parts.append("\n".join(lines))
     elif concern == "invariants":
+        def referenced_state_names(node: Any) -> set[str]:
+            if isinstance(node, Mapping):
+                result = (
+                    {str(node["name"])}
+                    if node.get("kind") == "state_ref" else set()
+                )
+                for item in node.values():
+                    result.update(referenced_state_names(item))
+                return result
+            if isinstance(node, list):
+                result: set[str] = set()
+                for item in node:
+                    result.update(referenced_state_names(item))
+                return result
+            return set()
+
         lines = ["static {"]
         for index, record in enumerate(records):
             condition = executable(index, record, "condition")
+            refs = sorted(referenced_state_names(record["condition"]))
+            reference_set = (
+                "java.util.Set.of(" + ", ".join(_java_string(name) for name in refs) + ")"
+            )
             lines.append(
                 "    $mmmInvariants.add(new $mmmInvariant("
                 f"context -> ({condition}), "
-                f"{_java_string(record['enforcement'])}));"
+                f"{_java_string(record['enforcement'])}, {reference_set}));"
             )
         lines.append("}")
         parts.append("\n".join(lines))
