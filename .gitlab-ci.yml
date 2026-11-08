@@ -74,7 +74,7 @@ audit_full_repository_1:
   image: python:3.13-slim
   timeout: 60m
   before_script:
-    - apt-get update -qq && apt-get install -y -qq --no-install-recommends default-jdk-headless git curl ca-certificates
+    - apt-get update -qq && apt-get install -y -qq --no-install-recommends default-jdk-headless git curl ca-certificates xz-utils
     - python -m pip install --disable-pip-version-check -e ".[dev]"
   script:
     - python tools/ci_full_repository_audit.py --shard 1 --shards 8
@@ -87,7 +87,7 @@ audit_full_repository_2:
   image: python:3.13-slim
   timeout: 60m
   before_script:
-    - apt-get update -qq && apt-get install -y -qq --no-install-recommends default-jdk-headless git curl ca-certificates
+    - apt-get update -qq && apt-get install -y -qq --no-install-recommends default-jdk-headless git curl ca-certificates xz-utils
     - python -m pip install --disable-pip-version-check -e ".[dev]"
   script:
     - python tools/ci_full_repository_audit.py --shard 2 --shards 8
@@ -100,7 +100,7 @@ audit_full_repository_3:
   image: python:3.13-slim
   timeout: 60m
   before_script:
-    - apt-get update -qq && apt-get install -y -qq --no-install-recommends default-jdk-headless git curl ca-certificates
+    - apt-get update -qq && apt-get install -y -qq --no-install-recommends default-jdk-headless git curl ca-certificates xz-utils
     - python -m pip install --disable-pip-version-check -e ".[dev]"
   script:
     - python tools/ci_full_repository_audit.py --shard 3 --shards 8
@@ -113,7 +113,7 @@ audit_full_repository_4:
   image: python:3.13-slim
   timeout: 60m
   before_script:
-    - apt-get update -qq && apt-get install -y -qq --no-install-recommends default-jdk-headless git curl ca-certificates
+    - apt-get update -qq && apt-get install -y -qq --no-install-recommends default-jdk-headless git curl ca-certificates xz-utils
     - python -m pip install --disable-pip-version-check -e ".[dev]"
   script:
     - python tools/ci_full_repository_audit.py --shard 4 --shards 8
@@ -126,7 +126,7 @@ audit_full_repository_5:
   image: python:3.13-slim
   timeout: 60m
   before_script:
-    - apt-get update -qq && apt-get install -y -qq --no-install-recommends default-jdk-headless git curl ca-certificates
+    - apt-get update -qq && apt-get install -y -qq --no-install-recommends default-jdk-headless git curl ca-certificates xz-utils
     - python -m pip install --disable-pip-version-check -e ".[dev]"
   script:
     - python tools/ci_full_repository_audit.py --shard 5 --shards 8
@@ -139,7 +139,7 @@ audit_full_repository_6:
   image: python:3.13-slim
   timeout: 60m
   before_script:
-    - apt-get update -qq && apt-get install -y -qq --no-install-recommends default-jdk-headless git curl ca-certificates
+    - apt-get update -qq && apt-get install -y -qq --no-install-recommends default-jdk-headless git curl ca-certificates xz-utils
     - python -m pip install --disable-pip-version-check -e ".[dev]"
   script:
     - python tools/ci_full_repository_audit.py --shard 6 --shards 8
@@ -152,7 +152,7 @@ audit_full_repository_7:
   image: python:3.13-slim
   timeout: 60m
   before_script:
-    - apt-get update -qq && apt-get install -y -qq --no-install-recommends default-jdk-headless git curl ca-certificates
+    - apt-get update -qq && apt-get install -y -qq --no-install-recommends default-jdk-headless git curl ca-certificates xz-utils
     - python -m pip install --disable-pip-version-check -e ".[dev]"
   script:
     - python tools/ci_full_repository_audit.py --shard 7 --shards 8
