@@ -36,9 +36,12 @@ class BindingRouter:
 
     def generate_structured_data(self, role, messages, *, data_name, parameters):
         self.calls.append((data_name, parameters, messages))
-        value = next(self.decisions)
-        assert set(value) == set(parameters["properties"])
-        return value
+        combined = {}
+        for field in parameters["properties"]:
+            value = next(self.decisions)
+            assert set(value) == {field}
+            combined.update(value)
+        return combined
 
 
 def new_state_decisions():
@@ -59,7 +62,7 @@ def test_missing_state_is_declared_before_production_and_original_is_preserved()
     assert "writeState_charge(int value" in java
     assert original.to_dict() == before
     assert result.text == original.text
-    assert len(router.calls) == 6
+    assert len(router.calls) == 3
 
 
 def test_world_observation_does_not_become_fake_persistent_scalar():
@@ -144,7 +147,7 @@ def test_new_state_cannot_encode_an_aggregate_in_a_scalar_default():
 def test_reject_control_plane_label_as_new_scalar_owner():
     router = BindingRouter([
         {"binding": "new_scalar_state"},
-        {"owner": "new_scalar_state"},
+        {"owner": "new_scalar_state"}, {"type": "int"},
     ])
     with pytest.raises(Exception):
         reconcile_behavior_state(router, plan(writes=["charge"]))
@@ -166,7 +169,7 @@ def test_scalar_owner_uses_constrained_schema_and_keeps_reference():
     variable_row = result.structured_sections["state_model"]["specification"]["variables"][-1]
     assert variable_row["owner"] == "player"
     assert variable_row["name"] == "charge"
-    assert len(router.calls) == 6
+    assert len(router.calls) == 3
     assert result.request_scope["behavior_requirements"][0]["state_writes"] == ["charge"]
 
 

@@ -143,6 +143,29 @@ def _choose(router, field, schema, context):
     return _validate_native_arguments(response, page)[field]
 
 
+def _choose_group(router, fields, context):
+    """One bounded semantic decision page for related state fields.
+
+    The model never decides the state name, field count or JSON structure.
+    Split only where a later field depends on an earlier chosen type.
+    """
+    from .model_output_atomicity_contract import assert_atomic_model_schema
+
+    page = {"type": "object", "properties": dict(fields),
+            "required": list(fields), "additionalProperties": False}
+    assert_atomic_model_schema(page, surface="behavior state binding page")
+    response = router.generate_structured_data(
+        "planner", [{"role": "system", "content": (
+            "Author only the declared, host-bounded related fields for one "
+            "genuinely new scalar state variable. Preserve the original "
+            "requirement and source ownership; do not invent unrelated "
+            "mechanics, duplicate existing Minecraft runtime state or add fields."
+        )}, {"role": "user", "content": json.dumps(context, ensure_ascii=False)}],
+        data_name="resolve_behavior_state_group_" + "_".join(fields), parameters=page,
+    )
+    return _validate_native_arguments(response, page)
+
+
 def _choose_verified_owner(router, schema, context, row, variables):
     """Choose a known runtime scope; never ask for an unconstrained label."""
     owners = ["server", "player", "world", "entity"]
@@ -164,14 +187,20 @@ def _declare_missing_scalar(router, name, context, variables):
         raise ValueError("BEHAVIOR_STATE_IDENTIFIER_COLLISION: " + name)
     row = {"name": target_name}
     schema = state_concern_schema("variables")["properties"]
-    for field in ("owner", "type", "unit", "default", "domain"):
-        field_schema = (state_variable_default_schema(row["type"]) if field == "default"
-                        else schema[field])
-        row[field] = (
-            _choose_verified_owner(router, field_schema, context, row, variables)
-            if field == "owner"
-            else _choose(router, field, field_schema, {**context, "fixed_variable": row})
-        )
+    owners = ["server", "player", "world", "entity"]
+    for variable in variables:
+        owner = variable.get("owner")
+        if _valid_state_owner(owner) and owner not in owners:
+            owners.append(owner)
+    row.update(_choose_group(router, {
+        "owner": {**schema["owner"], "enum": owners},
+        "type": schema["type"],
+    }, {**context, "fixed_variable": row, "permitted_owners": owners}))
+    row.update(_choose_group(router, {
+        "unit": schema["unit"],
+        "default": state_variable_default_schema(row["type"]),
+        "domain": schema["domain"],
+    }, {**context, "fixed_variable": row}))
     validate_structured_state_section({"variables": [*variables, row]})
     return row
 

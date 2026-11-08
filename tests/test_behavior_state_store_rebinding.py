@@ -82,8 +82,8 @@ class _Router:
 
     def generate_structured_data(self, role, messages, *, data_name, parameters):
         context = json.loads(messages[-1]["content"])
-        field = next(iter(parameters["properties"]))
-        return {field: self.answers[context["original_state_reference"]][field]}
+        return {field: self.answers[context["original_state_reference"]][field]
+                for field in parameters["properties"]}
 
 
 def _lower(plan):
