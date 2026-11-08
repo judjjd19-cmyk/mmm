@@ -12,7 +12,7 @@ verify_planner_semantics:
     - python -m pip install --disable-pip-version-check "pytest>=8,<10" "jsonschema>=4.23,<5" "PyYAML>=6,<7"
   script:
     - python -m py_compile minecraft_mod_ai/planning_detail_slots.py minecraft_mod_ai/authored_structured_design.py minecraft_mod_ai/worksheet_atomic_chunker.py
-    - python -m pytest -q tests/test_authored_structured_design_page_repair.py tests/test_worksheet_atomic_chunker_salvage.py tests/test_authored_structured_projection.py tests/test_core_worksheet_cardinality_regression.py tests/test_planning_detail_host_structure.py tests/test_worksheet_atomic_chunker.py
+    - python -m pytest --noconftest -q tests/test_authored_structured_design_page_repair.py tests/test_worksheet_atomic_chunker_salvage.py tests/test_authored_structured_projection.py tests/test_core_worksheet_cardinality_regression.py tests/test_planning_detail_host_structure.py tests/test_worksheet_atomic_chunker.py
   rules:
     - when: manual
       allow_failure: true
