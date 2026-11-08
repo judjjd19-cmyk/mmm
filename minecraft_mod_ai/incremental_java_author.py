@@ -172,10 +172,13 @@ class IncrementalJavaBuilder:
     def __init__(self, router, spec, messages, context, behaviors, program=None):
         self.router, self.spec, self.context = router, spec, context
         state = context.setdefault("incremental_state", {})
+        self._incremental_state = state
         self.api = state.get("api") or IncrementalJavaContext(messages, spec, context, behaviors)
         state["api"] = self.api
         self.program = deepcopy(program) if program is not None else initial_program(spec, behaviors)
-        self.pending = deque(self.program["members"] if program is None else ())
+        # Replay accepted host AST nodes, but finish only incomplete methods.
+        self.pending = deque(member for member in self.program["members"]
+            if member.get("kind") != "field" and member.get("implementation_status") != "complete")
         self.serial, self.latest_api, self.rejection = 0, {}, {}
         self.counters = allocation_counters(self.program)
         self.member, self.scope, self.path, self.block = None, {}, [], []
@@ -193,6 +196,22 @@ class IncrementalJavaBuilder:
         self.identities = {m["id"] for m in self.program["members"]} | self.history.keys()
         from .source_ui_callback_authoring import seed_source_ui_callbacks
         seed_source_ui_callbacks(self, initial=program is None)
+
+    def _persist_partial_program(self):
+        """Save only host-accepted AST as a recoverable work checkpoint.
+
+        This is not a compilation or runtime success receipt. The checkpoint
+        identity binds the saved work to the complete feature input.
+        """
+        self._incremental_state["partial_program"] = self.program
+        target = self.context.get("incremental_partial_checkpoint_path")
+        identity = self.context.get("incremental_partial_checkpoint_identity")
+        if target and identity:
+            from pathlib import Path
+            from .construction_direct_writer import _save_checkpoint
+            _save_checkpoint(Path(target), identity, {
+                "program_json": json.dumps(self.program, ensure_ascii=False, separators=(",", ":")),
+            })
 
     def allocate(self, prefix):
         self.counters[prefix] = self.counters.get(prefix, 0) + 1
@@ -365,11 +384,6 @@ class IncrementalJavaBuilder:
                     if body:
                         permitted.add("complete")
                     options = [option for option in options if option in permitted]
-                # Keep nested block exits available; refuse early completion
-                # of an entire behavior callback that contains no action.
-                if (not self.path and (member.get("registrar") or member.get("event"))
-                        and not _member_has_potential_effect(member, program=self.program)):
-                    options = [option for option in options if option != "complete"]
                 if not options:
                     raise RuntimeError(
                         f"INCREMENTAL_JAVA_NO_AVAILABLE_OPERATION: member={member_id}"
@@ -387,6 +401,7 @@ class IncrementalJavaBuilder:
                     pending_before = len(self.pending)
                     author_declaration(self, operation)
                     finish_new_members(self, pending_before)
+                    self._persist_partial_program()
                     if self.last_declaration.get("outcome") in {"reused", "active"}:
                         blocked_declarations.add(operation)
                         # The same active helper may not be requested again merely
@@ -410,6 +425,7 @@ class IncrementalJavaBuilder:
                 finish_new_members(self, pending_before)
                 if self._progress_epoch.get(member_id, 0) == progress_before:
                     self._record_operation_progress(member, node, scope)
+                self._persist_partial_program()
                 if operation in {"return", "throw", "break", "continue"}:
                     break
         finally:
@@ -436,4 +452,10 @@ class IncrementalJavaBuilder:
 def compose_incremental_feature(router, spec, messages, *, construction_context, behaviors):
     if not behaviors:
         raise ValueError("JAVA_INCREMENTAL_BEHAVIORS_REQUIRED")
-    return IncrementalJavaBuilder(router, spec, messages, construction_context, behaviors).finish()
+    saved = (construction_context.get("incremental_state") or {}).get("partial_program")
+    if saved is not None:
+        if (not isinstance(saved, dict) or saved.get("schema") != "mmm/incremental-java-v1"
+                or not isinstance(saved.get("members"), list)):
+            raise ValueError("JAVA_INCREMENTAL_PARTIAL_CHECKPOINT_INVALID")
+    return IncrementalJavaBuilder(router, spec, messages, construction_context,
+                                  behaviors, program=saved).finish()

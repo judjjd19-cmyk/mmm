@@ -124,6 +124,7 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
     })
     checkpoint = root / ".mmm" / "construction_host_files" / (identifier + ".json")
     candidate = root / ".mmm" / "construction_host_candidates" / (identifier + ".json")
+    partial_checkpoint = root / ".mmm" / "construction_host_partials" / (identifier + ".json")
     proof_path = root / ".mmm" / "construction_host_mutations" / (identifier + ".json")
     from .runtime_mutation_author import verify_native_runtime_mutation_coverage
     required_native = not direct_feature and any(
@@ -192,6 +193,18 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
         effective_spec["requirement"] = requirement
         try:
             pending = _read_checkpoint(candidate, identifier)
+            if direct_feature and not pending:
+                saved_partial = _read_checkpoint(partial_checkpoint, identifier)
+                if saved_partial:
+                    if set(saved_partial) != {"program_json"}:
+                        raise HostJavaConstructionError("JAVA_INCREMENTAL_PARTIAL_CHECKPOINT_INVALID")
+                    partial_program = json.loads(saved_partial["program_json"])
+                    if (not isinstance(partial_program, dict)
+                            or partial_program.get("schema") != "mmm/incremental-java-v1"
+                            or not isinstance(partial_program.get("members"), list)):
+                        raise HostJavaConstructionError("JAVA_INCREMENTAL_PARTIAL_CHECKPOINT_INVALID")
+                    incremental_state["partial_program"] = partial_program
+                    print("JAVA_INCREMENTAL_RESUME: preserved accepted member AST", flush=True)
             if required_native:
                 # A compiler candidate saved before successful source proof is
                 # never trusted to own real mutations on resume. Reconstruct
@@ -255,6 +268,8 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                             "host_state_work_order_scope": prompt["host_state_work_order_scope"],
                             "runtime_mutation_receipts": mutation_receipts,
                             "incremental_state": incremental_state,
+                            "incremental_partial_checkpoint_path": str(partial_checkpoint),
+                            "incremental_partial_checkpoint_identity": identifier,
                         },
                         behaviors=behavior_rows, legacy_author=compose_first_pass_java,
                     )
@@ -327,6 +342,7 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
             })
         _save_checkpoint(checkpoint, identifier, {"source": source})
         candidate.unlink(missing_ok=True)
+        partial_checkpoint.unlink(missing_ok=True)
         print("CONSTRUCTION HOST JAVA AUTHOR: " + json.dumps({
             "target_path": spec["target_path"], "owner": owner,
             "target_compilation_verified": True,

@@ -120,8 +120,14 @@ def finish_member(builder, member):
                 # Publish the actual list before filling it, so accepted child work is
                 # visible through the program even while its parent is still active.
                 body = member.setdefault("body", [])
-                builder.author_block(member, initial_scope(member), [], body=body)
+                from .incremental_java_scope import scope_at
+                builder.author_block(member, scope_at(member), [], body=body)
                 member["implementation_status"] = "complete"
+                builder._persist_partial_program()
+            except Exception:
+                member["implementation_status"] = "pending"
+                builder._persist_partial_program()
+                raise
             finally:
                 (builder.current_operation, builder.declaration_draft, builder.latest_api,
                  builder.rejection, builder.last_declaration) = previous
