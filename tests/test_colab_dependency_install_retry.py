@@ -39,7 +39,9 @@ def test_project_install_deadline_is_a_whole_process_timeout(monkeypatch, tmp_pa
     assert command[command.index("--timeout") + 1] == "25"
     assert command[command.index("--retries") + 1] == "2"
     assert "--constraint" in command
-    assert command[command.index("--constraint") + 1].endswith("colab_pip_constraints.txt")
+    runtime_constraints = Path(command[command.index("--constraint") + 1])
+    assert runtime_constraints.name == "colab_pip_constraints.txt"
+    assert runtime_constraints.is_file()
     assert "-e" in command
     assert setup.LOCAL_PROJECT_INSTALL_TARGET == command[-1]
     assert not receipt.exists()
@@ -86,12 +88,14 @@ def test_colab_core_stack_constraints_do_not_require_retired_image_backend():
         if line and not line.startswith("#") and "==" in line
     }
     for package in (
-        "numpy", "numba", "llvmlite", "accelerate",
+        "accelerate",
         "bitsandbytes", "gradio", "gradio-client",
         "huggingface-hub", "sentence-transformers", "transformers",
     ):
         assert package in values
-    assert values["numpy"] == "2.1.3"
+    assert "numpy" not in values
+    assert "numba" not in values
+    assert "llvmlite" not in values
     assert setup._PROJECT_PIP_INSTALL_DEADLINE_SECONDS == 240
     assert ",image" not in setup.LOCAL_PROJECT_INSTALL_TARGET
     assert ",image" not in setup.REMOTE_PROJECT_INSTALL_TARGET
@@ -115,3 +119,83 @@ def test_python313_core_stack_smoke_preflight(monkeypatch):
     assert invoked[0][1]["timeout"] == 45
     assert "rembg" not in invoked[0][0][0][-1]
     assert "diffusers" not in invoked[0][0][0][-1]
+
+
+def test_colab_preserves_numpy_24_wheel_and_selects_supported_numba(monkeypatch, tmp_path):
+    monkeypatch.setattr(setup, "_installed_version", lambda dist: "2.4.6" if dist == "numpy" else None)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert setup._native_numpy_constraints() == (
+        "numpy==2.4.6", "numba==0.68.1", "llvmlite==0.50.0"
+    )
+    constraints = setup._runtime_pip_constraints()
+    content = constraints.read_text(encoding="utf-8")
+    assert content.count("numpy==") == 1
+    assert content.count("numba==") == 1
+    assert content.count("llvmlite==") == 1
+    assert "numpy==2.1.3" not in content
+    assert "numpy==2.4.6" in content
+
+
+def test_colab_preserves_numpy_21_on_original_runtime(monkeypatch, tmp_path):
+    monkeypatch.setattr(setup, "_installed_version", lambda dist: "2.1.3" if dist == "numpy" else None)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert setup._native_numpy_constraints() == (
+        "numpy==2.1.3", "numba==0.61.2", "llvmlite==0.44.0"
+    )
+
+
+def test_incompatible_numpy_fails_before_install(monkeypatch):
+    monkeypatch.setattr(setup, "_installed_version", lambda dist: "2.6.0" if dist == "numpy" else None)
+    with pytest.raises(RuntimeError, match="COLAB_UNSUPPORTED_NUMPY_BASELINE"):
+        setup._native_numpy_constraints()
+
+
+def test_live_numpy_mismatch_skips_pip_and_requires_one_restart(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    _isolated_install(monkeypatch, tmp_path)
+    monkeypatch.setitem(setup.sys.modules, "numpy", SimpleNamespace(__version__="2.4.6"))
+    monkeypatch.setattr(
+        setup, "_installed_version",
+        lambda dist: {"numpy": "2.1.3", "mmm-make-mincraft-mode": "0.8.0"}.get(dist),
+    )
+    monkeypatch.setattr(
+        setup, "_run_logged", lambda *args, **kwargs: pytest.fail("pip must not start"),
+    )
+    with pytest.raises(RuntimeError, match="COLAB_NATIVE_EXTENSION_MISMATCH"):
+        setup._install_project(local_profile=True)
+
+
+def test_successful_install_records_receipt_even_if_restart_needed(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    receipt = _isolated_install(monkeypatch, tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setitem(setup.sys.modules, "numpy", SimpleNamespace(__version__="2.4.6"))
+    monkeypatch.setitem(setup.sys.modules, "numba", SimpleNamespace(__version__="0.64.0"))
+    distributions = {
+        "numpy": "2.4.6", "numba": "0.64.0", "llvmlite": "0.46.0",
+        "mmm-make-mincraft-mode": "0.8.0",
+    }
+    original_version = setup._installed_version
+    monkeypatch.setattr(
+        setup, "_installed_version",
+        lambda dist: distributions.get(dist) or original_version(dist),
+    )
+    monkeypatch.setattr(setup, "_core_stack_preflight", lambda: (True, "OK"))
+    calls = []
+
+    def install(command, **kwargs):
+        calls.append(command)
+        distributions["numba"] = "0.68.1"
+        distributions["llvmlite"] = "0.50.0"
+
+    monkeypatch.setattr(setup, "_run_logged", install)
+    with pytest.raises(RuntimeError, match="Colab binary dependency changes"):
+        setup._install_project(local_profile=True)
+    assert len(calls) == 1
+    assert receipt.is_file()
+    assert "fingerprint" in receipt.read_text(encoding="utf-8")
+
+    # Simulate the one necessary kernel restart: the loaded ABI now matches.
+    monkeypatch.setitem(setup.sys.modules, "numba", SimpleNamespace(__version__="0.68.1"))
+    setup._install_project(local_profile=True)
+    assert len(calls) == 1  # valid receipt eliminates redundant pip install

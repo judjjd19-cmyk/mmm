@@ -44,7 +44,7 @@ transformers-bnb = [
   "bitsandbytes>=0.45,<1; sys_platform == 'linux'",
 ]
 rag = [
-  "numpy>=1.26,<2.4",
+  "numpy>=1.26,<2.6",
   "sentence-transformers>=3.0,<6",
 ]
 ui = ["gradio>=6.24,<7"]

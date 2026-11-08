@@ -12,6 +12,7 @@ from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as package_version
 from pathlib import Path
 from typing import Any
+from packaging.version import InvalidVersion, Version
 from urllib.parse import urlsplit, urlunsplit
 
 SETUP_API_VERSION = "mmm/colab-runtime-setup-v4-max-native"
@@ -722,6 +723,56 @@ def _ensure_native_server(torch: Any) -> str:
     return resolved
 
 
+def _native_numpy_constraints() -> tuple[str, str, str]:
+    """Preserve Colab's installed NumPy wheel; select a compatible Numba ABI.
+
+    NumPy 2.4+ needs Numba >=0.64, whereas the historical Numba 0.61
+    pin only accepts NumPy <2.3. Reading package metadata does not import
+    any native extension into the active notebook kernel.
+    """
+    installed = _installed_version("numpy")
+    if not installed:
+        return ("numpy==2.1.3", "numba==0.61.2", "llvmlite==0.44.0")
+    try:
+        numpy_version = Version(installed)
+    except InvalidVersion as exc:
+        raise RuntimeError(
+            "COLAB_UNSUPPORTED_NUMPY_BASELINE: invalid installed NumPy version " + installed
+        ) from exc
+    if not (Version("1.26") <= numpy_version < Version("2.6")):
+        raise RuntimeError(
+            "COLAB_UNSUPPORTED_NUMPY_BASELINE: existing NumPy " + installed
+            + " cannot be retained under M.M.M's supported dependency matrix. "
+            "Choose a compatible Colab runtime rather than silently replacing "
+            "an already-loaded native extension."
+        )
+    if numpy_version >= Version("2.3"):
+        # Numba 0.68.1 supports NumPy 2.0..<2.6, Python 3.10..<3.16.
+        return (f"numpy=={installed}", "numba==0.68.1", "llvmlite==0.50.0")
+    # Numba 0.61.2 supports NumPy 1.24..<1.27 and 2.0..<2.3.
+    return (f"numpy=={installed}", "numba==0.61.2", "llvmlite==0.44.0")
+
+
+def _runtime_pip_constraints() -> Path:
+    """Atomically materialize Colab-specific pins without mutating the repo."""
+    static = Path(__file__).with_name("colab_pip_constraints.txt")
+    text = static.read_text(encoding="utf-8")
+    pinned = _native_numpy_constraints()
+    cache = (Path.home() / ".cache" / "mmm" / "pip-constraints").resolve()
+    cache.mkdir(parents=True, exist_ok=True)
+    target = cache / "colab_pip_constraints.txt"
+    contents = (
+        "# Generated for this kernel's installed NumPy (no forced NumPy replacement).\n"
+        + "\n".join(pinned) + "\n\n" + text
+    )
+    if target.is_file() and target.read_text(encoding="utf-8") == contents:
+        return target
+    temp = target.with_suffix(".tmp")
+    temp.write_text(contents, encoding="utf-8")
+    os.replace(temp, target)
+    return target
+
+
 def _project_install_receipt_path() -> Path:
     return (Path.home() / ".cache" / "mmm" / "project-install-receipt.json").resolve()
 
@@ -738,6 +789,7 @@ def _project_install_fingerprint(target: str) -> str:
         "target": target,
         "pyproject_sha256": _file_sha256(pyproject),
         "colab_constraints_sha256": _file_sha256(constraints),
+        "native_numpy_constraints": _native_numpy_constraints(),
     }
     return hashlib.sha256(_canonical_json(payload).encode("utf-8")).hexdigest()
 
@@ -748,6 +800,8 @@ def _core_stack_preflight() -> tuple[bool, str]:
         "import yaml\n"
         "import httpx\n"
         "import jsonschema\n"
+        "import numpy\n"
+        "import numba\n"
         "print('M.M.M core production imports=OK')\n"
     )
     try:
@@ -764,10 +818,24 @@ def _core_stack_preflight() -> tuple[bool, str]:
     return True, output
 
 
+def _save_project_install_receipt(path: Path, fingerprint: str, target: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    temporary.write_text(
+        _canonical_json({
+            "schema_version": "mmm/project-install-receipt-v1",
+            "fingerprint": fingerprint,
+            "target": target,
+        }) + "\n",
+        encoding="utf-8",
+    )
+    os.replace(temporary, path)
+
+
 def _install_project(*, local_profile: bool) -> None:
     target = LOCAL_PROJECT_INSTALL_TARGET if local_profile else REMOTE_PROJECT_INSTALL_TARGET
     fingerprint = _project_install_fingerprint(target)
-    constraints = Path(__file__).with_name("colab_pip_constraints.txt")
+    constraints = _runtime_pip_constraints()
     receipt_path = _project_install_receipt_path()
     # Keep track of native Python extensions already loaded into this kernel.
     # Replacing any of their wheel files cannot refresh those live extensions.
@@ -787,6 +855,21 @@ def _install_project(*, local_profile: bool) -> None:
     disk_native_versions_before = {
         dist: _installed_version(dist) for dist in native_distributions.values()
     }
+    # A prior installation may have changed the NumPy wheel without a kernel
+    # restart. Re-running pip in that already-inconsistent process cannot repair
+    # its loaded native modules, and needlessly re-resolves every dependency.
+    mismatched_loaded = [
+        dist for dist, loaded_version in loaded_native_versions.items()
+        if loaded_version and disk_native_versions_before[dist]
+        and loaded_version != disk_native_versions_before[dist]
+    ]
+    if mismatched_loaded:
+        raise RuntimeError(
+            "COLAB_NATIVE_EXTENSION_MISMATCH: installed packages and the live "
+            "Colab kernel differ (" + ", ".join(sorted(mismatched_loaded)) + "). "
+            "Select Runtime > Restart session ONCE, then rerun the notebook "
+            "from cell 1. Do not rerun pip in the current kernel."
+        )
     try:
         receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
     except Exception:
@@ -895,6 +978,9 @@ def _install_project(*, local_profile: bool) -> None:
     ]
     if repaired_numpy and "numpy" in loaded_native_versions:
         modified_loaded_native.append("numpy")
+    # Successful disk installation must be recorded before a necessary native
+    # kernel restart; otherwise re-running the notebook reinstalls everything.
+    _save_project_install_receipt(receipt_path, fingerprint, target)
     if modified_loaded_native:
         print(
             "COLAB_RESTART_REQUIRED: installed packages are ready, but this "
@@ -909,19 +995,6 @@ def _install_project(*, local_profile: bool) -> None:
             "upgrades on subsequent setup runs."
         )
     print("project dependencies: core imports verified:", detail, flush=True)
-    receipt_path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = receipt_path.with_suffix(receipt_path.suffix + ".tmp")
-    temporary.write_text(
-        _canonical_json(
-            {
-                "schema_version": "mmm/project-install-receipt-v1",
-                "fingerprint": fingerprint,
-                "target": target,
-            }
-        ) + "\n",
-        encoding="utf-8",
-    )
-    os.replace(temporary, receipt_path)
     print("project dependencies: installed", flush=True)
 
 
