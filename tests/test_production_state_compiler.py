@@ -652,6 +652,16 @@ public class ScopedImportProbe {
     // Team identity is absent; its unrelated invariant must not interfere.
     AuthoredStateModel.importState("credits",snapshot);
     check(((Number)AuthoredStateModel.getState("credits",player)).longValue()==11L);
+    var teamA = java.util.Map.<String,Object>of("team", "team-a");
+    var teamB = java.util.Map.<String,Object>of("team", "team-b");
+    AuthoredStateModel.setState("team_points", 3L, teamA);
+    AuthoredStateModel.setState("team_points", 5L, teamB);
+    check(((Number)AuthoredStateModel.getState("team_points",teamA)).longValue()==3);
+    check(((Number)AuthoredStateModel.getState("team_points",teamB)).longValue()==5);
+    try {
+       AuthoredStateModel.getState("team_points",player);
+       throw new AssertionError("team identity missing");
+    } catch (IllegalArgumentException expected) {}
     snapshot.put("values",java.util.Map.of("player-7",-2L));
     try { AuthoredStateModel.importState("credits",snapshot);
       throw new AssertionError("negative restored credit accepted");
@@ -668,3 +678,59 @@ public class ScopedImportProbe {
     run = subprocess.run([java, "-cp", str(tmp_path), "proof.ScopedImportProbe"],
                          capture_output=True, text=True, timeout=40)
     assert run.returncode == 0, run.stderr
+
+
+
+def test_ship_state_has_distinct_scoped_instances_in_java(tmp_path):
+    """Two spacecraft must not share health/fuel merely because owner != player."""
+    javac, java = shutil.which("javac"), shutil.which("java")
+    if not javac or not java:
+        pytest.skip("JDK required")
+    section = _state_section(
+        variables=[{
+            "name": "hull", "owner": "ship", "type": "int",
+            "unit": "health", "default": "100", "domain": "0..100",
+        }],
+        invariants=[{
+            "condition": {
+                "kind": "compare", "op": ">=",
+                "left": {"kind": "state_ref", "name": "hull"},
+                "right": {"kind": "number", "value": "0"},
+            },
+            "enforcement": "hull cannot be negative",
+        }],
+    )
+    source = render_production_state_java(section, package_name="proof")
+    assert '$mmmScopedOwners.put("hull", "ship");' in source
+    (tmp_path / "AuthoredStateModel.java").write_text(source, encoding="utf-8")
+    (tmp_path / "ShipScopeProbe.java").write_text(r"""package proof;
+public class ShipScopeProbe {
+    static void check(boolean yes) { if (!yes) throw new AssertionError(); }
+    static long hull(java.util.Map<String,Object> ctx) {
+        return ((Number)AuthoredStateModel.getState("hull",ctx)).longValue();
+    }
+    public static void main(String[] args) {
+        var a = java.util.Map.<String,Object>of("ship","ship-a");
+        var b = java.util.Map.<String,Object>of("ship","ship-b");
+        AuthoredStateModel.setState("hull", 75L,a);
+        check(hull(a)==75 && hull(b)==100);
+        try { AuthoredStateModel.setState("hull",-1L,a);
+          throw new AssertionError("bad hull accepted");
+        } catch (IllegalStateException expected) {}
+        check(hull(a)==75 && hull(b)==100);
+        try { AuthoredStateModel.setState("hull",42L);
+          throw new AssertionError("ship state unscoped");
+        } catch (IllegalArgumentException expected) {}
+    }
+}""", encoding="utf-8")
+    build = subprocess.run(
+        [javac, "-d", str(tmp_path), str(tmp_path / "AuthoredStateModel.java"),
+         str(tmp_path / "ShipScopeProbe.java")],
+        capture_output=True, text=True, timeout=40,
+    )
+    assert build.returncode == 0, build.stderr
+    execute = subprocess.run(
+        [java, "-cp", str(tmp_path), "proof.ShipScopeProbe"],
+        capture_output=True, text=True, timeout=40,
+    )
+    assert execute.returncode == 0, execute.stderr

@@ -2290,7 +2290,15 @@ def render_state_model_concern(
                 f"    $mmmDeclaredTypes.put({_java_string(name)}, {_java_string(record['type'])});"
             )
             owner = str(record.get("owner") or "").strip()
-            if owner == "player":
+            # Server-wide keys are shared; every other owner denotes a
+            # distinct instance (player, ship, team, colony, dimension, ...).
+            # Silently globalizing unknown owners leaks private state between
+            # entities and makes multiplayer/gameplay semantics incorrect.
+            if owner not in {"server", "global", "system"}:
+                if re.fullmatch(_STATE_IDENTIFIER_PATTERN, owner) is None:
+                    raise ValueError(
+                        f"STRUCTURED_STATE_OWNER_IDENTIFIER_INVALID: {owner!r}"
+                    )
                 lines.append(
                     f"    $mmmScopedOwners.put({_java_string(name)}, {_java_string(owner)});"
                 )
