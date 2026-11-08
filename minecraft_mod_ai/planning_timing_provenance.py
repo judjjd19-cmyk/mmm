@@ -19,7 +19,7 @@ _DURATION = re.compile(
 _TIMING_INTENT = re.compile(
     r"cool[\s-]?down|interval|delay|timer|wait\s+time|"
     r"쿨\s*타임|쿨\s*다운|재사용\s*대기|재사용|대기\s*시간|"
-    r"시간\s*제한|간격|마다|주기|딜레이|타이머",
+    r"시간\s*제한|시간\s*간격|공격\s*간격|주기|딜레이|타이머",
     re.IGNORECASE,
 )
 _CONTEXT_PREFIX = "Original request (context; do not author neighboring features):\n"
