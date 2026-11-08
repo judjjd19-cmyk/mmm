@@ -96,3 +96,35 @@ def test_wait_for_before_any_interaction_cannot_certify_existing_world_state(
             {"action": "wait_for", "params": {"condition": "inventory_contains"}},
             {"action": "walk_to", "params": {"x": 1, "y": 64, "z": 1}},
         ))
+
+
+
+def test_real_playtest_receipt_is_consumable_by_release_runtime_verifier(monkeypatch):
+    """Exercise producer and consumer together: connect is an action-shaped row."""
+    from minecraft_mod_ai.complete_runtime_evidence import playtest_evidence_passed
+
+    monkeypatch.setattr(services, "MineflayerBridge", _Bridge)
+    approved = ("player receives item",)
+    receipt = services.run_playtest((
+        {"action": "walk_to", "params": {"x": 1, "y": 64, "z": 1}},
+        {"action": "wait_for", "acceptance_test": approved[0],
+         "params": {"condition": {"type": "inventory_contains", "item": "minecraft:stone"}}},
+    ), approved)
+
+    assert receipt["results"][0]["action"] == "connect"
+    assert receipt["results"][0]["result"]["ok"] is True
+    assert playtest_evidence_passed(receipt, approved)
+    assert receipt["interaction_count"] == 1
+    assert receipt["assertion_count"] == 1
+
+    malformed = dict(receipt)
+    malformed["results"] = [dict(receipt["results"][0]["result"]), *receipt["results"][1:]]
+    assert not playtest_evidence_passed(malformed, approved)
+
+    fraudulent = dict(receipt)
+    fraudulent["results"] = [
+        *receipt["results"][:2],
+        {**receipt["results"][2], "result": {"matched": False}},
+        *receipt["results"][3:],
+    ]
+    assert not playtest_evidence_passed(fraudulent, approved)

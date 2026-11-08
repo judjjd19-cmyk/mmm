@@ -192,14 +192,15 @@ def run_playtest(
     bridge = MineflayerBridge()
     results: list[dict[str, Any]] = []
     try:
-        results.append(
-            bridge.call(
+        results.append({
+            "action": "connect",
+            "result": bridge.call(
                 "connect",
                 host="127.0.0.1",
                 port=25565,
                 username="MMMTestBot",
-            )
-        )
+            ),
+        })
         acceptance_results: list[dict[str, Any]] = []
         for name, params, acceptance_test in normalized:
             result = bridge.call(name, **params)
