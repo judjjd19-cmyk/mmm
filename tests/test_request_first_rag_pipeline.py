@@ -267,3 +267,72 @@ def test_constraints_only_do_not_force_a_gameplay_feature(monkeypatch):
     })})()
     scope = request_scope.author_request_scope(router, "Fabric only; keep the original package name")
     assert scope["requirements"] == []
+
+
+
+def test_model_cannot_end_before_all_explicit_action_families_are_covered(monkeypatch):
+    from minecraft_mod_ai import request_scope
+
+    monkeypatch.setattr(request_scope, "_template_rag", lambda: None)
+    prompt = "mine ore, trade ore, build spaceship"
+
+    class EarlyComplete:
+        def __init__(self):
+            self.calls = 0
+
+        def generate_text(self, _role, _messages, **_kwargs):
+            rows = [
+                {"status": "feature", "statement": "Mine ore", "search_query": "ore",
+                 "source_quote": "mine ore", "implementation_role": "gameplay"},
+                {"status": "complete", "statement": "", "search_query": "",
+                 "source_quote": "", "implementation_role": "gameplay"},
+                {"status": "feature", "statement": "Trade ore", "search_query": "trade",
+                 "source_quote": "trade ore", "implementation_role": "gameplay"},
+                {"status": "feature", "statement": "Build spaceship", "search_query": "build",
+                 "source_quote": "build spaceship", "implementation_role": "gameplay"},
+            ]
+            result = rows[self.calls] if self.calls < len(rows) else {
+                "status": "complete", "statement": "", "search_query": "",
+                "source_quote": "", "implementation_role": "gameplay",
+            }
+            self.calls += 1
+            return json.dumps(result)
+
+    router = EarlyComplete()
+    scope = request_scope.author_request_scope(router, prompt)
+    assert router.calls == 5
+    assert [row["statement"] for row in scope["requirements"]] == [
+        "Mine ore", "Trade ore", "Build spaceship",
+    ]
+
+
+def test_broad_source_quote_does_not_hide_unhandled_trade(monkeypatch):
+    from minecraft_mod_ai import request_scope
+
+    monkeypatch.setattr(request_scope, "_template_rag", lambda: None)
+    prompt = "mine ore, trade ore"
+
+    class Stubborn:
+        def __init__(self):
+            self.calls = 0
+
+        def generate_text(self, _role, _messages, **_kwargs):
+            self.calls += 1
+            return json.dumps({
+                "status": "feature" if self.calls == 1 else "complete",
+                "statement": "Mine ore" if self.calls == 1 else "",
+                "search_query": "ore" if self.calls == 1 else "",
+                "source_quote": prompt if self.calls == 1 else "",
+                "implementation_role": "gameplay",
+            })
+
+    scope = request_scope.author_request_scope(Stubborn(), prompt)
+    rows = scope["requirements"]
+    assert len(rows) == 2
+    assert rows[0]["statement"] == "Mine ore"
+    assert rows[1]["source_span"]["text"] == "trade ore"
+    assert rows[1]["source_recovery"] is True
+    assert all(
+        prompt[row["source_span"]["start"]:row["source_span"]["end"]]
+        == row["source_span"]["text"] for row in rows
+    )

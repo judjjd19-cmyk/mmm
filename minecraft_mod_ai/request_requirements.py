@@ -118,7 +118,7 @@ _ENGLISH_ACTION_PATTERNS: dict[str, re.Pattern[str]] = {
     "discover": re.compile(r"\b(?:explore|discover|find|locate)\b", re.IGNORECASE),
     "combat": re.compile(r"\b(?:fight|combat|battle|attack|defend)\b", re.IGNORECASE),
     "settle": re.compile(
-        r"\b(?:settle|coloniz(?:e|es|ed|ing|ation)?|found\s+(?:a\s+)?colony)\b",
+        r"\b(?:settle|coloniz(?:e|es|ed|ing|ation)?|found\s+(?:a\s+)?colony|establish\s+(?:a\s+)?colon(?:y|ies))\b",
         re.IGNORECASE,
     ),
     "produce": re.compile(r"\b(?:produce|process|smelt|cook|combine|refine)\b", re.IGNORECASE),

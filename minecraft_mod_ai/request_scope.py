@@ -204,6 +204,72 @@ def _missing_action_families(chunk: str, prior: list[dict[str, Any]]) -> tuple[s
     return tuple(family for family in expected if family not in covered)
 
 
+def _recover_quoted_action_families(
+    prompt: str,
+    start: int,
+    chunk: str,
+    families: tuple[str, ...],
+    index: Any,
+) -> list[dict[str, Any]]:
+    """Preserve exact authored clauses when the model falsely reports complete.
+
+    A single broad source_quote may span many independent actions, making a
+    whitespace-only uncovered-spans fallback useless. Select clauses around
+    the original verb anchors, without authoring a fabricated game mechanic.
+    """
+    from .request_requirements import _ACTION_FAMILIES, _ENGLISH_ACTION_PATTERNS
+
+    originals = dict(_ACTION_FAMILIES)
+    found: list[dict[str, Any]] = []
+    identities: set[tuple[int, int]] = set()
+    for family in families:
+        matcher = originals.get(family)
+        hit = matcher.search(chunk) if matcher is not None else None
+        if hit is None:
+            english = _ENGLISH_ACTION_PATTERNS.get(family)
+            hit = english.search(chunk) if english is not None else None
+        if hit is None:
+            continue
+        # Preserve negation/objects by retaining the full source clause. Only
+        # punctuation and explicit conjunctions are used as safe boundaries.
+        bounds = list(re.finditer(
+            r"[,;.!?\n]|\b(?:and|then)\b|그리고|및", chunk, flags=re.IGNORECASE
+        ))
+        left = max(
+            (mark.end() for mark in bounds if mark.end() <= hit.start()),
+            default=0,
+        )
+        right = min(
+            (mark.start() for mark in bounds if mark.start() >= hit.end()),
+            default=len(chunk),
+        )
+        if right - left > 160:
+            left = max(left, hit.start() - 64)
+            right = min(right, hit.end() + 64)
+        clause = chunk[left:right]
+        quote = clause.strip()
+        if not quote:
+            continue
+        span_start = left + len(clause) - len(clause.lstrip())
+        key = (span_start, span_start + len(quote))
+        if key in identities:
+            continue
+        identities.add(key)
+        record = _feature_record(
+            prompt, start, chunk,
+            {
+                "statement": quote,
+                "search_query": quote[:96],
+                "source_quote": quote,
+                "implementation_role": "gameplay",
+            },
+            index,
+        )
+        record["source_recovery"] = True
+        found.append(record)
+    return found
+
+
 def author_request_scope(router: Any, prompt: str, *, budget: Any = None) -> dict[str, Any]:
     """Identify requested features without making extraction a production gate."""
     try:
@@ -242,10 +308,21 @@ def author_request_scope(router: Any, prompt: str, *, budget: Any = None) -> dic
                     break
                 premature_completions += 1
                 if premature_completions >= 3:
-                    # The model keeps finishing despite explicit source verbs
-                    # that are not represented by any feature statement.
-                    # Keep the unquoted original content instead of dropping it.
-                    features.extend(_source_recovery(prompt, start, chunk, prior, index))
+                    # A long quote can cover several independent verbs while
+                    # its single statement expresses only one feature. Recover
+                    # the exact original action clauses, then any remaining
+                    # source text not already claimed by those clauses.
+                    recovered = _recover_quoted_action_families(
+                        prompt, start, chunk, missing_families, index
+                    )
+                    features.extend(recovered)
+                    claimed = [
+                        {"source_quote": item["source_span"]["text"]}
+                        for item in recovered
+                    ]
+                    features.extend(_source_recovery(
+                        prompt, start, chunk, prior + claimed, index
+                    ))
                     break
                 repair_note = (
                     "\nThe page is not complete: explicit action families still "
