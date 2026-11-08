@@ -54,5 +54,5 @@ def test_notebook_defaults_to_ci_cache_without_cuda_compilation():
     notebook = json.loads((Path(__file__).parents[1] / "M.M.M_Make_Mincraft_Mode_Colab.ipynb").read_text(encoding="utf-8"))
     config = next(c for c in notebook["cells"] if c.get("id") == "configuration")
     text = "".join(config["source"])
-    assert "ALLOW_FIRST_NATIVE_BUILD = False" in text
-    assert "PERSIST_BUILD_CACHE = False" in text
+    assert "ALLOW_FIRST_NATIVE_BUILD = True" in text
+    assert "PERSIST_BUILD_CACHE = True" in text

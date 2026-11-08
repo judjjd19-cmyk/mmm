@@ -31,7 +31,7 @@ The full method matrix is in [docs/MOD_DEVELOPMENT_METHODS.md](docs/MOD_DEVELOPM
 The GitLab CI CUDA package may not exist yet (HTTP 404) because the GitLab
 account has not completed CI identity verification. A missing package is
 handled as a **cache miss**, not a corrupted binary. The notebook defaults to
-\`ALLOW_FIRST_NATIVE_BUILD=True\` and \`PERSIST_BUILD_CACHE=True\`: use a
+`ALLOW_FIRST_NATIVE_BUILD=True` and `PERSIST_BUILD_CACHE=True`: use a
 verified CI prebuilt first; otherwise restore an architecture/source-specific
 Google Drive build cache; finally compile the pinned source **once** and save
 its verified executable and adjacent libraries for later sessions. The Drive

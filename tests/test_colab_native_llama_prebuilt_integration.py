@@ -98,7 +98,7 @@ def test_prebuilt_failure_uses_source_build_only_when_explicitly_enabled(
     resolved = module._ensure_native_server(_fake_torch())
 
     assert resolved == str(final_binary.resolve())
-    assert probed == ["git", "cmake", "nvcc", "git", "cmake", "nvcc"]
+    assert probed == ["git", "cmake", "nvcc"]
     assert commands[0][:2] == ["cmake", "-S"]
     assert "-DGGML_CUDA_GRAPHS=ON" in commands[0]
     assert "-DGGML_CUDA_CUB_3DOT2=ON" in commands[0]
