@@ -151,7 +151,8 @@ def _baseline_inputs(tmp_path: Path) -> dict:
             "results": [
                 {"action": "connect"},
                 {"action": "use_item", "timestamp": "2026-08-02T00:00:01Z"},
-                {"action": "wait_for", "matched": True},
+                {"action": "wait_for", "matched": True,
+                 "precondition": {"matched": False}},
             ],
         },
     }

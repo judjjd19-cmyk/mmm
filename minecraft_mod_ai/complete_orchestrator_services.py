@@ -201,8 +201,25 @@ def run_playtest(
                 username="MMMTestBot",
             ),
         })
+        # A condition already true before the player interaction cannot
+        # certify that the generated mod actually caused the outcome.
+        # Probe every assertion once before any gameplay action, using the
+        # same read-only Mineflayer condition with a minimal bounded timeout.
+        preconditions: dict[int, dict[str, Any]] = {}
+        for index, (name, params, acceptance_test) in enumerate(normalized):
+            if name != "wait_for":
+                continue
+            baseline = bridge.call("wait_for", **{**params, "timeout_ms": 1})
+            if baseline.get("matched") is not False:
+                raise CompleteProductionError(
+                    "PLAYTEST_PREEXISTING_OUTCOME: wait_for condition already "
+                    "satisfied before the gameplay action; use an observable "
+                    "state transition, not a static postcondition. "
+                    + str(acceptance_test or params.get("condition") or "")
+                )
+            preconditions[index] = baseline
         acceptance_results: list[dict[str, Any]] = []
-        for name, params, acceptance_test in normalized:
+        for index, (name, params, acceptance_test) in enumerate(normalized):
             result = bridge.call(name, **params)
             if name == "wait_for" and result.get("matched") is not True:
                 raise CompleteProductionError(
@@ -213,6 +230,8 @@ def run_playtest(
                 "params": params,
                 "result": result,
             }
+            if name == "wait_for":
+                result_row["precondition"] = preconditions[index]
             if acceptance_test is not None:
                 result_row["acceptance_test"] = acceptance_test
             results.append(result_row)

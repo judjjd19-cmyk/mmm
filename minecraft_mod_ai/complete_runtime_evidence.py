@@ -261,7 +261,11 @@ def playtest_evidence_passed(
                 or observation.get("error")):
             return False
         if action == "wait_for":
-            if observed_interactions == 0 or observation.get("matched") is not True:
+            precondition = row.get("precondition")
+            if (observed_interactions == 0
+                    or not isinstance(precondition, dict)
+                    or precondition.get("matched") is not False
+                    or observation.get("matched") is not True):
                 return False
             observed_assertions += 1
             title = row.get("acceptance_test")

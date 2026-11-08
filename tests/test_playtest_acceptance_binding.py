@@ -20,7 +20,7 @@ class _Bridge:
 
     def call(self, action, **params):
         if action == "wait_for":
-            return {"matched": True, "observed": params}
+            return {"matched": params.get("timeout_ms") != 1, "observed": params}
         return {"ok": True, "action": action, "params": params}
 
     def close(self):
@@ -128,3 +128,21 @@ def test_real_playtest_receipt_is_consumable_by_release_runtime_verifier(monkeyp
         *receipt["results"][3:],
     ]
     assert not playtest_evidence_passed(fraudulent, approved)
+
+
+
+def test_preexisting_assertion_is_not_evidence_of_new_game_effect(monkeypatch):
+    class AlwaysAlreadyMatched(_Bridge):
+        def call(self, action, **params):
+            if action == "wait_for":
+                return {"matched": True, "type": "inventory_contains"}
+            return super().call(action, **params)
+
+    monkeypatch.setattr(services, "MineflayerBridge", AlwaysAlreadyMatched)
+    with pytest.raises(CompleteProductionError, match="PLAYTEST_PREEXISTING_OUTCOME"):
+        services.run_playtest((
+            {"action": "walk_to", "params": {"x": 1, "y": 64, "z": 1}},
+            {"action": "wait_for", "params": {"condition": {
+                "type": "inventory_contains", "item": "minecraft:stone",
+            }}},
+        ))

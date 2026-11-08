@@ -376,7 +376,10 @@ async function waitFor(params) {
     } else if (type === "healthy") {
       if (current.health > 0) return { matched: true, type, health: current.health };
     }
-    await new Promise(resolve => setTimeout(resolve, WAIT_POLL_MS));
+    const remainingMs = timeoutMs - (Date.now() - started);
+    if (remainingMs > 0) {
+      await new Promise(resolve => setTimeout(resolve, Math.min(WAIT_POLL_MS, remainingMs)));
+    }
   }
   return { matched: false, type };
 }

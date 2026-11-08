@@ -662,7 +662,8 @@ def test_required_runtime_needs_live_client_playtest_and_visual_evidence(tmp_pat
         "results": [
             {"action": "connect", "result": {"connected": True}},
             {"action": "walk_to", "result": {"moved": True}},
-            {"action": "wait_for", "result": {"matched": True}},
+            {"action": "wait_for", "result": {"matched": True},
+             "precondition": {"matched": False}},
         ],
     }
     visual = {
