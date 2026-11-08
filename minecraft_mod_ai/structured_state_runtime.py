@@ -1621,6 +1621,63 @@ private static final java.util.List<$mmmCleanupAction> $mmmCleanup =
 private static final java.util.List<String[]> $mmmConcurrency =
         new java.util.concurrent.CopyOnWriteArrayList<>();
 
+private static final ThreadLocal<Boolean> $mmmInsideTransaction =
+        ThreadLocal.withInitial(() -> Boolean.FALSE);
+
+/**
+ * Atomically apply a host-owned state transition. No partially applied
+ * balance, cooldown, quest or other rule may survive a failed invariant or
+ * arithmetic expression. The context is included because global writes also
+ * publish into a mutable event context. External Minecraft/world side effects
+ * are NOT rolled back by this state-only transaction.
+ */
+private static void $mmmAtomicStateAction(
+        String operation,
+        java.util.Map<String, Object> context,
+        Runnable action
+) {
+    if (Boolean.TRUE.equals($mmmInsideTransaction.get())) {
+        action.run();
+        return;
+    }
+    var previousGlobal = new java.util.HashMap<String, Object>($mmmState);
+    var previousScoped =
+            new java.util.HashMap<String, java.util.Map<String, Object>>();
+    for (var entry : $mmmScopedState.entrySet()) {
+        previousScoped.put(entry.getKey(), new java.util.HashMap<>(entry.getValue()));
+    }
+    var previousContext = context == null
+            ? null : new java.util.HashMap<String, Object>(context);
+    $mmmInsideTransaction.set(Boolean.TRUE);
+    try {
+        action.run();
+        if (!invariantsHold(context)) {
+            throw new IllegalStateException(
+                    "STRUCTURED_STATE_INVARIANT_VIOLATION: " + operation
+                    + ": " + invariantFailures(context));
+        }
+    } catch (RuntimeException | Error failure) {
+        $mmmState.clear();
+        $mmmState.putAll(previousGlobal);
+        $mmmScopedState.clear();
+        for (var entry : previousScoped.entrySet()) {
+            $mmmScopedState.put(
+                    entry.getKey(), new java.util.HashMap<>(entry.getValue()));
+        }
+        if (context != null) {
+            try {
+                context.clear();
+                context.putAll(previousContext);
+            } catch (UnsupportedOperationException ignored) {
+                // Immutable event contexts could not have been modified by setState.
+            }
+        }
+        throw failure;
+    } finally {
+        $mmmInsideTransaction.remove();
+    }
+}
+
 public static synchronized Object getState(String name) {
     if ($mmmScopedOwners.containsKey(name)) {
         throw new IllegalArgumentException("State owner context required: " + name);
@@ -1630,10 +1687,15 @@ public static synchronized Object getState(String name) {
 
 public static synchronized void setState(String name, Object value) {
     if (name == null || name.isBlank()) {
-        return;
+        throw new IllegalArgumentException("State name is required");
     }
     if ($mmmScopedOwners.containsKey(name)) {
         throw new IllegalArgumentException("State owner context required: " + name);
+    }
+    if (!Boolean.TRUE.equals($mmmInsideTransaction.get())
+            && !$mmmInvariants.isEmpty()) {
+        $mmmAtomicStateAction("setState", null, () -> setState(name, value));
+        return;
     }
     if (value == null) {
         $mmmState.remove(name);
@@ -1655,6 +1717,11 @@ public static synchronized void setState(
         java.util.Map<String, Object> context
 ) {
     if (name == null || name.isBlank()) {
+        throw new IllegalArgumentException("State name is required");
+    }
+    if (!Boolean.TRUE.equals($mmmInsideTransaction.get())
+            && !$mmmInvariants.isEmpty()) {
+        $mmmAtomicStateAction("setState", context, () -> setState(name, value, context));
         return;
     }
     String owner = $mmmScopedOwners.get(name);
@@ -1763,17 +1830,28 @@ private static Object $mmmRead(
 }
 
 private static double $mmmNumber(Object value) {
+    if (value == null) {
+        throw new IllegalArgumentException(
+                "STRUCTURED_STATE_NUMBER_INVALID: null numeric operand");
+    }
+    double parsed;
     if (value instanceof Number number) {
-        return number.doubleValue();
+        parsed = number.doubleValue();
+    } else if (value instanceof Boolean bool) {
+        parsed = bool ? 1.0d : 0.0d;
+    } else {
+        try {
+            parsed = Double.parseDouble(String.valueOf(value));
+        } catch (NumberFormatException ex) {
+            throw new IllegalArgumentException(
+                    "STRUCTURED_STATE_NUMBER_INVALID: " + value, ex);
+        }
     }
-    if (value instanceof Boolean bool) {
-        return bool ? 1.0d : 0.0d;
+    if (!Double.isFinite(parsed)) {
+        throw new IllegalArgumentException(
+                "STRUCTURED_STATE_NUMBER_INVALID: nonfinite numeric operand");
     }
-    try {
-        return Double.parseDouble(String.valueOf(value));
-    } catch (RuntimeException ignored) {
-        return 0.0d;
-    }
+    return parsed;
 }
 
 private static boolean $mmmTruthy(Object value) {
@@ -1800,9 +1878,16 @@ private static Object $mmmArithmetic(String op, Object left, Object right) {
         case "+" -> l + r;
         case "-" -> l - r;
         case "*" -> l * r;
-        case "/" -> r == 0.0d ? l : l / r;
-        case "%" -> r == 0.0d ? l : l % r;
-        default -> l;
+        case "/" -> {
+            if (r == 0.0d) throw new ArithmeticException("STRUCTURED_STATE_DIVISION_BY_ZERO");
+            yield l / r;
+        }
+        case "%" -> {
+            if (r == 0.0d) throw new ArithmeticException("STRUCTURED_STATE_MODULO_BY_ZERO");
+            yield l % r;
+        }
+        default -> throw new IllegalArgumentException(
+                "STRUCTURED_STATE_ARITHMETIC_OPERATOR_INVALID: " + op);
     };
 }
 
@@ -1913,7 +1998,8 @@ public static synchronized String transition(
         if (java.util.Objects.equals(transition.fromState(), fromState)
                 && java.util.Objects.equals(transition.trigger(), trigger)
                 && transition.guard().test(context)) {
-            transition.action().apply(context);
+            $mmmAtomicStateAction("transition:" + trigger, context,
+                    () -> transition.action().apply(context));
             return transition.toState();
         }
     }
@@ -1947,33 +2033,39 @@ public static synchronized void initializeState(
         String trigger,
         java.util.Map<String, Object> context
 ) {
-    for ($mmmTriggeredAction row : $mmmInitializers) {
-        if (java.util.Objects.equals(row.trigger(), trigger)) {
-            row.action().apply(context);
+    $mmmAtomicStateAction("initializeState:" + trigger, context, () -> {
+        for ($mmmTriggeredAction row : $mmmInitializers) {
+            if (java.util.Objects.equals(row.trigger(), trigger)) {
+                row.action().apply(context);
+            }
         }
-    }
+    });
 }
 
 public static synchronized void applyUpdate(
         String trigger,
         java.util.Map<String, Object> context
 ) {
-    for ($mmmTriggeredAction row : $mmmUpdates) {
-        if (java.util.Objects.equals(row.trigger(), trigger)) {
-            row.action().apply(context);
+    $mmmAtomicStateAction("applyUpdate:" + trigger, context, () -> {
+        for ($mmmTriggeredAction row : $mmmUpdates) {
+            if (java.util.Objects.equals(row.trigger(), trigger)) {
+                row.action().apply(context);
+            }
         }
-    }
+    });
 }
 
 public static synchronized void cleanupState(
         String event,
         java.util.Map<String, Object> context
 ) {
-    for ($mmmCleanupAction row : $mmmCleanup) {
-        if (java.util.Objects.equals(row.event(), event)) {
-            row.action().apply(context);
+    $mmmAtomicStateAction("cleanupState:" + event, context, () -> {
+        for ($mmmCleanupAction row : $mmmCleanup) {
+            if (java.util.Objects.equals(row.event(), event)) {
+                row.action().apply(context);
+            }
         }
-    }
+    });
 }
 
 public static synchronized java.util.List<String[]> concurrencyRules() {

@@ -250,3 +250,96 @@ public class StateProbe {
     assert compiled.returncode == 0, compiled.stderr
     executed = subprocess.run([java, "-cp", str(tmp_path), "proof.StateProbe"], capture_output=True, text=True, timeout=30)
     assert executed.returncode == 0, executed.stderr
+
+
+
+def test_state_invariants_and_arithmetic_rollback_actual_java(tmp_path):
+    """Compile and execute the generated state owner, not only inspect strings."""
+    javac, java = shutil.which("javac"), shutil.which("java")
+    if not javac or not java:
+        pytest.skip("JDK required")
+
+    section = _credits_section()
+    def operation(target, operator, value):
+        return {"target": target, "operator": operator,
+                "value": {"kind": "number", "value": value}}
+    section["specification"]["updates"].extend([
+        {"trigger": "charge", "owner": "server", "mutation": [
+            operation("credits", "-=", "5")]},
+        {"trigger": "double_charge", "owner": "server", "mutation": [
+            operation("credits", "+=", "2"), operation("credits", "-=", "8")]},
+        {"trigger": "zero_divide", "owner": "server", "mutation": [
+            operation("credits", "+=", "10"), operation("credits", "/=", "0")]},
+        {"trigger": "normal_bonus", "owner": "server", "mutation": [
+            operation("credits", "+=", "3")]},
+    ])
+    section["specification"]["transitions"].append({
+        "from_state": "shop",
+        "trigger": "invalid_transition",
+        "to_state": "complete",
+        "guard": {"kind": "literal", "value": True},
+        "mutation": [operation("credits", "-=", "100")],
+    })
+    state = tmp_path / "AuthoredStateModel.java"
+    state.write_text(
+        render_production_state_java(section, package_name="proof"),
+        encoding="utf-8",
+    )
+    probe = tmp_path / "AtomicStateProbe.java"
+    probe.write_text(r"""package proof;
+public class AtomicStateProbe {
+    static void check(boolean condition) {
+        if (!condition) throw new AssertionError("state invariant or rollback failure");
+    }
+    static long credits(java.util.Map<String,Object> ctx) {
+        return ((Number) AuthoredStateModel.getState("credits",ctx)).longValue();
+    }
+    public static void main(String[] args) {
+        var context = new java.util.HashMap<String,Object>();
+        context.put("player", "player-1");
+        check(credits(context) == 0);
+        try {
+            AuthoredStateModel.applyUpdate("charge", context);
+            throw new AssertionError("negative balance accepted");
+        } catch (IllegalStateException required) {
+            check(required.getMessage().contains("STRUCTURED_STATE_INVARIANT_VIOLATION"));
+        }
+        check(credits(context) == 0);
+        try {
+            AuthoredStateModel.applyUpdate("double_charge", context);
+            throw new AssertionError("partially invalid update accepted");
+        } catch (IllegalStateException required) {}
+        check(credits(context) == 0);
+        try {
+            AuthoredStateModel.applyUpdate("zero_divide", context);
+            throw new AssertionError("silent divide-by-zero accepted");
+        } catch (ArithmeticException required) {
+            check(required.getMessage().contains("STRUCTURED_STATE_DIVISION_BY_ZERO"));
+        }
+        check(credits(context) == 0);
+        try {
+            AuthoredStateModel.transition("shop", "invalid_transition", context);
+            throw new AssertionError("invariant-violating transition accepted");
+        } catch (IllegalStateException required) {}
+        check(credits(context) == 0);
+        try {
+            AuthoredStateModel.setState("credits", -9L, context);
+            throw new AssertionError("direct state write bypassed invariant");
+        } catch (IllegalStateException required) {}
+        check(credits(context) == 0);
+        AuthoredStateModel.applyUpdate("normal_bonus", context);
+        check(credits(context) == 3);
+        check(AuthoredStateModel.invariantsHold(context));
+    }
+}
+""", encoding="utf-8")
+    compiled = subprocess.run(
+        [javac, "-d", str(tmp_path), str(state), str(probe)],
+        capture_output=True, text=True, timeout=40, check=False,
+    )
+    assert compiled.returncode == 0, compiled.stderr
+    executed = subprocess.run(
+        [java, "-cp", str(tmp_path), "proof.AtomicStateProbe"],
+        capture_output=True, text=True, timeout=40, check=False,
+    )
+    assert executed.returncode == 0, executed.stderr
