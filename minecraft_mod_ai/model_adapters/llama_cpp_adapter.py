@@ -98,12 +98,11 @@ def _is_degenerate_decode_error(exc: BaseException) -> bool:
 
 
 def _native_format_replay_request(request: GenerationRequest) -> GenerationRequest:
-    """Downgrade one side-effect-free JSON turn after native schema rejection.
+    """Retry a rejected native grammar without abandoning the host field contract.
 
-    Structured planner text is already non-thinking on the first attempt. Repeating the
-    same strict llama.cpp json_schema therefore only repeats the same PEG failure.
-    Recovery keeps JSON-object generation bounded but drops the server-side schema
-    grammar; the unchanged host response_schema still validates the returned content.
+    llama.cpp generic JSON-object mode enforces only a JSON root, not original
+    required keys, enums, or nested structure. On fallback the model must see
+    the same host schema as prompt data. Host validation remains unchanged.
     """
 
     metadata = (
@@ -113,14 +112,35 @@ def _native_format_replay_request(request: GenerationRequest) -> GenerationReque
     )
     metadata["mmm_force_non_thinking"] = True
     metadata["mmm_native_format_replay"] = True
+    messages = request.messages
     if (
         not request.tools
         and request.response_format == "json"
         and isinstance(request.response_schema, Mapping)
     ):
         metadata["mmm_disable_native_json_schema"] = True
-    return replace(request, metadata=metadata)
-
+        schema_text = json.dumps(
+            request.response_schema,
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+        messages = (
+            *request.messages,
+            {
+                "role": "system",
+                "content": (
+                    "The native JSON-schema decoder rejected this request. "
+                    "This retry uses JSON-object decoding, which does NOT enforce "
+                    "required keys or field types. Preserve the original task, "
+                    "but return exactly one JSON object satisfying the following "
+                    "host-owned schema. Include every required field; do not "
+                    "add keys outside properties, invent missing semantics, or "
+                    "emit an enclosing design/guard/condition object. "
+                    "JSON schema: " + schema_text
+                ),
+            },
+        )
+    return replace(request, metadata=metadata, messages=messages)
 
 def _generate_one_turn(
     adapter: "LlamaCppAdapter",
