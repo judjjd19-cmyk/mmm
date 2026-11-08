@@ -6,6 +6,7 @@ from .incremental_java_navigation import record_navigation_transition
 from copy import deepcopy
 
 from .incremental_java_calls import _signature
+from .incremental_java_dependency_guard import selectable_generated_call
 from .incremental_java_context import _erase
 from .incremental_java_values_catalog import (
     generated_members, generated_type, implicit_constructor, indexed_members, superclass_type,
@@ -47,6 +48,7 @@ def _generated_page(builder, receiver, kind, query, offset, options):
     if kind == "CONSTRUCTOR" and not rows:
         rows = _default_constructor(builder, receiver.java_type)
     rows = [row for row in rows if _eligible(row, receiver, kind, **options)
+            and selectable_generated_call(builder, row)
             and query.casefold() in (row["name"] + " " + row.get("purpose", "")).casefold()]
     return {row["id"]: row for row in rows[offset:offset + _PAGE]}, len(rows)
 
@@ -59,6 +61,7 @@ def _api_page(builder, receiver, kind, query, offset, options):
         return rows, {"query": query, "offset": 0, "total": len(rows), "next_offset": None}
     candidates = indexed_members(builder, receiver, kind)
     candidates = [row for row in candidates if _eligible(row, receiver, kind, **options)
+                  and selectable_generated_call(builder, row)
                   and query.casefold() in row["name"].casefold()]
     rows = {"api:" + str(index): row for index, row in enumerate(candidates[offset:offset + _PAGE], offset)}
     total = len(candidates)
@@ -165,4 +168,6 @@ def _select_call_contract(author, node, *, nonvoid, reference):
 def select_call(author, node, *, nonvoid=False, reference=False):
     receiver, selected = _select_call_contract(author, node, nonvoid=nonvoid, reference=reference)
     node.update(method=selected["name"], call_contract=_signature(selected))
+    if any(member["id"] == selected.get("id") for member in author.builder.program["members"]):
+        node["target_member_id"] = selected["id"]
     return receiver

@@ -110,7 +110,7 @@ def _node_has_potential_effect(node, local_names):
     return operation == "return" and bool(node.get("value"))
 
 
-def _member_has_potential_effect(member):
+def _member_has_potential_effect(member, *, program=None, seen=None):
     """A necessary structural effect condition, not a gameplay semantics proof.
 
     Local writes and declarations alone cannot satisfy a runtime callback.
@@ -118,7 +118,27 @@ def _member_has_potential_effect(member):
     """
     nodes = tuple(walk_nodes(member.get("body") or ()))
     local_names = _member_local_names(member, nodes)
-    return any(_node_has_potential_effect(node, local_names) for node in nodes)
+    if not program:
+        return any(_node_has_potential_effect(node, local_names) for node in nodes)
+    # A generated helper call is only evidence when its reachable
+    # implementation actually has an effect. Do not certify no-op chains.
+    from .incremental_java_dependency_guard import _resolved_target
+    members = program.get("members") or ()
+    by_id = {row["id"]: row for row in members}
+    seen = set() if seen is None else set(seen)
+    if member["id"] in seen:
+        return False
+    seen.add(member["id"])
+    for node in nodes:
+        if node.get("op") == "call":
+            target = _resolved_target(node, members)
+            if target in by_id:
+                if _member_has_potential_effect(by_id[target], program=program, seen=seen):
+                    return True
+                continue
+        if _node_has_potential_effect(node, local_names):
+            return True
+    return False
 
 
 def _assert_live_behavior_entrypoints(program):
@@ -126,7 +146,7 @@ def _assert_live_behavior_entrypoints(program):
     for member in program["members"]:
         if not (member.get("registrar") or member.get("event")):
             continue
-        if not _member_has_potential_effect(member):
+        if not _member_has_potential_effect(member, program=program):
             raise RuntimeError(
                 "INCREMENTAL_JAVA_NO_OBSERVABLE_ACTION: "
                 f"entrypoint={member['id']}; implementation contains only "
@@ -167,6 +187,8 @@ class IncrementalJavaBuilder:
         self._nonprogress_choices = {}
         self._semantic_operation_keys = {}
         self._stalled_declarations = {}
+        self._lookup_pages = {}
+        self._exhausted_lookup_epochs = set()
         self.history = {n["id"]: n for m in self.program["members"] for n in walk_nodes(m.get("body", []))}
         self.identities = {m["id"] for m in self.program["members"]} | self.history.keys()
         from .source_ui_callback_authoring import seed_source_ui_callbacks
@@ -263,9 +285,18 @@ class IncrementalJavaBuilder:
 
     def lookup(self):
         query = self.ask(SCHEMAS["lookup"], "lookup")
+        member_id = (self.member or {}).get("id", "")
+        epoch = self._progress_epoch.get(member_id, 0)
+        page_key = (member_id, epoch, query["query"].strip().casefold(), query["offset"])
+        if page_key in self._lookup_pages:
+            self.latest_api = deepcopy(self._lookup_pages[page_key])
+            if self.current_operation == "lookup":
+                self._exhausted_lookup_epochs.add((member_id, epoch))
+            return
         self.latest_api = lookup_work(self, query["query"], query["offset"])
         if self.latest_api is None:
             self.latest_api = self.api.lookup(query["query"], query["offset"])
+        self._lookup_pages[page_key] = deepcopy(self.latest_api)
 
     def new_method(self, *, owner, purpose, behavior, metadata, name=None, kind="method", reuse=True):
         from .incremental_java_progress import declare_method
@@ -320,6 +351,8 @@ class IncrementalJavaBuilder:
                     member, scope, body, blocked_declarations | stalled,
                     nesting_depth=(len(self.path) + 1) // 2,
                 )
+                if (member_id, epoch) in self._exhausted_lookup_epochs:
+                    options = [option for option in options if option != "lookup"]
                 # A small model can otherwise repeatedly invent wrappers, helpers,
                 # or evidence reads without writing even one Java action. Restrict
                 # the choice schema itself, rather than re-prompting a forbidden
@@ -332,6 +365,11 @@ class IncrementalJavaBuilder:
                     if body:
                         permitted.add("complete")
                     options = [option for option in options if option in permitted]
+                # Keep nested block exits available; refuse early completion
+                # of an entire behavior callback that contains no action.
+                if (not self.path and (member.get("registrar") or member.get("event"))
+                        and not _member_has_potential_effect(member, program=self.program)):
+                    options = [option for option in options if option != "complete"]
                 if not options:
                     raise RuntimeError(
                         f"INCREMENTAL_JAVA_NO_AVAILABLE_OPERATION: member={member_id}"

@@ -1,0 +1,83 @@
+"""Generated Java call graph admissibility and effect dependency validation."""
+from __future__ import annotations
+
+from .incremental_java_history import walk_nodes
+
+
+def _parameters(row):
+    metadata = row.get("metadata") or row
+    return tuple(
+        str(p.get("type", "") if isinstance(p, dict) else p)
+        .strip().replace("...", "[]")
+        for p in metadata.get("parameters", ())
+    )
+
+
+def _owner_matches(actual, expected):
+    actual = str(actual or "").replace("$", ".")
+    expected = str(expected or "").replace("$", ".")
+    return actual == expected or ("." not in actual and actual == expected.rsplit(".", 1)[-1]) or (
+        "." not in expected and expected == actual.rsplit(".", 1)[-1]
+    )
+
+
+def _resolved_target(node, members):
+    by_id = {member["id"]: member for member in members}
+    identity = node.get("target_member_id")
+    if identity in by_id:
+        return identity
+    if node.get("op") != "call":
+        return None
+    contract = node.get("call_contract") or {}
+    receiver = str(node.get("receiver") or "")
+    if receiver not in {"", "this"} and not receiver.endswith(".this"):
+        return None
+    candidates = [m["id"] for m in members
+                  if m.get("kind") == "method"
+                  and m.get("name") == node.get("method")
+                  and _owner_matches(m.get("owner"), contract.get("owner", m.get("owner")))
+                  and (not contract or _parameters(m) == _parameters(contract))]
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def _reaches(members, start, destination):
+    by_id = {member["id"]: member for member in members}
+    pending, seen = [start], set()
+    while pending:
+        current = pending.pop()
+        if current == destination:
+            return True
+        if current in seen or current not in by_id:
+            continue
+        seen.add(current)
+        for node in walk_nodes(by_id[current].get("body") or ()):
+            if node.get("op") == "call":
+                target = _resolved_target(node, members)
+                if target and target not in seen:
+                    pending.append(target)
+    return False
+
+
+def selectable_generated_call(builder, row):
+    """Do not delegate to active callbacks or create generated recursion cycles."""
+    if row.get("kind") != "METHOD":
+        return True
+    members = (builder.program or {}).get("members") or ()
+    current = builder.member or {}
+    by_id = {member["id"]: member for member in members}
+    target = by_id.get(row.get("id"))
+    if target is None:
+        # Indexed API can alias the declaration currently being authored.
+        if (current.get("kind") == "method"
+                and current.get("name") == row.get("name")
+                and _owner_matches(current.get("owner"), row.get("owner"))
+                and _parameters(current) == _parameters(row)):
+            return False
+        return True
+    if target.get("registrar") or target.get("event"):
+        return False
+    if target["id"] == current.get("id") or target.get("implementation_status") == "authoring":
+        return False
+    if current.get("id") in by_id and _reaches(members, target["id"], current["id"]):
+        return False
+    return True
