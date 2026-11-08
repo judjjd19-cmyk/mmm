@@ -484,6 +484,41 @@ class _PlannerSectionRequest:
     fixed_state_trigger: str | None = None
 
 
+_UNAUTHORED_TEXT = frozenset({
+    "n/a", "na", "none", "not applicable", "not-applicable", "todo", "tbd",
+    "unknown", "same as above", "same-as-above",
+})
+
+
+def _unresolved_authored_page(value: Any, schema: Mapping[str, Any]) -> tuple[str, ...]:
+    """Reject semantically empty model pages before they enter the worksheet.
+
+    An omitted or placeholder gameplay field is a missing work obligation,
+    never a reason to synthesize arbitrary rules, cooldowns or world state.
+    """
+    problems = []
+    for concern, concern_schema in schema.get("properties", {}).items():
+        rows = value.get(concern) if isinstance(value, Mapping) else None
+        if not isinstance(rows, list):
+            problems.append(f"{concern}: missing record array")
+            continue
+        item_schema = concern_schema.get("items", {})
+        for index, row in enumerate(rows):
+            if not isinstance(row, Mapping):
+                problems.append(f"{concern}[{index}]: missing record object")
+                continue
+            for field in item_schema.get("required", ()):
+                if field not in row:
+                    problems.append(f"{concern}[{index}].{field}: missing")
+                    continue
+                item = row[field]
+                if isinstance(item, str) and (
+                    not item.strip() or item.strip().casefold() in _UNAUTHORED_TEXT
+                ):
+                    problems.append(f"{concern}[{index}].{field}: unauthored")
+    return tuple(problems)
+
+
 def _generate_authored_chunk(
     router: Any,
     prompt: str,
@@ -542,22 +577,40 @@ def _generate_authored_chunk(
             section_context=section_context,
             record_counts=record_counts,
         )
-    value = _generate_authored_page_value(
-        router,
-        prompt,
-        messages,
-        page,
-        schema,
-        state_symbols,
-        section_context=section_context,
-        on_additional_call=on_additional_call,
-    )
-    if not isinstance(value, Mapping):
-        raise ValueError(
-            f"AUTHORED_STRUCTURED_DESIGN: {page.section} page "
-            f"{page.chunk_index} must be an object"
+    # Recover exactly the missing bounded page rather than inventing defaults.
+    for attempt in range(3 if page.section != "state_model" else 1):
+        value = _generate_authored_page_value(
+            router,
+            prompt,
+            messages,
+            page,
+            schema,
+            state_symbols,
+            section_context=section_context,
+            on_additional_call=on_additional_call,
         )
-    return dict(value)
+        missing = _unresolved_authored_page(value, schema)
+        if not missing:
+            return dict(value)
+        if page.section == "state_model" or attempt == 2:
+            raise ValueError(
+                "AUTHORED_STRUCTURED_PAGE_UNAUTHORED: "
+                + ", ".join(missing)
+                + "; this is not an accepted design."
+            )
+        if on_additional_call is not None:
+            on_additional_call()
+        messages = (
+            *messages,
+            {"role": "system", "content": (
+                "The last response omitted required semantic fields or used placeholders: "
+                + ", ".join(missing)
+                + ". Reauthor this exact bounded page using the original user request "
+                  "and its canonical prerequisites. Preserve host-fixed row count and "
+                  "row identity; do not invent missing facts or return placeholders."
+            )},
+        )
+    raise AssertionError("unreachable")
 
 
 def _generate_authored_page_value(
@@ -758,9 +811,9 @@ def _generate_concern_pages(
             section_context=context or None,
             record_counts={concern: fixed_count},
             on_additional_call=(
-                (lambda: request.budget.consume("structured.state_model.scalar_recovery"))
-                if request.section == "state_model" and request.budget is not None
-                else None
+                (lambda: request.budget.consume(
+                    f"structured.{request.section}.page_recovery"))
+                if request.budget is not None else None
             ),
         )
         rows = value.get(concern, [])
