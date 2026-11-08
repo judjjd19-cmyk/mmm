@@ -716,6 +716,7 @@ def merge_worksheet_section_chunks(
                     key == "integration"
                     and concern == "initialization_order"
                     and field_name == "prerequisite"
+                    and field_name in item
                     and raw_value is None
                 ):
                     clean_item[field_name] = "no prerequisite"
@@ -736,16 +737,9 @@ def merge_worksheet_section_chunks(
                     continue
                 val = str(raw_value or "").strip()
                 if not val or val.casefold() in _PLACEHOLDERS:
-                    if array_capable:
-                        clean_item[field_name] = []
-                    elif (
-                        key == "integration"
-                        and concern == "initialization_order"
-                        and field_name == "prerequisite"
-                    ):
-                        clean_item[field_name] = "no prerequisite"
-                    else:
-                        raise ValueError(
+                    # Empty arrays and null prerequisites must be explicitly
+                    # authored, never inferred from omitted/placeholder fields.
+                    raise ValueError(
                             "DETAILED_PLAN_WORKSHEET_FIELD_UNAUTHORED: "
                             f"{key}.{concern}.{field_name}; model record is blank or "
                             "missing. Do not invent default mechanics; reauthor "

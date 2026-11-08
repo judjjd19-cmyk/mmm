@@ -72,3 +72,20 @@ def test_merge_rejects_multiple_partial_records_without_inventing_roles():
             _behavior_chunks(actors=[{"name": "player"}, {"name": "server"}]),
             set(),
         )
+
+
+def test_missing_array_field_is_not_silently_set_to_empty():
+    # The model, not the merge layer, must decide whether an array is empty.
+    import pytest
+    chunks = pack_section_concerns("authority_and_network")
+    payloads = []
+    for chunk in chunks:
+        concern = chunk[0]
+        fields = chunk.field_projection[concern]
+        if concern == "synchronization":
+            row = {field: "server-authoritative" for field in fields if field != "recipients"}
+            payloads.append({concern: [row]})
+        else:
+            payloads.append({concern: []})
+    with pytest.raises(ValueError, match="FIELD_UNAUTHORED"):
+        merge_worksheet_section_chunks("authority_and_network", payloads, set(), page_specs=chunks)
