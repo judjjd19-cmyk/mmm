@@ -174,6 +174,8 @@ def bake_native(source: Path, arch: str) -> None:
         name.startswith("bin/libggml-cuda.so") for name in regular
     ):
         raise RuntimeError("CUDA backend/server missing")
+    if any(name.startswith("bin/libcuda.so") for name in (*regular, *aliases)):
+        raise RuntimeError("CUDA driver stubs must never enter runtime bundle")
     if any(name not in regular for name in aliases.values()):
         raise RuntimeError("unresolved shared library alias")
     manifest = {

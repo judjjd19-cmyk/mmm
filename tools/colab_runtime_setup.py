@@ -576,146 +576,37 @@ def _prepare_native_source(source_dir: Path) -> None:
 
 
 
-def _persist_native_server(path: str, *, cuda_arch: str) -> None:
-    root = os.environ.get("MMM_COLAB_BAKED_CACHE_DIR", "").strip()
-    if not root:
-        return
-    try:
-        from tools.colab_baked_cache import save_native_archive
-        cache = save_native_archive(Path(root), binary=Path(path), cuda_arch=cuda_arch, source_ref=LLAMA_SERVER_SOURCE_REF)
-        print("native llama-server: saved persistent cache", cache, flush=True)
-    except (OSError, ValueError, RuntimeError) as exc:
-        # Cache write must not invalidate a verified working runtime.
-        print("native llama-server: cache save unavailable:", str(exc)[:300], flush=True)
-
-
 def _ensure_native_server(torch: Any) -> str:
+    """Require a verified GitLab CI CUDA build; never build or read Drive cache."""
     _activate_cuda_runtime_library_path(torch)
     existing = _find_verified_native_server()
     if existing is not None:
         resolved = str(existing)
         os.environ["MMM_LLAMA_SERVER_BIN"] = resolved
         os.environ.setdefault("MMM_LLAMA_SERVER_DISTRIBUTION", "existing")
-        print("native llama-server: available", existing, flush=True)
+        print("native llama-server: available", resolved, flush=True)
         return resolved
 
     major, minor = torch.cuda.get_device_capability(0)
     cuda_arch = str(int(major) * 10 + int(minor))
-    _drive_root = os.environ.get("MMM_COLAB_BAKED_CACHE_DIR", "").strip()
-    if _drive_root:
-        try:
-            from tools.colab_baked_cache import restore_native_archive
-            _saved = restore_native_archive(Path(_drive_root), cuda_arch=cuda_arch, source_ref=LLAMA_SERVER_SOURCE_REF)
-            if _saved is not None:
-                os.environ["MMM_LLAMA_SERVER_BIN"] = str(_saved)
-                os.environ["LD_LIBRARY_PATH"] = str(_saved.parent) + ":" + os.environ.get("LD_LIBRARY_PATH", "")
-                verified, description = _verify_native_server(_saved)
-                if verified:
-                    os.environ["MMM_LLAMA_SERVER_DISTRIBUTION"] = "user-drive-cache"
-                    print("native llama-server: verified persistent cache", description, flush=True)
-                    return str(_saved)
-                print("native llama-server: cache rejected:", description, flush=True)
-                os.environ.pop("MMM_LLAMA_SERVER_BIN", None)
-        except (OSError, ValueError, RuntimeError) as exc:
-            print("native llama-server: cache restore unavailable:", str(exc)[:300], flush=True)
-    # Missing published files return None. Malformed, checksum-failing or
-    # incompatible packages must fail closed, never be obscured by a rebuild.
     prebuilt = _ensure_prebuilt_native_server(cuda_arch=cuda_arch)
-
-    if prebuilt:
-        resolved = str(Path(prebuilt).expanduser().resolve())
-        ok, detail = _verify_native_server(Path(resolved))
-        if not ok:
-            raise RuntimeError(
-                "prebuilt native llama-server failed final setup verification: " + detail
-            )
-        os.environ["MMM_LLAMA_SERVER_BIN"] = resolved
-        _persist_native_server(resolved, cuda_arch=cuda_arch)
-        print("native llama-server: using verified prebuilt", resolved, flush=True)
-        return resolved
-
-    if not _env_enabled("MMM_LLAMA_ALLOW_SOURCE_BUILD", False):
+    if prebuilt is None:
         raise RuntimeError(
-            f"verified prebuilt native llama-server unavailable for CUDA SM{cuda_arch}; "
-            "no matching GitLab CI package or verified persistent cache was found. "
-            "automatic source compilation is disabled. Set "
-            "ALLOW_FIRST_NATIVE_BUILD=True in notebook cell 1 for a one-time "
-            "pinned-source build until the GitLab CI package is published."
+            f"GITLAB_CI_NATIVE_PACKAGE_UNPUBLISHED: CUDA SM{cuda_arch} has "
+            "no matching GitLab CI-built llama-server package. "
+            "Complete GitLab CI identity verification and run the manual "
+            "bake_native_llama_cuda job for the GPU architecture; then rerun "
+            "this Colab setup cell. No Google Drive cache or Colab source "
+            "compilation will be used."
         )
-
-    print(
-        "native llama-server: explicit emergency source-build fallback enabled",
-        f"arch={cuda_arch}",
-        flush=True,
-    )
-    for tool in ("git", "cmake", "nvcc"):
-        if shutil.which(tool) is None:
-            if tool == "nvcc" and _env_enabled("MMM_LLAMA_BOOTSTRAP_NVCC", True):
-                from tools.colab_cuda_toolchain import ensure_native_cuda_compiler
-                ensure_native_cuda_compiler(torch)
-            if shutil.which(tool) is None:
-                raise RuntimeError(
-                    f"native llama-server CUDA build requires {tool!r}, "
-                    "but it is unavailable after toolchain discovery/bootstrap"
-                )
-
-    source_dir = _native_source_dir()
-    _prepare_native_source(source_dir)
-    build_dir = source_dir / "build"
-    # nvcc processes are RAM-heavy: Colab CPUs may expose host-wide counts,
-    # not the notebook container quota. Keep builds inside a safe 2-job bound.
-    jobs = max(1, min(2, os.cpu_count() or 1))
-    print(
-        "native llama-server: configuring CUDA build",
-        f"arch={cuda_arch}",
-        f"jobs={jobs}",
-        flush=True,
-    )
-    _run_logged(
-        [
-            "cmake",
-            "-S",
-            str(source_dir),
-            "-B",
-            str(build_dir),
-            "-DCMAKE_BUILD_TYPE=Release",
-            "-DGGML_CUDA=ON",
-            "-DGGML_CUDA_GRAPHS=ON",
-            "-DGGML_CUDA_CUB_3DOT2=ON",
-            "-DGGML_CUDA_FA=ON",
-            "-DGGML_CUDA_FA_ALL_QUANTS=OFF",
-            "-DGGML_LTO=ON",
-            f"-DCMAKE_CUDA_ARCHITECTURES={cuda_arch}",
-            "-DLLAMA_BUILD_TESTS=OFF",
-            "-DLLAMA_BUILD_EXAMPLES=OFF",
-            "-DLLAMA_BUILD_APP=OFF",
-            "-DLLAMA_BUILD_UI=OFF",
-            "-DLLAMA_BUILD_TOOLS=ON",
-            "-DLLAMA_BUILD_SERVER=ON",
-        ]
-    )
-    print("native llama-server: building", flush=True)
-    _run_logged(
-        [
-            "cmake",
-            "--build",
-            str(build_dir),
-            "--target",
-            "llama-server",
-            "-j",
-            str(jobs),
-        ]
-    )
-    binary = build_dir / "bin" / "llama-server"
-    ok, detail = _verify_native_server(binary)
+    resolved = str(Path(prebuilt).expanduser().resolve())
+    ok, detail = _verify_native_server(Path(resolved))
     if not ok:
-        raise RuntimeError("native llama-server verification failed: " + detail)
-    resolved = str(binary.resolve())
+        raise RuntimeError(
+            "GITLAB_CI_NATIVE_VERIFICATION_FAILED: " + detail
+        )
     os.environ["MMM_LLAMA_SERVER_BIN"] = resolved
-    os.environ["MMM_LLAMA_SERVER_SOURCE_DIR"] = str(source_dir)
-    os.environ["MMM_LLAMA_SERVER_DISTRIBUTION"] = "source-build"
-    _persist_native_server(resolved, cuda_arch=cuda_arch)
-    print("native llama-server: installed", detail, flush=True)
+    print("native llama-server: using verified GitLab CI package", resolved, flush=True)
     return resolved
 
 

@@ -26,40 +26,31 @@ The full method matrix is in [docs/MOD_DEVELOPMENT_METHODS.md](docs/MOD_DEVELOPM
 
 
 
-### Colab native server while GitLab CI identity verification is pending
+### GitLab CI prebuilt dependency cache
 
-The GitLab CI CUDA package may not exist yet (HTTP 404) because the GitLab
-account has not completed CI identity verification. A missing package is
-handled as a **cache miss**, not a corrupted binary. The notebook defaults to
-`ALLOW_FIRST_NATIVE_BUILD=True` and `PERSIST_BUILD_CACHE=True`: use a
-verified CI prebuilt first; otherwise restore an architecture/source-specific
-Google Drive build cache; finally compile the pinned source **once** and save
-its verified executable and adjacent libraries for later sessions. The Drive
-contains only the build cache and run outputs, not the source repository.
-Once a CI package is published, it remains the preferred prebuilt source.
-If a published asset fails its SHA-256 or native manifest/ABI checks, setup
-fails rather than silently accepting it or compiling a substitute.
+M.M.M uses GitLab CI **manual jobs** to build the pinned CUDA `llama-server`
+binaries for SM75 (T4), SM80 (A100) and SM89 (L4), and to fetch SHA-256-pinned
+Gradle archives. Artifacts are published in the project's **GitLab Generic
+Package Registry** and verified by SHA-256, the native manifest, architecture,
+linkage, and the pinned `llama.cpp` source revision.
 
-### GitLab CI prebuilt dependency cache (canonical)
+[Open GitLab pipelines](https://gitlab.com/judjjd19/mmm/-/pipelines) to create
+a pipeline on `main`, then start the manual `bake_gradle_dependencies` job
+and `bake_native_llama_cuda` for each required CUDA architecture. For SM80 or
+SM89 set the pipeline variable `MMM_CUDA_ARCH` to `80` or `89`; the default
+is SM75. GitLab.com may require
+[identity verification](https://docs.gitlab.com/ci/debugging/) before the
+GitLab-hosted runner can run these jobs; use **Verify my account** in the
+pipeline error banner.
 
-M.M.M builds pinned Gradle runtime archives and pinned CUDA llama-server binaries
-in **manually triggered GitLab CI jobs**, then publishes SHA-256-verified outputs
-to the project's GitLab **Generic Package Registry**. Open
-[Build > Pipelines](https://gitlab.com/judjjd19/mmm/-/pipelines), create a
-pipeline from `main`, then play `bake_gradle_dependencies` or
-`bake_native_llama_cuda`. Native CI defaults to SM75 (Colab T4); for
-SM80/SM89 set the `MMM_CUDA_ARCH` pipeline variable to 80/89.
-
-The notebook checks a matching verified native bundle/cache before any
-compilation. **Until CI has successfully published the packages**, the first
-Colab run may need a pinned local CUDA source build. This is enabled by default
-(`ALLOW_FIRST_NATIVE_BUILD=True`) and its verified result is preserved to
-the user-owned Drive cache (`PERSIST_BUILD_CACHE=True`) for later runs.
-Published assets with invalid hashes, manifest or architecture are rejected;
-a corrupt package is never silently replaced with an unverified binary.
-Gradle uses SHA-256-verified packages or its official distribution as fallback.
-No scheduled CI, push-triggered CI, or automatic third-party mirror is used;
-trigger these jobs manually only when pinned runtime versions change.
+**Colab reads only GitLab CI prebuilt native binaries.** It never searches
+Google Drive for build caches and never compiles CUDA locally. Missing
+unpublished native packages fail explicitly until the corresponding CI job
+has succeeded; corrupt packages fail verification. A local disk cache of
+previously verified GitLab packages may be reused within the runtime.
+`SAVE_TO_GOOGLE_DRIVE` controls **user-generated output files only**, not
+build dependencies. Gradle has a SHA-256-verified official distribution
+fallback when its GitLab package has not yet been published.
 
 ## Google Colab
 
