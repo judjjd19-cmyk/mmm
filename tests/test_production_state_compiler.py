@@ -343,3 +343,72 @@ public class AtomicStateProbe {
         capture_output=True, text=True, timeout=40, check=False,
     )
     assert executed.returncode == 0, executed.stderr
+
+
+
+def test_event_input_cannot_shadow_authoritative_global_state(tmp_path):
+    javac, java = shutil.which("javac"), shutil.which("java")
+    if not javac or not java:
+        pytest.skip("JDK required")
+
+    section = _state_section(
+        variables=[{
+            "name": "balance", "owner": "server", "type": "long",
+            "unit": "credits", "default": "5", "domain": "integer >= 0",
+        }],
+        invariants=[{
+            "condition": {"kind": "compare", "op": ">=",
+                          "left": {"kind": "state_ref", "name": "balance"},
+                          "right": {"kind": "number", "value": "0"}},
+            "enforcement": "reject negative global balance",
+        }],
+        updates=[
+            {"trigger": "charge", "owner": "server", "mutation": [
+                {"target": "balance", "operator": "-=",
+                 "value": {"kind": "number", "value": "6"}},
+            ]},
+            {"trigger": "user_set", "owner": "server", "mutation": [
+                {"target": "balance", "operator": "=",
+                 "value": {"kind": "context_ref", "name": "userAmount"}},
+            ]},
+        ],
+    )
+    java_source = render_production_state_java(section, package_name="proof")
+    assert '$mmmContext("userAmount", context)' in java_source
+    assert '$mmmRead("balance", context)' in java_source
+    (tmp_path / "AuthoredStateModel.java").write_text(java_source, encoding="utf-8")
+    (tmp_path / "ShadowingProbe.java").write_text(r"""package proof;
+public class ShadowingProbe {
+  static void check(boolean value) { if (!value) throw new AssertionError(); }
+  static long balance(java.util.Map<String,Object> ctx) {
+    return ((Number)AuthoredStateModel.getState("balance",ctx)).longValue();
+  }
+  public static void main(String[] args) {
+    var ctx = new java.util.HashMap<String,Object>();
+    ctx.put("balance", 999L);
+    check(balance(ctx) == 5); // Input must not shadow stored state.
+    try {
+      AuthoredStateModel.applyUpdate("charge", ctx);
+      throw new AssertionError("bypassed invariant using event input");
+    } catch (IllegalStateException expected) {}
+    check(balance(ctx) == 5);
+    check(((Number)ctx.get("balance")).longValue() == 999);
+    ctx.put("userAmount", 3L);
+    AuthoredStateModel.applyUpdate("user_set", ctx);
+    check(balance(ctx) == 3);
+    check(((Number)ctx.get("userAmount")).longValue() == 3);
+    ctx.put("balance", 777L);
+    check(balance(ctx) == 3);
+  }
+}""", encoding="utf-8")
+    compiled = subprocess.run(
+        [javac, "-d", str(tmp_path), str(tmp_path / "AuthoredStateModel.java"),
+         str(tmp_path / "ShadowingProbe.java")],
+        capture_output=True, text=True, check=False, timeout=35,
+    )
+    assert compiled.returncode == 0, compiled.stderr
+    executed = subprocess.run(
+        [java, "-cp", str(tmp_path), "proof.ShadowingProbe"],
+        capture_output=True, text=True, check=False, timeout=35,
+    )
+    assert executed.returncode == 0, executed.stderr

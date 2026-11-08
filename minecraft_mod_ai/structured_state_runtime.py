@@ -433,7 +433,7 @@ def compile_state_expr_ir(
 
     if kind == "context_ref":
         name = str(expr.get("name") or "").strip()
-        return f"$mmmRead({_java_string(name)}, {context})"
+        return f"$mmmContext({_java_string(name)}, {context})"
 
     if kind == "empty_map":
         return "new java.util.LinkedHashMap<>()"
@@ -1823,10 +1823,17 @@ private static Object $mmmRead(
         return $mmmScopedState.getOrDefault(name, java.util.Map.of())
                 .getOrDefault(identity, $mmmState.get(name));
     }
-    if (context != null && context.containsKey(name)) {
-        return context.get(name);
-    }
+    // A state_ref is authoritative: an event input may never shadow a stored
+    // global balance, resource, cooldown or other server-owned state variable.
     return $mmmState.get(name);
+}
+
+private static Object $mmmContext(
+        String name, java.util.Map<String, Object> context
+) {
+    // A context_ref is an event input; it must not fall back to server state
+    // merely because the user input and an internal variable share a name.
+    return context == null ? null : context.get(name);
 }
 
 private static double $mmmNumber(Object value) {

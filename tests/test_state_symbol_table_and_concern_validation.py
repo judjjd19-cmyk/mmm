@@ -150,7 +150,7 @@ def test_structured_ir_validation_and_compilation():
     }
     validate_state_expr_ir(guard_ir, symbols=symbols)
     java_guard = compile_state_expr_ir(guard_ir, declared=set(symbols))
-    assert "$mmmCompare($mmmRead(\"player_currency\", context), $mmmRead(\"cost\", context)) >= 0" in java_guard
+    assert "$mmmCompare($mmmRead(\"player_currency\", context), $mmmContext(\"cost\", context)) >= 0" in java_guard
 
     # 2. Structured guard with undeclared variable fails
     invalid_guard = {
@@ -178,7 +178,7 @@ def test_structured_ir_validation_and_compilation():
     validate_mutation_ir(mutations, symbols=symbols)
     java_mut = compile_mutation_ir(mutations, declared=set(symbols))
     assert 'setState("ship_phase", Double.valueOf(1), context);' in java_mut
-    assert 'setState("player_currency", $mmmArithmetic("-", $mmmRead("player_currency", context), $mmmRead("cost", context)), context);' in java_mut
+    assert 'setState("player_currency", $mmmArithmetic("-", $mmmRead("player_currency", context), $mmmContext("cost", context)), context);' in java_mut
 
     # 4. Structured mutation with undeclared target fails
     invalid_mut = [
