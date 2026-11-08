@@ -1,93 +1,197 @@
-# mmm
+# M.M.M Make Mincraft Mode
 
+[![Open in Google Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/jujumelona/M.M.M-Make-Mincraft-Mode/blob/main/M.M.M_Make_Mincraft_Mode_Colab.ipynb)
 
+M.M.M turns a natural-language request into a Minecraft Java on the host-selected executable target mod plan, lets the user revise and approve that plan, then creates or patches the mod project. It does **not** produce standalone maps, world saves, world ZIPs, schematics, Litematica files, or external Builder block-delta jobs.
 
-## Getting started
+World generation is an ordinary mod capability. Structures, biomes, dimensions, ores, configured features, and placed features are generated only when the requested mod needs them, and remain inside the Fabric source project and data resources.
 
-To make it easy for you to get started with GitLab, here's a list of recommended next steps.
+## Mod development methods
 
-Already a pro? Just edit this README.md and make it your own. Want to make it easy? [Use the template at the bottom](#editing-this-readme)!
+Every request starts from the same production baseline and adds only the capabilities the mod requires:
 
-## Add your files
+- lock Minecraft, Fabric Loader, Fabric API, Yarn, Loom, Gradle, and Java versions;
+- separate common/server-safe code from client rendering, screens, keybinds, and model registration;
+- generate typed registries and data resources for items, blocks, recipes, loot, tags, models, blockstates, and language files;
+- prefer Fabric events, using Mixins or access wideners only when the public API cannot implement the requested behavior;
+- keep networking and state changes server-authoritative with validation, permissions, rate limits, persistent-state schemas, migrations, and restart tests;
+- add configuration, entities, rendering, GeckoLib animation, audio, commands, multiplayer systems, or mod-owned worldgen only when requested;
+- verify source with static checks, Eclipse JDT LS, Gradle, GameTest, dedicated-server loading, JAR inspection, runtime checks, SBOM, and provenance before release.
 
-* [Create](https://docs.gitlab.com/user/project/repository/web_editor/#create-a-file) or [upload](https://docs.gitlab.com/user/project/repository/web_editor/#upload-a-file) files
-* [Add files using the command line](https://docs.gitlab.com/topics/git/add_files/#add-files-to-a-git-repository) or push an existing Git repository with the following command:
+The full method matrix is in [docs/MOD_DEVELOPMENT_METHODS.md](docs/MOD_DEVELOPMENT_METHODS.md).
 
+## Google Colab
+
+The repository has one canonical notebook: [`M.M.M_Make_Mincraft_Mode_Colab.ipynb`](M.M.M_Make_Mincraft_Mode_Colab.ipynb).
+
+Choose `RUN_MODE` in the first cell:
+
+- **Full** — write and save the plan, then prepare and build the implementation.
+- **Plan** — write and save the plan, then stop without preparing production contracts.
+- **Revise** — upload an existing source/release ZIP, write a revision plan, then patch the project.
+- **Execute** — load a saved plan and build its implementation.
+
+The Planner retrieves local task templates, decomposes the original request into
+distinct features and source-search queries, and saves that feature ledger alongside
+the supporting design in an `mmm/authored-plan-v2` document. Model responses use small,
+bounded JSON pages. The ledger preserves the whole request even when one worksheet
+concern has only four records. Irrelevant concerns are skipped, and state authoring
+receives the preceding behavior design. Legacy plans remain loadable.
+Dense source pages continue after 32 features without expanding each model response.
+
+Runtime worksheet records have one persisted execution owner before Typed IR is
+authored. Custom gameplay hooks belong to their feature implementation; retained
+UI transactions keep their exact action identities. This prevents the limited
+Typed dispatcher and generated feature callbacks from both applying one effect.
+After dependencies are generated, the coder receives their actual Java declarations
+and bounded source excerpts, alongside assigned state and atomic mutation records.
+Independent ownership calls use the measured native model slots and retain input
+order. Execution reads pure record/source views without importing planning models.
+
+Production generates feature code directly from the selected Minecraft/Fabric
+API and the current project. The planning and execution path does not retrieve
+external mod candidates, transplant donor source or install source-reuse proofs.
+Compiler diagnostics retain the failed Java source for repair. Real build,
+GameTest and runtime evidence remain independent acceptance gates.
+
+Successful model calls emit a compact completion line; failures and periodic progress
+remain visible. Set `MMM_LLAMA_LIFECYCLE_VERBOSE=1` for detailed transport lifecycle logs.
+
+The notebook does not require an engine ZIP. The setup cell clones or fast-forwards the official GitHub `main`, verifies that the checkout exactly matches `origin/main`, and prints the commit actually used. If a Colab tab predates an engine/setup change, reopen the notebook and restart the runtime before running the cells again.
+
+The checked-in notebook currently exposes these model profiles:
+
+- `MiMo-V2.6-9B_6GB`
+- `Qwen3.8-27B_18GB`
+- `fast_test`
+
+The optional local CUDA llama-server cell uses the same resolved planner configuration. Google Drive storage is enabled by default, and resumable runs reuse completed work instead of rebuilding it unnecessarily.
+
+`PERFORMANCE_MODE` defaults to `Auto`. On a cold or cache-invalid run, the engine measures the live CPU, system RAM, and GPU budget, probes one, two, and—when feasible—four shared llama-server slots, and keeps the best deterministic candidate that clears the minimum-gain gate; an exactly matching cached decision is reused. `Latency` favors one request at a time; `Throughput` favors concurrent independent planning and implementation pages. All slots share one resident model, and each batch is merged and validated deterministically. Large projects remain paginated instead of using an unbounded single model response.
+
+## Local Python
+
+Production compiles declaration-only concerns such as
+`persistence.stored_state` directly from canonical records. New authored plans
+persist a Typed PlanIR when preparing production. Supported Typed PlanIR operations are
+validated and lowered to `AuthoredProgram.java` by a deterministic host compiler;
+state operations use the canonical structured-state compiler and
+`AuthoredStateModel.java`. These production paths do not invoke the coder, Java
+structure assembly, paging, completion decisions, or model repair, and the
+orchestrator does not load the model router for Typed PlanIR generation.
+
+Unsupported Typed IR operations are rejected at the planning boundary and checked
+again at production. Original gameplay callbacks have their own persisted source
+implementation owners and receive actual prerequisite APIs. Legacy saved plans without Typed PlanIR retain the
+compatibility path so old artifacts remain readable.
+
+```python
+from minecraft_mod_ai import CompleteModAISession, resolve_mod_development_methods
+
+methods = resolve_mod_development_methods(
+    "Make a seasonal farming and cooking mod."
+)
+print(methods["method_ids"])
+
+session = CompleteModAISession(output_root="mmm-output")
+plan = session.plan("Make a seasonal farming and cooking mod.")
+print(plan.message)
+plan = session.revise("Remove combat and add a winter greenhouse.")
+result = session.build(plan, source_only=True)
+print(result.release_zip)
 ```
-cd existing_repo
-git remote add origin https://gitlab.com/judjjd19/mmm.git
-git branch -M main
-git push -uf origin main
-```
 
-## Integrate with your tools
+## Codex plugin
 
-* [Set up project integrations](https://gitlab.com/judjjd19/mmm/-/settings/integrations)
+The optional plugin bundle is in [`plugins/mmm-minecraft-mod-ai`](plugins/mmm-minecraft-mod-ai). It packages the conversational entry skill and stage-specific M.M.M MCP configuration. Its `mmm-generation` server exposes the mod-only generation surface and does not expose standalone map or external Builder tools. Colab and Python usage do not require the plugin.
 
-## Collaborate with your team
+## Scale
 
-* [Invite team members and collaborators](https://docs.gitlab.com/user/project/members/)
-* [Create a new merge request](https://docs.gitlab.com/user/project/merge_requests/creating_merge_requests/)
-* [Automatically close issues from merge requests](https://docs.gitlab.com/user/project/issues/managing_issues/#closing-issues-automatically)
-* [Enable merge request approvals](https://docs.gitlab.com/user/project/merge_requests/approvals/)
-* [Set auto-merge](https://docs.gitlab.com/user/project/merge_requests/auto_merge/)
-
-## Test and Deploy
-
-Use the built-in continuous integration in GitLab.
-
-* [Get started with GitLab CI/CD](https://docs.gitlab.com/ci/quick_start/)
-* [Analyze your code for known vulnerabilities with Static Application Security Testing (SAST)](https://docs.gitlab.com/user/application_security/sast/)
-* [Deploy to Kubernetes, Amazon EC2, or Amazon ECS using Auto Deploy](https://docs.gitlab.com/topics/autodevops/requirements/)
-* [Use pull-based deployments for improved Kubernetes management](https://docs.gitlab.com/user/clusters/agent/)
-* [Set up protected environments](https://docs.gitlab.com/ci/environments/protected_environments/)
-
-***
-
-# Editing this README
-
-When you're ready to make this README your own, just edit this file and use the handy template below (or feel free to structure it however you want - this is just a starting point!). Thanks to [makeareadme.com](https://www.makeareadme.com/) for this template.
-
-## Suggestions for a good README
-
-Every project is different, so consider which of these sections apply to yours. The sections used in the template are suggestions for most open source projects. Also keep in mind that while a README can be too long and detailed, too long is better than too short. If you think your README is too long, consider utilizing another form of documentation rather than cutting out information.
-
-## Name
-Choose a self-explaining name for your project.
-
-## Description
-Let people know what your project can do specifically. Provide context and add a link to any reference visitors might be unfamiliar with. A list of Features or a Background subsection can also be added here. If there are alternatives to your project, this is a good place to list differentiating factors.
-
-## Badges
-On some READMEs, you may see small images that convey metadata, such as whether or not all the tests are passing for the project. You can use Shields to add some to your README. Many services also have instructions for adding a badge.
-
-## Visuals
-Depending on what you are making, it can be a good idea to include screenshots or even a video (you'll frequently see GIFs rather than actual videos). Tools like ttygif can help, but check out Asciinema for a more sophisticated method.
-
-## Installation
-Within a particular ecosystem, there may be a common way of installing things, such as using Yarn, NuGet, or Homebrew. However, consider the possibility that whoever is reading your README is a novice and would like more guidance. Listing specific steps helps remove ambiguity and gets people to using your project as quickly as possible. If it only runs in a specific context like a particular programming language version or operating system or has dependencies that have to be installed manually, also add a Requirements subsection.
-
-## Usage
-Use examples liberally, and show the expected output if you can. It's helpful to have inline the smallest example of usage that you can demonstrate, while providing links to more sophisticated examples if they are too long to reasonably include in the README.
-
-## Support
-Tell people where they can go to for help. It can be any combination of an issue tracker, a chat room, an email address, etc.
-
-## Roadmap
-If you have ideas for releases in the future, it is a good idea to list them in the README.
-
-## Contributing
-State if you are open to contributions and what your requirements are for accepting them.
-
-For people who want to make changes to your project, it's helpful to have some documentation on how to get started. Perhaps there is a script that they should run or some environment variables that they need to set. Make these steps explicit. These instructions could also be useful to your future self.
-
-You can also document commands to lint the code or run tests. These steps help to ensure high code quality and reduce the likelihood that the changes inadvertently break something. Having instructions for running tests is especially helpful if it requires external setup, such as starting a Selenium server for testing in a browser.
-
-## Authors and acknowledgment
-Show your appreciation to those who have contributed to the project.
+There is no fixed product-wide cap on feature count, module count, or total mod scope. Large plans are split into bounded, resumable work instead of one oversized prompt or file. Minecraft and Java formats, GPU/RAM, disk, model runtimes, and session quotas remain real execution limits and are treated as per-task resource boundaries.
 
 ## License
-For open source projects, say how it is licensed.
 
-## Project status
-If you have run out of energy or time for your project, put a note at the top of the README saying that development has slowed down or stopped completely. Someone may choose to fork your project or volunteer to step in as a maintainer or owner, allowing your project to keep going. You can also make an explicit request for maintainers.
+[MIT](LICENSE)
+
+
+## Integrity registration and execution evidence
+
+`minecraft_mod_ai.integrity_bootstrap.bootstrap_integrity()` registers all 346
+canonical leaf callables, their 692 input/output schemas, executable validators,
+and the actual YAML templates as one authority. Missing files, conflicting
+registrations and changed source fail closed. There are no `LENIENT` identities.
+Registration is separate from production admission: packaged leaf bindings remain
+`not_reviewed` until a matching candidate has real compile and GameTest evidence.
+A generic registered callable does not prove all 346 Minecraft behaviors.
+
+The generator consumes an explicit HOST render mold and bounded, schema-constrained
+slots. A candidate is generated in isolation, tested with Gradle, then admitted
+through `integrity_catalog.admit_evidenced_leaves`. Production dispatch checks the
+same input contract, generated content, implementation, validators, schemas,
+classpath, side and content-addressed evidence before materialization or reuse.
+
+```bash
+python tools/integrity_pipeline.py registration --minecraft 1.20.1 --output registration.json
+python tools/integrity_pipeline.py inspect --minecraft 1.20.1 --loader fabric --namespace named --java 17 --jar minecraft.jar --mappings mappings.tiny --source-namespace official --output api.json
+python tools/integrity_pipeline.py candidate --help
+python tools/verify_integrity_minecraft.py --output .mmm/integrity-validation
+```
+
+The inspection command parses JVM class files and Tiny v2 names/descriptors;
+API epochs are derived from declarations and separated by loader. Java validation
+uses the installed JDK compiler for syntax and classpath symbol attribution.
+Use a JDK matching the requested target. The reproducible evidence probe requires
+JDK 17 and network access, and runs Fabric 1.20.1 item registration through Gradle
+and a real GameTest. Its result is scoped to that item fixture and target.
+Evidence retains raw source, actual Gradle classpath, compiled classes, logs and
+XML test reports under the selected output directory. CI uploads these records.
+Missing evidence or zero executed tests never authorizes production.
+
+### Visual resources: no FLUX or standalone texture packs
+
+M.M.M no longer creates standalone texture/resource-pack ZIPs or generates
+AI textures using FLUX, diffusers, rembg/BiRefNet or other image backends.
+New complete proposals do not schedule image asset jobs, and old proposals with
+AI texture assets are rejected until migrated. Colab's normal installation no
+longer includes the `image` dependency extra or its image-model preflight.
+
+Fabric mod resource **documents** remain supported: item/block models, blockstates,
+recipes, loot tables and their references are required for gameplay. The
+extended-content generator uses existing vanilla Minecraft textures as a **generic
+temporary appearance** where custom image files were previously generated. It
+must not claim original artwork or custom visual quality. Existing valid
+mod-owned PNG resources are preserved. Missing entity UV textures or GUI artwork
+that cannot be represented by vanilla references must be reported as unsupported
+rather than silently invented.
+
+The retired image code remains in some legacy modules for compatibility and
+test migration, but it is not an active production backend. The
+`generate-textures` skill is retired in both canonical and packaged plugin
+skills, and the `asset-generation` capability is not buildable.
+
+### Plugin versus mod dependencies
+
+`capability_plugins.py` is an internal M.M.M capability manifest, not a
+generator of separately distributed Bukkit/Paper plugins. The deliverable is
+a **Fabric mod JAR** built for the exact version and loader the user selects.
+The direct implementation path never searches for external mods, fetches donor
+source, or selects replacement implementations. Dependencies explicitly provided
+by the user remain subject to selected-target compatibility checks.
+A standalone Paper/Bukkit plugin would require a different supported target and
+is not produced by this pipeline.
+
+### Direct construction verification
+
+MMM creates Java sources from the selected Minecraft/Fabric API and the current
+project's compiled classpath. The pipeline must preserve exact generated Java
+on failure, pass compiler diagnostics into repair, and require the real Gradle,
+GameTest, and runtime acceptance gates before declaring completion.
+
+External mod catalogue search, donor-source downloads, source transplantation,
+reuse candidate plans, and associated model reviews are not production steps.
+
+Run the targeted direct-path contracts with:
+
+```bash
+python -m pytest -q tests/test_external_source_reuse_removed.py tests/test_request_feature_implementation.py tests/test_feature_work_order.py
+```
