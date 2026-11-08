@@ -25,6 +25,12 @@ class MineflayerBridge:
     a timed-out or protocol-corrupt child is discarded before another call can run.
     """
 
+    WAIT_FOR_CONDITIONS = frozenset({
+        "inventory_contains", "held_item", "health", "food",
+        "position_near", "block_at", "entity_present",
+        "window_open", "window_closed", "spawned", "healthy",
+    })
+
     ACTIONS = frozenset(
         {
             "connect",

@@ -356,7 +356,7 @@ async function waitFor(params) {
       const { block, x, y, z } = blockAtParams(current, spec);
       const expectedRaw = spec.name ?? spec.block;
       if (expectedRaw == null) {
-        return { matched: true, type, name: block.name, position: { x, y, z } };
+        throw new Error("block_at requires an explicit expected block name");
       }
       const raw = safeRegistryName(expectedRaw, "block name");
       const shortName = localRegistryName(raw);

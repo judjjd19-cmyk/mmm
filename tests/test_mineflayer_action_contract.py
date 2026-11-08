@@ -127,3 +127,16 @@ def test_minimal_timeout_baseline_evaluates_predicate_at_least_once() -> None:
     assert "while (firstProbe || Date.now() - started < timeoutMs)" in source
     assert "firstProbe = false;" in source
     assert "Math.min(WAIT_POLL_MS, remainingMs)" in source
+
+
+
+def test_python_and_node_wait_condition_registries_match_exactly() -> None:
+    import json
+    match = re.search(
+        r"const WAIT_FOR_CONDITIONS = new Set\(\[(.*?)\]\)",
+        _bridge_source(), re.DOTALL,
+    )
+    assert match is not None, "Mineflayer wait-for condition registry missing"
+    declared = json.loads("[" + match.group(1) + "]")
+    assert set(declared) == MineflayerBridge.WAIT_FOR_CONDITIONS
+    assert "block_at requires an explicit expected block name" in _bridge_source()

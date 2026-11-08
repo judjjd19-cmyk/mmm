@@ -157,6 +157,27 @@ def run_playtest(
         if name not in observational and name != "wait_for":
             has_interaction = True
         if name == "wait_for":
+            condition = params.get("condition")
+            spec = condition if isinstance(condition, dict) else {"type": condition}
+            type_name = spec.get("type")
+            if type_name not in MineflayerBridge.WAIT_FOR_CONDITIONS:
+                raise CompleteProductionError(
+                    "PLAYTEST_CONDITION_UNSUPPORTED: " + str(type_name)
+                )
+            required_any = {
+                "inventory_contains": (("item", "name"),),
+                "held_item": (("item", "name"),),
+                "health": (("value", "min", "max"),),
+                "food": (("value", "min", "max"),),
+                "position_near": (("x",), ("y",), ("z",)),
+                "block_at": (("x",), ("y",), ("z",), ("name", "block")),
+                "entity_present": (("name", "entity"),),
+            }.get(type_name, ())
+            if any(not any(spec.get(option) is not None for option in options)
+                   for options in required_any):
+                raise CompleteProductionError(
+                    "PLAYTEST_CONDITION_INCOMPLETE: " + str(type_name)
+                )
             if not has_interaction:
                 raise CompleteProductionError(
                     "A playtest assertion must follow a gameplay interaction; "

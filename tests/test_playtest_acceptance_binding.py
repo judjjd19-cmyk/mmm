@@ -7,6 +7,11 @@ from minecraft_mod_ai.complete_orchestrator_support import CompleteProductionErr
 
 
 class _Bridge:
+    WAIT_FOR_CONDITIONS = frozenset({
+        "inventory_contains", "held_item", "health", "food",
+        "position_near", "block_at", "entity_present",
+        "window_open", "window_closed", "spawned", "healthy",
+    })
     ACTIONS = frozenset(
         {
             "connect",
@@ -38,12 +43,12 @@ def test_playtest_wait_for_must_cover_every_approved_acceptance_test(monkeypatch
         {
             "action": "wait_for",
             "acceptance_test": tests[0],
-            "params": {"condition": "inventory_has_token"},
+            "params": {"condition": {"type": "inventory_contains", "item": "minecraft:stone"}},
         },
         {
             "action": "wait_for",
             "acceptance_test": tests[1],
-            "params": {"condition": "token_use_succeeds"},
+            "params": {"condition": {"type": "held_item", "item": "minecraft:stone"}},
         },
     )
 
@@ -63,7 +68,7 @@ def test_playtest_rejects_missing_acceptance_test_coverage(monkeypatch) -> None:
         {
             "action": "wait_for",
             "acceptance_test": "first",
-            "params": {"condition": "ok"},
+            "params": {"condition": {"type": "inventory_contains", "item": "minecraft:stone"}},
         },
     )
 
@@ -78,7 +83,7 @@ def test_playtest_rejects_unapproved_acceptance_test_reference(monkeypatch) -> N
         {
             "action": "wait_for",
             "acceptance_test": "not-approved",
-            "params": {"condition": "ok"},
+            "params": {"condition": {"type": "inventory_contains", "item": "minecraft:stone"}},
         },
     )
 
@@ -93,7 +98,7 @@ def test_wait_for_before_any_interaction_cannot_certify_existing_world_state(
     monkeypatch.setattr(services, "MineflayerBridge", _Bridge)
     with pytest.raises(CompleteProductionError, match="assertion must follow"):
         services.run_playtest((
-            {"action": "wait_for", "params": {"condition": "inventory_contains"}},
+            {"action": "wait_for", "params": {"condition": {"type": "inventory_contains", "item": "minecraft:stone"}}},
             {"action": "walk_to", "params": {"x": 1, "y": 64, "z": 1}},
         ))
 
@@ -145,4 +150,35 @@ def test_preexisting_assertion_is_not_evidence_of_new_game_effect(monkeypatch):
             {"action": "wait_for", "params": {"condition": {
                 "type": "inventory_contains", "item": "minecraft:stone",
             }}},
+        ))
+
+
+
+@pytest.mark.parametrize("invalid_params,expected", [
+    ({"condition": "inventory_has_token"}, "PLAYTEST_CONDITION_UNSUPPORTED"),
+    ({"condition": {"type": "inventory_contains"}}, "PLAYTEST_CONDITION_INCOMPLETE"),
+    ({"condition": {"type": "block_at", "x": 1, "y": 64, "z": 1}},
+     "PLAYTEST_CONDITION_INCOMPLETE"),
+    ({"condition": {"type": "position_near", "x": 1, "z": 1}},
+     "PLAYTEST_CONDITION_INCOMPLETE"),
+])
+def test_invalid_wait_for_contract_fails_before_bot_connect(
+    monkeypatch, invalid_params, expected,
+):
+    class MustNotConnect(_Bridge):
+        def __init__(self):
+            raise AssertionError("validation must precede bot connection")
+
+    monkeypatch.setattr(services, "MineflayerBridge", MustNotConnect)
+    # The host verifier's condition catalog is immutable, even when its
+    # client is substituted for an isolated test.
+    MustNotConnect.WAIT_FOR_CONDITIONS = frozenset({
+        "inventory_contains", "held_item", "health", "food",
+        "position_near", "block_at", "entity_present",
+        "window_open", "window_closed", "spawned", "healthy",
+    })
+    with pytest.raises(CompleteProductionError, match=expected):
+        services.run_playtest((
+            {"action": "walk_to", "params": {"x": 1, "y": 64, "z": 1}},
+            {"action": "wait_for", "params": invalid_params},
         ))
