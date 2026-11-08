@@ -1,6 +1,8 @@
 """Generic worksheet field repair with no invented gameplay defaults."""
 from __future__ import annotations
 
+import pytest
+
 from minecraft_mod_ai import authored_structured_design as design
 from minecraft_mod_ai.worksheet_atomic_chunker import worksheet_chunk_schema, pack_section_concerns
 
@@ -41,7 +43,6 @@ def test_model_reauthors_only_failed_page_with_host_provenance(monkeypatch):
 
 
 def test_persistent_blank_response_is_not_misreported_as_implemented(monkeypatch):
-    import pytest
     page_spec = next(p for p in pack_section_concerns("behavior_contract") if "actors" in p)
     def fake(router, prompt, messages, page, schema, state_symbols, *, section_context, on_additional_call):
         fields = page_spec.field_projection["actors"]
