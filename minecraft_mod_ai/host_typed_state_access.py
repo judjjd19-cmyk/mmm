@@ -23,21 +23,27 @@ def render_typed_state_accessors(variables) -> str:
         java_type = _java_type(kind)
         literal = json.dumps(name, ensure_ascii=True)
         default = _default_value(variable)
-        members.append(f"""public static synchronized {java_type} readState_{name}() {{
+        owner = str(variable.get("owner") or "").strip()
+        # A per-player, per-team, per-ship, etc. accessor must not advertise
+        # a zero-context overload: such calls cannot select an owner safely.
+        global_owner = owner in {"server", "global", "system"}
+        no_context_read = (f"""public static synchronized {java_type} readState_{name}() {{
     return readState_{name}(java.util.Map.of());
 }}
 
-public static synchronized {java_type} readState_{name}({context_type} context) {{
+""" if global_owner else "")
+        no_context_write = (f"""public static synchronized void writeState_{name}({java_type} value) {{
+    setState({literal}, value);
+}}
+
+""" if global_owner else "")
+        members.append(f"""{no_context_read}public static synchronized {java_type} readState_{name}({context_type} context) {{
     Object value = getState({literal}, context);
     if (value == null) value = {default};
     return {_state_read(kind, 'value')};
 }}
 
-public static synchronized void writeState_{name}({java_type} value) {{
-    setState({literal}, value);
-}}
-
-public static synchronized void writeState_{name}({java_type} value, {context_type} context) {{
+{no_context_write}public static synchronized void writeState_{name}({java_type} value, {context_type} context) {{
     setState({literal}, value, context);
 }}""")
     return "\n\n".join(members)

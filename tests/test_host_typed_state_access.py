@@ -44,10 +44,11 @@ public class StateProbe {
         AuthoredStateModel.writeState_credits(25L);
         java.util.Map<String, Object> context = new java.util.HashMap<>();
         context.put("credits", 41L);
-        if (AuthoredStateModel.readState_credits(context) != 41L) throw new AssertionError("read overlay");
+        if (AuthoredStateModel.readState_credits(context) != 25L) throw new AssertionError("event input shadowed server state");
         if (AuthoredStateModel.readState_credits() != 25L) throw new AssertionError("read mutated state");
         AuthoredStateModel.writeState_credits(53L, context);
         if (AuthoredStateModel.readState_credits(context) != 53L || AuthoredStateModel.readState_credits() != 53L) throw new AssertionError("write context");
+        if (((Number)context.get("credits")).longValue() != 41L) throw new AssertionError("input context mutated");
         AuthoredStateModel.setState("count", null);
         if (AuthoredStateModel.readState_count() != 7) throw new AssertionError("declared default");
         System.out.println("STATE_ACCESS_PASS");
@@ -205,3 +206,44 @@ def test_host_state_contract_reaches_generated_members_lifecycle_and_repair(tmp_
     assert any(name.startswith("repair_") for name in calls)
     if side == "CLIENT":
         assert "submit_java_entrypoint_source" in calls
+
+
+
+def test_scoped_typed_accessors_do_not_expose_contextless_calls(tmp_path):
+    """Authoritative player/ship state requires its owner identity at the API."""
+    source = render_production_state_java(_state_section(variables=[
+        {"name": "hull", "type": "int", "default": "100",
+         "owner": "ship", "unit": "hitpoints", "domain": "0..100"},
+    ]), package_name="proof")
+    assert "readState_hull(java.util.Map<String, Object> context)" in source
+    assert "writeState_hull(int value, java.util.Map<String, Object> context)" in source
+    assert "readState_hull()" not in source
+    assert "writeState_hull(int value)" not in source
+
+    javac = shutil.which("javac")
+    if not javac:
+        pytest.skip("JDK required")
+    state = tmp_path / "AuthoredStateModel.java"
+    state.write_text(source, encoding="utf-8")
+    probe = tmp_path / "ScopedAccessorProbe.java"
+    probe.write_text(r"""package proof;
+public class ScopedAccessorProbe {
+    public static void main(String[] args) {
+        var a = java.util.Map.<String,Object>of("ship", "ship-1");
+        var b = java.util.Map.<String,Object>of("ship", "ship-2");
+        AuthoredStateModel.writeState_hull(80,a);
+        if (AuthoredStateModel.readState_hull(a)!=80) throw new AssertionError();
+        if (AuthoredStateModel.readState_hull(b)!=100) throw new AssertionError();
+    }
+}""", encoding="utf-8")
+    built = subprocess.run(
+        [javac, "-d", str(tmp_path), str(state), str(probe)],
+        capture_output=True, text=True, timeout=40,
+    )
+    assert built.returncode == 0, built.stderr
+    run = subprocess.run(
+        [str(Path(javac).with_name("java")), "-cp", str(tmp_path),
+         "proof.ScopedAccessorProbe"],
+        capture_output=True, text=True, timeout=40,
+    )
+    assert run.returncode == 0, run.stderr
