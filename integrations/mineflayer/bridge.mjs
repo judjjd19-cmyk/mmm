@@ -1,0 +1,1 @@
+../../minecraft_mod_ai/integrations/mineflayer/bridge.mjs

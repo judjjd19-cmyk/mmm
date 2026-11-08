@@ -1,0 +1,46 @@
+id: design/content_entity
+task: Identify exactly one concrete Minecraft content entity explicitly required by the current requirement.
+record_schema:
+  type: object
+  properties:
+    entity_id:
+      type: string
+      minLength: 1
+      maxLength: 64
+      pattern: ^[a-z][a-z0-9_]+$
+    kind:
+      type: string
+      minLength: 1
+      maxLength: 32
+      pattern: ^[a-z][a-z0-9_]*$
+    role:
+      type: string
+      minLength: 1
+      maxLength: 128
+  required:
+    - role
+    - kind
+    - entity_id
+  additionalProperties: false
+rules:
+  - Read the original game request and canonical gameplay requirements together with the resource/UI constraints. Engineering names alone do not describe the requested player-facing content.
+  - allowed_content_kinds supplies the authoritative concrete content vocabulary for both discovery and record authoring. The kind field is bound to that same vocabulary; use only a host-allowed kind.
+  - When coverage_ref is supplied, resolve that one already-authored resource/UI obligation. Shared gameplay context explains it but does not authorize unrelated entities. Reuse an existing entity when it implements the same obligation.
+  - A resource/UI concern describes an obligation, not an entity kind. Displayed state does not imply a GUI, and interactions do not imply networking. Identify the actual content owner from the authored requirement; create a screen only when a screen is explicitly required.
+  - Reusing an existing entity preserves its kind. A separate screen associated with a block has its own entity_id and a relation to the block; never classify the block itself as a GUI to cover a display obligation.
+  - minimum_entity_count is host-owned. This template is only for primary content owners. Engineering-only registry/data-resource obligations are not invoked here and cannot create primary content identities.
+  - Emit only a host-allowed primary Minecraft content capability such as an item, block, entity, GUI, dimension, or supported behavior. Recipes and registry tags are graph-level resource definitions derived later by the host from explicit structured data-resource records.
+  - System-level mechanics belong in design decisions and relations between concrete content entities.
+  - A gameplay event, unlock trigger, algorithm, system manager, or UI renderer class is not an entity loot table, a dimension, or a registry item by itself. Do not invent a loot owner or physical dimension to implement these events.
+  - "For an authored gameplay step that mines/collects resources, builds or upgrades equipment, trades, fights, travels, or explores: identify the Minecraft item, block, entity, dimension, or other playable owner actually required by that operation; a screen, status page, registry label, or 'Planned:' text is not the operation."
+  - Only emit kind=gui when the authored requirement explicitly calls for a screen; a screen cannot replace the server-authoritative action or recipe. Never turn ship construction, a market transaction, resource farming, or interplanetary travel into a display-only screen as a substitute for gameplay.
+  - Entity loot is never a standalone primary content owner; only an explicit registered entity dropping an explicit registered item may produce ENTITY_LOOT through a drops relation.
+  - A dimension means a concrete Minecraft world/dimension, not a game mode, menu, UI screen, ship upgrade, or generic gameplay stage. A GUI means an actual user-interactive screen, not an invisible event or internal method.
+  - Code registries, definition catalogs, lookup tables, manager classes, and other implementation-only structures are not Minecraft content entities. Exclude those structures individually; still identify the concrete primary items, blocks, screens, or other content required by the gameplay they support.
+  - A mixed requirement containing an implementation-only structure is not an empty content requirement. Return no entities only when the entire supplied gameplay requirement needs no concrete content from the allowed vocabulary.
+  - Use block_entity only for runtime state physically attached to a placed block. Never use block_entity as a synonym for a code registry, data catalog, or general module registry.
+  - Never emit registry_tag, crafting_recipe, or smelting_recipe from this template. Those identities are host-derived only after concrete target entities exist.
+  - Describe the authored semantic role of this concrete content entity, not an implementation module or file.
+  - Reuse a host-supplied existing entity_id only when its meaning and role are identical; otherwise create one deterministic lowercase identifier from the explicit requirement.
+  - Do not truncate two different semantic entities to the same identifier prefix. Keep distinguishing words when possible; global collision resolution remains host-owned.
+  - Emit one entity per record. The host controls repetition and must stop or block before invoking this template when meaning is unresolved.

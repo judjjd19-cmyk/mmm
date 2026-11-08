@@ -1,0 +1,338 @@
+name: Production Kill Gates
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      # Every runtime, test, notebook or workflow change can invalidate the
+      # executable Colab production pipeline. Select ALL test files, not only
+      # files mentioned in a manually curated workflow path allowlist.
+      - 'minecraft_mod_ai/**'
+      - 'tests/**'
+      - 'tools/**'
+      - 'M.M.M_Make_Mincraft_Mode_Colab.ipynb'
+      - '.github/workflows/**'
+      - 'minecraft_mod_ai/llama_*.py'
+      - 'minecraft_mod_ai/qwen*.py'
+      - 'minecraft_mod_ai/generation_output_budget.py'
+      - 'minecraft_mod_ai/model_context_budget.py'
+      - 'minecraft_mod_ai/model_output_atomicity_contract.py'
+      - 'minecraft_mod_ai/execution_contract_policy.py'
+      - 'minecraft_mod_ai/typed_host_generation_contract.py'
+      - 'minecraft_mod_ai/generation_target_compile.py'
+      - 'minecraft_mod_ai/generation_compile_state.py'
+      - 'minecraft_mod_ai/generation_verification_contract.py'
+      - 'minecraft_mod_ai/generation_evidence_controller.py'
+      - 'minecraft_mod_ai/generation_verifier_resilience.py'
+      - 'minecraft_mod_ai/structural_minecraft_runtime_contract.py'
+      - 'minecraft_mod_ai/authored_structured_design.py'
+      - 'minecraft_mod_ai/planning_contract_ssot.py'
+      - 'minecraft_mod_ai/planning_detail_contract.py'
+      - 'minecraft_mod_ai/planning_detail_slots.py'
+      - 'minecraft_mod_ai/planning_handoff_contract.py'
+      - 'minecraft_mod_ai/typed_plan_ir.py'
+      - 'minecraft_mod_ai/typed_plan_production.py'
+      - 'minecraft_mod_ai/task_artifact_contract.py'
+      - 'tests/test_typed_plan_ir.py'
+      - 'minecraft_mod_ai/java_generation_policy.py'
+      - 'tests/test_execution_contract_policy.py'
+      - 'minecraft_mod_ai/model_adapters/**'
+      - 'minecraft_mod_ai/model_router.py'
+      - 'minecraft_mod_ai/performance_final_tuning.py'
+      - 'minecraft_mod_ai/performance_final_contract.py'
+      - 'minecraft_mod_ai/model_registry.py'
+      - 'minecraft_mod_ai/resource_contracts.py'
+      - 'minecraft_mod_ai/production_contract.py'
+      - 'minecraft_mod_ai/authored_document_contract.py'
+      - 'minecraft_mod_ai/authored_section_ids.py'
+      - 'minecraft_mod_ai/complete_planner.py'
+      - 'minecraft_mod_ai/authored_production.py'
+      - 'minecraft_mod_ai/planning_detail_template.py'
+      - 'minecraft_mod_ai/implementation_decisions.py'
+      - 'minecraft_mod_ai/task_template_catalog.py'
+      - 'minecraft_mod_ai/acceptance_contracts.py'
+      - 'minecraft_mod_ai/quality_evidence.py'
+      - 'minecraft_mod_ai/research_rag_performance.py'
+      - 'minecraft_mod_ai/source_observation_context.py'
+      - 'minecraft_mod_ai/generator.py'
+      - 'minecraft_mod_ai/texture_equivalence_cache.py'
+      - 'minecraft_mod_ai/extended_registration_contract.py'
+      - 'minecraft_mod_ai/work_graph_state_transition_contract.py'
+      - 'minecraft_mod_ai/work_graph_receipt_read.py'
+      - 'minecraft_mod_ai/work_graph.py'
+      - 'minecraft_mod_ai/__init__.py'
+      - 'tools/verify_integrity_minecraft.py'
+      - 'tests/test_llama_*.py'
+      - 'tests/test_qwen*.py'
+      - '.github/workflows/production-kill-gates.yml'
+      - 'tests/test_runtime_pipeline_trigger_coverage.py'
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  # Every kill gate runs the WHOLE test suite. Retain the in-progress failure
+  # diagnostics, but coalesce obsolete pending commits to the newest HEAD.
+  # Per-SHA groups queued hundreds of redundant 8-lane runs and delayed the
+  # evidence needed for the next fix. Partial CI independently queues each
+  # commit's changed-file checks; whole-suite coverage is not dropped here.
+  # Coalesce obsolete pending full-suite runs to the latest branch HEAD.
+  # An in-progress run is retained by cancel-in-progress: false.
+  # GitHub can cancel an older pending run even when running jobs are preserved.
+  group: production-kill-gates-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  PYTHONUTF8: "1"
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+
+jobs:
+  file-plan:
+    name: Discover every test file
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      lane1: ${{ steps.plan.outputs.lane1 }}
+      lane2: ${{ steps.plan.outputs.lane2 }}
+      lane3: ${{ steps.plan.outputs.lane3 }}
+      lane4: ${{ steps.plan.outputs.lane4 }}
+      lane5: ${{ steps.plan.outputs.lane5 }}
+      lane6: ${{ steps.plan.outputs.lane6 }}
+      lane7: ${{ steps.plan.outputs.lane7 }}
+      lane8: ${{ steps.plan.outputs.lane8 }}
+    steps:
+      - uses: actions/checkout@v6
+      - id: plan
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          from pathlib import Path
+          from tools.ci_test_matrix import build_file_lanes
+
+          expected = sorted(path.as_posix() for path in Path("tests").glob("test_*.py"))
+          assert expected, "no test files discovered"
+
+          # Eight long-lived runners amortize dependency installation while each
+          # pytest test file keeps its own process and failure artifact.
+          # max_jobs_per_lane is deliberately set from the discovered file count here:
+          # these are no longer GitHub matrix cells, so no matrix-capacity limit applies.
+          lanes = build_file_lanes(
+              expected,
+              lane_count=8,
+              max_jobs_per_lane=len(expected),
+          )
+          cells = [cell for lane in lanes for cell in lane]
+          actual = [cell["files"][0] for cell in cells]
+          assert len(cells) == len(expected), (len(cells), len(expected))
+          assert len(actual) == len(set(actual)), "duplicate test files in kill-gate lanes"
+          assert sorted(actual) == expected, "kill-gate lanes omitted or invented test files"
+          assert all(len(cell["files"]) == 1 for cell in cells), "a kill-gate cell owns multiple files"
+
+          for index, lane in enumerate(lanes, 1):
+              payload = json.dumps(lane, separators=(",", ":"))
+              print(f"lane{index}={payload}")
+          print(f"production kill gates: files={len(expected)} lanes={[len(lane) for lane in lanes]}", file=__import__('sys').stderr)
+          PY
+
+  collection-contract:
+    name: Whole-suite collection contract
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: python -m pip install --prefer-binary -e '.[dev,ui]'
+      - name: Collect every test without import errors
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p audit/kill-gates
+          python -m pytest --collect-only -q 2>&1 | tee audit/kill-gates/collection.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: kill-gate-collection-${{ github.sha }}
+          path: audit/kill-gates/collection.log
+          if-no-files-found: warn
+
+  # An import/collection failure cannot produce a valid suite execution.
+  # Do not spend eight expensive runners on an already-invalid suite; the
+  # always() gate still reports collection failure and all skipped lanes.
+  lane1:
+    name: Kill gate lane L1
+    needs: [file-plan, collection-contract]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      TEST_CELLS_JSON: ${{ needs.file-plan.outputs.lane1 }}
+      LANE_ID: L1
+    steps: &test_steps
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+          cache: pip
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          # The full discovered suite includes Java 21 compile fixtures.
+          # Java 21 can also compile targets using --release 17; Java 17
+          # cannot execute javac --release 21.
+          java-version: "21"
+      - run: python -m pip install --prefer-binary -e '.[dev,ui]'
+      - name: Run every lane file in its own pytest process
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "audit/kill-gates/${LANE_ID}"
+          python - <<'PY' > /tmp/test-cells.tsv
+          import json
+          import os
+
+          cells = json.loads(os.environ["TEST_CELLS_JSON"])
+          assert cells, "kill-gate lane is empty"
+          for cell in cells:
+              files = cell["files"]
+              assert len(files) == 1, f"kill-gate cell must own one file, got {files!r}"
+              print(f"{cell['id']}\t{files[0]}")
+          PY
+          test -s /tmp/test-cells.tsv
+
+          failures=0
+          while IFS=$'\t' read -r cell_id test_file; do
+            echo "::group::${LANE_ID}/${cell_id} ${test_file}"
+            if ! python tools/pytest_diagnostics.py \
+              --log "audit/kill-gates/${LANE_ID}/${cell_id}.log" \
+              --junit "audit/kill-gates/${LANE_ID}/${cell_id}.xml" \
+              --durations 25 \
+              --maxfail 100 \
+              "$test_file"; then
+              failures=$((failures + 1))
+              echo "::error file=${test_file}::${LANE_ID}/${cell_id} failed"
+            fi
+            echo "::endgroup::"
+          done < /tmp/test-cells.tsv
+
+          if (( failures > 0 )); then
+            echo "${LANE_ID}: ${failures} isolated test file(s) failed"
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: kill-gate-${{ env.LANE_ID }}-${{ github.sha }}
+          path: audit/kill-gates/${{ env.LANE_ID }}/
+          if-no-files-found: warn
+
+  lane2:
+    name: Kill gate lane L2
+    needs: [file-plan, collection-contract]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      TEST_CELLS_JSON: ${{ needs.file-plan.outputs.lane2 }}
+      LANE_ID: L2
+    steps: *test_steps
+
+  lane3:
+    name: Kill gate lane L3
+    needs: [file-plan, collection-contract]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      TEST_CELLS_JSON: ${{ needs.file-plan.outputs.lane3 }}
+      LANE_ID: L3
+    steps: *test_steps
+
+  lane4:
+    name: Kill gate lane L4
+    needs: [file-plan, collection-contract]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      TEST_CELLS_JSON: ${{ needs.file-plan.outputs.lane4 }}
+      LANE_ID: L4
+    steps: *test_steps
+
+  lane5:
+    name: Kill gate lane L5
+    needs: [file-plan, collection-contract]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      TEST_CELLS_JSON: ${{ needs.file-plan.outputs.lane5 }}
+      LANE_ID: L5
+    steps: *test_steps
+
+  lane6:
+    name: Kill gate lane L6
+    needs: [file-plan, collection-contract]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      TEST_CELLS_JSON: ${{ needs.file-plan.outputs.lane6 }}
+      LANE_ID: L6
+    steps: *test_steps
+
+  lane7:
+    name: Kill gate lane L7
+    needs: [file-plan, collection-contract]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      TEST_CELLS_JSON: ${{ needs.file-plan.outputs.lane7 }}
+      LANE_ID: L7
+    steps: *test_steps
+
+  lane8:
+    name: Kill gate lane L8
+    needs: [file-plan, collection-contract]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      TEST_CELLS_JSON: ${{ needs.file-plan.outputs.lane8 }}
+      LANE_ID: L8
+    steps: *test_steps
+
+  gate:
+    name: Production Kill Gate
+    if: ${{ always() }}
+    timeout-minutes: 5
+    needs: [file-plan, collection-contract, lane1, lane2, lane3, lane4, lane5, lane6, lane7, lane8]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fail closed on every mandatory result
+        env:
+          PLAN: ${{ needs.file-plan.result }}
+          COLLECTION: ${{ needs.collection-contract.result }}
+          LANE1: ${{ needs.lane1.result }}
+          LANE2: ${{ needs.lane2.result }}
+          LANE3: ${{ needs.lane3.result }}
+          LANE4: ${{ needs.lane4.result }}
+          LANE5: ${{ needs.lane5.result }}
+          LANE6: ${{ needs.lane6.result }}
+          LANE7: ${{ needs.lane7.result }}
+          LANE8: ${{ needs.lane8.result }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf 'plan=%s collection=%s lanes=%s,%s,%s,%s,%s,%s,%s,%s\n' \
+            "$PLAN" "$COLLECTION" "$LANE1" "$LANE2" "$LANE3" "$LANE4" \
+            "$LANE5" "$LANE6" "$LANE7" "$LANE8"
+          test "$PLAN" = success
+          test "$COLLECTION" = success
+          test "$LANE1" = success
+          test "$LANE2" = success
+          test "$LANE3" = success
+          test "$LANE4" = success
+          test "$LANE5" = success
+          test "$LANE6" = success
+          test "$LANE7" = success
+          test "$LANE8" = success

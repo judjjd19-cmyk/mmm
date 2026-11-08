@@ -1,0 +1,66 @@
+name: Cross-stage Contract ABI (fast)
+
+# Run on every change, not only a hand-maintained subset of producer paths.
+# This intentionally starts independently of slower build/Gradle/model CI jobs.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Keep running ABI diagnostics intact, but coalesce superseded pending
+# commits to the latest HEAD. The per-SHA group accumulated hundreds of
+# queued runs and prevented the newest contract fix from getting feedback.
+# Partial CI separately retains per-commit diff coverage.
+concurrency:
+  group: cross-stage-contract-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  contract-abi:
+    name: Contract producer-consumer preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Install core and test dependencies only (no model downloads)
+        run: python -m pip install --prefer-binary -e ".[dev]"
+      - name: Run cross-stage contract ABI fixtures
+        run: >-
+          python -m pytest -q
+          tests/test_cross_stage_contract_abi.py
+          tests/test_canonical_source_slot_repair.py
+          tests/test_typed_plan_ir.py
+          tests/test_typed_event_ir.py
+          tests/test_typed_platform_ir.py
+          tests/test_typed_plan_authoring.py
+          tests/test_debug_workflow_publication_audit.py
+          tests/test_planner_state_authoring.py
+          tests/test_state_provenance_contract.py
+          tests/test_debug_fixture_epoch_contract.py
+          tests/test_debug_model_path.py
+          tests/test_debug_prebuilt_plan.py
+          tests/test_colab_debug_fixture_path.py
+          tests/test_debug_mode_fixture_roundtrip.py
+          tests/test_external_source_reuse_removed.py
+          tests/test_published_block_item_catalog.py
+          tests/test_modern_block_item_resources.py
+          tests/test_block_strength_lowering.py
+          tests/test_acceptance_trailing_newline_regression.py
+          tests/test_full_ci_production_admission.py
+          tests/test_real_model_gpu_e2e_ci_contract.py
+          tests/test_runtime_pipeline_trigger_coverage.py
+      - name: Verify host capability preflight before model execution
+        run: >-
+          python -c
+          "from minecraft_mod_ai.typed_host_capabilities import typed_host_capability_contracts;
+          from minecraft_mod_ai.typed_plan_ir import validate_typed_host_capability_contracts;
+          validate_typed_host_capability_contracts(typed_host_capability_contracts());
+          print('CURRENT capability registry/Typed PlanIR ABI: PASS')"

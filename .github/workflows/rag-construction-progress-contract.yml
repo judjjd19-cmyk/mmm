@@ -1,0 +1,141 @@
+name: Host Java and Construction Progress Contracts
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'minecraft_mod_ai/construction_generation.py'
+      - 'minecraft_mod_ai/construction_host_source.py'
+      - 'minecraft_mod_ai/host_prerequisite_api.py'
+      - 'minecraft_mod_ai/host_typed_state_access.py'
+      - 'minecraft_mod_ai/production_state_compiler.py'
+      - 'minecraft_mod_ai/production_checkpoint_policy.py'
+      - 'minecraft_mod_ai/javac_bridge.py'
+      - 'minecraft_mod_ai/java_symbol_resolver.py'
+      - 'minecraft_mod_ai/integrity_validators.py'
+      - 'minecraft_mod_ai/integrity_dispatcher.py'
+      - 'minecraft_mod_ai/host_verified_entity_type.py'
+      - 'minecraft_mod_ai/host_verified_entity_registry.py'
+      - 'minecraft_mod_ai/host_fabric_initializer_wiring.py'
+      - 'minecraft_mod_ai/construction_host_member_repair.py'
+      - 'minecraft_mod_ai/host_java_imports.py'
+      - 'minecraft_mod_ai/first_pass_java_source.py'
+      - 'minecraft_mod_ai/host_fabric_callback_abi.py'
+      - 'minecraft_mod_ai/host_behavior_event_binding.py'
+      - 'minecraft_mod_ai/construction_type_contracts.py'
+      - 'minecraft_mod_ai/construction_journal.py'
+      - 'minecraft_mod_ai/model_router.py'
+      - 'minecraft_mod_ai/model_adapters/llama_cpp_adapter.py'
+      - 'minecraft_mod_ai/llama_server_hardware_policy.py'
+      - 'minecraft_mod_ai/llama_structured_decode_policy.py'
+      - 'minecraft_mod_ai/construction_source_repair.py'
+      - 'minecraft_mod_ai/first_pass_java_declarations.py'
+      - 'minecraft_mod_ai/artifact_graph_executor.py'
+      - 'minecraft_mod_ai/construction_memory.py'
+      - 'minecraft_mod_ai/construction_declaration_choices.py'
+      - 'tests/test_first_pass_java_source.py'
+      - 'tests/test_host_fabric_callback_abi.py'
+      - 'tests/test_host_fabric_event_catalog.py'
+      - 'tests/test_host_behavior_event_dispatch.py'
+      - 'tools/verify_fabric_event_catalog.py'
+      - 'tests/test_host_java_imports.py'
+      - 'tests/test_construction_host_source.py'
+      - 'tests/test_host_prerequisite_api.py'
+      - 'tests/test_host_typed_state_access.py'
+      - 'tests/test_production_state_compiler.py'
+      - 'tests/test_production_checkpoint_fingerprint.py'
+      - 'tests/test_host_verified_entity_type.py'
+      - 'tests/test_host_verified_entity_registry.py'
+      - 'tests/test_host_fabric_initializer_wiring.py'
+      - 'tests/test_javac_generated_dependency_proof.py'
+      - 'tests/test_construction_host_member_repair.py'
+      - 'tests/test_construction_java_member_journal.py'
+      - 'tests/test_host_java_implementation_transport.py'
+      - 'tests/test_java_source_correction_focus.py'
+      - 'tests/test_java_json_decode_loop_recovery.py'
+      - 'tests/test_native_java_decode_strategy_recovery.py'
+      - 'tests/test_artifact_java_source_ports.py'
+      - 'tests/test_construction_operation_progress_gate.py'
+      - '.github/workflows/rag-construction-progress-contract.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rag-construction-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+          cache: pip
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+      - run: python -m pip install --prefer-binary -e '.[dev]'
+      - name: Compile changed production entrypoints
+        run: |
+          python -m py_compile \
+            minecraft_mod_ai/construction_generation.py \
+            minecraft_mod_ai/construction_host_source.py \
+            minecraft_mod_ai/host_prerequisite_api.py \
+            minecraft_mod_ai/host_typed_state_access.py \
+            minecraft_mod_ai/production_state_compiler.py \
+            minecraft_mod_ai/production_checkpoint_policy.py \
+            minecraft_mod_ai/javac_bridge.py \
+            minecraft_mod_ai/java_symbol_resolver.py \
+            minecraft_mod_ai/integrity_validators.py \
+            minecraft_mod_ai/integrity_dispatcher.py \
+            minecraft_mod_ai/host_verified_entity_type.py \
+            minecraft_mod_ai/host_verified_entity_registry.py \
+            minecraft_mod_ai/host_fabric_initializer_wiring.py \
+            minecraft_mod_ai/construction_host_member_repair.py \
+            minecraft_mod_ai/host_java_imports.py \
+            minecraft_mod_ai/first_pass_java_source.py \
+            minecraft_mod_ai/host_fabric_callback_abi.py \
+            minecraft_mod_ai/host_behavior_event_binding.py \
+            minecraft_mod_ai/construction_journal.py \
+            minecraft_mod_ai/model_router.py \
+            minecraft_mod_ai/model_adapters/llama_cpp_adapter.py \
+            minecraft_mod_ai/llama_server_hardware_policy.py \
+            minecraft_mod_ai/construction_source_repair.py \
+            minecraft_mod_ai/first_pass_java_declarations.py \
+            minecraft_mod_ai/artifact_graph_executor.py \
+            minecraft_mod_ai/construction_declaration_choices.py
+      - name: Run regression contracts
+        run: |
+          python -m pytest -q --maxfail=1 \
+            tests/test_first_pass_java_source.py \
+            tests/test_host_fabric_callback_abi.py \
+            tests/test_host_fabric_event_catalog.py \
+            tests/test_host_behavior_event_dispatch.py \
+            tests/test_host_java_imports.py \
+            tests/test_construction_host_source.py \
+            tests/test_host_prerequisite_api.py \
+            tests/test_host_typed_state_access.py \
+            tests/test_production_state_compiler.py \
+            tests/test_production_checkpoint_fingerprint.py \
+            tests/test_host_verified_entity_type.py \
+            tests/test_host_verified_entity_registry.py \
+            tests/test_host_fabric_initializer_wiring.py \
+            tests/test_javac_generated_dependency_proof.py \
+            tests/test_construction_host_member_repair.py \
+            tests/test_construction_java_member_journal.py \
+            tests/test_host_java_implementation_transport.py \
+            tests/test_java_source_correction_focus.py \
+            tests/test_java_json_decode_loop_recovery.py \
+            tests/test_native_java_decode_strategy_recovery.py \
+            tests/test_artifact_java_source_ports.py \
+            tests/test_construction_operation_progress_gate.py
+      - name: Compile real Minecraft 26.2 Fabric callback registrations
+        run: |
+          python tools/verify_fabric_event_catalog.py \
+            --cache-dir "$RUNNER_TEMP/mmm-fabric-event-proof"

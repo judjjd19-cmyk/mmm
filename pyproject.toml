@@ -1,0 +1,119 @@
+[build-system]
+requires = ["setuptools>=77.0.3"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mmm-make-mincraft-mode"
+version = "0.8.0"
+description = "Minecraft Fabric mod production system with immutable planning, request-resolved implementation methods, sharded generation, indexed repair, runtime playtests and distribution"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "M.M.M Make Mincraft Mode contributors" }]
+dependencies = [
+  "PyYAML>=6.0.2,<7",
+  "anyio>=4.4,<5",
+  "httpx>=0.27,<1",
+  "jsonschema>=4.23,<5",
+  "json-repair==0.*",
+  "lark>=1.3.1,<2",
+  "markdown-it-py>=4,<5",
+  "mcp==2.0.0",
+  "packaging>=24,<27",
+  "tree-sitter>=0.26,<0.27",
+  "tree-sitter-java==0.23.5",
+]
+
+[project.optional-dependencies]
+local-model = [
+  "accelerate>=1.0,<2",
+  "fastapi>=0.100.0",
+  "huggingface-hub>=0.28,<2",
+  "Jinja2>=3.1,<4",
+  "openai>=1,<3",
+  "Pillow>=10.4,<13",
+  "pydantic-settings>=2.0.1",
+  "safetensors>=0.4,<1",
+  "sse-starlette>=1.6.1",
+  "starlette-context>=0.3.6,<0.4",
+  "transformers>=4.52.0",
+  "uvicorn>=0.22.0",
+  "websockets>=12,<16",
+]
+transformers-bnb = [
+  "bitsandbytes>=0.45,<1; sys_platform == 'linux'",
+]
+rag = [
+  "numpy>=1.26,<2.4",
+  "sentence-transformers>=3.0,<6",
+]
+ui = ["gradio>=6.24,<7"]
+image = [
+  # Keep the Colab preinstalled NumPy 2.1.x eligible; wheel consistency is enforced by setup.
+  "numpy>=2.1,<2.4",
+  "bitsandbytes>=0.45,<1; sys_platform == 'linux'",
+  "diffusers>=0.39,<1",
+  "peft>=0.17,<1",
+  # Colab NumPy 2.1.3: rembg>=2.0.70 requires NumPy>=2.3.
+  # 2.0.67 exposes BiRefNetSessionGeneral for direct, bounded ONNX sessions.
+  "rembg[cpu]>=2.0.67,<2.0.68",
+  "sentencepiece>=0.2,<1",
+  "transformers>=4.56.0",
+]
+speech = []
+production-audio = []
+dev = [
+  "nbformat>=5.10,<6",
+  "numpy>=1.26,<3",
+  "Pillow>=10.4,<13",
+  "pytest>=8,<10",
+  "ruff>=0.16,<1",
+  "setuptools>=77.0.3",
+  "vulture>=2.14,<3",
+  "tomli>=2; python_version < '3.11'",
+]
+
+[project.scripts]
+mmm = "minecraft_mod_ai.cli:main"
+minecraft-mod-ai = "minecraft_mod_ai.cli:main"
+mmm-mcp = "minecraft_mod_ai.mcp_server:main"
+mmm-mod-generation-mcp = "minecraft_mod_ai.mod_generation_mcp_server:main"
+jdtls = "minecraft_mod_ai.jdtls_bootstrap:main"
+
+[project.urls]
+Repository = "https://github.com/jujumelona/M.M.M-Make-Mincraft-Mode"
+Colab = "https://colab.research.google.com/github/jujumelona/M.M.M-Make-Mincraft-Mode/blob/main/M.M.M_Make_Mincraft_Mode_Colab.ipynb"
+Issues = "https://github.com/jujumelona/M.M.M-Make-Mincraft-Mode/issues"
+
+[tool.setuptools]
+py-modules = ["download_resources"]
+include-package-data = true
+
+[tool.setuptools.packages.find]
+include = ["minecraft_mod_ai*"]
+namespaces = false
+
+[tool.setuptools.package-data]
+minecraft_mod_ai = [
+  "config/*.yaml",
+  "templates/**/*.yaml",
+  "templates/**/*.json",
+  "templates/**/*.java.fmt",
+  "templates/**/*.jinja",
+  "packaged_skills.json",
+  "integrations/mineflayer/*",
+  "data/host_version_catalog.json",
+  "data/java_source_grammar.json",
+  "data/official_version_evidence.json",
+  "jvm_owner/*.gradle",
+  "jvm_owner/gradle.lockfile",
+  "jvm_owner/src/main/java/mmm/owner/*.java",
+  "jvm_owner/src/main/resources/*.xml",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.vulture]
+ignore_names = ["original_root"]

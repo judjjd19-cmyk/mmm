@@ -1,0 +1,186 @@
+name: Full Debug Gate
+
+on:
+  workflow_dispatch:
+  workflow_run:
+    workflows: [CI, Partial CI, Windows Debug, Workflow Lint, Audit Runtime Bottleneck Candidates, Cumulative Regression Guard, Production Kill Gates, JVM Owner Contract, Runtime Generation Regression, Deterministic Debug Full E2E, Production Path Contract, Candidate Verifier Targeted, Real Model Colab E2E]
+    types: [completed]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  # Preserve one complete causal investigation per failing upstream run.
+  # Different workflows can fail on the same SHA for different reasons.
+  group: full-debug-${{ github.event.workflow_run.id || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  debug-gate:
+    name: Automatic root-cause debug
+    if: >-
+      ${{
+        github.event_name == 'workflow_dispatch' ||
+        (
+          github.event.workflow_run.conclusion == 'failure' &&
+          github.event.workflow_run.head_repository.full_name == github.repository
+        )
+      }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      PYTHONUTF8: "1"
+      PIP_DISABLE_PIP_VERSION_CHECK: "1"
+    steps:
+      - name: Checkout exact failing revision
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Set up Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Install debug dependencies
+        run: python -m pip install --prefer-binary "build>=1,<2" -e ".[dev,ui]"
+
+      - name: Capture trigger and runtime evidence
+        if: ${{ always() }}
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          DEBUG_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+          UPSTREAM_WORKFLOW: ${{ github.event.workflow_run.name }}
+          UPSTREAM_RUN_ID: ${{ github.event.workflow_run.id }}
+          UPSTREAM_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          UPSTREAM_URL: ${{ github.event.workflow_run.html_url }}
+        run: |
+          mkdir -p audit/debug
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          payload = {
+              "event_name": os.environ.get("EVENT_NAME", ""),
+              "debug_sha": os.environ.get("DEBUG_SHA", ""),
+              "upstream_workflow": os.environ.get("UPSTREAM_WORKFLOW", ""),
+              "upstream_run_id": os.environ.get("UPSTREAM_RUN_ID", ""),
+              "upstream_conclusion": os.environ.get("UPSTREAM_CONCLUSION", ""),
+              "upstream_url": os.environ.get("UPSTREAM_URL", ""),
+          }
+          Path("audit/debug/trigger.json").write_text(
+              json.dumps(payload, indent=2, sort_keys=True) + "\n",
+              encoding="utf-8",
+          )
+          PY
+          {
+            echo "=== git ==="
+            git rev-parse HEAD
+            git status --short
+            git log -1 --decorate --stat
+            echo "=== platform ==="
+            uname -a
+            echo "=== python ==="
+            python --version
+            python -m pip --version
+            echo "=== java ==="
+            java -version || true
+            echo "=== node ==="
+            node --version || true
+            npm --version || true
+            echo "=== resources ==="
+            df -h
+            free -h || true
+          } > audit/debug/environment.log 2>&1
+          python -m pip freeze > audit/debug/pip-freeze.txt
+
+      - name: Download all artifacts from failed upstream workflow
+        if: ${{ github.event_name == 'workflow_run' }}
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ github.event.workflow_run.id }}
+          path: audit/upstream
+
+      - name: Preserve upstream failed job logs
+        if: ${{ github.event_name == 'workflow_run' }}
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPSTREAM_RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          mkdir -p audit/debug
+          gh api \
+            --paginate \
+            "repos/$GITHUB_REPOSITORY/actions/runs/$UPSTREAM_RUN_ID/jobs?per_page=100" \
+            > audit/debug/upstream-jobs.json
+          gh run view "$UPSTREAM_RUN_ID" \
+            --repo "$GITHUB_REPOSITORY" \
+            --log-failed \
+            > audit/debug/upstream-failed-jobs.log 2>&1
+
+      - name: Catch stale or missing internal imports
+        continue-on-error: true
+        run: python .github/scripts/debug_repo_audit.py
+
+      - name: Import package bootstrap
+        continue-on-error: true
+        run: python -c "import minecraft_mod_ai"
+
+      - name: Collect the entire pytest graph
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -o pipefail
+          python -m pytest --collect-only -q 2>&1 | tee audit/debug/pytest-collect.log
+
+      - name: Execute focused debug regressions with causal diagnostics
+        continue-on-error: true
+        run: |
+          python tools/pytest_diagnostics.py \
+            --log audit/debug/focused-pytest.log \
+            --junit audit/debug/focused-pytest.xml \
+            --durations 50 \
+            --maxfail 100 \
+            tests/test_colab_debug_fixture_path.py \
+            tests/test_record_cardinality_blocking_contract.py \
+            tests/test_worksheet_atomic_chunker.py \
+            tests/test_root_cause_audit_wrapper.py \
+            tests/test_ci_quality_regression_audit.py \
+            tests/test_pytest_diagnostics.py \
+            tests/test_pytest_diagnostics_timeout_evidence.py \
+            tests/test_ci_test_matrix_file_cells.py \
+            tests/test_full_debug_gate_java_contract.py
+
+      - name: Run exhaustive project Debug audit with compact root-cause output
+        if: ${{ always() }}
+        run: python tools/root_cause_audit_wrapper.py
+
+      - name: Upload complete Debug evidence even on failure
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: full-project-debug-${{ github.event.workflow_run.head_sha || github.sha }}
+          if-no-files-found: warn
+          retention-days: 30
+          path: |
+            audit/FULL_PROJECT_AUDIT.json
+            audit/FULL_PROJECT_AUDIT.log
+            audit/FULL_PROJECT_AUDIT.runner.log
+            audit/debug/
+            audit/upstream/
+            audit/dist/*

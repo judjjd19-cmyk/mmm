@@ -1,0 +1,119 @@
+"""Causal boundary between Minecraft world occurrences and explicit UI actions.
+
+A player's participation in a physical event does not turn it into a user
+command.  The original trigger and inspected event ABI control ownership;
+a planner-authored `server_action` may only supplement a separate, expressly
+requested UI operation. This module does NOT certify effect correctness.
+"""
+from __future__ import annotations
+
+import re
+from collections.abc import Mapping, Sequence
+
+# The categories describe Minecraft observable events, not feature-specific
+# prompts.  Unknown occurrences remain unclassified rather than silently
+# becoming a command.
+_OCCURRENCE_PATTERNS = (
+    ("block_break", re.compile(
+        r"\b(?:min(?:e|es|ed|ing)|break(?:s|ing)?|broke|broken|harvest(?:s|ed|ing)?)\b"
+        r".{0,100}\b(?:blocks?|ores?|stone|wood|logs?|resource(?:s|_nodes)?)\b"
+        r"|\b(?:blocks?|ores?|stone|wood|logs?)\b.{0,100}"
+        r"\b(?:min(?:e|es|ed|ing)|break(?:s|ing)?|broke|broken|harvest(?:s|ed|ing)?)\b"
+        r"|(?:블록|광석|자원|나무).{0,45}(?:캐|채굴|파괴|부수|캔)|"
+        r"(?:채굴|파괴|부수).{0,45}(?:블록|광석|자원|나무)", re.I)),
+    ("entity_death", re.compile(
+        r"\b(?:entit(?:y|ies)|mobs?|players?|creatures?)\b.{0,65}"
+        r"\b(?:die|dies|died|death|killed|slain)\b|"
+        r"\b(?:die|dies|died|death|killed|slain)\b.{0,65}"
+        r"\b(?:entit(?:y|ies)|mobs?|players?|creatures?)\b|"
+        r"(?:몹|엔티티|플레이어).{0,35}(?:죽|사망|처치)", re.I)),
+    ("entity_damage", re.compile(
+        r"\b(?:entit(?:y|ies)|mobs?|players?|creatures?)\b.{0,65}"
+        r"\b(?:hurt|damage|damaged|attacked|hit|hits)\b|"
+        r"\b(?:hurt|damage|damaged|attacked|hit|hits)\b.{0,65}"
+        r"\b(?:entit(?:y|ies)|mobs?|players?|creatures?)\b|"
+        r"(?:몹|엔티티|플레이어).{0,35}(?:피해|데미지|공격)", re.I)),
+    ("dimension_change", re.compile(
+        r"\b(?:reach(?:es|ed)?|arriv(?:es|ed|ing)?|enter(?:s|ed|ing)?|"
+        r"travel(?:s|ed|ing)?|chang(?:es|ed|ing)?|switch(?:es|ed|ing)?)\b"
+        r".{0,96}\b(?:planet|dimension|world|level|location)\b|"
+        r"(?:차원|월드|행성).{0,35}(?:이동|도착|진입)|"
+        r"(?:이동|도착|진입).{0,35}(?:차원|월드|행성)", re.I)),
+    ("player_respawn", re.compile(r"\b(?:player|user)\b.{0,50}\brespawn(?:s|ed|ing)?\b|플레이어.{0,35}리스폰", re.I)),
+)
+# Only matching inspected listener categories may claim a native occurrence.
+_EVENT_MARKERS = {
+    "block_break": ("playerblockbreakevents#after", "playerblockbreakevents#before", "blockbreakevent", "afterblockbreak"),
+    "entity_death": ("entitydeathevent", "livingentityevents#afterdeath", "serverlivingentityevents#afterdeath", "afterentitydeath"),
+    "entity_damage": ("entitydamageevent", "livingentityevents#afterdamage", "serverlivingentityevents#afterdamage", "afterentitydamage"),
+    "dimension_change": ("afterplayerchangelevel", "afterplayerchangeworld", "playerchangedimension"),
+    "player_respawn": ("afterplayerrespawn", "afterplayercopy", "playerrespawn"),
+}
+_UI_WORDS = re.compile(
+    r"\b(?:confirm(?:s|ed)?|click(?:s|ed)?|press(?:es|ed)?|choose(?:s)?|select(?:s|ed)?|"
+    r"purchase(?:s|d)?|buy|buys|sell|sells|submit(?:s|ted)?|command|button|menu|gui|dialog)\b"
+    r"|(?:확인(?:한다|함)?|클릭|버튼|메뉴|선택|구매|판매|명령어|UI)", re.I)
+
+
+def occurrence_family(behavior: Mapping | str | None) -> str | None:
+    """Identify a physical event only from the original *trigger*, not effects."""
+    if isinstance(behavior, Mapping):
+        text = str(behavior.get("trigger") or "")
+    else:
+        text = str(behavior or "")
+    for name, pattern in _OCCURRENCE_PATTERNS:
+        if pattern.search(text):
+            return name
+    return None
+
+
+def is_native_world_occurrence(behavior: Mapping | str | None) -> bool:
+    return occurrence_family(behavior) is not None
+
+
+def inspected_event_matches_original(behavior: Mapping, event: Mapping | str) -> bool:
+    """An event's existence is NOT evidence it observes this original action."""
+    family = occurrence_family(behavior)
+    if family is None:
+        return False
+    if isinstance(event, Mapping):
+        if event.get("provenance") == "host_typed_ui_action":
+            return False
+        event_id = str(event.get("event_id") or "")
+    else:
+        event_id = str(event)
+    normalized = event_id.casefold().replace("_", "").replace("$", ".")
+    return any(marker in normalized for marker in _EVENT_MARKERS[family])
+
+
+def compatible_inspected_events(behavior: Mapping, events: Sequence[Mapping]) -> list[dict]:
+    """For known native occurrences, remove unrelated (including UI) hooks."""
+    if occurrence_family(behavior) is None:
+        return [dict(e) for e in events]
+    return [dict(e) for e in events if inspected_event_matches_original(behavior, e)]
+
+
+def ui_record_is_distinct(behavior: Mapping, record: Mapping) -> bool:
+    """Separate explicit UI subtask vs a UI rewrite of the same world event.
+
+    An explicitly selected/purchased UI interaction may coexist with a block
+    break requirement. Its own trigger must describe that separate action.
+    """
+    if occurrence_family(behavior) is None:
+        return True
+    ui_trigger = str(record.get("trigger") or "")
+    if occurrence_family(ui_trigger) is not None:
+        return False
+    return bool(_UI_WORDS.search(ui_trigger))
+
+
+def reject_ui_occurrence_substitution(behavior: Mapping, event: Mapping | None = None) -> None:
+    """Fail BEFORE source mutation when a physical event becomes a UI event."""
+    if occurrence_family(behavior) is None:
+        return
+    if event is None or (isinstance(event, Mapping) and event.get("provenance") == "host_typed_ui_action"):
+        raise ValueError("SOURCE_NATIVE_OCCURRENCE_UI_SUBSTITUTION: "
+                         + str(behavior.get("behavior_id") or ""))
+    if not inspected_event_matches_original(behavior, event):
+        raise ValueError("SOURCE_OCCURRENCE_EVENT_SEMANTIC_MISMATCH: "
+                         + str(behavior.get("behavior_id") or ""))

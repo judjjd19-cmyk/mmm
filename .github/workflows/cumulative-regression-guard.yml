@@ -1,0 +1,312 @@
+name: Cumulative Regression Guard
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'minecraft_mod_ai/llama_*.py'
+      - 'minecraft_mod_ai/qwen*.py'
+      - 'minecraft_mod_ai/generation_output_budget.py'
+      - 'minecraft_mod_ai/model_context_budget.py'
+      - 'minecraft_mod_ai/model_output_atomicity_contract.py'
+      - 'minecraft_mod_ai/execution_contract_policy.py'
+      - 'minecraft_mod_ai/typed_host_generation_contract.py'
+      - 'minecraft_mod_ai/generation_target_compile.py'
+      - 'minecraft_mod_ai/generation_compile_state.py'
+      - 'minecraft_mod_ai/generation_verification_contract.py'
+      - 'minecraft_mod_ai/generation_evidence_controller.py'
+      - 'minecraft_mod_ai/generation_verifier_resilience.py'
+      - 'minecraft_mod_ai/structural_minecraft_runtime_contract.py'
+      - 'minecraft_mod_ai/authored_structured_design.py'
+      - 'minecraft_mod_ai/planning_contract_ssot.py'
+      - 'minecraft_mod_ai/planning_detail_contract.py'
+      - 'minecraft_mod_ai/planning_detail_slots.py'
+      - 'minecraft_mod_ai/planning_handoff_contract.py'
+      - 'minecraft_mod_ai/typed_plan_ir.py'
+      - 'minecraft_mod_ai/typed_plan_authoring.py'
+      - 'minecraft_mod_ai/typed_plan_support.py'
+      - 'minecraft_mod_ai/typed_plan_java.py'
+      - 'minecraft_mod_ai/authored_ui_action_repair.py'
+      - 'minecraft_mod_ai/authored_ui_action_bindings.py'
+      - 'minecraft_mod_ai/typed_plan_production.py'
+      - 'minecraft_mod_ai/task_artifact_contract.py'
+      - 'tests/test_typed_plan_ir.py'
+      - 'minecraft_mod_ai/java_generation_policy.py'
+      - 'tests/test_execution_contract_policy.py'
+      - 'minecraft_mod_ai/model_adapters/**'
+      - 'minecraft_mod_ai/model_router.py'
+      - 'minecraft_mod_ai/performance_final_tuning.py'
+      - 'minecraft_mod_ai/performance_final_contract.py'
+      - 'minecraft_mod_ai/model_registry.py'
+      - 'minecraft_mod_ai/resource_contracts.py'
+      - 'minecraft_mod_ai/production_contract.py'
+      - 'minecraft_mod_ai/authored_document_contract.py'
+      - 'minecraft_mod_ai/authored_section_ids.py'
+      - 'minecraft_mod_ai/complete_planner.py'
+      - 'minecraft_mod_ai/authored_production.py'
+      - 'minecraft_mod_ai/planning_detail_template.py'
+      - 'minecraft_mod_ai/implementation_decisions.py'
+      - 'minecraft_mod_ai/task_template_catalog.py'
+      - 'minecraft_mod_ai/acceptance_contracts.py'
+      - 'minecraft_mod_ai/quality_evidence.py'
+      - 'minecraft_mod_ai/research_rag_performance.py'
+      - 'minecraft_mod_ai/source_observation_context.py'
+      - 'minecraft_mod_ai/generator.py'
+      - 'minecraft_mod_ai/texture_equivalence_cache.py'
+      - 'minecraft_mod_ai/extended_registration_contract.py'
+      - 'minecraft_mod_ai/work_graph_state_transition_contract.py'
+      - 'minecraft_mod_ai/work_graph_receipt_read.py'
+      - 'minecraft_mod_ai/work_graph.py'
+      - 'minecraft_mod_ai/__init__.py'
+      - 'tools/verify_integrity_minecraft.py'
+      - 'tests/test_llama_*.py'
+      - 'tests/test_qwen*.py'
+      - '.github/workflows/cumulative-regression-guard.yml'
+      - 'tests/test_runtime_pipeline_trigger_coverage.py'
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: cumulative-regression-${{ github.sha }}
+  # Never discard the regression baseline and raw failure evidence for a SHA.
+  cancel-in-progress: false
+
+jobs:
+  cumulative-regression:
+    name: Regression ratchet and cumulative debt audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      PYTHONUTF8: "1"
+      PIP_DISABLE_PIP_VERSION_CHECK: "1"
+    steps:
+      - name: Checkout current revision
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install audit dependencies
+        run: python -m pip install --prefer-binary "build>=1,<2" -e ".[dev]"
+
+      - name: Resolve blocking and cumulative baselines
+        id: baseline
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          PARENT_SHA="$(git rev-parse HEAD^)"
+          LAST_GOOD_SHA=""
+          for WORKFLOW in cumulative-regression-guard.yml main-ci.yml; do
+            while IFS= read -r CANDIDATE; do
+              if [[ -z "$CANDIDATE" || "$CANDIDATE" == "$GITHUB_SHA" ]]; then
+                continue
+              fi
+              STATUS="$(
+                gh api \
+                  "repos/$GITHUB_REPOSITORY/compare/$CANDIDATE...$GITHUB_SHA" \
+                  --jq '.status' 2>/dev/null || true
+              )"
+              if [[ "$STATUS" == "ahead" || "$STATUS" == "identical" ]]; then
+                LAST_GOOD_SHA="$CANDIDATE"
+                break 2
+              fi
+            done < <(
+              gh api --paginate \
+                "repos/$GITHUB_REPOSITORY/actions/workflows/$WORKFLOW/runs?branch=main&status=success&per_page=100" \
+                --jq '.workflow_runs[].head_sha'
+            )
+          done
+
+          if [[ -z "$LAST_GOOD_SHA" ]]; then
+            LAST_GOOD_SHA="$PARENT_SHA"
+          fi
+
+          git fetch --no-tags --depth=1 origin "$PARENT_SHA"
+          if [[ "$LAST_GOOD_SHA" != "$PARENT_SHA" ]]; then
+            git fetch --no-tags --depth=1 origin "$LAST_GOOD_SHA"
+          fi
+          echo "base_sha=$PARENT_SHA" >> "$GITHUB_OUTPUT"
+          echo "last_good_sha=$LAST_GOOD_SHA" >> "$GITHUB_OUTPUT"
+          printf '%s\n' \
+            "Blocking regression baseline (immediate parent): $PARENT_SHA" \
+            "Cumulative debt reference (last successful guard): $LAST_GOOD_SHA"
+
+      - name: Record baseline provenance
+        env:
+          BASE_SHA: ${{ steps.baseline.outputs.base_sha }}
+          LAST_GOOD_SHA: ${{ steps.baseline.outputs.last_good_sha }}
+        run: |
+          mkdir -p audit/cumulative
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          payload = {
+              "schema": "mmm/regression-ratchet-baselines-v1",
+              "blocking_parent_sha": os.environ["BASE_SHA"],
+              "cumulative_last_good_sha": os.environ["LAST_GOOD_SHA"],
+          }
+          Path("audit/cumulative/baselines.json").write_text(
+              json.dumps(payload, indent=2, sort_keys=True) + "\n",
+              encoding="utf-8",
+          )
+          PY
+
+      - name: Run fast diagnostic contracts
+        id: diagnostics
+        continue-on-error: true
+        run: |
+          mkdir -p audit/cumulative
+          python tools/pytest_diagnostics.py \
+            --log audit/cumulative/diagnostic-contracts.log \
+            --junit audit/cumulative/diagnostic-contracts.xml \
+            --timeout-seconds 300 \
+            --faulthandler-timeout-seconds 60 \
+            --durations 25 \
+            --maxfail 25 \
+            tests/test_ci_quality_regression_audit.py \
+            tests/test_pytest_diagnostics_timeout_evidence.py \
+            tests/test_root_cause_audit_wrapper.py
+
+      - name: Run blocking architecture regression audit
+        id: architecture
+        continue-on-error: true
+        env:
+          BASE_SHA: ${{ steps.baseline.outputs.base_sha }}
+        run: |
+          mkdir -p audit/cumulative
+          python .github/scripts/audit_code_quality_regression.py \
+            --base-ref "$BASE_SHA" \
+            --output audit/cumulative/code-quality-regression.json
+
+      - name: Report cumulative architecture debt
+        id: cumulative_architecture
+        continue-on-error: true
+        env:
+          LAST_GOOD_SHA: ${{ steps.baseline.outputs.last_good_sha }}
+        run: |
+          mkdir -p audit/cumulative
+          python .github/scripts/audit_code_quality_regression.py \
+            --base-ref "$LAST_GOOD_SHA" \
+            --output audit/cumulative/cumulative-code-quality-debt.json
+
+      - name: Run blocking runtime efficiency regression audit
+        id: runtime_efficiency
+        continue-on-error: true
+        shell: bash
+        env:
+          BASE_SHA: ${{ steps.baseline.outputs.base_sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p audit/cumulative
+          python .github/scripts/audit_runtime_efficiency.py \
+            --output audit/cumulative/runtime-efficiency.json
+          BASE_DIR="$(mktemp -d)"
+          trap 'rm -rf "$BASE_DIR"' EXIT
+          AUDIT_PATHS=(.github/scripts/audit_runtime_efficiency.py minecraft_mod_ai tools)
+          if git cat-file -e "$BASE_SHA":download_resources.py 2>/dev/null; then
+            AUDIT_PATHS+=(download_resources.py)
+          fi
+          git archive --format=tar "$BASE_SHA" -- "${AUDIT_PATHS[@]}" | tar -xf - -C "$BASE_DIR"
+          (
+            cd "$BASE_DIR"
+            python .github/scripts/audit_runtime_efficiency.py \
+              --output /tmp/runtime-efficiency-blocking-baseline.json
+          )
+          python .github/scripts/gate_runtime_efficiency.py \
+            --baseline /tmp/runtime-efficiency-blocking-baseline.json \
+            --current audit/cumulative/runtime-efficiency.json
+
+      - name: Report cumulative runtime efficiency debt
+        id: cumulative_runtime_efficiency
+        continue-on-error: true
+        shell: bash
+        env:
+          LAST_GOOD_SHA: ${{ steps.baseline.outputs.last_good_sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p audit/cumulative
+          LAST_GOOD_DIR="$(mktemp -d)"
+          trap 'rm -rf "$LAST_GOOD_DIR"' EXIT
+          AUDIT_PATHS=(.github/scripts/audit_runtime_efficiency.py minecraft_mod_ai tools)
+          if git cat-file -e "$LAST_GOOD_SHA":download_resources.py 2>/dev/null; then
+            AUDIT_PATHS+=(download_resources.py)
+          fi
+          git archive --format=tar "$LAST_GOOD_SHA" -- "${AUDIT_PATHS[@]}" | tar -xf - -C "$LAST_GOOD_DIR"
+          (
+            cd "$LAST_GOOD_DIR"
+            python .github/scripts/audit_runtime_efficiency.py \
+              --output /tmp/runtime-efficiency-last-good.json
+          )
+          python .github/scripts/gate_runtime_efficiency.py \
+            --baseline /tmp/runtime-efficiency-last-good.json \
+            --current audit/cumulative/runtime-efficiency.json \
+            > audit/cumulative/cumulative-runtime-efficiency-debt.log 2>&1
+          cat audit/cumulative/cumulative-runtime-efficiency-debt.log
+
+      - name: Run blocking runtime mutation regression audit
+        id: runtime_mutation
+        continue-on-error: true
+        shell: bash
+        env:
+          BASE_SHA: ${{ steps.baseline.outputs.base_sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p audit/cumulative
+          BASE_DIR="$(mktemp -d)"
+          trap 'rm -rf "$BASE_DIR"' EXIT
+          AUDIT_PATHS=(.github/scripts/audit_runtime_mutations.py minecraft_mod_ai tools)
+          if git cat-file -e "$BASE_SHA":download_resources.py 2>/dev/null; then
+            AUDIT_PATHS+=(download_resources.py)
+          fi
+          git archive --format=tar "$BASE_SHA" -- "${AUDIT_PATHS[@]}" | tar -xf - -C "$BASE_DIR"
+          python .github/scripts/audit_runtime_mutations.py \
+            --baseline-root "$BASE_DIR" \
+            --fail-on-new \
+            --output audit/cumulative/runtime-mutations.json
+
+      - name: Upload cumulative regression evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: cumulative-regression-${{ github.sha }}
+          if-no-files-found: warn
+          retention-days: 30
+          path: audit/cumulative/
+
+      - name: Fail on any newly introduced regression
+        if: ${{ always() }}
+        shell: bash
+        env:
+          DIAGNOSTICS: ${{ steps.diagnostics.outcome }}
+          ARCHITECTURE: ${{ steps.architecture.outcome }}
+          RUNTIME_EFFICIENCY: ${{ steps.runtime_efficiency.outcome }}
+          RUNTIME_MUTATION: ${{ steps.runtime_mutation.outcome }}
+          CUMULATIVE_ARCHITECTURE: ${{ steps.cumulative_architecture.outcome }}
+          CUMULATIVE_RUNTIME_EFFICIENCY: ${{ steps.cumulative_runtime_efficiency.outcome }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' \
+            "diagnostics=$DIAGNOSTICS" \
+            "new_architecture_regression=$ARCHITECTURE" \
+            "new_runtime_efficiency_regression=$RUNTIME_EFFICIENCY" \
+            "new_runtime_mutation=$RUNTIME_MUTATION" \
+            "reported_cumulative_architecture_debt=$CUMULATIVE_ARCHITECTURE" \
+            "reported_cumulative_runtime_efficiency_debt=$CUMULATIVE_RUNTIME_EFFICIENCY"
+          if [[ "$DIAGNOSTICS" != "success" || \
+                "$ARCHITECTURE" != "success" || \
+                "$RUNTIME_EFFICIENCY" != "success" || \
+                "$RUNTIME_MUTATION" != "success" ]]; then
+            exit 1
+          fi
