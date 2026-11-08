@@ -186,6 +186,24 @@ def _source_recovery(prompt: str, start: int, chunk: str, prior: list[dict[str, 
             yield record
 
 
+def _missing_action_families(chunk: str, prior: list[dict[str, Any]]) -> tuple[str, ...]:
+    """Detect an early model-complete without assigning new gameplay semantics.
+
+    The model can finish a page only after its authored feature statements
+    account for the explicit action families visible in the original source.
+    This is a conservative coverage signal, never a source of invented rules.
+    """
+    from .request_requirements import detected_action_families
+
+    expected = detected_action_families(chunk)
+    if not expected:
+        return ()
+    covered = set()
+    for item in prior:
+        covered.update(detected_action_families(str(item.get("statement") or "")))
+    return tuple(family for family in expected if family not in covered)
+
+
 def author_request_scope(router: Any, prompt: str, *, budget: Any = None) -> dict[str, Any]:
     """Identify requested features without making extraction a production gate."""
     try:
@@ -203,6 +221,7 @@ def author_request_scope(router: Any, prompt: str, *, budget: Any = None) -> dic
         prior: list[dict[str, Any]] = []
         identities: set[tuple[str, str]] = set()
         repeats = 0
+        premature_completions = 0
         repair_note = ""
         # One ordered response loop handles both progress and recovery. A finite
         # source page cannot cause endless paraphrases; exhaustion keeps its text.
@@ -218,7 +237,25 @@ def author_request_scope(router: Any, prompt: str, *, budget: Any = None) -> dic
                 features.extend(_source_recovery(prompt, start, chunk, prior, index))
                 break
             if row["status"] == "complete":
-                break
+                missing_families = _missing_action_families(chunk, prior)
+                if not missing_families:
+                    break
+                premature_completions += 1
+                if premature_completions >= 3:
+                    # The model keeps finishing despite explicit source verbs
+                    # that are not represented by any feature statement.
+                    # Keep the unquoted original content instead of dropping it.
+                    features.extend(_source_recovery(prompt, start, chunk, prior, index))
+                    break
+                repair_note = (
+                    "\nThe page is not complete: explicit action families still "
+                    "unrepresented by your feature statements: "
+                    + ", ".join(missing_families)
+                    + ". Extract source-backed missing actions individually, "
+                    "without inventing features, or explain them through a "
+                    "faithful verbatim quote in a new feature."
+                )
+                continue
             if not _new_feature(row, chunk, identities):
                 repeats += 1
                 if repeats < 3:
