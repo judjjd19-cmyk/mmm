@@ -200,8 +200,8 @@ def bake_native(source: Path, arch: str) -> None:
         if archive.stat().st_size > MAX_ARCHIVE_BYTES:
             raise RuntimeError("native bundle exceeds Colab transfer limit")
         with tempfile.TemporaryDirectory(prefix="mmm-native-verify-") as verify:
-            with tarfile.open(archive, "r:gz") as tar:
-                tar.extractall(verify, filter="data")
+            from native_llama_bundle import _safe_extract
+            _safe_extract(archive, Path(verify))
             _validate_bundle(Path(verify), cuda_arch=arch, source_ref=pinned)
         publish("mmm-native-llama", BUNDLE_RELEASE_TAG, archive)
 
