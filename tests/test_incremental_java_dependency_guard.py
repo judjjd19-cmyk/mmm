@@ -181,3 +181,30 @@ def test_helper_value_selector_must_validate_active_and_cyclic_declarations():
     author = SimpleNamespace(builder=b)
     assert namespace["_finish_helper"](author, another, 0)["id"] == "m2"
     assert namespace["_finish_helper"](author, current, 0) is None
+
+
+def test_platform_index_cannot_reintroduce_current_generated_overload():
+    source = (Path(__file__).parents[1] /
+              "minecraft_mod_ai/incremental_java_calls.py").read_text()
+    module = ast.parse(source)
+    fn = next(n for n in module.body if isinstance(n, ast.FunctionDef)
+              and n.name == "_api_methods")
+    current = method("m3", "current", status="authoring")
+    b = builder(current)
+    b.api = SimpleNamespace(override=lambda *a: ())
+    candidate = {"kind": "METHOD", "owner": "Feature", "name": "current",
+                 "parameters": []}
+    independent = {"kind": "METHOD", "owner": "Feature", "name": "setValue",
+                   "parameters": ["int"]}
+    namespace = {
+        "_erase": lambda x: x,
+        "_lookup_pages": lambda *args: [{"members": [candidate, independent]}],
+        "_page_methods": lambda page, owner, method: [
+            row for row in page["members"] if row["name"] == method
+        ],
+        "_method_key": lambda row: (row["name"], tuple(row["parameters"])),
+        "selectable_generated_call": selectable_generated_call,
+    }
+    exec(compile(ast.Module(body=[fn], type_ignores=[]), "api_gate", "exec"), namespace)
+    assert namespace["_api_methods"](b, "Feature", "current") == []
+    assert namespace["_api_methods"](b, "Feature", "setValue") == [independent]

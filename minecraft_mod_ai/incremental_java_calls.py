@@ -88,7 +88,9 @@ def _api_methods(builder, owner, method):
         key = _method_key(row)
         if key in indexed:
             indexed[key] = row
-    return list(indexed.values())
+    # The platform API index can alias the member currently being authored.
+    # A rejected generated candidate must not reappear as an indexed call.
+    return [row for row in indexed.values() if selectable_generated_call(builder, row)]
 
 
 def _call_candidates(builder, node):
