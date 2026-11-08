@@ -29,14 +29,9 @@ def _project(root: Path) -> Path:
         package_name="ai.minecraft.typedtest",
         version="1.0.0",
         summary="typed plan test",
-        contents=(
-            ContentSpec(
-                content_id="marker_item",
-                kind=ContentKind.ITEM,
-                display_name_en="Marker",
-                display_name_ko="마커",
-            ),
-        ),
+        # A typed-host source test needs a coherent Fabric target, not an
+        # unrelated item/recipe backend capability.
+        contents=(),
         platform=lock_from_adapter(host_target("1.21.1")),
     )
     FabricProjectGenerator().generate(spec, root)

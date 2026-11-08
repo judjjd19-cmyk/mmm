@@ -22,6 +22,7 @@ verify_downstream_production_contracts:
   image: python:3.13-slim
   timeout: 35m
   before_script:
+    - apt-get update -qq && apt-get install -y -qq --no-install-recommends default-jdk-headless
     - python -m pip install --disable-pip-version-check -e ".[dev]"
   script:
     - python -m pytest --noconftest -q tests/test_request_scoped_design.py tests/test_request_action_repair.py tests/test_source_ui_production.py tests/test_source_ui_actions.py tests/test_request_runtime_ownership.py tests/test_request_design_ownership.py tests/test_typed_plan_ir.py tests/test_typed_plan_authoring.py tests/test_typed_plan_production.py tests/test_production_state_compiler.py tests/test_production_contract.py tests/test_feature_source_owned_dispatch.py tests/test_request_feature_implementation.py tests/test_generated_java_source_handoff.py tests/test_runtime_mutation_end_to_end_contract.py tests/test_final_source_validation_binding.py tests/test_playtest_acceptance_binding.py tests/test_production_ci_e2e_gate.py tests/test_production_routing_ssot.py tests/test_production_checkpoint_fingerprint.py tests/test_authored_production_optional_target.py tests/test_source_ui_callback_authoring.py tests/test_canonical_source_slot_repair.py tests/test_work_graph_state_transition_contract.py tests/test_native_runtime_state_ownership.py tests/test_generation_implementation_grounding.py tests/test_minecraft_domain_correctness_contract.py tests/test_authored_design_mutation_scope.py tests/test_timing_constraints_requirement_provenance.py
