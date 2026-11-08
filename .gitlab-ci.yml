@@ -29,6 +29,19 @@ verify_downstream_production_contracts:
     - when: manual
       allow_failure: true
 
+audit_source_symbols:
+  stage: verify
+  image: python:3.13-slim
+  timeout: 15m
+  before_script:
+    - python -m pip install --disable-pip-version-check "ruff>=0.16,<1"
+  script:
+    - python -m compileall -q minecraft_mod_ai
+    - ruff check minecraft_mod_ai --select F821,F822,F823 --output-format concise
+  rules:
+    - when: manual
+      allow_failure: true
+
 bake_gradle_dependencies:
   stage: bake
   image: python:3.13-slim
