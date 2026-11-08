@@ -229,6 +229,8 @@ def _state_persistence_java(
     state_names: tuple[str, ...],
     config: Mapping[str, Any],
     minecraft_version: str = "",
+    *,
+    transfer_state_names: tuple[str, ...] | None = None,
 ) -> str:
     namespace_literal = json.dumps(namespace, ensure_ascii=True)
     schema_version = str(config["schema_version"])
@@ -248,6 +250,20 @@ def _state_persistence_java(
             f"            value = AuthoredStateModel.exportState({literal});",
             f"            if (value != null) data.put({literal}, value);",
         ])
+    # A respawn event only provides player UUIDs. Do not read or overwrite
+    # ship/team/world/global state through that unrelated owner context.
+    transferable = state_names if transfer_state_names is None else transfer_state_names
+    if config.get("transfer_on_respawn") is True and not transferable:
+        raise ValueError(
+            "TYPED_STATE_RESPAWN_PLAYER_STATE_REQUIRED: no player-owned state "
+            "is available for transfer"
+        )
+    for name in transferable:
+        if name not in state_names:
+            raise ValueError(
+                f"TYPED_STATE_RESPAWN_UNKNOWN_STATE: {name!r}"
+            )
+        literal = json.dumps(name, ensure_ascii=True)
         transfer_lines.extend([
             f"            value = AuthoredStateModel.getState({literal}, oldContext);",
             f"            if (value != null) AuthoredStateModel.setState({literal}, value, newContext);",
@@ -445,7 +461,14 @@ def _persistence_files(
     config: Mapping[str, Any],
     minecraft_version: str = "",
 ) -> dict[str, str]:
+    normalized_state = normalize_structured_state_section(section)
+    state_variables = normalized_state["specification"]["variables"]
     state_names = _state_variable_names(section)
+    player_state_names = tuple(
+        str(row["name"]).strip()
+        for row in state_variables
+        if str(row.get("owner") or "").strip() == "player"
+    )
     if not state_names:
         raise ValueError(
             "TYPED_STATE_STORE_VARIABLES_REQUIRED: persistent state requires "
@@ -467,6 +490,7 @@ def _persistence_files(
                 state_names,
                 config,
                 minecraft_version=minecraft_version,
+                transfer_state_names=player_state_names,
             ),
     }
 

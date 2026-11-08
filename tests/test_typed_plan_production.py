@@ -737,3 +737,70 @@ def test_host_capabilities_select_mojang_names_for_java25_target() -> None:
     assert "hasPermissionLevel(" not in modern
     assert "net.minecraft.entity.effect.StatusEffectInstance" in legacy
     assert "net.minecraft.server.network.ServerPlayerEntity" in legacy
+
+
+
+def test_respawn_transfer_only_copies_player_owned_state(tmp_path):
+    """Ship/team resource state cannot be treated as the respawning player."""
+    from minecraft_mod_ai.typed_plan_production import _persistence_files
+
+    section = {
+        "specification": {
+            "variables": [
+                {"name": "credits", "owner": "player", "type": "long",
+                 "unit": "currency", "default": "0", "domain": "nonnegative"},
+                {"name": "hull", "owner": "ship", "type": "int",
+                 "unit": "health", "default": "100", "domain": "0..100"},
+                {"name": "team_points", "owner": "team", "type": "int",
+                 "unit": "points", "default": "0", "domain": "nonnegative"},
+            ],
+            "invariants": [], "transitions": [], "initialization": [],
+            "updates": [], "cleanup": [], "concurrency": [],
+            "inapplicable_concerns": [],
+        },
+        "constraint_evidence_refs": [],
+    }
+    files = _persistence_files(
+        package_name="proof", mod_id="proofmod",
+        section=section,
+        config={
+            "namespace": "game",
+            "schema_version": "2",
+            "migrations": [],
+            "transfer_on_respawn": True,
+        },
+    )
+    java = files["src/main/java/proof/AuthoredStatePersistence.java"]
+    method = java.split("private static void transferState(", 1)[1]
+    assert 'getState("credits", oldContext)' in method
+    assert 'getState("hull", oldContext)' not in method
+    assert 'getState("team_points", oldContext)' not in method
+    assert 'importState("hull", data.get("hull"))' in java
+    assert 'importState("team_points", data.get("team_points"))' in java
+
+
+def test_respawn_transfer_does_not_claim_nonplayer_state_as_player_state():
+    from minecraft_mod_ai.typed_plan_production import _persistence_files
+
+    section = {
+        "specification": {
+            "variables": [{
+                "name": "ship_fuel", "owner": "ship", "type": "int",
+                "unit": "fuel", "default": "10", "domain": "0..100",
+            }],
+            "invariants": [], "transitions": [], "initialization": [],
+            "updates": [], "cleanup": [], "concurrency": [],
+            "inapplicable_concerns": [],
+        },
+        "constraint_evidence_refs": [],
+    }
+    with pytest.raises(ValueError, match="TYPED_STATE_RESPAWN_PLAYER_STATE_REQUIRED"):
+        _persistence_files(
+            package_name="proof", mod_id="proofmod", section=section,
+            config={
+                "namespace": "game",
+                "schema_version": "2",
+                "migrations": [],
+                "transfer_on_respawn": True,
+            },
+        )
