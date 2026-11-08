@@ -529,18 +529,15 @@ def _prepare_native_source(source_dir: Path) -> None:
     source_dir.parent.mkdir(parents=True, exist_ok=True)
     if not (source_dir / ".git").is_dir():
         if source_dir.exists():
-            shutil.rmtree(source_dir)
-        print("native llama-server: fetching pinned source", flush=True)
-        _run_logged(
-            [
-                "git",
-                "clone",
-                "--filter=blob:none",
-                "--no-checkout",
-                LLAMA_SERVER_SOURCE_REPOSITORY,
-                str(source_dir),
-            ]
-        )
+            raise RuntimeError(
+                f"native source directory already exists but is not a Git checkout: "
+                f"{source_dir}. Refusing to delete unrelated user data."
+            )
+        source_dir.parent.mkdir(parents=True, exist_ok=True)
+        print("native llama-server: initializing pinned shallow source checkout", flush=True)
+        _run_logged(["git", "init", str(source_dir)])
+        _run_logged(["git", "-C", str(source_dir), "remote", "add",
+                     "origin", LLAMA_SERVER_SOURCE_REPOSITORY])
     current = ""
     try:
         current = _git_head(source_dir)
@@ -665,7 +662,9 @@ def _ensure_native_server(torch: Any) -> str:
     source_dir = _native_source_dir()
     _prepare_native_source(source_dir)
     build_dir = source_dir / "build"
-    jobs = max(1, min(8, os.cpu_count() or 1))
+    # nvcc processes are RAM-heavy: Colab CPUs may expose host-wide counts,
+    # not the notebook container quota. Keep builds inside a safe 2-job bound.
+    jobs = max(1, min(2, os.cpu_count() or 1))
     print(
         "native llama-server: configuring CUDA build",
         f"arch={cuda_arch}",

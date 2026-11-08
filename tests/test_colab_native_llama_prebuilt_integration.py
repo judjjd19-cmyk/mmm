@@ -220,3 +220,28 @@ def test_absent_prebuilt_and_opted_in_source_build_reuses_verified_binary(
                         lambda **kw: pytest.fail("cached binary must be first"))
     monkeypatch.setattr(module, "_verify_native_server", lambda _: (True, "test version"))
     assert module._ensure_native_server(_fake_torch()) == str(archive.resolve())
+
+
+def test_pinned_llama_source_uses_shallow_fetch_not_full_repository_clone(monkeypatch, tmp_path):
+    module = _load_setup_module()
+    checkout = tmp_path / "llama.cpp"
+    commands = []
+    monkeypatch.setattr(module, "_git_head",
+                        lambda _: module.LLAMA_SERVER_SOURCE_REF)
+    monkeypatch.setattr(module, "_run_logged",
+                        lambda command, **kwargs: commands.append(command))
+    module._prepare_native_source(checkout)
+    assert commands[0] == ["git", "init", str(checkout)]
+    assert commands[1][-2:] == ["origin", module.LLAMA_SERVER_SOURCE_REPOSITORY]
+    assert all("clone" not in command for command in commands)
+
+
+def test_existing_unrelated_source_directory_is_never_removed(monkeypatch, tmp_path):
+    module = _load_setup_module()
+    source = tmp_path / "llama.cpp"
+    source.mkdir()
+    sentinel = source / "user-work.txt"
+    sentinel.write_text("preserve", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="Refusing to delete"):
+        module._prepare_native_source(source)
+    assert sentinel.read_text() == "preserve"
