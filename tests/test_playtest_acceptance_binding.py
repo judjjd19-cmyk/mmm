@@ -193,6 +193,8 @@ def test_each_gameplay_phase_uses_its_own_preaction_baseline(monkeypatch):
     from minecraft_mod_ai.complete_runtime_evidence import playtest_evidence_passed
 
     class StatefulWindowBridge(_Bridge):
+        ACTIONS = _Bridge.ACTIONS | frozenset({"open_container", "use_item"})
+
         def __init__(self):
             self.opened = False
 
