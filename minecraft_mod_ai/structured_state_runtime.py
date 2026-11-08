@@ -1656,9 +1656,9 @@ private static final ThreadLocal<java.util.Set<String>> $mmmTouchedStates =
         ThreadLocal.withInitial(java.util.HashSet::new);
 
 private static java.util.List<String> $mmmChangedInvariantFailures(
+        java.util.Set<String> touched,
         java.util.Map<String, Object> context
 ) {
-    var touched = $mmmTouchedStates.get();
     var failed = new java.util.ArrayList<String>();
     for ($mmmInvariant invariant : $mmmInvariants) {
         if (!invariant.stateRefs().isEmpty()
@@ -1707,7 +1707,7 @@ private static void $mmmAtomicStateAction(
     $mmmTouchedStates.get().clear();
     try {
         action.run();
-        var failures = $mmmChangedInvariantFailures(context);
+        var failures = $mmmChangedInvariantFailures($mmmTouchedStates.get(), context);
         if (!failures.isEmpty()) {
             throw new IllegalStateException(
                     "STRUCTURED_STATE_INVARIANT_VIOLATION: " + operation
@@ -1985,10 +1985,12 @@ public static synchronized void importState(String name, Object value) {
             for (String identity : identities) {
                 var context = new java.util.HashMap<String, Object>();
                 context.put(owner, identity);
-                if (!invariantsHold(context)) {
+                var failures = $mmmChangedInvariantFailures(
+                        java.util.Set.of(name), context);
+                if (!failures.isEmpty()) {
                     throw new IllegalStateException(
                             "STRUCTURED_STATE_IMPORT_INVARIANT_VIOLATION: "
-                            + name + " (" + identity + "): " + invariantFailures(context));
+                            + name + " (" + identity + "): " + failures);
                 }
             }
         }

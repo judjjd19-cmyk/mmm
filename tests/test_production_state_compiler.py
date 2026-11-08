@@ -611,3 +611,60 @@ public class MixedOwnerProbe {
         capture_output=True, text=True, check=False, timeout=40,
     )
     assert executed.returncode == 0, executed.stderr
+
+
+
+def test_scoped_snapshot_import_does_not_validate_unrelated_owner(tmp_path):
+    """Import one player's data without requiring an unrelated team's identity."""
+    javac, java = shutil.which("javac"), shutil.which("java")
+    if not javac or not java:
+        pytest.skip("JDK required")
+    section = _state_section(
+        variables=[
+            {"name": "credits", "owner": "player", "type": "long",
+             "unit": "credits", "default": "0", "domain": "integer >= 0"},
+            {"name": "team_points", "owner": "team", "type": "long",
+             "unit": "points", "default": "0", "domain": "integer >= 0"},
+        ],
+        invariants=[
+            {"condition": {"kind": "compare", "op": ">=",
+                           "left": {"kind": "state_ref", "name": "credits"},
+                           "right": {"kind": "number", "value": "0"}},
+             "enforcement": "credits nonnegative"},
+            {"condition": {"kind": "compare", "op": ">=",
+                           "left": {"kind": "state_ref", "name": "team_points"},
+                           "right": {"kind": "number", "value": "0"}},
+             "enforcement": "points nonnegative"},
+        ],
+    )
+    source = render_production_state_java(section, package_name="proof")
+    (tmp_path / "AuthoredStateModel.java").write_text(source, encoding="utf-8")
+    (tmp_path / "ScopedImportProbe.java").write_text(r"""package proof;
+public class ScopedImportProbe {
+  static void check(boolean value) { if (!value) throw new AssertionError(); }
+  public static void main(String[] args) {
+    var player = java.util.Map.<String,Object>of("player", "player-7");
+    var snapshot = new java.util.HashMap<String,Object>();
+    snapshot.put("__mmm_scoped",true);
+    snapshot.put("owner","player");
+    snapshot.put("default",0L);
+    snapshot.put("values",java.util.Map.of("player-7",11L));
+    // Team identity is absent; its unrelated invariant must not interfere.
+    AuthoredStateModel.importState("credits",snapshot);
+    check(((Number)AuthoredStateModel.getState("credits",player)).longValue()==11L);
+    snapshot.put("values",java.util.Map.of("player-7",-2L));
+    try { AuthoredStateModel.importState("credits",snapshot);
+      throw new AssertionError("negative restored credit accepted");
+    } catch (IllegalStateException expected) {}
+    check(((Number)AuthoredStateModel.getState("credits",player)).longValue()==11L);
+  }
+}""", encoding="utf-8")
+    build = subprocess.run(
+        [javac, "-d", str(tmp_path), str(tmp_path / "AuthoredStateModel.java"),
+         str(tmp_path / "ScopedImportProbe.java")],
+        capture_output=True, text=True, timeout=40,
+    )
+    assert build.returncode == 0, build.stderr
+    run = subprocess.run([java, "-cp", str(tmp_path), "proof.ScopedImportProbe"],
+                         capture_output=True, text=True, timeout=40)
+    assert run.returncode == 0, run.stderr
