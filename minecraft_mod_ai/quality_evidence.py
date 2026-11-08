@@ -332,18 +332,51 @@ def _runtime_evidence(
     # run_playtest owns the wait_for assertion contract. Never trust a claimed
     # assertion_count if the actual action result was absent or unmatched.
     matched_assertions = 0
+    executed_interactions = 0
+    accepted_results: dict[str, list[Mapping[str, Any]]] = {}
     for item in results:
         if not isinstance(item, Mapping):
             return None
-        if item.get('status') in {'FAIL', 'ERROR'} or item.get('ok') is False:
+        action = item.get('action')
+        status = item.get('status')
+        if (not isinstance(action, str)
+                or not action
+                or (isinstance(status, str) and status.upper() in {'FAIL', 'ERROR'})
+                or item.get('ok') is False
+                or item.get('success') is False):
             return None
-        if item.get('action') == 'wait_for':
-            result = item.get('result', item)
-            if not isinstance(result, Mapping) or result.get('matched') is not True:
+        result = item.get('result', item)
+        if not isinstance(result, Mapping):
+            return None
+        if (result.get('ok') is False
+                or result.get('success') is False
+                or result.get('error')):
+            return None
+        if action == 'wait_for':
+            if result.get('matched') is not True:
                 return None
             matched_assertions += 1
-    if matched_assertions != assertions:
+            acceptance = item.get('acceptance_test')
+            if isinstance(acceptance, str):
+                accepted_results.setdefault(acceptance, []).append(result)
+        elif action not in {'status', 'inventory', 'connect', 'disconnect'}:
+            executed_interactions += 1
+    if matched_assertions != assertions or executed_interactions != interactions:
         return None
+    if expected_acceptance_tests:
+        # The acceptance PASS receipt must originate in the very same actual
+        # matched wait_for result. Merely listing approved test titles is not
+        # evidence that the requested player-facing behavior was exercised.
+        for name in expected_acceptance_tests:
+            matching = accepted_results.get(name, ())
+            passing = [
+                row for row in acceptance_rows
+                if isinstance(row, Mapping) and row.get('test') == name
+                and row.get('status') == 'PASS'
+                and any(row.get('evidence') == result for result in matching)
+            ]
+            if not matching or not passing:
+                return None
     runtime_artifact = runtime.get('artifact_sha256')
     playtest_artifact = playtest.get('artifact_sha256')
     if runtime_artifact is not None or playtest_artifact is not None:

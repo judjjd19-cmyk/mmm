@@ -437,6 +437,42 @@ def test_runtime_quality_binds_public_acceptance_before_pass(tmp_path: Path) -> 
         "status": "PASS",
         "evidence": {"matched": True},
     }]
+    bound["results"][2]["acceptance_test"] = "observed expected effect"
     assert _runtime_evidence(runtime, bound, ("observed expected effect",)) is not None
     bound["acceptance_test_results"][0]["status"] = "FAIL"
     assert _runtime_evidence(runtime, bound, ("observed expected effect",)) is None
+
+
+
+def test_runtime_quality_requires_actual_interaction_and_bound_assertion(tmp_path):
+    from minecraft_mod_ai.quality_evidence import _runtime_evidence
+
+    evidence = _baseline_inputs(tmp_path)
+    runtime = evidence["runtime_receipt"]
+    playtest = evidence["playtest_receipt"]
+    assert _runtime_evidence(runtime, playtest) is not None
+
+    no_action = copy.deepcopy(playtest)
+    no_action["results"][1] = {"action": "inventory", "result": {}}
+    assert _runtime_evidence(runtime, no_action) is None
+
+    fake_count = copy.deepcopy(playtest)
+    fake_count["assertion_count"] = 3
+    assert _runtime_evidence(runtime, fake_count) is None
+
+    failed_nested_effect = copy.deepcopy(playtest)
+    failed_nested_effect["results"][1]["result"] = {"success": False}
+    assert _runtime_evidence(runtime, failed_nested_effect) is None
+
+    fake_acceptance = copy.deepcopy(playtest)
+    fake_acceptance["acceptance_tests"] = ["mining actually grants ore"]
+    fake_acceptance["covered_acceptance_tests"] = ["mining actually grants ore"]
+    fake_acceptance["acceptance_test_results"] = [{
+        "test": "mining actually grants ore",
+        "status": "PASS",
+        "evidence": {"matched": True},
+    }]
+    # A PASS claim disconnected from any physical wait_for is not accepted.
+    assert _runtime_evidence(
+        runtime, fake_acceptance, ("mining actually grants ore",)
+    ) is None
