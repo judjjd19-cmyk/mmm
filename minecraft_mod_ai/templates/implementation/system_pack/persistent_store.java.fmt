@@ -2,6 +2,7 @@ package {package_name}.system;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
+import com.google.gson.ToNumberPolicy;
 import com.google.gson.reflect.TypeToken;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.minecraft.server.MinecraftServer;
@@ -18,7 +19,13 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 public final class MmmPersistentStore {{
-    private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
+    // Persisted player/ship/team resource counters can exceed IEEE-754's
+    // exact integer range. Gson otherwise deserializes Object-valued numbers
+    // as Double, permanently rounding currency after server restart.
+    private static final Gson GSON = new GsonBuilder()
+            .setObjectToNumberStrategy(ToNumberPolicy.BIG_DECIMAL)
+            .setPrettyPrinting()
+            .create();
     private static final Type TYPE = new TypeToken<Map<String, Map<String, Object>>>() {{}}.getType();
     private static final Map<String, Map<String, Object>> DATA = new LinkedHashMap<>();
     private static boolean lifecycleRegistered;

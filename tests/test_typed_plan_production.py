@@ -804,3 +804,17 @@ def test_respawn_transfer_does_not_claim_nonplayer_state_as_player_state():
                 "transfer_on_respawn": True,
             },
         )
+
+
+
+def test_persistent_state_uses_lossless_json_number_deserialization():
+    """Large long-valued currency must survive Gson Map<String,Object> reload."""
+    from minecraft_mod_ai.system_templates_common import _persistent_store_java
+
+    source = _persistent_store_java("proof", "proofmod", minecraft_version="1.21.1")
+    assert "import com.google.gson.ToNumberPolicy;" in source
+    assert ".setObjectToNumberStrategy(ToNumberPolicy.BIG_DECIMAL)" in source
+    assert "TypeToken<Map<String, Map<String, Object>>>" in source
+    assert 'GSON.fromJson(reader, TYPE)' in source
+    assert 'GSON.toJson(DATA, TYPE, writer)' in source
+    assert 'ToNumberPolicy.DOUBLE' not in source
