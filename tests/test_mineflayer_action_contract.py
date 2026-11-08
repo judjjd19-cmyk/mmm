@@ -13,6 +13,7 @@ from minecraft_mod_ai.mineflayer_bridge import MineflayerBridge
 def _bridge_path() -> Path:
     return (
         Path(__file__).resolve().parents[1]
+        / "minecraft_mod_ai"
         / "integrations"
         / "mineflayer"
         / "bridge.mjs"
@@ -108,3 +109,12 @@ def test_mineflayer_bridge_javascript_parses_when_node_is_available() -> None:
         check=False,
     )
     assert completed.returncode == 0, completed.stderr
+
+
+def test_top_level_bridge_is_executable_module_forwarder() -> None:
+    root = Path(__file__).resolve().parents[1]
+    facade = root / "integrations" / "mineflayer" / "bridge.mjs"
+    assert facade.is_file()
+    assert facade.read_text(encoding="utf-8").strip() == (
+        'import "../../minecraft_mod_ai/integrations/mineflayer/bridge.mjs";'
+    )

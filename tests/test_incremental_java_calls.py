@@ -14,7 +14,7 @@ class CallBuilder:
                 "bindings": {"package_name": "demo", "class_name": "Feature"}}
         self.api = IncrementalJavaContext([], spec, {"symbols": symbols or {}}, [])
         self.program = {"package": "demo", "class_name": "Feature", "members": list(members)}
-        self.member = {"owner": "Feature", "kind": "method", "name": "install"}
+        self.member = {"id": "m1", "owner": "Feature", "kind": "method", "name": "install"}
         self.scope = {"locals": list(locals)}
         self.answers = iter(answers)
         self.requests, self.expressions, self.argument_prefixes = [], [], []
@@ -60,7 +60,7 @@ def _author(builder, node):
 
 @pytest.mark.parametrize("receiver", ["", "this", "Feature", "demo.Feature"])
 def test_new_two_argument_helper_is_callable_before_its_body_without_a_count_turn(receiver):
-    helper = {"kind": "method", "owner": "Feature", "name": "mmmHelper2", "body": [],
+    helper = {"id": "m2", "kind": "method", "owner": "Feature", "name": "mmmHelper2", "body": [],
               "metadata": {"parameters": [{"type": "example.Player", "name": "arg0"},
                                             {"type": "long", "name": "arg1"}],
                            "return_type": "void"}}
@@ -103,7 +103,7 @@ def test_generated_field_receiver_uses_its_parameterized_type():
     owner = "java.util.List"
     symbols = _symbols(owner, _method(owner, "set", ["int", "java.lang.Object"],
                                       generic_parameters=["int", "E"]), type_parameters=["E"])
-    field = {"kind": "field", "owner": "Feature", "name": "mmmField1",
+    field = {"id": "f1", "kind": "field", "owner": "Feature", "name": "mmmField1",
              "metadata": {"type": "java.util.List<java.lang.String>"}}
     builder = CallBuilder(symbols=symbols, members=[field])
 

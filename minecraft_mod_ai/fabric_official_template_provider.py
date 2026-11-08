@@ -205,7 +205,11 @@ def _ensure_node(cache_root: Path) -> Path:
     install_dir = cache_root / "node22"
     binary = install_dir / "bin/node"
     if binary.is_file():
-        return binary
+        if _runtime_version(binary).startswith("v22."):
+            return binary
+        raise FabricTemplateProviderError(
+            "Official Node bootstrap cache contains a corrupt or wrong-version binary."
+        )
     base_url = "https://nodejs.org/dist/latest-v22.x/"
     checksums = _download_text(base_url + "SHASUMS256.txt")
     match = re.search(
@@ -221,12 +225,18 @@ def _ensure_node(cache_root: Path) -> Path:
         raise FabricTemplateProviderError("Downloaded Node release failed SHA-256 verification.")
     install_dir.mkdir(parents=True, exist_ok=True)
     try:
-        subprocess.run(
+        completed = subprocess.run(
             ["tar", "-xJf", str(archive), "--strip-components=1", "--no-same-owner", "-C", str(install_dir)],
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60, check=True,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60,
+            check=False, text=True, errors="replace",
         )
     except (OSError, subprocess.SubprocessError) as exc:
         raise FabricTemplateProviderError(f"Official Node bootstrap failed: {exc}") from exc
+    if completed.returncode:
+        raise FabricTemplateProviderError(
+            "Official Node bootstrap archive extraction failed: "
+            + (completed.stdout or "")[-3000:]
+        )
     finally:
         archive.unlink(missing_ok=True)
     if not binary.is_file() or not _runtime_version(binary).startswith("v22."):

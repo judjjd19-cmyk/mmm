@@ -13,7 +13,10 @@ def _setup(body):
     behavior, spec, context, messages = _inputs()
     spec["target_path"] = "src/main/java/sample/Demo.java"
     spec["bindings"].update(class_name="Demo", package_name="sample")
-    program = _program([_method("work", body, registrar=True)])
+    # Compiler-repair input is a fully authored, compiler-rejected AST.
+    # It has no unfinished model-authored declarations to regenerate.
+    program = _program([{**_method("work", body, registrar=True),
+                         "implementation_status": "complete"}])
     builder = IncrementalJavaBuilder(None, spec, messages, context, [behavior], program)
     source, _ = builder.render()
     return source, program, spec, context, messages, [behavior]

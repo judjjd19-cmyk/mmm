@@ -61,7 +61,7 @@ audit_full_repository_0:
   image: python:3.13-slim
   timeout: 60m
   before_script:
-    - apt-get update -qq && apt-get install -y -qq --no-install-recommends default-jdk-headless git curl ca-certificates
+    - apt-get update -qq && apt-get install -y -qq --no-install-recommends default-jdk-headless git curl ca-certificates xz-utils
     - python -m pip install --disable-pip-version-check -e ".[dev]"
   script:
     - python tools/ci_full_repository_audit.py --shard 0 --shards 8

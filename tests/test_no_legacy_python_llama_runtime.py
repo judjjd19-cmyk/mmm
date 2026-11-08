@@ -72,8 +72,11 @@ def test_local_runtime_is_native_server_only() -> None:
         ROOT / "minecraft_mod_ai" / "llama_server_hardware_policy.py"
     ).read_text(encoding="utf-8")
 
-    assert "-DGGML_CUDA=ON" in setup
-    assert "-DLLAMA_BUILD_SERVER=ON" in setup
+    ci_bake = (ROOT / "tools" / "gitlab_ci_bake_cuda.sh").read_text(encoding="utf-8")
+    assert "-DGGML_CUDA=ON" in ci_bake
+    assert "-DLLAMA_BUILD_SERVER=ON" in ci_bake
+    assert "ensure_prebuilt_native_server" in setup
+    assert "GITLAB_CI_NATIVE_PACKAGE_UNPUBLISHED" in setup
     assert "LLAMA_SERVER_SOURCE_REF" in setup
     assert "ensure_tuned_server" in adapter
     assert "_strict_server_generate" in hardware

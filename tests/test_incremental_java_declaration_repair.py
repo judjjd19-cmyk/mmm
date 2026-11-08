@@ -14,7 +14,11 @@ def _with_members(body, members, symbols=None):
     if symbols:
         context["symbols"].update(symbols)
         context["incremental_state"].pop("api", None)
-    program["members"].extend(members)
+    program["members"].extend(
+        {**row, "implementation_status": "complete"}
+        if row.get("kind") != "field" else row
+        for row in members
+    )
     source, _ = IncrementalJavaBuilder(None, spec, messages, context, behaviors, program).render()
     return source, *data[1:]
 
