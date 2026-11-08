@@ -160,6 +160,19 @@ audit_full_repository_7:
     - when: manual
       allow_failure: false
 
+audit_all_structured_sources:
+  stage: verify
+  image: python:3.13-slim
+  timeout: 20m
+  before_script:
+    - apt-get update -qq && apt-get install -y -qq --no-install-recommends nodejs
+    - python -m pip install --disable-pip-version-check "PyYAML>=6,<7" "nbformat>=5.10,<6"
+  script:
+    - python tools/ci_tracked_source_integrity.py
+  rules:
+    - when: manual
+      allow_failure: false
+
 bake_gradle_dependencies:
   stage: bake
   image: python:3.13-slim
