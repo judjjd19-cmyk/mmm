@@ -1912,22 +1912,55 @@ public static synchronized void importState(String name, Object value) {
             || !Boolean.TRUE.equals(saved.get("__mmm_scoped"))
             || !owner.equals(saved.get("owner"))
             || !(saved.get("values") instanceof java.util.Map<?, ?> entries)) {
-        throw new IllegalArgumentException("Scoped state snapshot required; legacy global value has no owner: " + name);
+        throw new IllegalArgumentException(
+                "Scoped state snapshot required; legacy global value has no owner: " + name);
     }
+    // A persisted snapshot is not trusted implementation authority. Type-check
+    // its entire content before touching either the defaults or owner records.
     var restored = new java.util.HashMap<String, Object>();
     for (var entry : entries.entrySet()) {
         if (!(entry.getKey() instanceof String identity) || identity.isBlank()
                 || entry.getValue() == null) {
             throw new IllegalArgumentException("Invalid scoped state snapshot: " + name);
         }
-        restored.put(identity, entry.getValue());
+        restored.put(identity, $mmmTypedValue(name, entry.getValue()));
     }
-    if (saved.containsKey("default")) {
-        Object fallback = saved.get("default");
-        if (fallback == null) $mmmState.remove(name);
-        else $mmmState.put(name, fallback);
+    boolean hasFallback = saved.containsKey("default");
+    Object restoredFallback = hasFallback
+            ? $mmmTypedValue(name, saved.get("default")) : null;
+    Object previousFallback = $mmmState.get(name);
+    var previousValues = new java.util.HashMap<String, Object>(
+            $mmmScopedState.getOrDefault(name, java.util.Map.of())
+    );
+    try {
+        if (hasFallback) {
+            if (restoredFallback == null) $mmmState.remove(name);
+            else $mmmState.put(name, restoredFallback);
+        }
+        $mmmScopedState.put(name, restored);
+        if (!$mmmInvariants.isEmpty()) {
+            // Check each owner's restored value, then the fallback read by
+            // owners absent from the saved snapshot; reject on any violation.
+            var identities = new java.util.ArrayList<String>(restored.keySet());
+            String defaultIdentity = "__mmm_unassigned_validation__";
+            while (restored.containsKey(defaultIdentity)) defaultIdentity += "_";
+            identities.add(defaultIdentity);
+            for (String identity : identities) {
+                var context = new java.util.HashMap<String, Object>();
+                context.put(owner, identity);
+                if (!invariantsHold(context)) {
+                    throw new IllegalStateException(
+                            "STRUCTURED_STATE_IMPORT_INVARIANT_VIOLATION: "
+                            + name + " (" + identity + "): " + invariantFailures(context));
+                }
+            }
+        }
+    } catch (RuntimeException | Error failure) {
+        if (previousFallback == null) $mmmState.remove(name);
+        else $mmmState.put(name, previousFallback);
+        $mmmScopedState.put(name, previousValues);
+        throw failure;
     }
-    $mmmScopedState.put(name, restored);
 }
 
 private static Object $mmmRead(

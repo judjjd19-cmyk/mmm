@@ -244,6 +244,18 @@ public class StateProbe {
   catch (IllegalArgumentException expected) {}
   try { AuthoredStateModel.importState("credits", 100L); throw new AssertionError(); }
   catch (IllegalArgumentException expected) {}
+  var invalid = new java.util.HashMap<String,Object>();
+  invalid.put("__mmm_scoped", true);
+  invalid.put("owner", "player");
+  invalid.put("default", 0L);
+  invalid.put("values", java.util.Map.of("player-a", -5L));
+  try { AuthoredStateModel.importState("credits", invalid); throw new AssertionError("bad import accepted"); }
+  catch (IllegalStateException expected) {}
+  check(read(a) == 0 && read(b) == 0);
+  invalid.put("values", java.util.Map.of("player-a", "not-a-number"));
+  try { AuthoredStateModel.importState("credits", invalid); throw new AssertionError("wrong type imported"); }
+  catch (IllegalArgumentException expected) {}
+  check(read(a) == 0 && read(b) == 0);
  }
 }''')
     compiled = subprocess.run([javac, "-d", str(tmp_path), str(state), str(probe)], capture_output=True, text=True, timeout=30)
