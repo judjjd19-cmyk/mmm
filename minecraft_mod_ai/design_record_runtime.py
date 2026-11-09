@@ -854,6 +854,60 @@ def _run_relations(router, identifier, context, progress, checkpoint):
             from .model_context_budget import request_message_budget
             config = registry.role(router.profile, "planner")
             input_capacity = request_message_budget(config)
+        from .llama_finish_reason_contract import (
+            CONTEXT_PRESSURE, completion_boundary_error,
+        )
+
+        def resolve_page(rows):
+            """Retry only actual context-pressure failures by exact source splits.
+
+            Every original edge is still decided once in a successful leaf.
+            Unrelated backend failures and indivisible single-edge requests
+            remain errors, not fabricated false decisions.
+            """
+            schema = schema_for(rows)
+            try:
+                value = _relation_selector(
+                    router, template, normalized,
+                    selector_id=(
+                        f"relation-matrix-v3:{source_id}:"
+                        f"{rows[0]['id']}:{rows[-1]['id']}"
+                    ),
+                    selector_context=context_for(rows),
+                    response_schema=schema,
+                    progress=progress, checkpoint=safe_checkpoint,
+                    instruction=(
+                        "For EVERY supplied relation candidate, choose whether "
+                        "the original requirements explicitly require that "
+                        "directed relationship. Return exactly its host-owned "
+                        "id with a boolean value. True selects that exact edge; "
+                        "false means it is not required. Consider every "
+                        "candidate independently. Never invent or omit edges."
+                    ),
+                )
+            except Exception as exc:
+                boundary = completion_boundary_error(exc)
+                if (
+                    boundary is None
+                    or boundary.kind != CONTEXT_PRESSURE
+                    or len(rows) <= 1
+                ):
+                    raise
+                midpoint = len(rows) // 2
+                return [
+                    *resolve_page(rows[:midpoint]),
+                    *resolve_page(rows[midpoint:]),
+                ]
+            Draft202012Validator(schema).validate(value)
+            return [
+                {
+                    "relation_type": row["relation_type"],
+                    "source_id": row["source_id"],
+                    "target_id": row["target_id"],
+                }
+                for row in rows if value[row["id"]]
+            ]
+
         selected = []
         offset = 0
         while offset < len(candidates):
@@ -875,27 +929,7 @@ def _run_relations(router, identifier, context, progress, checkpoint):
                     # Let the normal schema/context checker diagnose a single
                     # unrepresentable obligation; never silently omit it.
                     break
-            schema = schema_for(page)
-            value = _relation_selector(
-                router, template, normalized,
-                selector_id=f"relation-matrix-v2:{source_id}:{offset}",
-                selector_context=context_for(page), response_schema=schema,
-                progress=progress, checkpoint=safe_checkpoint,
-                instruction=(
-                    "For EVERY supplied relation candidate, choose whether the original "
-                    "requirements explicitly require that directed relationship. Return "
-                    "exactly its host-owned id with a boolean value. True selects that "
-                    "exact edge; false means it is not required. Consider every candidate "
-                    "independently. Do not create relations just because two entities "
-                    "exist, and do not omit requested dependencies."
-                ),
-            )
-            # Validate resumed pages too; malformed checkpoints cannot create
-            # extra edges or silently remove a required decision.
-            Draft202012Validator(schema).validate(value)
-            selected.extend({"relation_type": row["relation_type"],
-                             "source_id": row["source_id"], "target_id": row["target_id"]}
-                            for row in page if value[row["id"]])
+            selected.extend(resolve_page(page))
             offset += len(page)
         return selected
 
