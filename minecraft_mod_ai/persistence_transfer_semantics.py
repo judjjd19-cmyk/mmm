@@ -383,6 +383,68 @@ def resolve_transfer_obligations(
     return updated, rejected
 
 
+def refresh_respawn_transfer_bindings(
+    router: Any,
+    sections: Mapping[str, Any],
+    request_scope: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Rebind native transfer membership after late behavior-state expansion.
+
+    Behavior planning can add canonical scalar variables after typed authoring.
+    Keeping the old transfer key list would silently omit state explicitly
+    requested to survive respawn. This is not a new gameplay feature: it is
+    a fresh binding of the unchanged source obligation to the new state table.
+    """
+    updated = deepcopy(dict(sections))
+    persistence = updated.get("persistence", {})
+    spec = persistence.get("specification", {}) if isinstance(persistence, Mapping) else {}
+    transfers = spec.get("transfers", ()) if isinstance(spec, Mapping) else ()
+    if not transfers:
+        return updated
+    sources = _source_requirements(request_scope)
+    original = str(request_scope.get("requested_prompt") or "").strip()
+    state_rows = tuple(
+        updated.get("state_model", {}).get("specification", {}).get("variables", ())
+    )
+    for index, row in enumerate(transfers):
+        if not isinstance(row, Mapping):
+            raise ValueError(f"PERSISTENCE_TRANSFER_ROW_INVALID: {index}")
+        event = str(row.get("event") or "").strip().casefold()
+        if event not in _NATIVE_PLAYER_RESPAWN_EVENTS:
+            raise ValueError(
+                "PERSISTENCE_TRANSFER_BACKEND_UNSUPPORTED: "
+                f"cannot rebind non-respawn state at row {index}"
+            )
+        if not row.get("transfer_state_names"):
+            raise ValueError(
+                "PERSISTENCE_TRANSFER_UNVERIFIED_ORIGINAL_BINDING: "
+                f"row {index} has no prior host-verified transfer membership"
+            )
+        owner = row.get("source_requirement_id")
+        if sources:
+            if not isinstance(owner, str) or owner not in sources:
+                raise ValueError(
+                    f"PERSISTENCE_TRANSFER_SOURCE_UNBOUND: {index}"
+                )
+            statement = sources[owner]
+        else:
+            if owner is not None or not original:
+                raise ValueError(
+                    f"PERSISTENCE_TRANSFER_SOURCE_UNRESOLVED: {index}"
+                )
+            statement = original
+        chosen = _choose_respawn_transfer_state_names(
+            router,
+            request={
+                "source_requirement": statement,
+                "authored_record": row,
+            },
+            state_rows=state_rows,
+        )
+        row["transfer_state_names"] = list(chosen)
+    return updated
+
+
 def assert_supported_transfer_coverage(
     sections: Mapping[str, Any] | None,
 ) -> None:
