@@ -154,3 +154,40 @@ def test_explicit_inventory_transfer_still_requires_executable_binding():
     assert result["persistence"]["specification"]["transfers"] == rows
     with pytest.raises(ValueError, match="TYPED_STATE_TRANSFER_HOOK_UNSUPPORTED"):
         assert_supported_transfer_coverage(result)
+
+
+def test_precompiled_plan_with_false_respawn_scope_reauthors_typed_ir(monkeypatch):
+    from dataclasses import replace
+    from minecraft_mod_ai.authored_plan import AuthoredPlan
+    from minecraft_mod_ai.complete_planner import CompleteGameDesignPlanner
+    import minecraft_mod_ai.authored_production as production
+
+    plan = AuthoredPlan(
+        requested_prompt="계절마다 다른 작물을 재배하고 요리하는 모드를 만들어줘.",
+        text="Seasonal crops and cooking",
+        structured_sections=_design([{
+            "event": "cooking_session_started", "copy_rule": "event",
+            "ownership": "cooking_system",
+        }]),
+        typed_plan_ir={"stale": "player_respawn_transfer"},
+    )
+    seen = []
+
+    def reauthor(authored):
+        seen.append(authored)
+        return replace(authored, typed_plan_ir={"rebuilt": True})
+
+    monkeypatch.setattr(
+        CompleteGameDesignPlanner, "_author_for_production", lambda self, authored: reauthor(authored),
+    )
+    monkeypatch.setattr(
+        production, "compile_authored_design",
+        lambda router, authored, **kwargs: authored,
+    )
+    planner = CompleteGameDesignPlanner(router=object())
+    compiled = planner.compile_for_production(plan)
+    assert len(seen) == 1
+    assert seen[0].typed_plan_ir == {}
+    assert seen[0].structured_sections["persistence"]["specification"]["transfers"] == []
+    assert compiled.typed_plan_ir == {"rebuilt": True}
+    assert plan.typed_plan_ir == {"stale": "player_respawn_transfer"}

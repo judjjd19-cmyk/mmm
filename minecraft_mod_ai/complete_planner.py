@@ -430,6 +430,28 @@ class CompleteGameDesignPlanner:
         if not isinstance(prompt, AuthoredPlan):
             raise TypeError("compile_for_production requires AuthoredPlan")
         plan = prompt
+        if plan.typed_plan_ir:
+            # Saved plans compiled by an older runtime can already contain
+            # the false 'any persistence transfer = player respawn' binding.
+            # A stale Typed PlanIR must not bypass the corrected production
+            # semantic boundary just because its blob is non-empty.
+            from dataclasses import replace
+            from .persistence_transfer_semantics import normalize_transfer_obligations
+            normalized = normalize_transfer_obligations(
+                plan.structured_sections, original_request=plan.requested_prompt,
+            )
+            if normalized != plan.structured_sections:
+                prior = dict(plan.content_design or {})
+                prior.pop("_request_runtime_owners", None)
+                plan = replace(
+                    plan, structured_sections=normalized,
+                    content_design=prior, typed_plan_ir={},
+                )
+                print(
+                    "PLAN_TYPED_IR_INVALIDATED: outdated persistence transfer "
+                    "scope; authored requirements remain checkpointed",
+                    flush=True,
+                )
         if not plan.typed_plan_ir:
             plan = self._author_for_production(plan)
         with trace_scope("production_preparation", trace_id=uuid.uuid4().hex):
