@@ -48,7 +48,9 @@ def test_small_probe_does_not_certify_larger_context_without_recount(monkeypatch
     short = {"messages": [{"role": "user", "content": "ping"}], "max_tokens": 16}
     long = {"messages": [{"role": "user", "content": "A" * 600}], "max_tokens": 16}
     assert capacity_safe_payload("http://127.0.0.1:8910/v1", short)["max_tokens"] == 16
-    with pytest.raises(ExactContextOverflow, match="input exceeds the active runtime slot"):
+    with pytest.raises(ExactContextOverflow, match="input exceeds the active runtime slot") as error:
         capacity_safe_payload("http://127.0.0.1:8910/v1", long)
+    assert "content_chars': 600" in str(error.value)
+    assert "response_format_chars=" in str(error.value)
     assert server.token_requests == ["ping", "A" * 600]
     assert server.props_calls == 1

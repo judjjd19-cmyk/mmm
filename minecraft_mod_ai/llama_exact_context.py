@@ -7,6 +7,7 @@ Managed-server ``n_ctx`` is cached only for the exact process generation identit
 input-token counts are always measured for the concrete payload.
 """
 
+import json
 import threading
 import time
 from collections.abc import Callable, Mapping
@@ -173,9 +174,24 @@ def capacity_safe_payload(
     accounting = live_context_accounting(server_url, result)
     remaining = accounting.remaining_tokens
     if remaining <= 0:
+        # Completion tracing begins after preflight. Record structural sizes
+        # without exposing any user prompt or schema content.
+        raw_messages = result.get("messages")
+        messages = raw_messages if isinstance(raw_messages, (list, tuple)) else ()
+        role_sizes = [
+            {
+                "role": str(item.get("role", "")),
+                "content_chars": len(str(item.get("content", ""))),
+            }
+            for item in messages if isinstance(item, Mapping)
+        ]
+        schema_chars = len(json.dumps(
+            result.get("response_format"), ensure_ascii=False, default=str,
+        ))
         raise ExactContextOverflow(
             "exact llama.cpp chat input exceeds the active runtime slot; "
-            f"input_tokens={accounting.input_tokens} n_ctx={accounting.context_tokens}",
+            f"input_tokens={accounting.input_tokens} n_ctx={accounting.context_tokens} "
+            f"message_role_sizes={role_sizes!r} response_format_chars={schema_chars}",
             prompt_tokens=accounting.input_tokens,
             context_tokens=accounting.context_tokens,
         )
