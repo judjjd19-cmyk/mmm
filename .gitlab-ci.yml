@@ -4,6 +4,18 @@ workflow:
     - when: never
 stages: [verify, bake]
 
+verify_java_toolchain_bootstrap:
+  stage: verify
+  image: python:3.13-slim
+  timeout: 10m
+  before_script:
+    - python -m pip install --disable-pip-version-check "pytest>=8,<10"
+  script:
+    - python -m py_compile minecraft_mod_ai/jdtls_bootstrap.py minecraft_mod_ai/java_lsp.py minecraft_mod_ai/complete_preflight_contract.py tests/test_jdtls_bootstrap.py tests/test_lazy_java_toolchain_provisioning.py
+    - python -m pytest --noconftest -q tests/test_jdtls_bootstrap.py tests/test_lazy_java_toolchain_provisioning.py tests/test_java_toolchain_separation.py
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "api" || $CI_PIPELINE_SOURCE == "web"'
+
 verify_planner_semantics:
   stage: verify
   image: python:3.13-slim

@@ -82,7 +82,7 @@ def test_project_jdk_download_uses_metadata_asset_directly(monkeypatch) -> None:
 def _fake_project_jdk_archive(path: Path) -> str:
     with tarfile.open(path, mode="w:gz") as archive:
         for name in ("jdk-25/bin/java", "jdk-25/bin/javac"):
-            content = b"#!/bin/sh\\nexit 0\\n"
+            content = b"#!/bin/sh\nexit 0\n"
             info = tarfile.TarInfo(name)
             info.size = len(content)
             info.mode = 0o755
