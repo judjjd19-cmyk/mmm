@@ -3,8 +3,6 @@
 Test the actual host page merger using model-facing stubs; no specific game
 request, dependency on a live model, or CI provider is involved.
 """
-from collections import Counter
-
 import pytest
 
 from minecraft_mod_ai import authored_structured_design as design
@@ -202,3 +200,13 @@ def test_duplicate_continuation_page_is_repaired_without_accepting_failed_rows(m
     assert len(rows) == 5
     assert all(len(value["stored_state"]) == 5 for _, value in output_pages)
     assert True in retry_receipts
+
+
+def test_hundred_source_records_are_not_limited_by_one_transport_page(monkeypatch):
+    _simulate_transport(monkeypatch, [4] * 24 + [0])
+    request = _request("persistence", "stored_state")
+    records = design._author_section(request, allow_parallel=False)
+    rows = records["specification"]["stored_state"]
+    assert len(rows) == 100
+    identifying_field = DETAIL_RECORDS["persistence"]["stored_state"].split()[0]
+    assert len({row[identifying_field] for row in rows}) == 100
