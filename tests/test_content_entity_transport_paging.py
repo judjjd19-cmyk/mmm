@@ -101,3 +101,24 @@ def test_large_source_list_is_transport_paged_before_cardinality_can_cap_it():
     })
     assert len(result) == len(rows)
     assert accepted == [row["source_id"] for row in rows]
+
+
+def test_model_content_context_does_not_duplicate_original_user_request():
+    from minecraft_mod_ai.content_design_graph import _content_entity_model_context
+
+    source = {
+        "requirement": "Create precisely the source-authored recipe assets",
+        "source_records": [{"kind": "item", "purpose": "recipe output"}],
+        "design_context": {
+            "requested_prompt": "the full multi-feature source " * 10_000,
+            "source_section": "resources_and_ui",
+            "source_concern": "assets",
+            "gameplay_record": {"activation": "craft item"},
+        },
+    }
+    scoped = _content_entity_model_context(source)
+    assert scoped["source_records"] == source["source_records"]
+    assert scoped["requirement"] == source["requirement"]
+    assert scoped["design_context"]["gameplay_record"] == source["design_context"]["gameplay_record"]
+    assert "requested_prompt" not in scoped["design_context"]
+    assert source["design_context"]["requested_prompt"].startswith("the full")

@@ -361,6 +361,26 @@ def _authored_requirement_source_clause(context: Mapping) -> str:
     )
 
 
+def _content_entity_model_context(context: Mapping) -> dict:
+    """Send source-owned content semantics, not the same entire request twice.
+
+    The original source and unmodified design_context stay in the host ledger
+    for relation planning and implementation provenance. Gameplay entity
+    requests already carry their actual feature statement in "requirement";
+    resource concerns carry full canonical authored "source_records". The
+    nested duplicate "requested_prompt" can be much larger than one active
+    llama.cpp context slot, even for a single independent source record.
+    """
+    scoped = dict(context)
+    design = scoped.get("design_context")
+    if isinstance(design, Mapping) and "requested_prompt" in design:
+        scoped["design_context"] = {
+            key: deepcopy(value)
+            for key, value in design.items() if key != "requested_prompt"
+        }
+    return scoped
+
+
 def _author_content_entity_records(records, context: dict) -> list[dict]:
     from .llama_finish_reason_contract import (
         CONTEXT_PRESSURE, completion_boundary_error,
@@ -630,7 +650,7 @@ def compile_content_graph(
         # all prior entities into each new model call makes prompt size grow
         # with cumulative output and eventually defeats every source page.
         # Identity reuse and collision handling are host-owned below.
-        entity_context = dict(context)
+        entity_context = _content_entity_model_context(context)
         nodes = _author_content_entity_records(records, entity_context)
         gameplay_context = context.get("design_context")
         gameplay_obligation = (
