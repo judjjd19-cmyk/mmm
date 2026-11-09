@@ -220,6 +220,7 @@ class PlannerCheckpoint:
             "request_scope": None,
             "request_designs": {},
             "request_design_sections": {},
+            "request_design_stages": {},
             "catalog_sha256": None,
             "content_progress": {},
             "content_design": None,
@@ -296,6 +297,47 @@ class PlannerCheckpoint:
             value = row.get("sections")
             return deepcopy(value) if isinstance(value, dict) else None
 
+    def load_request_design_stage(
+        self, feature, shared_variables, stage: str, inputs,
+    ):
+        """Load only a completed, source-addressed batch/count decision."""
+        key = str(feature["requirement_id"]) + "::" + stage
+        identity = _digest({
+            "feature": feature, "shared_variables": shared_variables,
+            "stage": stage, "inputs": inputs,
+        })
+        with self._lock:
+            saved = self._data.get("request_design_stages")
+            row = saved.get(key) if isinstance(saved, dict) else None
+            if not isinstance(row, dict) or row.get("input_sha256") != identity:
+                return None
+            return deepcopy(row.get("value"))
+
+    def save_request_design_stage(
+        self, feature, shared_variables, stage: str, inputs, value,
+    ) -> None:
+        """Publish a page only after its full projection passed host checks."""
+        key = str(feature["requirement_id"]) + "::" + stage
+        identity = _digest({
+            "feature": feature, "shared_variables": shared_variables,
+            "stage": stage, "inputs": inputs,
+        })
+        with self._lock:
+            cache = self._data.setdefault("request_design_stages", {})
+            previous = cache.get(key)
+            cache[key] = {
+                "input_sha256": identity,
+                "value": deepcopy(value),
+            }
+            try:
+                self._write()
+            except BaseException:
+                if previous is None:
+                    cache.pop(key, None)
+                else:
+                    cache[key] = previous
+                raise
+
     def load_request_design_section(
         self, feature, shared_variables, section, prerequisites,
     ):
@@ -331,6 +373,15 @@ class PlannerCheckpoint:
                 "input_sha256": identity,
                 "section_data": deepcopy(checked[section]),
             }
+            # Once a complete section is accepted its partial batch copies
+            # are redundant and would cause quadratic checkpoint growth.
+            stages = self._data.setdefault("request_design_stages", {})
+            old_stages = {
+                key: deepcopy(row) for key, row in stages.items()
+                if key.startswith(str(feature["requirement_id"]) + "::" + section + "::")
+            }
+            for stage_key in old_stages:
+                stages.pop(stage_key, None)
             try:
                 self._write()
             except BaseException:
@@ -338,6 +389,7 @@ class PlannerCheckpoint:
                     cache.pop(key, None)
                 else:
                     cache[key] = previous
+                stages.update(old_stages)
                 raise
 
     def save_request_design(self, feature, shared_variables, sections):
@@ -354,6 +406,10 @@ class PlannerCheckpoint:
             for key in list(partials):
                 if key.startswith(prefix):
                     partials.pop(key, None)
+            stages = self._data.setdefault("request_design_stages", {})
+            for key in list(stages):
+                if key.startswith(prefix):
+                    stages.pop(key, None)
             self._write()
 
     def save_sections(self, sections: Mapping[str, Any]) -> None:
