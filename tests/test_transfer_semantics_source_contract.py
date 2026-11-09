@@ -471,3 +471,53 @@ def test_cached_native_transfer_receipt_skips_redundant_semantic_model_call(monk
     proposal = CompleteGameDesignPlanner(router=object()).compile_for_production(plan)
     assert proposal.typed_plan_ir == {"valid": "cached"}
     assert len(calls) == call_count
+
+
+def test_production_compiler_rechecks_original_source_receipt(answer):
+    from dataclasses import replace
+    from minecraft_mod_ai.authored_plan import AuthoredPlan
+    from minecraft_mod_ai.authored_production import (
+        _assert_compiled_transfer_source_bindings,
+    )
+    state, _ = answer
+    state["decision"] = "player_respawn_transfer"
+    sections, _audit = resolve_transfer_obligations(
+        object(), _sections(_rows(1, event="player_respawn")), _scope(),
+    )
+    plan = AuthoredPlan(
+        requested_prompt="An original source requirement",
+        text="An original source requirement",
+        structured_sections=sections,
+        request_scope=_scope(),
+        typed_plan_ir={"schema_version": "source-checked"},
+    )
+    _assert_compiled_transfer_source_bindings(plan)
+
+    modified = deepcopy(sections)
+    modified["state_model"]["specification"]["variables"][0]["default"] = "7"
+    with pytest.raises(ValueError, match="PRODUCTION_TRANSFER_SOURCE_PROVENANCE_UNVERIFIED"):
+        _assert_compiled_transfer_source_bindings(
+            replace(plan, structured_sections=modified),
+        )
+
+    modified_source = deepcopy(_scope())
+    modified_source["requirements"][0]["statement"] = "An unrelated source requirement"
+    with pytest.raises(ValueError, match="PRODUCTION_TRANSFER_SOURCE_PROVENANCE_UNVERIFIED"):
+        _assert_compiled_transfer_source_bindings(
+            replace(plan, request_scope=modified_source),
+        )
+
+
+def test_production_without_transfer_obligation_needs_no_respawn_source_receipt():
+    from minecraft_mod_ai.authored_plan import AuthoredPlan
+    from minecraft_mod_ai.authored_production import (
+        _assert_compiled_transfer_source_bindings,
+    )
+    plan = AuthoredPlan(
+        requested_prompt="Generic gameplay",
+        text="Generic gameplay design",
+        structured_sections=_sections([]),
+        request_scope=_scope(),
+        typed_plan_ir={},
+    )
+    _assert_compiled_transfer_source_bindings(plan)
