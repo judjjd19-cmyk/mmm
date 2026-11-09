@@ -313,7 +313,6 @@ class CompleteGameDesignPlanner:
         # A resumed production plan may already carry host-stamped research
         # results. Preserve those receipts across content graph regeneration;
         # they remain reference-only until source inspection and compile proof.
-        from copy import deepcopy
 
         for field in (
             "_planning_state",
