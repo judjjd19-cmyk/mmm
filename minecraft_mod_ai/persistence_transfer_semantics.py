@@ -42,10 +42,10 @@ _EXPLICIT_REQUEST = re.compile(
     # INVENTORY transfer. Generic travel, moving, death or teleport gameplay
     # is not a persistence cloning instruction by itself.
     r"(?i)(?:respawn|리스폰|"
-    r"\\b(?:state|data|inventory|items|ingredients|currency|resources)\\b"
-    r"[^.\\n]{0,50}\\b(?:copy|clone|transfer|inherit|carry.?over)\\b|"
-    r"\\b(?:copy|clone|transfer|inherit|carry.?over)\\b"
-    r"[^.\\n]{0,50}\\b(?:state|data|inventory|items|ingredients|currency|resources|player)\\b|"
+    r"\b(?:state|data|inventory|items|ingredients|currency|resources)\b"
+    r"[^\n.]{0,50}\b(?:copy|clone|transfer|inherit|carry.?over)\b|"
+    r"\b(?:copy|clone|transfer|inherit|carry.?over)\b"
+    r"[^\n.]{0,50}\b(?:state|data|inventory|items|ingredients|currency|resources|player)\b|"
     r"(?:상태|데이터|인벤토리|아이템|재화|자원|금액|플레이어)"
     r".{0,30}(?:복사|복제|전송|옮기|이관|승계|인계|계승|유지)|"
     r"(?:복사|복제|전송|옮기|이관|승계|인계|계승)"
