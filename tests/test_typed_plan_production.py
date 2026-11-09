@@ -760,6 +760,13 @@ def test_respawn_transfer_only_copies_player_owned_state(tmp_path):
         },
         "constraint_evidence_refs": [],
     }
+    verified_scope = {"persistence": {
+        "specification": {"transfers": [{
+            "event": "player_respawn",
+            "copy_rule": "copy exactly the player credits state",
+            "transfer_state_names": ["credits"],
+        }]},
+    }}
     files = _persistence_files(
         package_name="proof", mod_id="proofmod",
         section=section,
@@ -769,6 +776,7 @@ def test_respawn_transfer_only_copies_player_owned_state(tmp_path):
             "migrations": [],
             "transfer_on_respawn": True,
         },
+        structured_sections=verified_scope,
     )
     java = files["src/main/java/proof/AuthoredStatePersistence.java"]
     method = java.split("private static void transferState(", 1)[1]
@@ -794,7 +802,7 @@ def test_respawn_transfer_does_not_claim_nonplayer_state_as_player_state():
         },
         "constraint_evidence_refs": [],
     }
-    with pytest.raises(ValueError, match="TYPED_STATE_RESPAWN_PLAYER_STATE_REQUIRED"):
+    with pytest.raises(ValueError, match="TYPED_STATE_TRANSFER_VARIABLE_BINDING_INVALID"):
         _persistence_files(
             package_name="proof", mod_id="proofmod", section=section,
             config={
@@ -803,6 +811,13 @@ def test_respawn_transfer_does_not_claim_nonplayer_state_as_player_state():
                 "migrations": [],
                 "transfer_on_respawn": True,
             },
+            structured_sections={"persistence": {
+                "specification": {"transfers": [{
+                    "event": "player_respawn",
+                    "copy_rule": "copy player state",
+                    "transfer_state_names": ["ship_fuel"],
+                }]},
+            }},
         )
 
 
