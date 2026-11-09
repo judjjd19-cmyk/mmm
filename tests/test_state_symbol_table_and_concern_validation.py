@@ -279,6 +279,12 @@ def test_author_structured_sections_passes_symbols_and_fails_undeclared_early():
                 field = next(f for f in ("guard", "condition") if f in properties)
                 return json.dumps({field: {"kind": "literal", "value": "true"}})
 
+            if "additional_records" in properties:
+                # The bounded page protocol now freezes one finite total.
+                # This fixture's intended early failure is an undeclared
+                # mutation target, not a continuation-cardinality error.
+                return json.dumps({"additional_records": "0"})
+
             if "record_count" in properties:
                 section = content.split("Section: ", 1)[1].splitlines()[0]
                 concern = content.split("Concern: ", 1)[1].splitlines()[0]
