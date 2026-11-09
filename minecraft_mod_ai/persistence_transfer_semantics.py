@@ -52,6 +52,12 @@ def _other_authored_obligation(
     sections: Mapping[str, Any], owner: str,
 ) -> bool:
     """A misfiled worksheet row must not erase its only source obligation."""
+    # A random record in the worksheet is not implementation evidence.
+    # Require independent, source-owned behavioral outcome AND verification.
+    # When the source ledger is absent (legacy/unscoped plans), do not infer
+    # that arbitrary records cover the user's original request.
+    outcome = False
+    verification = False
     for section_name, section in sections.items():
         if not isinstance(section, Mapping):
             continue
@@ -59,17 +65,25 @@ def _other_authored_obligation(
         if not isinstance(spec, Mapping):
             continue
         for concern_name, rows in spec.items():
-            if (section_name, concern_name) == ("persistence", "transfers"):
+            if not isinstance(rows, list):
                 continue
-            if not isinstance(rows, list) or concern_name == "inapplicable_concerns":
-                continue
-            for row in rows:
-                if (
+            if section_name == "behavior_contract" and concern_name in {
+                "outputs", "success_postconditions",
+            }:
+                outcome = outcome or any(
                     isinstance(row, Mapping)
                     and row.get("source_requirement_id") == owner
-                ):
-                    return True
-    return False
+                    for row in rows
+                )
+            elif section_name == "verification" and concern_name in {
+                "success_cases", "invariant_cases",
+            }:
+                verification = verification or any(
+                    isinstance(row, Mapping)
+                    and row.get("source_requirement_id") == owner
+                    for row in rows
+                )
+    return outcome and verification
 
 
 def _transfer_response_schema(indices: tuple[int, ...]) -> dict[str, Any]:
@@ -175,7 +189,7 @@ def resolve_transfer_obligations(
                 description="Classify source-owned persistence transfer obligations.",
                 output_token_ceiling=output_ceiling,
             )
-        except BaseException as exc:
+        except Exception as exc:
             boundary = completion_boundary_error(exc)
             if boundary is None or boundary.kind != CONTEXT_PRESSURE or len(page) == 1:
                 raise
@@ -213,12 +227,36 @@ def resolve_transfer_obligations(
                 "record": deepcopy(row),
             })
             continue
+        if classification == "other_state_transfer":
+            # Never reinterpret a genuine non-respawn transfer as a respawn
+            # merely because its event happens to share that spelling.
+            raise ValueError(
+                "PERSISTENCE_TRANSFER_BACKEND_UNSUPPORTED: "
+                f"record {index} is a genuine state transfer but the "
+                "native state_store only implements copying player-owned "
+                "state on player respawn. Preserve the source requirement "
+                "until an executable backend is bound."
+            )
         if classification == "player_respawn_transfer":
             if str(row.get("event") or "").strip().casefold() not in _NATIVE_PLAYER_RESPAWN_EVENTS:
                 raise ValueError(
                     "PERSISTENCE_TRANSFER_NATIVE_EVENT_MISMATCH: "
                     f"record {index} was classified as player respawn, "
                     "but its event is not a host-supported player respawn ABI"
+                )
+            state_rows = (
+                updated.get("state_model", {})
+                .get("specification", {}).get("variables", ())
+            )
+            if not any(
+                isinstance(variable, Mapping)
+                and str(variable.get("owner") or "").strip() == "player"
+                for variable in state_rows
+            ):
+                raise ValueError(
+                    "PERSISTENCE_TRANSFER_PLAYER_STATE_UNBOUND: "
+                    f"record {index} claims player respawn transfer without "
+                    "any canonical player-owned state"
                 )
         kept.append(deepcopy(row))
     spec["transfers"] = kept
