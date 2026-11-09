@@ -575,6 +575,8 @@ class _PlannerSectionRequest:
     shared_state_variables: Sequence[Mapping[str, Any]] = ()
     fixed_state_trigger: str | None = None
     minimum_action_count: int = 0
+    checkpoint: Any = None
+    feature: Mapping[str, Any] | None = None
 
 
 _UNAUTHORED_TEXT = frozenset({
@@ -998,6 +1000,94 @@ def _concern_record_identity(
     return json.dumps(
         record, ensure_ascii=False, sort_keys=True,
         separators=(",", ":"),
+    )
+
+
+def _concern_batch_cache_input(
+    request: _PlannerSectionRequest,
+    concern: str,
+    pages: Sequence[tuple[int, Sequence[str]]],
+    *,
+    count: int,
+    base_context: Mapping[str, Any] | None,
+    prior_digest: str,
+    state_symbols: Any,
+) -> dict[str, Any]:
+    return {
+        "prompt": request.prompt,
+        "completed": request.completed,
+        "section": request.section,
+        "concern": concern,
+        "projections": [
+            {
+                "index": index,
+                "fields": dict(getattr(page, "field_projection", {})),
+            }
+            for index, page in pages
+        ],
+        "count": count,
+        "base_context": base_context,
+        "prior_digest": prior_digest,
+        "state_symbols": (
+            state_symbols.prompt_text()
+            if hasattr(state_symbols, "prompt_text")
+            else str(state_symbols) if state_symbols is not None else ""
+        ),
+        "fixed_state_trigger": request.fixed_state_trigger,
+        "required_source_actions": request.minimum_action_count,
+    }
+
+
+def _load_accepted_concern_batch(
+    request: _PlannerSectionRequest,
+    concern: str,
+    pages: Sequence[tuple[int, Sequence[str]]],
+    *,
+    stage: str,
+    inputs: Mapping[str, Any],
+    expected_count: int,
+) -> list[tuple[int, dict[str, Any]]] | None:
+    if request.checkpoint is None or request.feature is None:
+        return None
+    cached = request.checkpoint.load_request_design_stage(
+        request.feature, request.shared_state_variables,
+        stage, inputs,
+    )
+    if not isinstance(cached, list) or len(cached) != len(pages):
+        return None
+    from .worksheet_atomic_chunker import worksheet_chunk_schema
+    result = []
+    for entry, (index, projection) in zip(cached, pages, strict=True):
+        if not isinstance(entry, Mapping) or entry.get("index") != index:
+            return None
+        value = entry.get("value")
+        if not isinstance(value, Mapping):
+            return None
+        schema = worksheet_chunk_schema(
+            request.section, projection,
+            record_counts={concern: expected_count},
+        )
+        if next(Draft202012Validator(schema).iter_errors(value), None) is not None:
+            return None
+        result.append((index, deepcopy(dict(value))))
+    return result
+
+
+def _save_accepted_concern_batch(
+    request: _PlannerSectionRequest,
+    *,
+    stage: str,
+    inputs: Mapping[str, Any],
+    pages: Sequence[tuple[int, Mapping[str, Any]]],
+) -> None:
+    if request.checkpoint is None or request.feature is None:
+        return
+    request.checkpoint.save_request_design_stage(
+        request.feature, request.shared_state_variables, stage, inputs,
+        [
+            {"index": index, "value": deepcopy(dict(value))}
+            for index, value in pages
+        ],
     )
 
 
@@ -1434,6 +1524,8 @@ def author_structured_sections(
                 budget=budget,
                 record_counts=record_counts,
                 shared_state_variables=shared_state_variables,
+                checkpoint=checkpoint,
+                feature=feature,
             )
             authored_section = _author_section(
                 request,
