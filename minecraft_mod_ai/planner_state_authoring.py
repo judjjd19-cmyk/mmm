@@ -578,13 +578,80 @@ def _author_condition_left(
     operator = str(raw["operator"])
     if source == "state":
         left_name = str(raw["state"])
-        family = _state_variable_value_kind(symbols.variables.get(left_name))
+        record = symbols.variables.get(left_name)
+        family = _state_variable_value_kind(record)
         if operator in {"<", "<=", ">", ">="} and family != "number":
-            raise ValueError(
-                "STATE_GUARD_NONNUMERIC_ORDERING: "
-                f"{concern}[{index}].{field} orders {left_name!r} ({family})"
+            # An invalid numeric comparison is not a reason to abort the
+            # entire feature design. Re-author the *left operand*, keeping
+            # the numeric predicate intact. Never coerce a string state into
+            # a number or quietly weaken the comparison to equality.
+            #
+            # A currency/counting unit incorrectly declared as string is a
+            # declaration defect and must be fixed at the variable source.
+            # Rebinding it as untyped context would only hide that defect.
+            if isinstance(record, Mapping) and _requires_numeric_state_type(record):
+                raise ValueError(
+                    "STATE_GUARD_NONNUMERIC_ORDERING: "
+                    f"{concern}[{index}].{field} orders {left_name!r} "
+                    f"({family}); repair the numeric state declaration"
+                )
+            numeric_names = sorted(
+                name for name in declared
+                if _state_variable_value_kind(symbols.variables.get(name)) == "number"
             )
-        left = {"kind": "state_ref", "name": left_name}
+            repair_schema = deepcopy(schema)
+            repair_schema["properties"]["source"]["enum"] = (
+                ["state", "context"] if numeric_names else ["context"]
+            )
+            if numeric_names:
+                repair_schema["properties"]["state"]["enum"] = numeric_names
+            repair_schema["properties"]["operator"]["enum"] = [operator]
+            repaired = _author_condition_object(
+                router,
+                prompt,
+                concern=concern,
+                field=field,
+                index=index,
+                current=current,
+                symbols=symbols,
+                schema=repair_schema,
+                instruction=(
+                    f"Repair condition term {term_index + 1}: the previous left "
+                    f"operand {left_name!r} is a {family}, not a number, so it "
+                    f"cannot use operator {operator!r}. Keep that operator and "
+                    "choose an actually existing numeric state variable or a "
+                    "numeric runtime context value. Do not invent resources, "
+                    "substitute an unrelated string, or change the condition's "
+                    "meaning merely to satisfy the schema."
+                ),
+                description=f"Repair numeric condition term {term_index + 1} operand.",
+            )
+            source = str(repaired["source"])
+            if source == "state":
+                left_name = str(repaired["state"])
+                if left_name not in numeric_names:
+                    raise ValueError(
+                        "STATE_GUARD_NUMERIC_LEFT_REPAIR_FAILED: "
+                        f"{concern}[{index}].{field} selected {left_name!r}"
+                    )
+                left = {"kind": "state_ref", "name": left_name}
+            elif source == "context":
+                name = str(repaired["context"])
+                if (name in {"true", "false"} or name == left_name
+                        or (name in symbols.declared_names and
+                            _state_variable_value_kind(symbols.variables.get(name)) != "number")):
+                    raise ValueError(
+                        "STATE_GUARD_NUMERIC_LEFT_REPAIR_FAILED: "
+                        f"{concern}[{index}].{field} has nonnumeric context {name!r}"
+                    )
+                left = {"kind": "context_ref", "name": name}
+            else:
+                raise ValueError(
+                    "STATE_GUARD_NUMERIC_LEFT_REPAIR_FAILED: "
+                    f"{concern}[{index}].{field} invalid numeric source {source!r}"
+                )
+        else:
+            left = {"kind": "state_ref", "name": left_name}
     elif source == "context":
         name = str(raw["context"])
         left = (

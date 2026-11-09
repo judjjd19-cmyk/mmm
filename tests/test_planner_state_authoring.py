@@ -484,3 +484,84 @@ def test_comparison_rhs_allows_only_distinct_compatible_state():
     }
     value_schema = router.calls[3]["response_schema"]
     assert value_schema["properties"]["value"]["enum"] == ["fuel"]
+
+
+def test_log31_string_state_nonnumeric_ordering_recovers_numeric_guard():
+    """A wrong initial symbol choice must not abort a valid numeric invariant."""
+    symbols = StateSymbolTable([
+        {"name": "ship_section", "type": "string", "owner": "player",
+         "unit": "section_id", "default": "hull", "domain": "ship section"},
+        {"name": "credits", "type": "int", "owner": "player",
+         "unit": "credits", "default": "100", "domain": "available credits"},
+    ])
+    router = StateChoices([
+        {"layout": "single"},
+        {"source": "state", "state": "ship_section",
+         "context": "player.credits", "operator": "<"},
+        {"source": "state", "state": "credits",
+         "context": "player.credits", "operator": "<"},
+        {"source": "number"},
+        {"value": "20"},
+    ])
+    result = author_state_field_page(
+        router, "Reject purchases if credits are less than the cost.",
+        concern="invariants", field="condition", count=1,
+        symbols=symbols,
+        existing_rows=[{"enforcement": "Insufficient credits blocks purchase"}],
+    )
+    expr = result["invariants"][0]["condition"]
+    assert expr == {
+        "kind": "compare", "op": "<",
+        "left": {"kind": "state_ref", "name": "credits"},
+        "right": {"kind": "number", "value": "20"},
+    }
+    repair = router.calls[2]["response_schema"]
+    assert repair["properties"]["source"]["enum"] == ["state", "context"]
+    assert repair["properties"]["state"]["enum"] == ["credits"]
+    assert repair["properties"]["operator"]["enum"] == ["<"]
+    assert all("oneOf" not in json.dumps(call["response_schema"])
+               for call in router.calls)
+
+
+def test_log31_string_only_state_repairs_to_numeric_context_without_coercion():
+    symbols = StateSymbolTable([
+        {"name": "ship_section", "type": "string", "owner": "player",
+         "unit": "section_id", "default": "hull", "domain": "ship section"},
+    ])
+    router = StateChoices([
+        {"layout": "single"},
+        {"source": "state", "state": "ship_section",
+         "context": "player.credits", "operator": "<"},
+        {"source": "context", "state": "ship_section",
+         "context": "player.credits", "operator": "<"},
+        {"source": "number"},
+        {"value": "20"},
+    ])
+    result = author_state_field_page(
+        router, "Reject purchases if available credits are less than the cost.",
+        concern="invariants", field="condition", count=1,
+        symbols=symbols,
+    )
+    expr = result["invariants"][0]["condition"]
+    assert expr["op"] == "<"
+    assert expr["left"] == {"kind": "context_ref", "name": "player.credits"}
+    assert router.calls[2]["response_schema"]["properties"]["source"]["enum"] == ["context"]
+
+
+def test_log31_repair_cannot_reintroduce_nonnumeric_state_as_context():
+    symbols = StateSymbolTable([
+        {"name": "ship_section", "type": "string", "owner": "player",
+         "unit": "section_id", "default": "hull", "domain": "ship section"},
+    ])
+    router = StateChoices([
+        {"layout": "single"},
+        {"source": "state", "state": "ship_section",
+         "context": "player.credits", "operator": "<"},
+        {"source": "context", "state": "ship_section",
+         "context": "ship_section", "operator": "<"},
+    ])
+    with pytest.raises(ValueError, match="STATE_GUARD_NUMERIC_LEFT_REPAIR_FAILED"):
+        author_state_field_page(
+            router, "Reject invalid purchase", concern="invariants",
+            field="condition", count=1, symbols=symbols,
+        )
