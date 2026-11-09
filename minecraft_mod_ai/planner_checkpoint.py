@@ -28,6 +28,7 @@ _SCHEMA = "mmm/planner-checkpoint-v2"
 _PLANNER_OWNER_FILES = (
     "request_scope.py",
     "request_structured_design.py",
+    "request_record_ownership.py",
     "authored_structured_design.py",
     "planning_detail_template.py",
     "planning_detail_slots.py",
