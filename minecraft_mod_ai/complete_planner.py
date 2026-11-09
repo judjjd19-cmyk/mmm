@@ -276,12 +276,6 @@ class CompleteGameDesignPlanner:
             request_scope=request_scope,
         )
         content_design: dict[str, Any] = {}
-        if transfer_adjudications:
-            # Preserve exact excluded MODEL-authored records for audit. User
-            # requirements themselves remain authoritative in request_scope.
-            content_design["_rejected_authored_transfer_rows"] = deepcopy(
-                transfer_adjudications
-            )
         if content_catalog["requirements"]:
             from .content_design_graph import compile_content_graph
 
