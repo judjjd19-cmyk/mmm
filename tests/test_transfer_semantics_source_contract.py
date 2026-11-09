@@ -207,3 +207,65 @@ def test_respawn_claim_requires_canonical_player_state_even_if_event_is_supporte
     sections["state_model"]["specification"]["variables"][0]["owner"] = "world"
     with pytest.raises(ValueError, match="PLAYER_STATE_UNBOUND"):
         resolve_transfer_obligations(object(), sections, _scope())
+
+
+def test_unscoped_original_request_is_a_valid_source_authority(answer):
+    original = _sections([
+        {"event": "an_event", "copy_rule": "behavior",
+         "ownership": "world"},
+    ])
+    for section in ("behavior_contract", "verification"):
+        for rows in original[section]["specification"].values():
+            for row in rows:
+                row.pop("source_requirement_id", None)
+    resolved, audit = resolve_transfer_obligations(
+        object(), original, {"requested_prompt": "A freely chosen game feature"},
+    )
+    assert resolved["persistence"]["specification"]["transfers"] == []
+    assert len(audit) == 1
+    assert audit[0]["source_requirement_id"].startswith("request_")
+
+
+def test_unscoped_source_without_original_request_is_rejected(answer):
+    with pytest.raises(ValueError, match="SOURCE_UNRESOLVED"):
+        resolve_transfer_obligations(object(), _sections(_rows(1)), {})
+
+
+def test_stale_exact_respawn_event_is_still_semantically_reviewed(answer, monkeypatch):
+    from dataclasses import replace
+    from minecraft_mod_ai.authored_plan import AuthoredPlan
+    from minecraft_mod_ai.complete_planner import CompleteGameDesignPlanner
+    import minecraft_mod_ai.complete_planner as planner_module
+    import minecraft_mod_ai.authored_production as production
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    state, decisions = answer
+    state["decision"] = "not_a_state_transfer"
+    plan = AuthoredPlan(
+        requested_prompt="A game feature",
+        text="Source-owned generic feature design",
+        structured_sections=_sections(_rows(1, event="respawn")),
+        request_scope=_scope(),
+        typed_plan_ir={"cached": True},
+    )
+    observed = []
+
+    def regenerate(_self, authored):
+        observed.append(authored)
+        return replace(authored, typed_plan_ir={"rebuilt": True})
+
+    monkeypatch.setattr(CompleteGameDesignPlanner, "_author_for_production", regenerate)
+    monkeypatch.setattr(
+        production, "compile_authored_design",
+        lambda _router, authored, **kwargs: SimpleNamespace(
+            assets=(), typed_plan_ir=authored.typed_plan_ir,
+        ),
+    )
+    monkeypatch.setattr(planner_module, "trace_scope", lambda *a, **k: nullcontext())
+    monkeypatch.setattr(planner_module, "emit_root_cause", lambda *a, **k: None)
+    monkeypatch.setattr(planner_module, "repository_revision", lambda: {})
+    result = CompleteGameDesignPlanner(router=object()).compile_for_production(plan)
+    assert result.typed_plan_ir == {"rebuilt": True}
+    assert observed[0].structured_sections["persistence"]["specification"]["transfers"] == []
+    assert decisions
