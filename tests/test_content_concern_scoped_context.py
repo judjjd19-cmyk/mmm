@@ -47,3 +47,30 @@ def test_unrelated_concern_does_not_change_existing_content_identity():
     after = content_request_catalog(section, requested_prompt="make ore")
     assert before["requirements"][0] == after["requirements"][0]
     assert len(after["requirements"]) == 2
+
+
+def test_huge_unrelated_authored_prerequisites_cannot_expand_model_context():
+    # The previous production crash came from copying the entire unrelated
+    # prerequisite worksheet into EACH content requirement.
+    import json
+
+    records = _section()
+    records["assets"] = [{"kind": "item", "purpose": "ore collection icon"}]
+    huge = {"specification": {"unrelated_records": [
+        {"description": "unrelated prerequisite " + "x" * 150_000}
+    ]}}
+    structured = {
+        "resources_and_ui": {"specification": records, "constraint_evidence_refs": []},
+        "persistence": huge,
+        "authority_and_network": huge,
+    }
+    catalog = content_request_catalog(structured, requested_prompt="mine ore")
+    asset = next(x for x in catalog["requirements"]
+                 if x.get("coverage_ref") == "resources_and_ui.assets")
+    model_context = {
+        "requirement": asset["statement"],
+        "design_context": asset["design_context"],
+        "source_records": asset["source_records"],
+    }
+    assert len(json.dumps(model_context, ensure_ascii=False).encode("utf-8")) < 4096
+    assert asset["source_records"] == records["assets"]
