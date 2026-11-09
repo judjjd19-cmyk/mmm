@@ -78,3 +78,59 @@ def test_unrelated_model_events_are_not_renamed_to_respawn():
     assert transfer_event_scope({"event": "seasonal_calendar_open", "copy_rule": "persist"}) == "not_a_transfer"
     assert transfer_event_scope({"event": "player_respawn", "copy_rule": "copy coins"}) == "respawn"
     assert transfer_event_scope({"event": "dimension_transfer", "copy_rule": "copy fuel"}) == "other_transfer"
+
+
+def test_canonical_state_store_rejects_unsupported_transfer_before_java_codegen():
+    from minecraft_mod_ai.typed_host_generation_contract import (
+        canonical_typed_state_store_config,
+    )
+    sections = _design([{"event": "dimension_change", "copy_rule": "copy ship state",
+                         "ownership": "ship"}])
+    with pytest.raises(ValueError, match="TYPED_STATE_TRANSFER_HOOK_UNSUPPORTED"):
+        canonical_typed_state_store_config(
+            structured_sections=sections, transfer_required=True,
+        )
+
+
+def test_canonical_state_store_preflights_respawn_player_owner():
+    from minecraft_mod_ai.typed_host_generation_contract import (
+        canonical_typed_state_store_config,
+    )
+    sections = _design([{"event": "respawn", "copy_rule": "copy player state",
+                         "ownership": "player"}])
+    with pytest.raises(ValueError, match="TYPED_STATE_RESPAWN_PLAYER_STATE_REQUIRED"):
+        canonical_typed_state_store_config(
+            structured_sections=sections, transfer_required=True,
+        )
+
+
+def test_native_respawn_transfer_contract_remains_enabled_for_actual_player_state():
+    from minecraft_mod_ai.typed_host_generation_contract import (
+        canonical_typed_state_store_config,
+    )
+    sections = _design([{"event": "respawn", "copy_rule": "copy player-owned coins",
+                         "ownership": "player"}])
+    sections["state_model"]["specification"]["variables"] = [
+        {"name": "coins", "owner": "player", "type": "long",
+         "unit": "credits", "default": "0", "domain": "nonnegative"},
+    ]
+    config = canonical_typed_state_store_config(
+        structured_sections=sections, transfer_required=True,
+    )
+    assert config["transfer_on_respawn"] is True
+
+
+def test_seasonal_cooking_keeps_persistence_without_respawn_transfer():
+    from minecraft_mod_ai.typed_host_generation_contract import (
+        canonical_typed_state_store_config,
+    )
+    rows = [{"event": "cooking_session_started", "copy_rule": "event",
+             "ownership": "cooking_system"}]
+    normalized = normalize_transfer_obligations(
+        _design(rows),
+        original_request="계절마다 다른 작물을 재배하고 요리하는 모드를 만들어줘.",
+    )
+    config = canonical_typed_state_store_config(
+        structured_sections=normalized, transfer_required=False,
+    )
+    assert config["transfer_on_respawn"] is False

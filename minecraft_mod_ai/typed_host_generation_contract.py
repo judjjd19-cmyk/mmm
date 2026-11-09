@@ -164,6 +164,19 @@ def canonical_typed_state_store_config(
     if not normalized_namespace:
         raise ValueError("TYPED_STATE_STORE_NAMESPACE_REQUIRED")
     variables = _state_variable_rows(structured_sections, state_section)
+    if transfer_required:
+        # A source-owned persistence transfer cannot be silently interpreted
+        # as ServerPlayerEvents.COPY_FROM. Verify the authored event, not
+        # merely the presence of the persistence.transfers worksheet key.
+        from .persistence_transfer_semantics import assert_supported_transfer_coverage
+        assert_supported_transfer_coverage(structured_sections)
+        if not any(str(row.get("owner") or "").strip() == "player"
+                   for row in variables):
+            raise ValueError(
+                "TYPED_STATE_RESPAWN_PLAYER_STATE_REQUIRED: the authored "
+                "player respawn obligation has no player-owned state. "
+                "Do not copy world, ship or system state using player UUIDs."
+            )
     schema_version = _state_schema_version(variables)
     return {
         "namespace": normalized_namespace,
