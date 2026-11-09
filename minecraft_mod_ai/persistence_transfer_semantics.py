@@ -91,6 +91,7 @@ def transfer_bindings_are_host_verified(
         selected = row.get("transfer_state_names")
         if (
             not isinstance(selected, list) or not selected
+            or any(not isinstance(name, str) for name in selected)
             or len(selected) != len(set(selected))
             or any(name not in player_names for name in selected)
         ):
