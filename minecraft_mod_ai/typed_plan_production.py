@@ -460,6 +460,7 @@ def _persistence_files(
     section: Mapping[str, Any],
     config: Mapping[str, Any],
     minecraft_version: str = "",
+    structured_sections: Mapping[str, Any] | None = None,
 ) -> dict[str, str]:
     normalized_state = normalize_structured_state_section(section)
     state_variables = normalized_state["specification"]["variables"]
@@ -469,6 +470,54 @@ def _persistence_files(
         for row in state_variables
         if str(row.get("owner") or "").strip() == "player"
     )
+    transfer_state_names = player_state_names
+    if config.get("transfer_on_respawn") is True and structured_sections is not None:
+        # Production always receives canonical authored worksheet records.
+        # A transfer must specify EXACT host-verified state keys; copying all
+        # player variables merely because any respawn rule exists is not safe.
+        persistence = structured_sections.get("persistence", {})
+        specification = (
+            persistence.get("specification", {})
+            if isinstance(persistence, Mapping) else {}
+        )
+        rows = (
+            specification.get("transfers", ())
+            if isinstance(specification, Mapping) else ()
+        )
+        if not isinstance(rows, (list, tuple)) or not rows:
+            raise ValueError(
+                "TYPED_STATE_TRANSFER_COVERAGE_WITHOUT_OBLIGATION"
+            )
+        selected: list[str] = []
+        for index, row in enumerate(rows):
+            if not isinstance(row, Mapping):
+                raise ValueError(f"TYPED_STATE_TRANSFER_ROW_INVALID: {index}")
+            if str(row.get("event") or "").strip().casefold() not in {
+                "respawn", "player_respawn",
+            }:
+                raise ValueError(
+                    f"TYPED_STATE_TRANSFER_HOOK_UNSUPPORTED: {index}"
+                )
+            state_ids = row.get("transfer_state_names")
+            if (
+                not isinstance(state_ids, list)
+                or not state_ids
+                or any(
+                    not isinstance(value, str)
+                    or value not in player_state_names
+                    for value in state_ids
+                )
+                or len(state_ids) != len(set(state_ids))
+            ):
+                raise ValueError(
+                    "TYPED_STATE_TRANSFER_VARIABLE_BINDING_INVALID: "
+                    f"persistence.transfers[{index}] must reference exact "
+                    "canonical player-owned state names"
+                )
+            for name in state_ids:
+                if name not in selected:
+                    selected.append(name)
+        transfer_state_names = tuple(selected)
     if not state_names:
         raise ValueError(
             "TYPED_STATE_STORE_VARIABLES_REQUIRED: persistent state requires "
@@ -490,7 +539,7 @@ def _persistence_files(
                 state_names,
                 config,
                 minecraft_version=minecraft_version,
-                transfer_state_names=player_state_names,
+                transfer_state_names=transfer_state_names,
             ),
     }
 
@@ -1067,6 +1116,7 @@ def validate_typed_plan_generation_contract(
                 section=raw_state,
                 config=raw_state_store,
                 minecraft_version=str(config.get("minecraft_version") or ""),
+                structured_sections=structured,
             )
         )
 
@@ -1270,6 +1320,7 @@ def generate_typed_plan_module(
                 section=raw_state,
                 config=raw_state_store,
                 minecraft_version=str(config.get("minecraft_version") or ""),
+                structured_sections=config.get("typed_plan_structured_sections"),
             )
         )
 
