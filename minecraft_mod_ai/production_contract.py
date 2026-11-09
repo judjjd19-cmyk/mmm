@@ -221,17 +221,10 @@ def compile_production_contract(requested_prompt: str, game_design: Mapping[str,
         elif explicit_source_ids and requirement['source'] == 'requested_prompt':
             direct_implementations = list(all_owned_refs)
         else:
-            # Without an exact original request owner, semantic resemblance
-            # is only a discovery hint. Never select an unrelated module
-            # through deterministic hash fallback.
-            direct_implementations = _bounded_matches(
-                requirement_ref,
-                requirement['statement'] + ' ' + requirement['source_ref'],
-                implementation_search,
-                implementation_index,
-                _LEGACY_DIRECT_IMPLEMENTATION_REFS,
-                fallback=False,
-            )
+            # A text match is not proof that a generated module implements
+            # a source requirement. Without explicit owner metadata the
+            # contract remains unresolved, irrespective of token overlap.
+            direct_implementations = []
         matched_input_tests = _bounded_matches(requirement_ref, requirement['statement'], input_test_search, input_test_index, 2, fallback=False)
         relevant_dimensions = [item for item in _BASELINE_DIMENSIONS if item in active_set]
         if requirement['source'] == 'requested_prompt':
