@@ -107,12 +107,15 @@ def test_evaluation_requires_fresh_independent_receipts() -> None:
     assert result['status'] == 'MISSING'
     assert 'self-certified' in result['reason']
     passed = evaluate_quality_contract(compiled.contract, _all_receipts(compiled.contract, 1), PROPOSAL_HASH)
-    assert passed['overall_status'] == 'PASS'
-    assert quality_unresolved(passed) == ()
+    # The legacy fixture provides no source-owned module binding for its
+    # whole-request requirement. Independent receipts cannot invent one.
+    assert passed['overall_status'] == 'MISSING'
+    assert quality_unresolved(passed) == ('correctness',)
+    assert 'lack direct implementation bindings' in passed['dimensions'][0]['reason']
     stale = evaluate_quality_contract(compiled.contract, _all_receipts(compiled.contract, 1), PROPOSAL_HASH, previous=passed)
     assert stale['overall_status'] == 'MISSING'
     assert all(item['status'] == 'MISSING' for item in stale['dimensions'])
-    assert all('stale receipt' in item['reason'] for item in stale['dimensions'])
+    assert all('stale receipt' in item['reason'] for item in stale['dimensions'][1:])
 
 def test_three_fresh_identical_failures_detect_a_plateau() -> None:
     compiled = _compile()
@@ -156,3 +159,75 @@ def test_thousands_of_requirements_and_modules_have_linear_bounded_links() -> No
     assert all(group['implementation_catalog_ref'] == 'catalog:implementations' for group in contract['coverage_groups'])
     assert {item['implementation_id'] for item in contract['implementation_catalog']} == {f'system_{index:05d}' for index in range(count)}
     validate_production_contract(contract, [f'system_{index:05d}' for index in range(count)], compiled.acceptance_tests)
+
+
+def test_exact_owned_feature_coverage_passes_only_when_original_id_is_implemented():
+    scope = {
+        'schema_version': 'mmm/request-scope-v1',
+        'requested_prompt': 'mine ore',
+        'requirements': [{
+            'requirement_id': 'source_mine',
+            'statement': 'Mine ore',
+            'source_span': {'text': 'mine ore', 'start': 0, 'end': 8},
+        }],
+    }
+    design = {
+        'authored_plan': {
+            'text': 'Original source-grounded design',
+            'request_scope': scope,
+        },
+    }
+    implemented = compile_production_contract(
+        requested_prompt='mine ore',
+        game_design=design,
+        modules=[_module(
+            'mine_behavior', 'integration',
+            requirement_refs=['source_mine'],
+        )],
+    )
+    source_refs = [
+        row['source_ref'] for row in implemented.contract['requirement_catalog']
+    ]
+    assert source_refs == ['request:$', 'authored_request:source_mine']
+    assert all(
+        group['implementation_refs'] == [
+            'implementation:module:mine_behavior'
+        ]
+        for group in implemented.contract['coverage_groups']
+    )
+    verified = evaluate_quality_contract(
+        implemented.contract, _all_receipts(implemented.contract, 1),
+        PROPOSAL_HASH,
+    )
+    assert verified['overall_status'] == 'PASS'
+
+    unimplemented = compile_production_contract(
+        requested_prompt='mine ore',
+        game_design=design,
+        modules=[_module('unrelated_module', 'integration')],
+    )
+    # A name or a generic module type cannot claim to implement the source.
+    assert all(
+        group['implementation_refs'] == []
+        for group in unimplemented.contract['coverage_groups']
+    )
+    declared_but_unbound = evaluate_quality_contract(
+        unimplemented.contract, _all_receipts(unimplemented.contract, 1),
+        PROPOSAL_HASH,
+    )
+    assert declared_but_unbound['overall_status'] == 'MISSING'
+    assert quality_unresolved(declared_but_unbound) == ('correctness',)
+
+
+def test_no_text_overlap_never_assigns_random_module_as_implementation():
+    from minecraft_mod_ai.production_contract import _bounded_matches, _build_token_index
+
+    inventory = {
+        'implementation:module:weather': {'sun', 'rain'},
+        'implementation:module:combat': {'attack', 'sword'},
+    }
+    ids = _build_token_index(inventory)
+    assert _bounded_matches(
+        'source_requirement', 'teleportation mechanics',
+        inventory, ids, 8,
+    ) == []
