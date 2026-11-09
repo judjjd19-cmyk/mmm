@@ -1007,7 +1007,8 @@ def _generate_concern_pages(
                 f"{request.section}.{concern} first page contains duplicate records"
             )
         ledger_hash = hashlib.sha256()
-        for identity in accepted_keys:
+        for row in accepted:
+            identity = json.dumps(row, ensure_ascii=False, sort_keys=True)
             ledger_hash.update(identity.encode("utf-8"))
             ledger_hash.update(b"\\0")
         merged_pages = {index: deepcopy(value) for index, value in results}
