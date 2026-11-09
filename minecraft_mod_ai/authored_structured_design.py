@@ -264,8 +264,11 @@ def _authored_chunk_messages(
         )
         user_parts.append(f"Canonical {section} records authored so far:\n{context_text}")
         user_parts.append(
-            "When the same active concern already appears above, preserve its existing "
-            "record count and row order exactly while filling the newly projected fields."
+            "If section context contains accepted_prior_records, those are COMPLETE "
+            "previous record pages, not output rows: author only distinct NEW records "
+            "for this page. If the active concern appears directly in section context, "
+            "those are incomplete rows in THIS page: preserve their row count and "
+            "order while filling the remaining projected fields."
         )
     user_parts.append(
         worksheet_chunk_prompt(
@@ -998,14 +1001,20 @@ def _generate_concern_pages(
             json.dumps(row, ensure_ascii=False, sort_keys=True)
             for row in accepted
         }
+        if len(accepted_keys) != len(accepted):
+            raise ValueError(
+                "AUTHORED_STRUCTURED_DESIGN_CONTINUATION_NO_PROGRESS: "
+                f"{request.section}.{concern} first page contains duplicate records"
+            )
+        ledger_hash = hashlib.sha256()
+        for identity in accepted_keys:
+            ledger_hash.update(identity.encode("utf-8"))
+            ledger_hash.update(b"\\0")
         merged_pages = {index: deepcopy(value) for index, value in results}
 
         while True:
             recent = accepted[-PLANNER_CONCERN_MAX_RECORDS:]
-            ledger_digest = hashlib.sha256(
-                json.dumps(accepted, ensure_ascii=False, sort_keys=True,
-                           separators=(",", ":")).encode("utf-8")
-            ).hexdigest()
+            ledger_digest = ledger_hash.hexdigest()
             continuation = {
                 "accepted_prior_records": {concern: deepcopy(recent)},
                 "accepted_prior_total": len(accepted),
@@ -1112,6 +1121,9 @@ def _generate_concern_pages(
                     "record. Do not admit duplicates or silently truncate."
                 )
             accepted_keys.update(new_keys)
+            for identity in new_keys:
+                ledger_hash.update(identity.encode("utf-8"))
+                ledger_hash.update(b"\\0")
             accepted.extend(next_rows)
             for index, value in next_results:
                 merged_pages[index][concern].extend(deepcopy(value[concern]))
