@@ -69,7 +69,10 @@ def _collision_safe_entity_id(
 
     entity_id = str(node["entity_id"])
     prior = entities.get(entity_id)
-    if prior is None or prior.get("kind") == node.get("kind"):
+    if prior is None or (
+        prior.get("kind") == node.get("kind")
+        and prior.get("role") == node.get("role")
+    ):
         return entity_id
 
     seed = "\x1f".join(
@@ -93,7 +96,10 @@ def _collision_safe_entity_id(
         collision = entities.get(resolved)
         if collision is None:
             return resolved
-        if collision.get("kind") == node.get("kind"):
+        if (
+            collision.get("kind") == node.get("kind")
+            and collision.get("role") == node.get("role")
+        ):
             return resolved
 
     raise SlotFillError(f"CONTENT_ENTITY_ID_EXHAUSTED: {entity_id}")
@@ -329,80 +335,61 @@ def _strip_semantic_content_build_dependencies(
 
 
 
-# Content records are source obligations, not a single arbitrarily large prompt.
-# Transport pages retain every source record and the original design context.
-_CONTENT_ENTITY_TRANSPORT_PAGE_BYTES = 32 * 1024
-
-
-def _content_entity_context_bytes(context: Mapping) -> int:
-    return len(json.dumps(
-        context, ensure_ascii=False, sort_keys=True, default=str,
-    ).encode("utf-8"))
-
-
+# The source graph stays authoritative and complete in the host. Only the
+# exact llama.cpp token boundary (not a guessed number of UTF-8 bytes) can
+# require partitioning a model-facing resource concern.
 def _author_content_entity_records(records, context: dict) -> list[dict]:
-    """Page oversized resource/UI source records without omitting an obligation.
+    from .llama_finish_reason_contract import (
+        CONTEXT_PRESSURE, completion_boundary_error,
+    )
 
-    Unlike truncation or summarization, every source record belongs to exactly
-    one contiguous model page. The canonical caller still checks the minimum
-    record count against the union, and global entity ownership is resolved
-    after all pages have been accepted.
-    """
     source_records = context.get("source_records")
-    if _content_entity_context_bytes(context) <= _CONTENT_ENTITY_TRANSPORT_PAGE_BYTES:
-        return records("design/content_entity", context)
-    if not isinstance(source_records, list) or len(source_records) < 2:
-        raise SlotFillError(
-            "CONTENT_ENTITY_CONTEXT_UNSHARDABLE: the authored context exceeds "
-            "one model transport page but has no independent source_records "
-            "to partition; preserve the complete requirement for scoped authoring"
-        )
+    minimum = context.get("minimum_entity_count", 0)
+    if type(minimum) is not int or minimum < 0:
+        raise SlotFillError("CONTENT_ENTITY_INVALID_MINIMUM")
 
-    base = {**context, "source_records": [], "minimum_entity_count": 0}
-    if _content_entity_context_bytes(base) > _CONTENT_ENTITY_TRANSPORT_PAGE_BYTES:
-        raise SlotFillError(
-            "CONTENT_ENTITY_CONTEXT_UNSHARDABLE: shared design context alone "
-            "exceeds one model transport page"
-        )
-
-    pages: list[list] = []
-    current: list = []
-    for source in source_records:
-        candidate = [*current, source]
-        if _content_entity_context_bytes({**base, "source_records": candidate}) > (
-            _CONTENT_ENTITY_TRANSPORT_PAGE_BYTES
-        ):
-            if not current:
+    def visit(scoped: dict) -> list[dict]:
+        try:
+            return records("design/content_entity", scoped)
+        except BaseException as exc:
+            boundary = completion_boundary_error(exc)
+            if boundary is None or boundary.kind != CONTEXT_PRESSURE:
+                raise
+            remaining = scoped.get("source_records")
+            if not isinstance(remaining, list) or len(remaining) < 2:
                 raise SlotFillError(
-                    "CONTENT_ENTITY_SOURCE_RECORD_OVERSIZE: one indivisible "
-                    "authored source record exceeds the transport page"
-                )
-            pages.append(current)
-            current = [source]
-            if _content_entity_context_bytes({**base, "source_records": current}) > (
-                _CONTENT_ENTITY_TRANSPORT_PAGE_BYTES
-            ):
-                raise SlotFillError(
-                    "CONTENT_ENTITY_SOURCE_RECORD_OVERSIZE: one indivisible "
-                    "authored source record exceeds the transport page"
-                )
-        else:
-            current = candidate
-    if current:
-        pages.append(current)
+                    "CONTENT_ENTITY_CONTEXT_INDIVISIBLE: the exact model context "
+                    "does not fit one authored source obligation; requires "
+                    "source-scoped retrieval, not silent truncation"
+                ) from exc
+            middle = len(remaining) // 2
+            base = {**scoped, "minimum_entity_count": 0}
+            # Each original source row is passed to exactly one descendant.
+            return [
+                *visit({**base, "source_records": remaining[:middle]}),
+                *visit({**base, "source_records": remaining[middle:]}),
+            ]
 
-    accepted: list[dict] = []
-    accepted_exact: set[tuple[str, str, str]] = set()
-    for page in pages:
-        # Cardinality is local to each page; the caller enforces the original
-        # requirement-wide minimum after merging all accepted records.
-        scoped = {**base, "source_records": page}
-        for node in records("design/content_entity", scoped):
-            identity = (str(node["entity_id"]), str(node["kind"]), str(node["role"]))
-            if identity not in accepted_exact:
-                accepted_exact.add(identity)
-                accepted.append(node)
-    return accepted
+    # No host-selected byte ceiling can declare a prompt unrepresentable. The
+    # live model measures full chat-template tokens, including schema overhead.
+    # The original context and every source record are immutable.
+    raw = visit(dict(context))
+    result: list[dict] = []
+    admitted: set[tuple[str, str, str]] = set()
+    for node in raw:
+        identity = (
+            str(node["entity_id"]), str(node["kind"]), str(node["role"])
+        )
+        if identity not in admitted:
+            admitted.add(identity)
+            result.append(node)
+    if len(result) < minimum:
+        raise SlotFillError(
+            "CONTENT_ENTITY_MINIMUM_UNRESOLVED: all source partitions were "
+            f"considered but only {len(result)} unique content owners were "
+            f"authored; required={minimum}"
+        )
+    return result
 
 
 def compile_content_graph(

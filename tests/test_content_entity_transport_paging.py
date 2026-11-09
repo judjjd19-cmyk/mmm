@@ -1,89 +1,87 @@
-"""Large content obligations retain every source record across transport pages."""
+"""Content discovery splits only after exact model token exhaustion."""
 
 import pytest
 
 from minecraft_mod_ai.content_design_graph import (
-    SlotFillError,
-    _author_content_entity_records,
-    _content_entity_context_bytes,
+    SlotFillError, _author_content_entity_records,
+)
+from minecraft_mod_ai.llama_finish_reason_contract import (
+    CONTEXT_PRESSURE, OUTPUT_EXHAUSTED, LlamaCompletionBoundaryError,
 )
 
 
-def _source_context(count=12):
-    return {
-        "requirement_id": "resource_obligation",
-        "requirement": "Each explicit source record must be considered.",
-        "coverage_ref": "resources_and_ui.content_definitions",
-        "minimum_entity_count": 1,
-        "existing_entities": [],
-        "source_records": [
-            {"source_id": f"source_{i}", "description": "named owner " + ("x" * 6500)}
-            for i in range(count)
-        ],
-    }
+def _rows(n):
+    return [{"source_id": f"source_{i}", "purpose": f"ore variant {i}"} for i in range(n)]
 
 
-def test_source_records_are_partitioned_without_loss_or_reordering(monkeypatch):
-    from minecraft_mod_ai import content_design_graph as graph
-
-    monkeypatch.setattr(graph, "_CONTENT_ENTITY_TRANSPORT_PAGE_BYTES", 10_000)
-    original = _source_context(9)
-    pages = []
+def test_exact_context_boundary_splits_every_source_once():
+    source = _rows(17)
+    calls = []
 
     def generate(identifier, context):
         assert identifier == "design/content_entity"
-        pages.append(context)
-        assert context["minimum_entity_count"] == 0
+        rows = context["source_records"]
+        calls.append(([r["source_id"] for r in rows], context["minimum_entity_count"]))
+        if len(rows) > 2:
+            raise LlamaCompletionBoundaryError("active llama context limit", kind=CONTEXT_PRESSURE)
         return [
-            {"entity_id": row["source_id"], "kind": "item", "role": row["description"]}
-            for row in context["source_records"]
+            {"entity_id": r["source_id"], "kind": "item", "role": r["purpose"]}
+            for r in rows
         ]
 
-    result = _author_content_entity_records(generate, original)
-    assert len(pages) > 1
-    assert [row["source_id"] for page in pages for row in page["source_records"]] == [
-        row["source_id"] for row in original["source_records"]
-    ]
-    assert len(result) == len(original["source_records"])
-    assert original["minimum_entity_count"] == 1
-    assert original["source_records"][0]["description"].endswith("x" * 6500)
+    context = {"requirement": "mine 17 varieties of ore", "source_records": source,
+               "minimum_entity_count": 1}
+    result = _author_content_entity_records(generate, context)
+    assert [r["entity_id"] for r in result] == [r["source_id"] for r in source]
+    assert context["source_records"] == source
+    assert len(calls) > 1
+    assert all(minimum == 0 for ids, minimum in calls[1:])
 
 
-def test_same_content_owner_across_pages_is_deduplicated(monkeypatch):
-    from minecraft_mod_ai import content_design_graph as graph
-
-    monkeypatch.setattr(graph, "_CONTENT_ENTITY_TRANSPORT_PAGE_BYTES", 10_000)
-    pages = []
-
+def test_large_context_is_not_rejected_by_arbitrary_byte_guard():
+    ctx = {"requirement": "x" * 100_000, "source_records": _rows(1)}
+    called = []
     def generate(_identifier, context):
-        pages.append(context)
-        return [{"entity_id": "same_id", "kind": "item", "role": "shared"}]
-
-    result = _author_content_entity_records(generate, _source_context(3))
-    assert len(pages) > 1
-    assert result == [{"entity_id": "same_id", "kind": "item", "role": "shared"}]
+        called.append(context)
+        return [{"entity_id": "ore", "kind": "item", "role": "mine ore"}]
+    assert _author_content_entity_records(generate, ctx)[0]["entity_id"] == "ore"
+    assert called == [ctx]
 
 
-def test_nonshardable_context_is_rejected_without_truncating(monkeypatch):
-    from minecraft_mod_ai import content_design_graph as graph
+def test_output_exhaustion_and_semantic_errors_do_not_trigger_replanning():
+    def wrong_boundary(*_args):
+        raise LlamaCompletionBoundaryError("not a context error", kind=OUTPUT_EXHAUSTED)
+    with pytest.raises(LlamaCompletionBoundaryError):
+        _author_content_entity_records(wrong_boundary, {"source_records": _rows(3)})
 
-    monkeypatch.setattr(graph, "_CONTENT_ENTITY_TRANSPORT_PAGE_BYTES", 100)
-    with pytest.raises(SlotFillError, match="CONTEXT_UNSHARDABLE"):
-        _author_content_entity_records(
-            lambda *_: pytest.fail("must not issue an unbounded request"),
-            {"requirement": "unbounded" * 1000},
-        )
+    def other_error(*_args):
+        raise RuntimeError("semantic contract broken")
+    with pytest.raises(RuntimeError, match="semantic contract broken"):
+        _author_content_entity_records(other_error, {"source_records": _rows(3)})
 
 
-def test_no_paging_when_context_is_small():
-    ctx = {"requirement": "one concrete block", "source_records": [{"id": "b"}]}
-    calls = []
-    expected = [{"entity_id": "b", "kind": "block", "role": "concrete"}]
+def test_single_indivisible_source_gives_explicit_context_error():
+    def overflow(*_args):
+        raise LlamaCompletionBoundaryError("too large", kind=CONTEXT_PRESSURE)
+    with pytest.raises(SlotFillError, match="CONTEXT_INDIVISIBLE"):
+        _author_content_entity_records(overflow, {"source_records": _rows(1)})
 
-    def generate(identifier, value):
-        calls.append((identifier, value))
-        return expected
 
-    assert _content_entity_context_bytes(ctx) < 32 * 1024
-    assert _author_content_entity_records(generate, ctx) == expected
-    assert calls == [("design/content_entity", ctx)]
+def test_distinct_source_semantics_are_not_deduped_by_id_only():
+    def generate(_identifier, _context):
+        return [
+            {"entity_id": "ore", "kind": "item", "role": "item for trading"},
+            {"entity_id": "ore", "kind": "item", "role": "item for equipment"},
+        ]
+    assert len(_author_content_entity_records(generate, {})) == 2
+
+
+def test_requirement_minimum_checked_after_all_partitions():
+    def generate(_identifier, context):
+        if len(context["source_records"]) > 1:
+            raise LlamaCompletionBoundaryError("needs split", kind=CONTEXT_PRESSURE)
+        return []
+    with pytest.raises(SlotFillError, match="MINIMUM_UNRESOLVED"):
+        _author_content_entity_records(generate, {
+            "source_records": _rows(5), "minimum_entity_count": 1,
+        })

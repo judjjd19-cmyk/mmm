@@ -58,3 +58,13 @@ def test_same_kind_reuse_keeps_the_authored_entity_id() -> None:
         content_graph._collision_safe_entity_id(node, "req_trade_gui", entities)
         == _COLLIDING_ID
     )
+
+
+def test_same_kind_but_distinct_role_receives_unique_owner_id() -> None:
+    existing = {
+        "ore": {"entity_id": "ore", "kind": "item", "role": "trade currency"}
+    }
+    next_owner = {"entity_id": "ore", "kind": "item", "role": "reactor ingredient"}
+    assigned = content_graph._collision_safe_entity_id(next_owner, "req_reactor", existing)
+    assert assigned != "ore"
+    assert assigned == content_graph._collision_safe_entity_id(next_owner, "req_reactor", existing)
