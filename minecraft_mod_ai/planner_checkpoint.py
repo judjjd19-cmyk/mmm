@@ -414,8 +414,22 @@ class PlannerCheckpoint:
 
     def save_sections(self, sections: Mapping[str, Any]) -> None:
         with self._lock:
+            previous_sections = self._data.get("structured_sections")
+            previous_partials = self._data.get("request_design_sections", {})
+            previous_stages = self._data.get("request_design_stages", {})
             self._data["structured_sections"] = deepcopy(dict(sections))
-            self._write()
+            # Every feature and every subpage is now represented by the
+            # canonical complete request design. Retaining copies indefinitely
+            # makes the checkpoint grow quadratically with project size.
+            self._data["request_design_sections"] = {}
+            self._data["request_design_stages"] = {}
+            try:
+                self._write()
+            except BaseException:
+                self._data["structured_sections"] = previous_sections
+                self._data["request_design_sections"] = previous_partials
+                self._data["request_design_stages"] = previous_stages
+                raise
 
     def clear_sections(self) -> None:
         with self._lock:
