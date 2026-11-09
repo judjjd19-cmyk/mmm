@@ -166,7 +166,11 @@ def _choose_respawn_transfer_state_names(
                     )},
                     {"role": "user", "content": json.dumps({
                         "source_requirement": request["source_requirement"],
-                        "authored_transfer": request["authored_record"],
+                        "authored_transfer": {
+                            key: value
+                            for key, value in request["authored_record"].items()
+                            if key != "transfer_state_names"
+                        },
                         "candidate_states": [
                             {"key": f"v{index}",
                              "name": names[index],
