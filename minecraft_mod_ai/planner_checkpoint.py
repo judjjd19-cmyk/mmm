@@ -19,7 +19,58 @@ from .model_concurrency import (
     raise_if_model_execution_cancelled,
 )
 
-_SCHEMA = "mmm/planner-checkpoint-v1"
+_SCHEMA = "mmm/planner-checkpoint-v2"
+
+# A Git commit can change trace formatting, Gradle provisioning or content
+# generation without changing the already-authored game design. Hash the actual
+# contract owners instead of invalidating every expensive planner result.
+_PLANNER_OWNER_FILES = (
+    "request_scope.py",
+    "request_structured_design.py",
+    "authored_structured_design.py",
+    "planning_detail_template.py",
+    "planning_detail_slots.py",
+    "planning_section_dependencies.py",
+    "worksheet_atomic_chunker.py",
+    "planner_state_authoring.py",
+    "typed_action_authoring.py",
+    "structured_state_runtime.py",
+)
+_CONTENT_OWNER_FILES = (
+    "authored_content_contract.py",
+    "content_design_graph.py",
+    "content_design_contract.py",
+    "design_record_runtime.py",
+    "bounded_record_template.py",
+    "single_record_template.py",
+    "design_generation_schema.py",
+    "task_template_input.py",
+)
+
+
+def _owner_contract_fingerprint(files: Sequence[str], templates: Sequence[str]) -> str:
+    root = Path(__file__).resolve().parent
+    sources = [root / filename for filename in files]
+    for template_subdir in templates:
+        sources.extend(sorted((root / "templates" / template_subdir).rglob("*.yaml")))
+    digest = hashlib.sha256()
+    for path in sorted(sources):
+        if not path.is_file():
+            raise FileNotFoundError(f"PLANNER_CONTRACT_SOURCE_MISSING: {path}")
+        digest.update(str(path.relative_to(root)).encode("utf-8"))
+        digest.update(b"\\0")
+        digest.update(hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
+
+
+def _planner_contract_fingerprint() -> str:
+    return _owner_contract_fingerprint(
+        _PLANNER_OWNER_FILES, ("feature", "criterion", "prompt", "response"),
+    )
+
+
+def _content_contract_fingerprint() -> str:
+    return _owner_contract_fingerprint(_CONTENT_OWNER_FILES, ("design",))
 
 
 def _digest(value: Any) -> str:
@@ -45,9 +96,9 @@ def _media_identity(paths: Sequence[str | Path]) -> list[dict[str, str]]:
 class PlannerCheckpoint:
     """Persist completed planner records across Colab cell/kernel reruns.
 
-    A new prompt, media content, model, target or source revision gets a distinct
-    namespace. A new catalog gets a distinct record store; no guessed record is
-    ever substituted for an uncached result.
+    A new prompt, media content, model, target or planner ABI gets a distinct
+    namespace. A content ABI or catalog change invalidates only content records.
+    No guessed record is substituted for an uncached result.
     """
 
     def __init__(
@@ -62,6 +113,9 @@ class PlannerCheckpoint:
         source_revision: str = "",
     ) -> None:
         self._lock = threading.RLock()
+        # The source commit is diagnostic metadata, not a cache identity.
+        # Only a change to a relevant schema/semantic owner should invalidate.
+        self.source_revision = source_revision
         self.enabled = os.environ.get(
             "MMM_PLAN_CHECKPOINT_ENABLED", "1"
         ).strip().lower() not in {"0", "false", "off", "no"}
@@ -73,7 +127,7 @@ class PlannerCheckpoint:
             "model_id": model_id,
             "target_version": target_version,
             "target_loader": target_loader,
-            "source_revision": source_revision,
+            "planner_contract_sha256": _planner_contract_fingerprint(),
         }
         self._key = _digest(identity)
         directory = os.environ.get("MMM_PLAN_CHECKPOINT_DIR", "").strip()
@@ -173,7 +227,10 @@ class PlannerCheckpoint:
             self._write()
 
     def _select_catalog(self, catalog: Mapping[str, Any]) -> None:
-        current = _digest(catalog)
+        current = _digest({
+            "catalog": catalog,
+            "content_contract_sha256": _content_contract_fingerprint(),
+        })
         if self._data.get("catalog_sha256") != current:
             self._data["catalog_sha256"] = current
             self._data["content_progress"] = {}

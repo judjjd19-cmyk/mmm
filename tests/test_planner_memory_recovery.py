@@ -156,3 +156,53 @@ def test_explicit_profile_cache_opt_out_is_idempotent(monkeypatch):
     _configure_prompt_cache(args, config)
     _configure_prompt_cache(args, config)
     assert args == ["--ctx-size", "8192"]
+
+
+def test_source_commit_change_reuses_valid_planner_records(tmp_path, monkeypatch):
+    monkeypatch.setenv("MMM_PLAN_CHECKPOINT_DIR", str(tmp_path))
+    first = PlannerCheckpoint(
+        prompt="mine ore", model_id="mimo-9b",
+        target_version="26.2", target_loader="fabric",
+        source_revision="commit-before-content-fix",
+    )
+    first.save_sections({"overview": {"specification": {}}})
+    changed_commit = PlannerCheckpoint(
+        prompt="mine ore", model_id="mimo-9b",
+        target_version="26.2", target_loader="fabric",
+        source_revision="commit-after-content-fix",
+    )
+    assert first.path == changed_commit.path
+    assert changed_commit.load_sections() == {"overview": {"specification": {}}}
+
+
+def test_content_owner_change_invalidates_only_content_not_planner(tmp_path, monkeypatch):
+    monkeypatch.setenv("MMM_PLAN_CHECKPOINT_DIR", str(tmp_path))
+    signature = ["content-abi-before"]
+    monkeypatch.setattr(
+        checkpoint_module, "_content_contract_fingerprint", lambda: signature[0],
+    )
+    first = _checkpoint(tmp_path, monkeypatch)
+    first.save_sections({"overview": {"specification": {}}})
+    catalog = {"requirements": [{"requirement_id": "ore", "statement": "mine ore"}]}
+    first.content_progress(catalog)
+    first.save_content_record("accepted:ore", {"entity_id": "ore_block"})
+    assert first.content_progress(catalog)["accepted:ore"]["entity_id"] == "ore_block"
+    signature[0] = "content-abi-after"
+    changed = _checkpoint(tmp_path, monkeypatch)
+    assert changed.load_sections() == {"overview": {"specification": {}}}
+    assert changed.content_progress(catalog) == {}
+    assert changed.load_content_design(catalog) is None
+
+
+def test_planner_contract_change_invalidates_design(tmp_path, monkeypatch):
+    monkeypatch.setenv("MMM_PLAN_CHECKPOINT_DIR", str(tmp_path))
+    signature = ["planner-abi-before"]
+    monkeypatch.setattr(
+        checkpoint_module, "_planner_contract_fingerprint", lambda: signature[0],
+    )
+    first = _checkpoint(tmp_path, monkeypatch)
+    first.save_sections({"overview": {"specification": {}}})
+    signature[0] = "planner-abi-after"
+    changed = _checkpoint(tmp_path, monkeypatch)
+    assert changed.path != first.path
+    assert changed.load_sections() is None
