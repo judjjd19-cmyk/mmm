@@ -46,6 +46,8 @@ class FeatureRouter:
         action = json.loads(match[1])["requirement_id"] if match else "launch"
         schema = kwargs["response_schema"]
         fields = schema["properties"]
+        if "additional_records" in fields:
+            return json.dumps({"additional_records": "0"})
         if "Concern fields:" in content:
             if "Section: behavior_contract\n" in content:
                 if action == self.fail_action:
