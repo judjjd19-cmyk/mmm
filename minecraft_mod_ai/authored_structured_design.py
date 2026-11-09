@@ -1456,7 +1456,14 @@ def _state_section_page_results(
             state_symbols=symbols,
             base_context=accumulated,
         )
-        validate_state_concern(concern, rows, symbols=symbols)
+        try:
+            validate_state_concern(concern, rows, symbols=symbols)
+        except ValueError:
+            if request.checkpoint is not None and request.feature is not None:
+                request.checkpoint.invalidate_request_design_stages(
+                    request.feature, request.section,
+                )
+            raise
         if rows:
             accumulated[concern] = deepcopy(rows)
         if concern == "variables":
@@ -1533,10 +1540,21 @@ def _author_section(
             order,
             allow_parallel=allow_parallel,
         )
-    return merge_worksheet_section_chunks(
-        request.section, results, set(), page_specs=request.chunks,
-        shared_state_variables=request.shared_state_variables,
-    )
+    try:
+        return merge_worksheet_section_chunks(
+            request.section, results, set(), page_specs=request.chunks,
+            shared_state_variables=request.shared_state_variables,
+        )
+    except ValueError:
+        # Every model page may be individually schema-valid while the merged
+        # section violates a cross-field invariant. Replaying those stored
+        # pages on the next run would reproduce the same semantic failure.
+        # Invalidate this failing section only, retaining other accepted ones.
+        if request.checkpoint is not None and request.feature is not None:
+            request.checkpoint.invalidate_request_design_stages(
+                request.feature, request.section,
+            )
+        raise
 
 
 def author_structured_sections(
