@@ -168,7 +168,21 @@ def canonical_typed_state_store_config(
         # A source-owned persistence transfer cannot be silently interpreted
         # as ServerPlayerEvents.COPY_FROM. Verify the authored event, not
         # merely the presence of the persistence.transfers worksheet key.
+        # In particular an old saved module may advertise transfers after
+        # every authored transfer row was rejected as a non-transfer.
         from .persistence_transfer_semantics import assert_supported_transfer_coverage
+        persistence = (
+            structured_sections.get("persistence", {})
+            if isinstance(structured_sections, Mapping) else {}
+        )
+        spec = persistence.get("specification", {}) if isinstance(persistence, Mapping) else {}
+        transfer_rows = spec.get("transfers", ()) if isinstance(spec, Mapping) else ()
+        if not transfer_rows:
+            raise ValueError(
+                "TYPED_STATE_TRANSFER_COVERAGE_WITHOUT_OBLIGATION: "
+                "a state_store may not declare player respawn transfer "
+                "when no canonical transfer records remain"
+            )
         assert_supported_transfer_coverage(structured_sections)
         if not any(str(row.get("owner") or "").strip() == "player"
                    for row in variables):

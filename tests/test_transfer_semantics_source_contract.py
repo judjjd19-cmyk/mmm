@@ -269,3 +269,15 @@ def test_stale_exact_respawn_event_is_still_semantically_reviewed(answer, monkey
     assert result.typed_plan_ir == {"rebuilt": True}
     assert observed[0].structured_sections["persistence"]["specification"]["transfers"] == []
     assert decisions
+
+
+def test_stale_state_store_transfer_coverage_without_rows_is_not_valid():
+    from minecraft_mod_ai.typed_host_generation_contract import (
+        canonical_typed_state_store_config,
+    )
+    sections = _sections([])
+    with pytest.raises(ValueError, match="TRANSFER_COVERAGE_WITHOUT_OBLIGATION"):
+        canonical_typed_state_store_config(
+            structured_sections=sections,
+            transfer_required=True,
+        )
