@@ -455,16 +455,21 @@ class CompleteGameDesignPlanner:
             from .persistence_transfer_semantics import (
                 assert_supported_transfer_coverage,
                 resolve_transfer_obligations,
+                transfer_bindings_are_host_verified,
             )
             from dataclasses import replace
             persistence = plan.structured_sections.get("persistence", {})
             transfer_rows = persistence.get("specification", {}).get(
                 "transfers", (),
             ) if isinstance(persistence, Mapping) else ()
-            if transfer_rows:
+            source_scope = {
+                **plan.request_scope, "requested_prompt": plan.requested_prompt,
+            }
+            if transfer_rows and not transfer_bindings_are_host_verified(
+                plan.structured_sections, source_scope,
+            ):
                 normalized, adjudications = resolve_transfer_obligations(
-                    self.router, plan.structured_sections,
-                    {**plan.request_scope, "requested_prompt": plan.requested_prompt},
+                    self.router, plan.structured_sections, source_scope,
                 )
                 assert_supported_transfer_coverage(normalized)
                 if normalized != plan.structured_sections:
@@ -482,6 +487,10 @@ class CompleteGameDesignPlanner:
                         "transfer record has no executable runtime binding",
                         flush=True,
                     )
+            elif transfer_rows:
+                # Only an exact host-owned receipt can reuse the old typed IR
+                # without another semantic model call on the same source.
+                assert_supported_transfer_coverage(plan.structured_sections)
         if not plan.typed_plan_ir:
             plan = self._author_for_production(plan)
         with trace_scope("production_preparation", trace_id=uuid.uuid4().hex):

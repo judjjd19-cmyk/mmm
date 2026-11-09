@@ -396,3 +396,78 @@ def test_respawn_copy_without_canonical_transfer_authority_fails_closed():
             config={"namespace": "x", "schema_version": "1",
                     "migrations": [], "transfer_on_respawn": True},
         )
+
+
+def test_native_transfer_receipt_caches_only_exact_source_and_canonical_player_table(answer):
+    from copy import deepcopy
+    from minecraft_mod_ai.persistence_transfer_semantics import (
+        transfer_bindings_are_host_verified,
+    )
+    state, _calls = answer
+    state["decision"] = "player_respawn_transfer"
+    sections, _ = resolve_transfer_obligations(
+        object(), _sections(_rows(1, event="respawn")), _scope(),
+    )
+    assert transfer_bindings_are_host_verified(sections, _scope())
+    altered_source = deepcopy(_scope())
+    altered_source["requirements"][0]["statement"] = "different requested effects"
+    assert not transfer_bindings_are_host_verified(sections, altered_source)
+    different_state = deepcopy(sections)
+    different_state["state_model"]["specification"]["variables"].append(
+        {"name": "new_currency", "owner": "player", "type": "long",
+         "default": "0", "unit": "coins", "domain": "nonnegative"},
+    )
+    assert not transfer_bindings_are_host_verified(different_state, _scope())
+    mutated_selection = deepcopy(sections)
+    mutated_selection["persistence"]["specification"]["transfers"][0][
+        "transfer_state_names"
+    ].append("different_state")
+    assert not transfer_bindings_are_host_verified(mutated_selection, _scope())
+
+
+def test_cached_native_transfer_receipt_skips_redundant_semantic_model_call(monkeypatch, answer):
+    from dataclasses import replace
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    from minecraft_mod_ai.authored_plan import AuthoredPlan
+    from minecraft_mod_ai.complete_planner import CompleteGameDesignPlanner
+    import minecraft_mod_ai.complete_planner as planner_module
+    import minecraft_mod_ai.authored_production as production
+
+    state, calls = answer
+    state["decision"] = "player_respawn_transfer"
+    sections, _ = resolve_transfer_obligations(
+        object(), _sections(_rows(1, event="respawn")), _scope(),
+    )
+    call_count = len(calls)
+    plan = AuthoredPlan(
+        requested_prompt="A generic source requirement",
+        text="Original design",
+        structured_sections=sections,
+        request_scope=_scope(),
+        typed_plan_ir={"valid": "cached"},
+    )
+    monkeypatch.setattr(
+        CompleteGameDesignPlanner, "_author_for_production",
+        lambda *_a, **_k: (_ for _ in ()).throw(AssertionError(
+            "an unchanged verified transfer must not be reauthored"
+        )),
+    )
+    monkeypatch.setattr(
+        production, "compile_authored_design",
+        lambda _router, authored, **_kwargs: SimpleNamespace(
+            assets=(), typed_plan_ir=authored.typed_plan_ir,
+        ),
+    )
+    monkeypatch.setattr(
+        planner_module, "trace_scope", lambda *_a, **_k: nullcontext(),
+    )
+    monkeypatch.setattr(
+        planner_module, "emit_root_cause", lambda *_a, **_k: None,
+    )
+    monkeypatch.setattr(
+        planner_module, "repository_revision", lambda: {},
+    )
+    proposal = CompleteGameDesignPlanner(router=object()).compile_for_production(plan)
+    assert proposal.typed_plan_ir == {"valid": "cached"}
+    assert len(calls) == call_count
