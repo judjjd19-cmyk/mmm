@@ -422,22 +422,30 @@ class PlannerCheckpoint:
     def save_request_design(self, feature, shared_variables, sections):
         identity = _digest({"feature": feature, "shared_variables": shared_variables})
         with self._lock:
-            cache = self._data.setdefault("request_designs", {})
-            cache[str(feature["requirement_id"])] = {
-                "input_sha256": identity, "sections": deepcopy(dict(sections)),
+            original = {
+                key: deepcopy(self._data.get(key))
+                for key in (
+                    "request_designs", "request_design_sections",
+                    "request_design_stages",
+                )
             }
-            # Per-section checkpoints are scratch space, not permanent
-            # duplicates of the now accepted full-feature contract.
-            partials = self._data.setdefault("request_design_sections", {})
-            prefix = str(feature["requirement_id"]) + "::"
-            for key in list(partials):
-                if key.startswith(prefix):
-                    partials.pop(key, None)
-            stages = self._data.setdefault("request_design_stages", {})
-            for key in list(stages):
-                if key.startswith(prefix):
-                    stages.pop(key, None)
-            self._write()
+            try:
+                cache = self._data.setdefault("request_designs", {})
+                cache[str(feature["requirement_id"])] = {
+                    "input_sha256": identity,
+                    "sections": deepcopy(dict(sections)),
+                }
+                # Keep no redundant partial snapshots for an accepted feature.
+                prefix = str(feature["requirement_id"]) + "::"
+                for name in ("request_design_sections", "request_design_stages"):
+                    rows = self._data.setdefault(name, {})
+                    for key in list(rows):
+                        if key.startswith(prefix):
+                            rows.pop(key, None)
+                self._write()
+            except BaseException:
+                self._data.update(original)
+                raise
 
     def save_sections(self, sections: Mapping[str, Any]) -> None:
         with self._lock:
@@ -460,11 +468,29 @@ class PlannerCheckpoint:
 
     def clear_sections(self) -> None:
         with self._lock:
-            self._data["structured_sections"] = None
-            self._data["catalog_sha256"] = None
-            self._data["content_progress"] = {}
-            self._data["content_design"] = None
-            self._write()
+            # A rejected canonical design must invalidate ALL of its parent
+            # feature and page receipts. Otherwise the very next attempt loads
+            # the same invalid feature cache and produces an identical failure.
+            keys = (
+                "structured_sections", "request_designs",
+                "request_design_sections", "request_design_stages",
+                "catalog_sha256", "content_progress", "content_design",
+            )
+            original = {key: deepcopy(self._data.get(key)) for key in keys}
+            try:
+                self._data.update({
+                    "structured_sections": None,
+                    "request_designs": {},
+                    "request_design_sections": {},
+                    "request_design_stages": {},
+                    "catalog_sha256": None,
+                    "content_progress": {},
+                    "content_design": None,
+                })
+                self._write()
+            except BaseException:
+                self._data.update(original)
+                raise
 
     def _select_catalog(self, catalog: Mapping[str, Any]) -> None:
         current = _digest({
