@@ -470,8 +470,15 @@ def _persistence_files(
         for row in state_variables
         if str(row.get("owner") or "").strip() == "player"
     )
-    transfer_state_names = player_state_names
-    if config.get("transfer_on_respawn") is True and structured_sections is not None:
+    transfer_state_names = ()
+    if config.get("transfer_on_respawn") is True:
+        if not isinstance(structured_sections, Mapping):
+            raise ValueError(
+                "TYPED_STATE_TRANSFER_SOURCE_AUTHORITY_REQUIRED: "
+                "a native respawn copy requires the original canonical "
+                "persistence transfer records; never copy all player state "
+                "without a verified source binding"
+            )
         # Production always receives canonical authored worksheet records.
         # A transfer must specify EXACT host-verified state keys; copying all
         # player variables merely because any respawn rule exists is not safe.
@@ -1320,7 +1327,7 @@ def generate_typed_plan_module(
                 section=raw_state,
                 config=raw_state_store,
                 minecraft_version=str(config.get("minecraft_version") or ""),
-                structured_sections=config.get("typed_plan_structured_sections"),
+                structured_sections=structured,
             )
         )
 

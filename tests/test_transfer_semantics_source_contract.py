@@ -382,3 +382,17 @@ def test_late_added_player_state_is_reevaluated_against_original_transfer_requir
         "coins", "new_progress",
     ]
     assert initial["persistence"]["specification"]["transfers"][0]["transfer_state_names"] == ["coins"]
+
+
+def test_respawn_copy_without_canonical_transfer_authority_fails_closed():
+    from minecraft_mod_ai.typed_plan_production import _persistence_files
+    state = {"specification": {
+        "variables": [{"name": "coins", "owner": "player", "type": "long",
+                       "unit": "credits", "default": "0", "domain": "nonnegative"}],
+    }}
+    with pytest.raises(ValueError, match="TRANSFER_SOURCE_AUTHORITY_REQUIRED"):
+        _persistence_files(
+            package_name="example.game", mod_id="game", section=state,
+            config={"namespace": "x", "schema_version": "1",
+                    "migrations": [], "transfer_on_respawn": True},
+        )
