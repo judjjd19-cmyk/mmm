@@ -335,9 +335,10 @@ def worksheet_concern_cardinality_prompt(
             f"Section: {key}",
             f"Concern: {concern}",
             f"Purpose: {_section_description(key)}",
-            "Choose how many distinct semantic records this concern needs for the user request.",
-            f"Return record_count as an integer from 0 through {PLANNER_CONCERN_MAX_RECORDS}.",
-            "Use 0 only when this concern is not needed. Do not author record content in this call.",
+            "Choose how many NEW distinct semantic records belong to this NEXT transport page.",
+            f"Return record_count from 0 through {PLANNER_CONCERN_MAX_RECORDS}; this is a page capacity, NOT the final number of records.",
+            "Use 0 only when all source-required records for this concern have been represented.",
+            "Do not repeat previously accepted records, and do not author fields in this call.",
         )
     )
 
@@ -840,7 +841,9 @@ def _finalize_worksheet_section(
     }
     return validate_worksheet_section(
         assembled_section, allowed_refs, key,
-        accumulated=bool(key == "state_model" and shared_variables),
+        # The host, not a single model completion, owns the final number of
+        # rows across all continuation pages. Page maxItems must never cap it.
+        accumulated=True,
     )
 
 

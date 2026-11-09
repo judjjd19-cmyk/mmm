@@ -350,9 +350,13 @@ def _authored_cardinality_messages(
         {
             "role": "system",
             "content": (
-                "Make exactly one bounded semantic decision: how many records the declared "
-                "concern requires. Do not author record fields, prose, loop control, or tool "
-                "calls. The host owns iteration and all subsequent field pages."
+                "Choose how many NEW records the declared concern needs in its "
+                "NEXT transport page, from zero through the page capacity. "
+                "This is NOT the total feature cardinality. Never stop merely "
+                "because a previous page had fewer than four records. Zero "
+                "means all source-required records for this concern are already "
+                "represented. Do not invent work or repeat accepted records. "
+                "The host owns continuation and merges all accepted pages."
             ),
         },
         {
@@ -438,14 +442,15 @@ def _generate_section_record_counts(
                      if name in completed}
     value = generate_fixed_template_value(router, "planner", (
         {"role": "system", "content": (
-            "Select record counts for the USER-REQUESTED feature, not for generic "
-            "worksheet completeness. Preserve its concrete actor, activation, "
-            "observable outcome and successful result. A count of zero means the "
-            "concern is genuinely irrelevant; never use zero to skip the primary "
-            "gameplay or defer it to another section. Use the smallest sufficient "
-            "positive count for relevant concerns. Do not invent additional features, "
-            "validation gates or resources merely to fill a worksheet. "
-            "Honor the supplied schema's nonzero core fields."
+            "Select FIRST TRANSPORT PAGE record counts for the USER-REQUESTED "
+            "feature, not a permanent total or maximum. Each positive count "
+            "is at most the page capacity; the host will request further pages "
+            "until no source-required concern records remain. Preserve its "
+            "actor, activation, observable outcome and successful result. "
+            "A count of zero means genuinely irrelevant, not a way to skip "
+            "gameplay. Use the maximum page size when further distinct records "
+            "are required. Never invent features merely to fill a page. "
+            "Honor the schema's nonzero core fields."
         )},
         {"role": "user", "content": prompt + f"\n\nSection: {section}\nConcern fields:\n"
          + json.dumps(concerns, ensure_ascii=False)
@@ -767,6 +772,21 @@ def _generate_authored_page_value(
         state_prompt = prompt + "\n\nCanonical prerequisite design for state authoring:\n" + json.dumps(
             prerequisites, ensure_ascii=False, separators=(",", ":"),
         )
+        if section_context and "accepted_prior_records" in section_context:
+            state_prompt += "\n\nPreviously accepted record page and host ledger cursor:\n" + json.dumps(
+                {
+                    key: section_context[key]
+                    for key in ("accepted_prior_records", "accepted_prior_total",
+                                "accepted_prior_digest")
+                    if key in section_context
+                },
+                ensure_ascii=False, sort_keys=True,
+            )
+            state_prompt += (
+                "\nAuthor only distinct NEW records for the next transport page. "
+                "The full previous ledger remains host-owned. "
+                "Never repeat the previously accepted records."
+            )
 
         concern = str(page.concerns[0])
         concern_schema = schema["properties"][concern]
@@ -961,6 +981,122 @@ def _generate_concern_pages(
             )
         authored_rows = _merge_page_rows(authored_rows, rows)
         results.append((index, value))
+    # The first fixed count is one transport page, not the semantic total.
+    # Continue on a zero-cardinality signal, with every page admitted to the
+    # complete host ledger. Do not send all prior rows back on every call:
+    # they are kept in canonical host state and individually deduplicated;
+    # model pages only receive the latest rows, absolute cursor and digest.
+    # The original full source request remains in every planner call.
+    if fixed_count and not request.fixed_state_trigger:
+        import hashlib
+
+        accepted = deepcopy(authored_rows)
+        accepted_keys = {
+            json.dumps(row, ensure_ascii=False, sort_keys=True)
+            for row in accepted
+        }
+        merged_pages = {index: deepcopy(value) for index, value in results}
+
+        while True:
+            recent = accepted[-PLANNER_CONCERN_MAX_RECORDS:]
+            ledger_digest = hashlib.sha256(
+                json.dumps(accepted, ensure_ascii=False, sort_keys=True,
+                           separators=(",", ":")).encode("utf-8")
+            ).hexdigest()
+            continuation = {
+                "accepted_prior_records": {concern: deepcopy(recent)},
+                "accepted_prior_total": len(accepted),
+                "accepted_prior_digest": ledger_digest,
+            }
+            if request.budget is not None:
+                request.budget.consume(
+                    f"structured.{request.section}.continuation_cardinality"
+                )
+            next_count = _generate_concern_record_count(
+                request.router,
+                request.prompt,
+                section=request.section,
+                concern=concern,
+                completed=request.completed,
+                state_symbols=state_symbols,
+                section_context={**dict(base_context or {}), **continuation},
+            )
+            if next_count == 0:
+                break
+
+            next_rows: list[dict[str, Any]] = []
+            next_results: list[tuple[int, dict[str, Any]]] = []
+            next_symbols = state_symbols
+            if request.section == "state_model" and concern == "variables":
+                from .structured_state_runtime import StateSymbolTable
+                from .state_definition_merge import merge_state_definitions
+                next_symbols = StateSymbolTable(
+                    merge_state_definitions(
+                        request.shared_state_variables, accepted,
+                    )
+                )
+
+            for index, concerns in pages:
+                page_context = {
+                    **deepcopy(dict(base_context or {})),
+                    **deepcopy(continuation),
+                }
+                if next_rows:
+                    page_context[concern] = deepcopy(next_rows)
+                page = _PlannerPageRequest(
+                    section=request.section,
+                    chunk_index=index,
+                    chunk_count=len(request.chunks),
+                    concerns=concerns,
+                    completed=request.completed,
+                    media_paths=request.media_paths,
+                    fixed_state_trigger=request.fixed_state_trigger,
+                )
+                if request.budget is not None:
+                    request.budget.consume(
+                        f"structured.{request.section}.page",
+                        count=(next_count if request.section == "state_model" else 1),
+                    )
+                value = _generate_authored_chunk(
+                    request.router,
+                    request.prompt,
+                    page=page,
+                    state_symbols=next_symbols,
+                    section_context=page_context,
+                    record_counts={concern: next_count},
+                    on_additional_call=(
+                        (lambda: request.budget.consume(
+                            f"structured.{request.section}.page_recovery"
+                        )) if request.budget is not None else None
+                    ),
+                )
+                rows = value.get(concern)
+                if not isinstance(rows, list) or len(rows) != next_count:
+                    raise ValueError(
+                        "AUTHORED_STRUCTURED_DESIGN_CONTINUATION_CARDINALITY_DRIFT: "
+                        f"{request.section}.{concern} expected {next_count} rows"
+                    )
+                next_rows = _merge_page_rows(next_rows, rows)
+                next_results.append((index, dict(value)))
+
+            new_keys = [
+                json.dumps(row, ensure_ascii=False, sort_keys=True)
+                for row in next_rows
+            ]
+            if len(set(new_keys)) != len(new_keys) or any(
+                identity in accepted_keys for identity in new_keys
+            ):
+                raise ValueError(
+                    "AUTHORED_STRUCTURED_DESIGN_CONTINUATION_NO_PROGRESS: "
+                    f"{request.section}.{concern} repeated an existing semantic "
+                    "record. Do not admit duplicates or silently truncate."
+                )
+            accepted_keys.update(new_keys)
+            accepted.extend(next_rows)
+            for index, value in next_results:
+                merged_pages[index][concern].extend(deepcopy(value[concern]))
+        return accepted, [(index, merged_pages[index]) for index, _ in pages]
+
     return authored_rows, results
 
 
