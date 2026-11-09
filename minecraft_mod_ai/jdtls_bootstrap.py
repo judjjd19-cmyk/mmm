@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import os
 import platform
@@ -9,6 +10,8 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import time
+import urllib.error
 import tempfile
 import urllib.request
 from collections.abc import Iterator
@@ -31,6 +34,8 @@ _MAX_JDK_METADATA_BYTES = 1024 * 1024
 _JAVA_VERSION = re.compile(r'version\s+"(?P<major>\d+)')
 _JAVA_MAJOR_SETTING = re.compile(r"^(?:JavaSE-)?(?P<major>\d+)$", re.IGNORECASE)
 _SHA256 = re.compile(r"\b(?P<digest>[0-9a-fA-F]{64})\b")
+_NETWORK_ERRORS = (urllib.error.URLError, TimeoutError, ConnectionError, http.client.IncompleteRead)
+_TRANSIENT_HTTP_CODES = frozenset({408, 429, 500, 502, 503, 504})
 
 
 class JDTLSBootstrapError(RuntimeError):
@@ -148,10 +153,23 @@ def _adoptium_architecture() -> str:
     return architecture
 
 
+def _retryable_network_error(error: Exception) -> bool:
+    if isinstance(error, urllib.error.HTTPError):
+        return error.code in _TRANSIENT_HTTP_CODES
+    return isinstance(error, _NETWORK_ERRORS)
+
+
 def _read_json(url: str, *, max_bytes: int) -> object:
     request = urllib.request.Request(url, headers={"User-Agent": "M.M.M-JDTLS-bootstrap/1"})
-    with urllib.request.urlopen(request, timeout=90) as response:
-        payload = response.read(max_bytes + 1)
+    for attempt in range(2):
+        try:
+            with urllib.request.urlopen(request, timeout=90) as response:
+                payload = response.read(max_bytes + 1)
+            break
+        except _NETWORK_ERRORS as exc:
+            if attempt or not _retryable_network_error(exc):
+                raise
+            time.sleep(1.0)
     if not payload:
         raise JDTLSBootstrapError("Project JDK metadata response was empty.")
     if len(payload) > max_bytes:
@@ -162,6 +180,14 @@ def _read_json(url: str, *, max_bytes: int) -> object:
         return json.loads(payload.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise JDTLSBootstrapError("Project JDK metadata response was invalid JSON.") from exc
+
+
+def _project_jdk_binary_endpoint(major: int) -> str:
+    architecture = _adoptium_architecture()
+    return (
+        f"{ADOPTIUM_BASE_URL}/binary/latest/{major}/ga/linux/{architecture}"
+        "/jdk/hotspot/normal/eclipse"
+    )
 
 
 def _project_jdk_package(major: int) -> tuple[str, str]:
@@ -197,11 +223,9 @@ def _project_jdk_package(major: int) -> tuple[str, str]:
             and isinstance(checksum, str)
             and _SHA256.fullmatch(checksum)
         ):
-            download_url = (
-                f"{ADOPTIUM_BASE_URL}/binary/latest/{major}/ga/linux/{architecture}"
-                "/jdk/hotspot/normal/eclipse"
-            )
-            return download_url, checksum.lower()
+            # The metadata's verified package URL bypasses the API's redirect
+            # gateway, which can return 504 for large binary downloads.
+            return link, checksum.lower()
     raise JDTLSBootstrapError(
         f"Adoptium metadata for Java {major} did not contain a verifiable JDK package."
     )
@@ -259,18 +283,31 @@ def _install_lock(path: Path) -> Iterator[None]:
 
 def _download(url: str, destination: Path, *, max_bytes: int) -> None:
     request = urllib.request.Request(url, headers={"User-Agent": "M.M.M-JDTLS-bootstrap/1"})
-    total = 0
-    with urllib.request.urlopen(request, timeout=90) as response, destination.open("wb") as output:
-        while True:
-            chunk = response.read(1024 * 1024)
-            if not chunk:
-                break
-            total += len(chunk)
-            if total > max_bytes:
-                raise JDTLSBootstrapError(f"Bootstrap download exceeded {max_bytes} bytes.")
-            output.write(chunk)
-    if total == 0:
-        raise JDTLSBootstrapError("Bootstrap download returned an empty response.")
+    for attempt in range(2):
+        complete = False
+        try:
+            total = 0
+            with urllib.request.urlopen(request, timeout=90) as response, destination.open("wb") as output:
+                while True:
+                    chunk = response.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    if total > max_bytes:
+                        raise JDTLSBootstrapError(f"Bootstrap download exceeded {max_bytes} bytes.")
+                    output.write(chunk)
+            if total == 0:
+                raise JDTLSBootstrapError("Bootstrap download returned an empty response.")
+            complete = True
+            return
+        except _NETWORK_ERRORS as exc:
+            if attempt or not _retryable_network_error(exc):
+                raise
+            time.sleep(1.0)
+        finally:
+            # Never reuse truncated data as a valid JDK/JDTLS archive.
+            if not complete:
+                destination.unlink(missing_ok=True)
 
 
 def _expected_sha256(path: Path) -> str:
@@ -354,7 +391,12 @@ def _find_extracted_jdk(root: Path, major: int) -> Path | None:
             if java.is_file() and os.access(java, os.X_OK)
         }
     )
-    matches = [home for home in candidates if _java_major(str(home / "bin" / "java")) == major]
+    matches = [
+        home for home in candidates
+        if (home / "bin" / "javac").is_file()
+        and os.access(home / "bin" / "javac", os.X_OK)
+        and _java_major(str(home / "bin" / "java")) == major
+    ]
     return matches[0] if len(matches) == 1 else None
 
 
@@ -371,7 +413,21 @@ def _install_project_jdk(major: int) -> Path:
         with tempfile.TemporaryDirectory(prefix=".mmm-jdk-install-", dir=jdks_root) as temporary:
             stage = Path(temporary)
             archive_path = stage / f"jdk-{major}.tar.gz"
-            _download(package_url, archive_path, max_bytes=_MAX_JDK_ARCHIVE_BYTES)
+            failures: list[str] = []
+            # The direct release URL and the Adoptium API gateway are
+            # independent download paths for the same checksum-verified asset.
+            for source_url in dict.fromkeys((package_url, _project_jdk_binary_endpoint(major))):
+                try:
+                    _download(source_url, archive_path, max_bytes=_MAX_JDK_ARCHIVE_BYTES)
+                except _NETWORK_ERRORS as exc:
+                    failures.append(f"{source_url}: {type(exc).__name__}: {exc}")
+                    continue
+                break
+            else:
+                raise JDTLSBootstrapError(
+                    f"Unable to download verified Java {major} JDK from either source: "
+                    + " | ".join(failures)
+                )
             observed = _sha256(archive_path)
             if observed != expected:
                 raise JDTLSBootstrapError(
