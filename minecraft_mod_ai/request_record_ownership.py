@@ -6,13 +6,23 @@ import json
 SOURCE_REQUIREMENT = "source_requirement_id"
 
 
-def accumulated_record_schema(schema, concerns):
+def accumulated_record_schema(schema, concerns, *, section=None):
     for concern in concerns:
         records = schema["properties"]["specification"]["properties"][concern]
         records.pop("maxItems", None)
         records["items"]["properties"][SOURCE_REQUIREMENT] = {
             "type": "string", "minLength": 1,
         }
+        if section == "persistence" and concern == "transfers":
+            # Verified by the host AFTER model authoring; not a field that
+            # the model may invent inside a worksheet record. This array is
+            # canonical storage, not a one-response transport page.
+            records["items"]["properties"]["transfer_state_names"] = {
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": True,
+                "items": {"type": "string", "minLength": 1},
+            }
     return schema
 
 

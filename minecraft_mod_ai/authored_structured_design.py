@@ -38,7 +38,10 @@ def _canonical_section_schema(section: str) -> dict[str, Any]:
     """Preserve planner transport limits, not on accumulated host state."""
     from .request_record_ownership import accumulated_record_schema
 
-    return accumulated_record_schema(worksheet_section_schema(section), DETAIL_RECORDS[section])
+    return accumulated_record_schema(
+        worksheet_section_schema(section), DETAIL_RECORDS[section],
+        section=section,
+    )
 
 
 def normalize_structured_sections(raw: Mapping[str, Any] | None) -> dict[str, Any]:
