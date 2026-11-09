@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import subprocess
 import threading
 import uuid
 from copy import deepcopy
@@ -93,6 +94,79 @@ def _media_identity(paths: Sequence[str | Path]) -> list[dict[str, str]]:
     return result
 
 
+_LEGACY_SCHEMA = "mmm/planner-checkpoint-v1"
+
+
+def _load_compatible_legacy_checkpoint(
+    directory: Path, identity: Mapping[str, Any], source_revision: str,
+) -> dict[str, Any] | None:
+    """Find a content-addressed v1 checkpoint from an unchanged planner ABI.
+
+    A v1 file contains no readable prompt identity; never infer identity from
+    its contents or scan unknown users' checkpoints. Calculate the exact old
+    key using ancestor Git commits plus the caller's original identity.
+    """
+    repo_root = Path(__file__).resolve().parent.parent
+    try:
+        history = subprocess.run(
+            ["git", "-C", str(repo_root), "rev-list", "HEAD"],
+            capture_output=True, text=True, check=True, timeout=20,
+        ).stdout.splitlines()
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+    owner_paths = [
+        f"minecraft_mod_ai/{name}" for name in _PLANNER_OWNER_FILES
+    ]
+    owner_paths.extend(
+        f"minecraft_mod_ai/templates/{name}"
+        for name in ("feature", "criterion", "prompt", "response")
+    )
+    for revision in history:
+        if len(revision) != 40 or any(c not in "0123456789abcdef" for c in revision):
+            continue
+        legacy_identity = {
+            key: value for key, value in identity.items()
+            if key != "planner_contract_sha256"
+        }
+        legacy_identity["schema"] = _LEGACY_SCHEMA
+        legacy_identity["source_revision"] = revision
+        legacy_key = _digest(legacy_identity)
+        legacy_path = directory / f"{legacy_key}.json"
+        if not legacy_path.is_file():
+            continue
+        try:
+            saved = json.loads(legacy_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, UnicodeError):
+            continue
+        if not (
+            isinstance(saved, dict)
+            and saved.get("schema") == _LEGACY_SCHEMA
+            and saved.get("identity_sha256") == legacy_key
+            and isinstance(saved.get("request_scope"), dict)
+            and isinstance(saved.get("structured_sections"), dict)
+        ):
+            continue
+        try:
+            changed = subprocess.run(
+                ["git", "-C", str(repo_root), "diff", "--name-only",
+                 revision, "HEAD", "--", *owner_paths],
+                capture_output=True, text=True, check=True, timeout=20,
+            ).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if changed:
+            continue
+        # Move only validated authored stages, never an old content graph or
+        # partially admitted content records. Content has its own ABI owner.
+        return {
+            "request_scope": deepcopy(saved["request_scope"]),
+            "structured_sections": deepcopy(saved["structured_sections"]),
+            "request_designs": deepcopy(saved.get("request_designs") or {}),
+        }
+    return None
+
+
 class PlannerCheckpoint:
     """Persist completed planner records across Colab cell/kernel reruns.
 
@@ -159,6 +233,22 @@ class PlannerCheckpoint:
                 and saved.get("identity_sha256") == self._key
             ):
                 self._data.update(saved)
+            else:
+                # Reuse an expensive v1 design only when its original
+                # content-addressed identity is proven and no planner owner
+                # changed since that commit. This does NOT reuse content
+                # outputs from the old implementation.
+                legacy = _load_compatible_legacy_checkpoint(
+                    root, identity, source_revision,
+                )
+                if legacy is not None:
+                    self._data.update(legacy)
+                    print(
+                        "PLAN_CHECKPOINT_MIGRATION: accepted v1 authored design; "
+                        "content generation will be revalidated",
+                        flush=True,
+                    )
+                    self._write()
 
     def _write(self) -> None:
         if not self.enabled:

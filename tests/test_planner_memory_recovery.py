@@ -206,3 +206,25 @@ def test_planner_contract_change_invalidates_design(tmp_path, monkeypatch):
     changed = _checkpoint(tmp_path, monkeypatch)
     assert changed.path != first.path
     assert changed.load_sections() is None
+
+
+def test_legacy_checkpoint_migration_reuses_only_planner_stage(tmp_path, monkeypatch):
+    monkeypatch.setenv("MMM_PLAN_CHECKPOINT_DIR", str(tmp_path))
+    monkeypatch.setattr(
+        checkpoint_module, "_load_compatible_legacy_checkpoint",
+        lambda _directory, _identity, _revision: {
+            "request_scope": {"requirements": [{"requirement_id": "r1"}]},
+            "structured_sections": {"overview": {"specification": {}}},
+            "request_designs": {"r1": {"input_sha256": "accepted"}},
+        },
+    )
+    next_version = _checkpoint(tmp_path, monkeypatch)
+    assert next_version.load_sections() == {"overview": {"specification": {}}}
+    assert next_version.load_request_scope()["requirements"][0]["requirement_id"] == "r1"
+    assert next_version.content_progress({"requirements": [{"requirement_id": "r1"}]}) == {}
+    # V2 migration must persist once; it must not depend on the legacy reader.
+    monkeypatch.setattr(
+        checkpoint_module, "_load_compatible_legacy_checkpoint",
+        lambda *_args: pytest.fail("v2 checkpoint should load directly"),
+    )
+    assert _checkpoint(tmp_path, monkeypatch).load_sections() == next_version.load_sections()
