@@ -328,6 +328,83 @@ def _strip_semantic_content_build_dependencies(
     return tuple(normalized)
 
 
+
+# Content records are source obligations, not a single arbitrarily large prompt.
+# Transport pages retain every source record and the original design context.
+_CONTENT_ENTITY_TRANSPORT_PAGE_BYTES = 32 * 1024
+
+
+def _content_entity_context_bytes(context: Mapping) -> int:
+    return len(json.dumps(
+        context, ensure_ascii=False, sort_keys=True, default=str,
+    ).encode("utf-8"))
+
+
+def _author_content_entity_records(records, context: dict) -> list[dict]:
+    """Page oversized resource/UI source records without omitting an obligation.
+
+    Unlike truncation or summarization, every source record belongs to exactly
+    one contiguous model page. The canonical caller still checks the minimum
+    record count against the union, and global entity ownership is resolved
+    after all pages have been accepted.
+    """
+    source_records = context.get("source_records")
+    if _content_entity_context_bytes(context) <= _CONTENT_ENTITY_TRANSPORT_PAGE_BYTES:
+        return records("design/content_entity", context)
+    if not isinstance(source_records, list) or len(source_records) < 2:
+        raise SlotFillError(
+            "CONTENT_ENTITY_CONTEXT_UNSHARDABLE: the authored context exceeds "
+            "one model transport page but has no independent source_records "
+            "to partition; preserve the complete requirement for scoped authoring"
+        )
+
+    base = {**context, "source_records": [], "minimum_entity_count": 0}
+    if _content_entity_context_bytes(base) > _CONTENT_ENTITY_TRANSPORT_PAGE_BYTES:
+        raise SlotFillError(
+            "CONTENT_ENTITY_CONTEXT_UNSHARDABLE: shared design context alone "
+            "exceeds one model transport page"
+        )
+
+    pages: list[list] = []
+    current: list = []
+    for source in source_records:
+        candidate = [*current, source]
+        if _content_entity_context_bytes({**base, "source_records": candidate}) > (
+            _CONTENT_ENTITY_TRANSPORT_PAGE_BYTES
+        ):
+            if not current:
+                raise SlotFillError(
+                    "CONTENT_ENTITY_SOURCE_RECORD_OVERSIZE: one indivisible "
+                    "authored source record exceeds the transport page"
+                )
+            pages.append(current)
+            current = [source]
+            if _content_entity_context_bytes({**base, "source_records": current}) > (
+                _CONTENT_ENTITY_TRANSPORT_PAGE_BYTES
+            ):
+                raise SlotFillError(
+                    "CONTENT_ENTITY_SOURCE_RECORD_OVERSIZE: one indivisible "
+                    "authored source record exceeds the transport page"
+                )
+        else:
+            current = candidate
+    if current:
+        pages.append(current)
+
+    accepted: list[dict] = []
+    accepted_exact: set[tuple[str, str, str]] = set()
+    for page in pages:
+        # Cardinality is local to each page; the caller enforces the original
+        # requirement-wide minimum after merging all accepted records.
+        scoped = {**base, "source_records": page}
+        for node in records("design/content_entity", scoped):
+            identity = (str(node["entity_id"]), str(node["kind"]), str(node["role"]))
+            if identity not in accepted_exact:
+                accepted_exact.add(identity)
+                accepted.append(node)
+    return accepted
+
+
 def compile_content_graph(
     prompt,
     router,
@@ -526,7 +603,7 @@ def compile_content_graph(
             {key: node[key] for key in ("entity_id", "kind", "role")}
             for node in entities.values()
         ]}
-        nodes = records("design/content_entity", entity_context)
+        nodes = _author_content_entity_records(records, entity_context)
         gameplay_context = context.get("design_context")
         gameplay_obligation = (
             isinstance(gameplay_context, Mapping)
@@ -557,7 +634,7 @@ def compile_content_graph(
             playable_kinds = [
                 kind for kind in PRIMARY_CONTENT_KINDS if kind != "gui"
             ]
-            nodes = records("design/content_entity", {
+            nodes = _author_content_entity_records(records, {
                 **entity_context,
                 "allowed_content_kinds": playable_kinds,
                 "rejected_gui_only_candidates": deepcopy(nodes),
@@ -594,7 +671,7 @@ def compile_content_graph(
         ):
             action_kinds = ["custom_item_behavior", "custom_block_behavior"]
             original_nodes = deepcopy(nodes)
-            nodes = records("design/content_entity", {
+            nodes = _author_content_entity_records(records, {
                 **entity_context,
                 "allowed_content_kinds": action_kinds,
                 "rejected_passive_candidates": original_nodes,
