@@ -164,27 +164,74 @@ def compile_production_contract(requested_prompt: str, game_design: Mapping[str,
         quality_catalog.append({'dimension_ref': dimension_ref, 'dimension_id': dimension_id, 'title': definition['title'], 'activation': 'baseline' if dimension_id in _BASELINE_DIMENSIONS else 'request-derived', 'activation_reasons': activation_reasons[dimension_id], 'objective': definition['objective'], 'acceptance_ref': dimension_acceptance[dimension_id], 'evidence_route_ref': route_ref})
         evidence_routes.append({'route_ref': route_ref, 'dimension_ref': dimension_ref, 'accepted_statuses': ['PASS', 'FAIL'], 'requirements': ['current_proposal_hash', 'unique_receipt_id', 'timezone_observed_at', 'independent_verifier', 'objective_evidence_refs']})
     implementation_index = _build_token_index(implementation_search)
+    # Native authoring has exact source requirement IDs on its owned
+    # implementation modules. Those bindings, not lexical resemblance, are
+    # the authoritative ownership of each executable user requirement.
+    authored_scope = (
+        design_snapshot.get("authored_plan", {}).get("request_scope", {})
+        if isinstance(design_snapshot.get("authored_plan"), Mapping)
+        else {}
+    )
+    explicit_source_ids = {
+        str(row.get("requirement_id"))
+        for row in authored_scope.get("requirements", ())
+        if isinstance(row, Mapping)
+        and isinstance(row.get("requirement_id"), str)
+    } if isinstance(authored_scope, Mapping) else set()
+    exact_module_owners: dict[str, list[str]] = {}
+    for module in normalized_modules:
+        cfg = module.get("config")
+        if not isinstance(cfg, Mapping):
+            continue
+        refs = cfg.get("requirement_refs", ())
+        if not isinstance(refs, (list, tuple)):
+            continue
+        for rid in refs:
+            if isinstance(rid, str) and rid in explicit_source_ids:
+                exact_module_owners.setdefault(rid, []).append(
+                    "implementation:module:" + module["module_id"]
+                )
+    for rid in exact_module_owners:
+        exact_module_owners[rid] = list(dict.fromkeys(exact_module_owners[rid]))
+    all_owned_refs = list(dict.fromkeys(
+        ref for refs in exact_module_owners.values() for ref in refs
+    ))
     input_test_search = {entry['acceptance_ref']: _tokens(entry['statement']) for entry in acceptance_catalog if entry['origin'] == 'input'}
     input_test_index = _build_token_index(input_test_search)
     active_set = set(active_dimensions)
     coverage_groups: list[dict[str, Any]] = []
     for requirement in requirements:
         requirement_ref = requirement['requirement_ref']
-        direct_implementations = (
-            _evidence_implementation_refs(
+        if normalized_evidence_plan is not None:
+            direct_implementations = _evidence_implementation_refs(
                 normalized_evidence_plan,
                 requirement,
-                implementation_refs={item['implementation_ref'] for item in implementation_catalog},
+                implementation_refs={
+                    item['implementation_ref']
+                    for item in implementation_catalog
+                },
             )
-            if normalized_evidence_plan is not None
-            else _bounded_matches(
+        elif explicit_source_ids and requirement['source_ref'].startswith(
+            'authored_request:'
+        ):
+            source_id = requirement['source_ref'][len('authored_request:'):]
+            direct_implementations = list(
+                exact_module_owners.get(source_id, ())
+            )
+        elif explicit_source_ids and requirement['source'] == 'requested_prompt':
+            direct_implementations = list(all_owned_refs)
+        else:
+            # Without an exact original request owner, semantic resemblance
+            # is only a discovery hint. Never select an unrelated module
+            # through deterministic hash fallback.
+            direct_implementations = _bounded_matches(
                 requirement_ref,
                 requirement['statement'] + ' ' + requirement['source_ref'],
                 implementation_search,
                 implementation_index,
                 _LEGACY_DIRECT_IMPLEMENTATION_REFS,
+                fallback=False,
             )
-        )
         matched_input_tests = _bounded_matches(requirement_ref, requirement['statement'], input_test_search, input_test_index, 2, fallback=False)
         relevant_dimensions = [item for item in _BASELINE_DIMENSIONS if item in active_set]
         if requirement['source'] == 'requested_prompt':
@@ -648,13 +695,52 @@ def _compile_requirements(requested_prompt: str, game_design: Any, research_brie
         authored_text = _nonempty_string(
             authored_plan.get('text'), 'authored plan design text'
         )
-        raw.append(
-            ('game_design', 'game_design:$.authored_plan.text', authored_text)
+        scoped = authored_plan.get('request_scope', {})
+        source_features = (
+            scoped.get('requirements', ())
+            if isinstance(scoped, Mapping) else ()
         )
-        source_design = {
-            key: value for key, value in game_design.items()
-            if key != 'authored_plan'
-        }
+        if isinstance(source_features, list) and source_features:
+            seen_source_ids: set[str] = set()
+            for feature in source_features:
+                if not isinstance(feature, Mapping):
+                    raise ProductionContractError(
+                        'authored source requirement must be a record'
+                    )
+                rid = _nonempty_string(
+                    feature.get('requirement_id'),
+                    'authored source requirement ID',
+                )
+                if rid in seen_source_ids:
+                    raise ProductionContractError(
+                        'duplicate authored source requirement: ' + rid
+                    )
+                seen_source_ids.add(rid)
+                source = feature.get('source_span')
+                if not isinstance(source, Mapping):
+                    raise ProductionContractError(
+                        'authored source requirement has no original text'
+                    )
+                statement = _nonempty_string(
+                    source.get('text'),
+                    'authored source requirement original text',
+                )
+                raw.append((
+                    'game_design', 'authored_request:' + rid,
+                    statement,
+                ))
+            # Authored plan prose and target metadata are inputs/evidence, not
+            # extra user actions. Their full bytes remain hash-bound in the
+            # original design_snapshot, avoiding synthetic acceptance work.
+            source_design = {}
+        else:
+            raw.append(
+                ('game_design', 'game_design:$.authored_plan.text', authored_text)
+            )
+            source_design = {
+                key: value for key, value in game_design.items()
+                if key != 'authored_plan'
+            }
     else:
         source_design = game_design
     raw.extend(_source_items('game_design', source_design))
