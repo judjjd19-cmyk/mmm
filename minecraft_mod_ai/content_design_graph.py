@@ -733,7 +733,11 @@ def compile_content_graph(
     for edge in records("design/content_relation", {
         "requirement": prompt,
         "requirements": [
-            {key: context[key] for key in ("requirement_id", "requirement")}
+            {
+                **{key: context[key] for key in ("requirement_id", "requirement")},
+                **({"source_records": deepcopy(context["source_records"])}
+                   if "source_records" in context else {}),
+            }
             for context in owned
         ],
         "design_contexts": shared_contexts,
@@ -805,7 +809,11 @@ def compile_content_graph(
                 for key in ("entity_id", "kind", "role", "implementation_obligations")
             },
             "requirements": [
-                {key: context[key] for key in ("requirement_id", "requirement")}
+                {
+                    **{key: context[key] for key in ("requirement_id", "requirement")},
+                    **({"source_records": deepcopy(context["source_records"])}
+                       if "source_records" in context else {}),
+                }
                 for context in related
             ],
             "design_contexts": design_contexts,

@@ -242,58 +242,42 @@ def content_request_catalog(
             "host_constraints": host_constraints,
         }
 
-    payload: list[dict[str, Any]] = []
-    for concern in CONTENT_GRAPH_CONTEXT_CONCERNS:
-        for record in records.get(concern, ()):
-            normalized = dict(record)
-            payload.append({
-                "concern": concern,
-                "record": normalized,
-            })
-
-    from .planning_section_dependencies import SECTION_DEPENDENCIES
-
-    # Resource/UI rows describe engineering constraints. They are not a substitute
-    # for the gameplay that required those resources (a code registry alone, for
-    # example, says nothing about the concrete items or screens it serves).
-    # Preserve the same authored prerequisites used to write this worksheet slice.
-    prerequisites = {
-        section: active
-        for section in SECTION_DEPENDENCIES["resources_and_ui"]
-        if (active := active_concern_records(structured_sections, section))
-    }
-    source = {
-        "requested_prompt": requested_prompt,
-        "authored_prerequisites": prerequisites,
-        "resource_constraints": payload,
-    }
-    encoded = json.dumps(
-        source,
-        ensure_ascii=False,
-        sort_keys=True,
-        separators=(",", ":"),
-    )
+    # The completed structured_sections remain the canonical authority for
+    # every prerequisite and resource constraint. Content discovery must receive
+    # only its owned concern: the prior implementation embedded the entire
+    # upstream design and every resource concern in EACH requirement, then
+    # duplicated the focused rows in requirement and source_records. This grows
+    # prompts with unrelated worksheet work and can overflow before generation.
     requirements = []
     for concern in CONTENT_GRAPH_DRIVER_CONCERNS:
         rows = records.get(concern)
         if not rows:
             continue
         coverage_ref = f"resources_and_ui.{concern}"
+        # A concern's checkpoint identity must not change because an unrelated
+        # concern or upstream rendering detail changed.
+        canonical_rows = json.dumps(
+            rows, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+        )
         digest = hashlib.sha256(
-            (encoded + "\n" + coverage_ref).encode("utf-8")
+            (requested_prompt + "\n" + coverage_ref + "\n" + canonical_rows).encode("utf-8")
         ).hexdigest()[:16]
         requirement_id = f"content_{concern}_{digest}"
         focused_statement = (
-            f"Implement the declared obligation {coverage_ref}:\n"
-            + json.dumps(rows, ensure_ascii=False, sort_keys=True)
+            f"Implement the declared {coverage_ref} obligation from the "
+            "authoritative source_records supplied with this requirement."
         )
         requirements.append({
             "requirement_id": requirement_id,
             "statement": focused_statement,
-            "source_span": {"text": focused_statement},
-            "design_context": source,
+            "source_span": {"text": canonical_rows},
+            "design_context": {
+                "requested_prompt": requested_prompt,
+                "source_section": "resources_and_ui",
+                "source_concern": concern,
+            },
             "coverage_ref": coverage_ref,
-            "source_records": rows,
+            "source_records": deepcopy(rows),
             "allowed_content_kinds": list(CONTENT_CONCERN_KINDS[concern]),
             "minimum_entity_count": CONTENT_CONCERN_MINIMUM_ENTITY_COUNT[concern],
         })
