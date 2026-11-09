@@ -448,36 +448,40 @@ class CompleteGameDesignPlanner:
             raise TypeError("compile_for_production requires AuthoredPlan")
         plan = prompt
         if plan.typed_plan_ir:
-            # Even an already-authored executable plan is not evidence of a
-            # valid runtime binding for free-text persistence transfers.
+            # A cached typed plan is not proof that its free-text transfer
+            # proposal is bound to a real runtime event. Recheck the source
+            # requirement even when the saved event spells "player_respawn".
+            # No model review is needed when no transfers exist.
             from .persistence_transfer_semantics import (
                 assert_supported_transfer_coverage,
                 resolve_transfer_obligations,
             )
             from dataclasses import replace
-            try:
-                assert_supported_transfer_coverage(plan.structured_sections)
-            except ValueError:
+            persistence = plan.structured_sections.get("persistence", {})
+            transfer_rows = persistence.get("specification", {}).get(
+                "transfers", (),
+            ) if isinstance(persistence, Mapping) else ()
+            if transfer_rows:
                 normalized, adjudications = resolve_transfer_obligations(
                     self.router, plan.structured_sections,
                     {**plan.request_scope, "requested_prompt": plan.requested_prompt},
                 )
-                if normalized == plan.structured_sections:
-                    # A genuine unsupported transfer cannot be silently
-                    # counted as an implementation by a player-respawn hook.
-                    assert_supported_transfer_coverage(normalized)
-                prior = dict(plan.content_design or {})
-                prior.pop("_request_runtime_owners", None)
-                prior["_rejected_authored_transfer_rows"] = deepcopy(adjudications)
-                plan = replace(
-                    plan, structured_sections=normalized,
-                    content_design=prior, typed_plan_ir={},
-                )
-                print(
-                    "PLAN_TYPED_IR_INVALIDATED: transfer ABI is not supported "
-                    "by saved plan; authoring from preserved source requirements",
-                    flush=True,
-                )
+                assert_supported_transfer_coverage(normalized)
+                if normalized != plan.structured_sections:
+                    prior = dict(plan.content_design or {})
+                    prior.pop("_request_runtime_owners", None)
+                    prior["_rejected_authored_transfer_rows"] = deepcopy(
+                        adjudications,
+                    )
+                    plan = replace(
+                        plan, structured_sections=normalized,
+                        content_design=prior, typed_plan_ir={},
+                    )
+                    print(
+                        "PLAN_TYPED_IR_INVALIDATED: previously authored "
+                        "transfer record has no executable runtime binding",
+                        flush=True,
+                    )
         if not plan.typed_plan_ir:
             plan = self._author_for_production(plan)
         with trace_scope("production_preparation", trace_id=uuid.uuid4().hex):
