@@ -94,3 +94,47 @@ def test_accepted_batch_stage_is_input_addressed_and_removed_after_full_feature(
     assert checkpoint.load_request_design_stage(
         feature, [], "persistence::stored_state::batch:20", inputs,
     ) is None
+
+
+def test_full_request_checkpoint_clears_temporary_stage_and_section_data(tmp_path, monkeypatch):
+    monkeypatch.setenv("MMM_PLAN_CHECKPOINT_DIR", str(tmp_path))
+    feature = {"requirement_id": "one", "statement": "one"}
+    section = _section()
+    checkpoint = PlannerCheckpoint(prompt="one request", model_id="full-test")
+    checkpoint.save_request_design_section(feature, [], "persistence", {}, section)
+    checkpoint.save_request_design_stage(
+        feature, [], "persistence::stored_state::batch:0",
+        {"proof": "source"}, {"record": "accepted"},
+    )
+    checkpoint.save_sections({"persistence": section})
+    reloaded = PlannerCheckpoint(prompt="one request", model_id="full-test")
+    assert reloaded.load_sections() == {"persistence": section}
+    assert reloaded.load_request_design_section(feature, [], "persistence", {}) is None
+    assert reloaded.load_request_design_stage(
+        feature, [], "persistence::stored_state::batch:0", {"proof": "source"},
+    ) is None
+
+
+def test_unscoped_request_uses_exact_original_prompt_as_checkpoint_owner(monkeypatch):
+    from minecraft_mod_ai import request_structured_design as request_design
+
+    recorded = []
+
+    def author(_router, prompt, **kwargs):
+        recorded.append((prompt, kwargs))
+        return {}
+
+    monkeypatch.setattr(request_design.design, "author_structured_sections", author)
+    checkpoint = object()
+    request_design.author_request_structured_sections(
+        object(), "A generic source requirement", {"requirements": []},
+        checkpoint=checkpoint,
+    )
+    request_design.author_request_structured_sections(
+        object(), "A DIFFERENT source requirement", {"requirements": []},
+        checkpoint=checkpoint,
+    )
+    assert len(recorded) == 2
+    assert recorded[0][1]["checkpoint"] is checkpoint
+    assert recorded[0][1]["feature"]["requirement_id"] != recorded[1][1]["feature"]["requirement_id"]
+    assert recorded[0][1]["feature"]["source_span"]["text"] == "A generic source requirement"
