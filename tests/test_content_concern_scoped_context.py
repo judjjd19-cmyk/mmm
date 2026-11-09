@@ -74,3 +74,20 @@ def test_huge_unrelated_authored_prerequisites_cannot_expand_model_context():
     }
     assert len(json.dumps(model_context, ensure_ascii=False).encode("utf-8")) < 4096
     assert asset["source_records"] == records["assets"]
+
+
+def test_content_source_clause_retains_full_authored_semantics():
+    from minecraft_mod_ai.content_design_graph import _authored_requirement_source_clause
+
+    source = [
+        {"purpose": "grant alien mineral after mining", "kind": "item"},
+        {"purpose": "build ship reactor only after spending credits", "kind": "item"},
+    ]
+    context = {
+        "requirement": "Implement resources_and_ui.assets from source_records.",
+        "source_records": source,
+    }
+    clause = _authored_requirement_source_clause(context)
+    for row in source:
+        assert row["purpose"] in clause
+    assert _authored_requirement_source_clause({"requirement": "plain gameplay"}) == "plain gameplay"

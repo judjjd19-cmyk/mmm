@@ -338,6 +338,23 @@ def _strip_semantic_content_build_dependencies(
 # The source graph stays authoritative and complete in the host. Only the
 # exact llama.cpp token boundary (not a guessed number of UTF-8 bytes) can
 # require partitioning a model-facing resource concern.
+def _authored_requirement_source_clause(context: Mapping) -> str:
+    """Keep the full original obligation in output provenance, not model prefill.
+
+    Content discovery receives the concern-scoped text and source_records
+    separately. Implementation source clauses must still carry the exact
+    authored rows, or later code generators would receive only the short
+    transport header and silently lose implementation intent.
+    """
+    statement = str(context["requirement"])
+    if "source_records" not in context:
+        return statement
+    return (
+        statement + "\nAuthoritative authored source_records: "
+        + json.dumps(context["source_records"], ensure_ascii=False, sort_keys=True)
+    )
+
+
 def _author_content_entity_records(records, context: dict) -> list[dict]:
     from .llama_finish_reason_contract import (
         CONTEXT_PRESSURE, completion_boundary_error,
@@ -717,7 +734,9 @@ def compile_content_graph(
             if node["role"] not in entities[eid]["implementation_obligations"]:
                 entities[eid]["implementation_obligations"].append(node["role"])
             entities[eid]["requirement_refs"].append(rid)
-            entities[eid]["source_clauses"].append(statement)
+            clause = _authored_requirement_source_clause(context)
+            if clause not in entities[eid]["source_clauses"]:
+                entities[eid]["source_clauses"].append(clause)
         owned.append(context)
 
     _materialize_authored_resource_definitions(
