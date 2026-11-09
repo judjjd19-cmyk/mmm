@@ -85,3 +85,19 @@ def test_requirement_minimum_checked_after_all_partitions():
         _author_content_entity_records(generate, {
             "source_records": _rows(5), "minimum_entity_count": 1,
         })
+
+
+def test_large_source_list_is_transport_paged_before_cardinality_can_cap_it():
+    rows = _rows(70)
+    accepted = []
+    def generate(_identifier, context):
+        source = context["source_records"]
+        assert 1 <= len(source) <= 8
+        accepted.extend(r["source_id"] for r in source)
+        return [{"entity_id": r["source_id"], "kind": "item", "role": r["purpose"]}
+                for r in source]
+    result = _author_content_entity_records(generate, {
+        "source_records": rows, "minimum_entity_count": 1,
+    })
+    assert len(result) == len(rows)
+    assert accepted == [row["source_id"] for row in rows]
