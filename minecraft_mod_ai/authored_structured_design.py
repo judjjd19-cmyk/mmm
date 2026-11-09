@@ -1299,93 +1299,131 @@ def _generate_concern_pages(
                 "accepted_prior_total": len(accepted),
                 "accepted_prior_digest": ledger_digest,
             }
+            batch_stage = (
+                request.section + "::" + concern + "::batch:" + str(len(accepted))
+            )
+            batch_inputs = _concern_batch_cache_input(
+                request, concern, pages, count=next_count,
+                base_context=base_context,
+                prior_digest=ledger_digest, state_symbols=state_symbols,
+            )
+            saved_batch = _load_accepted_concern_batch(
+                request, concern, pages, stage=batch_stage,
+                inputs=batch_inputs, expected_count=next_count,
+            )
             # Small models can repeat the preceding page despite an explicit
             # cursor. Reject that candidate transactionally and reauthor the
             # SAME semantic page with the collision evidence, without counting
             # the invalid rows as completed work.
-            rejected_duplicate_rows = None
-            for retry_attempt in range(3):
+            if saved_batch is not None:
+                next_results = saved_batch
                 next_rows: list[dict[str, Any]] = []
-                next_results: list[tuple[int, dict[str, Any]]] = []
-                next_symbols = state_symbols
-                if request.section == "state_model" and concern == "variables":
-                    from .structured_state_runtime import StateSymbolTable
-                    from .state_definition_merge import merge_state_definitions
-                    next_symbols = StateSymbolTable(
-                        merge_state_definitions(
-                            request.shared_state_variables, accepted,
-                        )
-                    )
-
-                for index, concerns in pages:
-                    page_context = {
-                        **deepcopy(dict(base_context or {})),
-                        **deepcopy(continuation),
-                    }
-                    if next_rows:
-                        page_context[concern] = deepcopy(next_rows)
-                    page = _PlannerPageRequest(
-                        section=request.section,
-                        chunk_index=index,
-                        chunk_count=len(request.chunks),
-                        concerns=concerns,
-                        completed=request.completed,
-                        media_paths=request.media_paths,
-                        fixed_state_trigger=request.fixed_state_trigger,
-                    )
-                    if request.budget is not None:
-                        request.budget.consume(
-                            f"structured.{request.section}.page",
-                            count=(next_count if request.section == "state_model" else 1),
-                        )
-                    value = _generate_authored_chunk(
-                        request.router,
-                        request.prompt,
-                        page=page,
-                        state_symbols=next_symbols,
-                        section_context=page_context,
-                        record_counts={concern: next_count},
-                        on_additional_call=(
-                            (lambda: request.budget.consume(
-                                f"structured.{request.section}.page_recovery"
-                            )) if request.budget is not None else None
-                        ),
-                    )
-                    rows = value.get(concern)
-                    if not isinstance(rows, list) or len(rows) != next_count:
-                        raise ValueError(
-                            "AUTHORED_STRUCTURED_DESIGN_CONTINUATION_CARDINALITY_DRIFT: "
-                            f"{request.section}.{concern} expected {next_count} rows"
-                        )
-                    next_rows = _merge_page_rows(next_rows, rows)
-                    next_results.append((index, dict(value)))
-
+                for _, value in saved_batch:
+                    next_rows = _merge_page_rows(next_rows, value[concern])
                 new_keys = [
                     _concern_record_identity(request.section, concern, row)
                     for row in next_rows
                 ]
-                if len(set(new_keys)) != len(new_keys) or any(
-                    identity in accepted_keys for identity in new_keys
+                if (
+                    len(next_rows) != next_count
+                    or len(set(new_keys)) != len(new_keys)
+                    or any(identity in accepted_keys for identity in new_keys)
                 ):
-                    if retry_attempt == 2:
-                        raise ValueError(
-                            "AUTHORED_STRUCTURED_DESIGN_CONTINUATION_NO_PROGRESS: "
-                            f"{request.section}.{concern} repeatedly returned "
-                            "semantic duplicates; no partial page was accepted"
+                    raise ValueError(
+                        "AUTHORED_STRUCTURED_DESIGN_STALE_BATCH_INVALID: "
+                        "cached records conflict with canonical host ledger"
+                    )
+            else:
+                rejected_duplicate_rows = None
+                for retry_attempt in range(3):
+                    next_rows: list[dict[str, Any]] = []
+                    next_results: list[tuple[int, dict[str, Any]]] = []
+                    next_symbols = state_symbols
+                    if request.section == "state_model" and concern == "variables":
+                        from .structured_state_runtime import StateSymbolTable
+                        from .state_definition_merge import merge_state_definitions
+                        next_symbols = StateSymbolTable(
+                            merge_state_definitions(
+                                request.shared_state_variables, accepted,
+                            )
                         )
-                    continuation["rejected_duplicate_rows"] = deepcopy(next_rows)
-                    if request.budget is not None:
-                        request.budget.consume(
-                            f"structured.{request.section}.continuation_repair"
+
+                    for index, concerns in pages:
+                        page_context = {
+                            **deepcopy(dict(base_context or {})),
+                            **deepcopy(continuation),
+                        }
+                        if next_rows:
+                            page_context[concern] = deepcopy(next_rows)
+                        page = _PlannerPageRequest(
+                            section=request.section,
+                            chunk_index=index,
+                            chunk_count=len(request.chunks),
+                            concerns=concerns,
+                            completed=request.completed,
+                            media_paths=request.media_paths,
+                            fixed_state_trigger=request.fixed_state_trigger,
                         )
-                    continue
-                break
+                        if request.budget is not None:
+                            request.budget.consume(
+                                f"structured.{request.section}.page",
+                                count=(next_count if request.section == "state_model" else 1),
+                            )
+                        value = _generate_authored_chunk(
+                            request.router,
+                            request.prompt,
+                            page=page,
+                            state_symbols=next_symbols,
+                            section_context=page_context,
+                            record_counts={concern: next_count},
+                            on_additional_call=(
+                                (lambda: request.budget.consume(
+                                    f"structured.{request.section}.page_recovery"
+                                )) if request.budget is not None else None
+                            ),
+                        )
+                        rows = value.get(concern)
+                        if not isinstance(rows, list) or len(rows) != next_count:
+                            raise ValueError(
+                                "AUTHORED_STRUCTURED_DESIGN_CONTINUATION_CARDINALITY_DRIFT: "
+                                f"{request.section}.{concern} expected {next_count} rows"
+                            )
+                        next_rows = _merge_page_rows(next_rows, rows)
+                        next_results.append((index, dict(value)))
+
+                    new_keys = [
+                        _concern_record_identity(request.section, concern, row)
+                        for row in next_rows
+                    ]
+                    if len(set(new_keys)) != len(new_keys) or any(
+                        identity in accepted_keys for identity in new_keys
+                    ):
+                        if retry_attempt == 2:
+                            raise ValueError(
+                                "AUTHORED_STRUCTURED_DESIGN_CONTINUATION_NO_PROGRESS: "
+                                f"{request.section}.{concern} repeatedly returned "
+                                "semantic duplicates; no partial page was accepted"
+                            )
+                        continuation["rejected_duplicate_rows"] = deepcopy(next_rows)
+                        if request.budget is not None:
+                            request.budget.consume(
+                                f"structured.{request.section}.continuation_repair"
+                            )
+                        continue
+                    break
+                # The first attempt may have repeated a prior record; only
+                # the final accepted batch reaches persistent checkpoint state.
             accepted_keys.update(new_keys)
             for identity in new_keys:
                 ledger_hash.update(identity.encode("utf-8"))
                 ledger_hash.update(b"\\0")
             accepted.extend(next_rows)
             remaining -= len(next_rows)
+            if saved_batch is None:
+                _save_accepted_concern_batch(
+                    request, stage=batch_stage, inputs=batch_inputs,
+                    pages=next_results,
+                )
             for index, value in next_results:
                 merged_pages[index][concern].extend(deepcopy(value[concern]))
         return accepted, [(index, merged_pages[index]) for index, _ in pages]
