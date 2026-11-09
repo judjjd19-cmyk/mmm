@@ -32,7 +32,12 @@ def _source_requirements(request_scope: Mapping[str, Any]) -> dict[str, str]:
         if not isinstance(record, Mapping):
             raise ValueError("PERSISTENCE_SOURCE_REQUIREMENT_INVALID")
         source_id = record.get("requirement_id")
-        statement = record.get("statement") or record.get("semantic_statement")
+        statement = (
+            record.get("statement")
+            or record.get("semantic_statement")
+            or record.get("authored_text")
+            or (record.get("source_span") or {}).get("text")
+        )
         if not isinstance(source_id, str) or not source_id:
             raise ValueError("PERSISTENCE_SOURCE_REQUIREMENT_ID_REQUIRED")
         if not isinstance(statement, str) or not statement.strip():

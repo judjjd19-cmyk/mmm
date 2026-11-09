@@ -24,6 +24,10 @@ record_schema:
   - ownership
   additionalProperties: false
 rules:
+- A transfer is a copy or handoff of canonical state between runtime owners or owner lifetimes. An ordinary gameplay event, menu action, save trigger, loading, or schema migration is NOT a state transfer.
+- Return zero records for transfers unless a real requested state-copy or handoff has a concrete trigger, source state owner, destination state owner, and copying rule. Do not invent a player respawn or other lifecycle event.
+- Use the event field to identify the actual gameplay event whose copying must be executed; copy_rule must describe which state is copied from which runtime owner to which owner. A generic "event" or "persist" string is not a transfer.
+- A requested transfer with an unknown runtime hook remains an authored obligation; never rename it to player_respawn to obtain an unrelated backend.
 - Return only the next record for this concern; do not plan neighboring concerns.
 - Preserve supplied evidence identifiers. Never invent external APIs, paths or facts.
 - Return done only after all records for this concern are supplied.
