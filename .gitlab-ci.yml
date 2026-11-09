@@ -24,7 +24,7 @@ verify_content_entity_transport_paging:
     - python -m pip install --disable-pip-version-check "pytest>=8,<10" "jsonschema>=4.23,<5" "PyYAML>=6,<7" "httpx>=0.27,<1"
   script:
     - python -m py_compile minecraft_mod_ai/content_design_graph.py tests/test_content_entity_transport_paging.py
-    - python -m pytest --noconftest -q tests/test_content_entity_transport_paging.py tests/test_bounded_record_template_contract.py
+    - python -m pytest --noconftest -q tests/test_content_entity_transport_paging.py tests/test_bounded_record_template_contract.py tests/test_design_decision_batching.py
   rules:
     - if: '$CI_PIPELINE_SOURCE == "api" || $CI_PIPELINE_SOURCE == "web"'
 
