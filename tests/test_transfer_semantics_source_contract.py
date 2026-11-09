@@ -17,15 +17,23 @@ from minecraft_mod_ai.persistence_transfer_semantics import (
 
 def _sections(events, *, keep_source_obligation=True):
     result = {
+        "state_model": {"specification": {"variables": [
+            {"name": "player_currency", "owner": "player", "type": "long",
+             "default": "0", "unit": "coins", "domain": "nonnegative"},
+        ]}},
         "persistence": {"specification": {
             "transfers": deepcopy(events), "stored_state": [],
             "inapplicable_concerns": [],
         }},
     }
     if keep_source_obligation:
-        result["integration"] = {"specification": {
-            "entry_points": [{"source_requirement_id": "source_a",
-                              "event": "entry_event", "owner": "host"}],
+        result["behavior_contract"] = {"specification": {
+            "success_postconditions": [{"source_requirement_id": "source_a",
+                                        "result": "observable result"}],
+        }}
+        result["verification"] = {"specification": {
+            "success_cases": [{"source_requirement_id": "source_a",
+                               "measurement": "verified observable behavior"}],
         }}
     return result
 
@@ -120,15 +128,21 @@ def test_native_event_mismatch_cannot_be_renamed_by_model(answer):
         resolve_transfer_obligations(object(), _sections(_rows(1)), _scope())
 
 
-def test_other_transfer_preserved_but_not_falsely_counted_as_respawn(answer):
+def test_other_transfer_cannot_be_falsely_counted_as_respawn(answer):
     state, _ = answer
     state["decision"] = "other_state_transfer"
     rows = _rows(1, event="lifecycle_handoff")
-    actual, audit = resolve_transfer_obligations(object(), _sections(rows), _scope())
-    assert audit == []
-    assert actual["persistence"]["specification"]["transfers"] == rows
-    with pytest.raises(ValueError, match="TYPED_STATE_TRANSFER_HOOK_UNSUPPORTED"):
-        assert_supported_transfer_coverage(actual)
+    with pytest.raises(ValueError, match="PERSISTENCE_TRANSFER_BACKEND_UNSUPPORTED"):
+        resolve_transfer_obligations(object(), _sections(rows), _scope())
+
+
+def test_other_transfer_with_respawn_spelling_does_not_bypass_semantic_gate(answer):
+    state, _ = answer
+    state["decision"] = "other_state_transfer"
+    with pytest.raises(ValueError, match="PERSISTENCE_TRANSFER_BACKEND_UNSUPPORTED"):
+        resolve_transfer_obligations(
+            object(), _sections(_rows(1, event="player_respawn")), _scope(),
+        )
 
 
 def test_row_cannot_claim_unrecognized_source_requirement(answer):
@@ -175,3 +189,21 @@ def test_saved_executable_plan_must_revalidate_its_runtime_hook(monkeypatch, ans
     assert observed[0].structured_sections["persistence"]["specification"]["transfers"] == []
     assert observed[0].content_design["_rejected_authored_transfer_rows"]
     assert old.typed_plan_ir == {"schema_version": "saved_but_unverified"}
+
+
+def test_unrelated_worksheet_row_is_not_sufficient_implementation_proof(answer):
+    sections = _sections(_rows(1), keep_source_obligation=False)
+    sections["integration"] = {"specification": {
+        "entry_points": [{"source_requirement_id": "source_a", "trigger": "event"}],
+    }}
+    with pytest.raises(ValueError, match="UNVERIFIED_EXCLUSION"):
+        resolve_transfer_obligations(object(), sections, _scope())
+
+
+def test_respawn_claim_requires_canonical_player_state_even_if_event_is_supported(answer):
+    state, _ = answer
+    state["decision"] = "player_respawn_transfer"
+    sections = _sections(_rows(1, event="player_respawn"))
+    sections["state_model"]["specification"]["variables"][0]["owner"] = "world"
+    with pytest.raises(ValueError, match="PLAYER_STATE_UNBOUND"):
+        resolve_transfer_obligations(object(), sections, _scope())
