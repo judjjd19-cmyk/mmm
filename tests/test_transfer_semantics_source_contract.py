@@ -58,13 +58,22 @@ def _scope():
 def answer(monkeypatch):
     import minecraft_mod_ai.fixed_template_generation as fixed
     calls = []
-    result = {"decision": "not_a_state_transfer"}
+    result = {"decision": "not_a_state_transfer", "selected_states": None}
 
     def fake_generate(_router, _role, messages, *, response_schema, **_kwargs):
         raw = json.loads(messages[-1]["content"])
         calls.append(raw)
         return {
-            key: result["decision"]
+            key: (
+                True
+                if result["selected_states"] is None else
+                any(
+                    state["name"] in result["selected_states"]
+                    for state in raw.get("candidate_states", ())
+                    if state["key"] == key
+                )
+            ) if response_schema["properties"][key].get("type") == "boolean"
+            else result["decision"]
             for key in response_schema["required"]
         }
 
@@ -116,7 +125,8 @@ def test_native_player_respawn_requires_exact_runtime_binding(answer):
     state["decision"] = "player_respawn_transfer"
     rows = _rows(1, event="player_respawn")
     actual, audit = resolve_transfer_obligations(object(), _sections(rows), _scope())
-    assert actual["persistence"]["specification"]["transfers"] == rows
+    assert actual["persistence"]["specification"]["transfers"][0]["event"] == rows[0]["event"]
+    assert actual["persistence"]["specification"]["transfers"][0]["transfer_state_names"] == ["player_currency"]
     assert audit == []
     assert_supported_transfer_coverage(actual)
 
@@ -280,4 +290,66 @@ def test_stale_state_store_transfer_coverage_without_rows_is_not_valid():
         canonical_typed_state_store_config(
             structured_sections=sections,
             transfer_required=True,
+        )
+
+
+def test_respawn_copy_selection_never_implicitly_copies_unrequested_player_variables(answer):
+    from minecraft_mod_ai.typed_plan_production import _persistence_files
+
+    state, _calls = answer
+    state["decision"] = "player_respawn_transfer"
+    state["selected_states"] = {"coins"}
+    sections = _sections(_rows(1, event="player_respawn"))
+    sections["state_model"]["specification"]["variables"] = [
+        {"name": "coins", "owner": "player", "type": "long",
+         "unit": "credits", "default": "0", "domain": "nonnegative"},
+        {"name": "stamina", "owner": "player", "type": "int",
+         "unit": "points", "default": "100", "domain": "0..100"},
+    ]
+    updated, _audit = resolve_transfer_obligations(object(), sections, _scope())
+    assert updated["persistence"]["specification"]["transfers"][0]["transfer_state_names"] == ["coins"]
+
+    state_section = {"specification": {
+        "variables": sections["state_model"]["specification"]["variables"],
+        "invariants": [], "transitions": [], "initialization": [],
+        "updates": [], "cleanup": [], "concurrency": [],
+        "inapplicable_concerns": [],
+    }, "constraint_evidence_refs": []}
+    java_files = _persistence_files(
+        package_name="example.testmod", mod_id="testmod", section=state_section,
+        config={"namespace": "player_state", "schema_version": "1",
+                "migrations": [], "transfer_on_respawn": True},
+        structured_sections=updated,
+    )
+    text = java_files["src/main/java/example/testmod/AuthoredStatePersistence.java"]
+    transfer = text.split("private static void transferState(", 1)[1]
+    assert 'getState("coins", oldContext)' in transfer
+    assert 'getState("stamina", oldContext)' not in transfer
+    assert 'AuthoredStateModel.importState("stamina"' in text
+
+
+def test_respawn_requires_exact_state_variable_name_binding():
+    from minecraft_mod_ai.typed_plan_production import _persistence_files
+
+    sections = _sections([{
+        "event": "player_respawn",
+        "copy_rule": "copy state",
+        "ownership": "player",
+        "transfer_state_names": ["nonexistent_state"],
+    }])
+    state = {"specification": {
+        "variables": [
+            {"name": "coins", "owner": "player", "type": "long",
+             "unit": "credits", "default": "0", "domain": "nonnegative"},
+        ],
+        "invariants": [], "transitions": [], "initialization": [],
+        "updates": [], "cleanup": [], "concurrency": [],
+        "inapplicable_concerns": [],
+    }, "constraint_evidence_refs": []}
+    with pytest.raises(ValueError, match="VARIABLE_BINDING_INVALID"):
+        _persistence_files(
+            package_name="example.testmod", mod_id="testmod", section=state,
+            config={"namespace": "player_state", "schema_version": "1",
+                    "migrations": [], "transfer_on_respawn": True},
+            structured_sections=sections,
         )
