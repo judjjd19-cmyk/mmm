@@ -12,6 +12,7 @@ authored implementation obligation for the same requirement.
 from __future__ import annotations
 
 import json
+from hashlib import sha256
 from collections.abc import Mapping
 from copy import deepcopy
 from typing import Any
@@ -49,7 +50,7 @@ def _source_requirements(request_scope: Mapping[str, Any]) -> dict[str, str]:
 
 
 def _other_authored_obligation(
-    sections: Mapping[str, Any], owner: str,
+    sections: Mapping[str, Any], owner: str, *, unscoped: bool = False,
 ) -> bool:
     """A misfiled worksheet row must not erase its only source obligation."""
     # A random record in the worksheet is not implementation evidence.
@@ -72,7 +73,8 @@ def _other_authored_obligation(
             }:
                 outcome = outcome or any(
                     isinstance(row, Mapping)
-                    and row.get("source_requirement_id") == owner
+                    and (unscoped and "source_requirement_id" not in row
+                         or row.get("source_requirement_id") == owner)
                     for row in rows
                 )
             elif section_name == "verification" and concern_name in {
@@ -80,7 +82,8 @@ def _other_authored_obligation(
             }:
                 verification = verification or any(
                     isinstance(row, Mapping)
-                    and row.get("source_requirement_id") == owner
+                    and (unscoped and "source_requirement_id" not in row
+                         or row.get("source_requirement_id") == owner)
                     for row in rows
                 )
     return outcome and verification
@@ -121,24 +124,41 @@ def resolve_transfer_obligations(
     if not isinstance(rows, list) or not rows:
         return updated, []
     sources = _source_requirements(request_scope)
+    # A plan with no feature ledger still has one original user request.
+    # Do not force such small requests through a feature-ID repair loop.
+    unscoped = not sources
+    source_prompt = str(request_scope.get("requested_prompt") or "").strip()
+    if unscoped and not source_prompt:
+        raise ValueError(
+            "PERSISTENCE_TRANSFER_SOURCE_UNRESOLVED: missing original request"
+        )
+    unscoped_id = (
+        "request_" + sha256(source_prompt.encode("utf-8")).hexdigest()[:16]
+        if unscoped else ""
+    )
     source_input: list[dict[str, Any]] = []
     for index, row in enumerate(rows):
         if not isinstance(row, Mapping):
             raise ValueError(f"PERSISTENCE_TRANSFER_ROW_INVALID: {index}")
         owner = row.get("source_requirement_id")
-        if sources and (not isinstance(owner, str) or owner not in sources):
+        if sources:
+            if not isinstance(owner, str) or owner not in sources:
+                raise ValueError(
+                    "PERSISTENCE_TRANSFER_SOURCE_UNBOUND: "
+                    f"record {index} lacks a verified request requirement owner"
+                )
+        elif owner is not None:
             raise ValueError(
                 "PERSISTENCE_TRANSFER_SOURCE_UNBOUND: "
-                f"record {index} lacks a verified request requirement owner"
+                f"record {index} claims a feature ID absent from the source ledger"
             )
+        else:
+            owner = unscoped_id
         source_input.append({
             "row_index": index,
             "authored_record": dict(row),
             "source_requirement_id": owner,
-            "source_requirement": (
-                sources[owner] if sources else
-                str(request_scope.get("requested_prompt") or "")
-            ),
+            "source_requirement": sources[owner] if sources else source_prompt,
         })
     from .fixed_template_generation import generate_fixed_template_value
     from .model_output_atomicity_contract import structured_output_token_ceiling
@@ -211,10 +231,10 @@ def resolve_transfer_obligations(
     rejected = []
     for index, row in enumerate(rows):
         classification = decisions[index]
-        owner = row.get("source_requirement_id")
+        owner = source_input[index]["source_requirement_id"]
         if classification == "not_a_state_transfer":
-            if not isinstance(owner, str) or not _other_authored_obligation(
-                updated, owner,
+            if not _other_authored_obligation(
+                updated, owner, unscoped=unscoped,
             ):
                 raise ValueError(
                     "PERSISTENCE_TRANSFER_UNVERIFIED_EXCLUSION: "
