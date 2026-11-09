@@ -353,3 +353,32 @@ def test_respawn_requires_exact_state_variable_name_binding():
                     "migrations": [], "transfer_on_respawn": True},
             structured_sections=sections,
         )
+
+
+def test_late_added_player_state_is_reevaluated_against_original_transfer_requirement(answer):
+    from minecraft_mod_ai.persistence_transfer_semantics import (
+        refresh_respawn_transfer_bindings,
+    )
+
+    state, _calls = answer
+    state["decision"] = "player_respawn_transfer"
+    state["selected_states"] = {"coins"}
+    sections = _sections(_rows(1, event="respawn"))
+    sections["state_model"]["specification"]["variables"] = [
+        {"name": "coins", "owner": "player", "type": "long",
+         "unit": "credits", "default": "0", "domain": "nonnegative"},
+    ]
+    initial, _audit = resolve_transfer_obligations(object(), sections, _scope())
+    assert initial["persistence"]["specification"]["transfers"][0]["transfer_state_names"] == ["coins"]
+    initial["state_model"]["specification"]["variables"].append(
+        {"name": "new_progress", "owner": "player", "type": "int",
+         "unit": "levels", "default": "0", "domain": "nonnegative"},
+    )
+    state["selected_states"] = {"coins", "new_progress"}
+    rebound = refresh_respawn_transfer_bindings(
+        object(), initial, _scope(),
+    )
+    assert rebound["persistence"]["specification"]["transfers"][0]["transfer_state_names"] == [
+        "coins", "new_progress",
+    ]
+    assert initial["persistence"]["specification"]["transfers"][0]["transfer_state_names"] == ["coins"]
