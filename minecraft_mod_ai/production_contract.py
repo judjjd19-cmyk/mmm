@@ -694,6 +694,10 @@ def _compile_requirements(requested_prompt: str, game_design: Any, research_brie
             if isinstance(scoped, Mapping) else ()
         )
         if isinstance(source_features, list) and source_features:
+            if str(scoped.get('requested_prompt') or requested_prompt) != requested_prompt:
+                raise ProductionContractError(
+                    'authored source scope original prompt does not match the request'
+                )
             seen_source_ids: set[str] = set()
             for feature in source_features:
                 if not isinstance(feature, Mapping):
@@ -718,6 +722,21 @@ def _compile_requirements(requested_prompt: str, game_design: Any, research_brie
                     source.get('text'),
                     'authored source requirement original text',
                 )
+                start = source.get('start')
+                end = source.get('end')
+                if type(start) is int and type(end) is int:
+                    if (
+                        start < 0 or end <= start
+                        or end > len(requested_prompt)
+                        or requested_prompt[start:end] != statement
+                    ):
+                        raise ProductionContractError(
+                            'authored source requirement span drift: ' + rid
+                        )
+                elif statement not in requested_prompt:
+                    raise ProductionContractError(
+                        'authored source requirement is absent from request: ' + rid
+                    )
                 raw.append((
                     'game_design', 'authored_request:' + rid,
                     statement,
