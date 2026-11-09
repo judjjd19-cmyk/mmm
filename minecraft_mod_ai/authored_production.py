@@ -1100,7 +1100,25 @@ def compile_authored_design(
         # state names NOW, before either the state owner or callback jobs are
         # frozen; Java body authoring cannot invent missing canonical storage.
         from .construction_behavior_state import reconcile_behavior_state
+        original_state = (
+            plan.structured_sections.get("state_model", {})
+            .get("specification", {}).get("variables", ())
+        )
         plan = reconcile_behavior_state(router, plan)
+        new_state = (
+            plan.structured_sections.get("state_model", {})
+            .get("specification", {}).get("variables", ())
+        )
+        if new_state != original_state:
+            from .persistence_transfer_semantics import (
+                refresh_respawn_transfer_bindings,
+            )
+            updated_sections = refresh_respawn_transfer_bindings(
+                router, plan.structured_sections,
+                {**plan.request_scope, "requested_prompt": plan.requested_prompt},
+            )
+            if updated_sections != plan.structured_sections:
+                plan = replace(plan, structured_sections=updated_sections)
         design["authored_plan"] = plan.to_dict()
 
     production_state_section = compile_production_state_section(plan)
