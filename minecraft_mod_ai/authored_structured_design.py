@@ -417,6 +417,87 @@ def _generate_concern_record_count(
         )
     return result
 
+def _generate_concern_additional_record_total(
+    router: Any,
+    prompt: str,
+    *,
+    section: str,
+    concern: str,
+    completed: Mapping[str, Mapping[str, Any]],
+    first_rows: Sequence[Mapping[str, Any]],
+    state_symbols: Any = None,
+    section_context: Mapping[str, Any] | None = None,
+) -> int:
+    """Freeze a finite semantic total after the first bounded transport page.
+
+    The previous 'while model says more' protocol had no termination proof:
+    a small model could keep requesting another 1..4 records forever while
+    never seeing older pages. One host-frozen total means all subsequent pages
+    are generated with deterministic row indices, with no dynamic loop count.
+    The decimal string avoids an artificial four-record ceiling.
+    """
+    from .fixed_template_generation import generate_fixed_template_value
+    from .planning_section_dependencies import SECTION_DEPENDENCIES
+
+    schema = {
+        "type": "object",
+        "properties": {
+            "additional_records": {
+                "type": "string",
+                "pattern": r"^(0|[1-9][0-9]{0,17})$",
+                "maxLength": 18,
+            },
+        },
+        "required": ["additional_records"],
+        "additionalProperties": False,
+    }
+    prerequisites = {
+        key: completed[key]
+        for key in SECTION_DEPENDENCIES.get(section, ())
+        if key in completed
+    }
+    # Never copy a growing host ledger or unrelated worksheet sections into
+    # the count request. The original scope, current concern and first page
+    # are the semantic evidence the model needs for this decision.
+    evidence = {
+        "source_request": prompt,
+        "section": section,
+        "concern": concern,
+        "already_authored": len(first_rows),
+        "first_page_records": list(first_rows),
+        "prerequisites": prerequisites,
+    }
+    if state_symbols:
+        evidence["state_symbols"] = (
+            state_symbols.prompt_text()
+            if hasattr(state_symbols, "prompt_text")
+            else str(state_symbols)
+        )
+    answer = generate_fixed_template_value(
+        router, "planner", (
+            {"role": "system", "content": (
+                "Choose a FINITE number of further distinct records needed "
+                "to satisfy the SAME original source requirement after the "
+                "shown first page. This is a single final semantic cardinality "
+                "decision, NOT a new page loop. Count only source-required "
+                "records not already implemented by that page. Answer 0 when "
+                "the shown records fully cover the requested concern. A user "
+                "may request hundreds or thousands: do not apply a default "
+                "four-record limit. Never invent more work to fill a page."
+            )},
+            {"role": "user", "content": json.dumps(
+                evidence, ensure_ascii=False, sort_keys=True, default=str,
+            )},
+        ),
+        response_schema=schema,
+        enable_tools=False,
+        description=f"Freeze finite source-owned cardinality for {section}.{concern}.",
+        output_token_ceiling=structured_output_token_ceiling(schema),
+    )
+    Draft202012Validator(schema).validate(answer)
+    return int(answer["additional_records"])
+
+
 def _generate_section_record_counts(
     router: Any,
     prompt: str,
@@ -1012,8 +1093,31 @@ def _generate_concern_pages(
             ledger_hash.update(identity.encode("utf-8"))
             ledger_hash.update(b"\\0")
         merged_pages = {index: deepcopy(value) for index, value in results}
-
-        while True:
+        # A single source-grounded total freezes the continuation worklist.
+        # No model is permitted to move the finish line while producing rows.
+        if request.budget is not None:
+            request.budget.consume(
+                f"structured.{request.section}.continuation_total"
+            )
+        additional_total = _generate_concern_additional_record_total(
+            request.router, request.prompt,
+            section=request.section,
+            concern=concern,
+            completed=request.completed,
+            first_rows=accepted,
+            state_symbols=state_symbols,
+            section_context=base_context,
+        )
+        if request.section == "state_model" and concern == "updates":
+            prior_transitions = len((base_context or {}).get("transitions", ()))
+            additional_total = max(
+                additional_total,
+                request.minimum_action_count
+                - prior_transitions - len(accepted),
+            )
+        remaining = additional_total
+        while remaining > 0:
+            next_count = min(remaining, PLANNER_CONCERN_MAX_RECORDS)
             recent = accepted[-PLANNER_CONCERN_MAX_RECORDS:]
             ledger_digest = ledger_hash.hexdigest()
             continuation = {
@@ -1021,39 +1125,6 @@ def _generate_concern_pages(
                 "accepted_prior_total": len(accepted),
                 "accepted_prior_digest": ledger_digest,
             }
-            if request.budget is not None:
-                request.budget.consume(
-                    f"structured.{request.section}.continuation_cardinality"
-                )
-            next_count = _generate_concern_record_count(
-                request.router,
-                request.prompt,
-                section=request.section,
-                concern=concern,
-                completed=request.completed,
-                state_symbols=state_symbols,
-                section_context={**dict(base_context or {}), **continuation},
-            )
-            if request.section == "state_model" and concern == "updates":
-                # Action repair authoring is source-owned. If the request has
-                # more operations than a single transport page permits, the
-                # required remaining transactions must still be authored.
-                # A mistaken model "done" cannot make an incomplete repair pass.
-                prior_transitions = len(
-                    (base_context or {}).get("transitions", ())
-                )
-                needed = max(
-                    0, request.minimum_action_count
-                    - prior_transitions - len(accepted),
-                )
-                if needed:
-                    next_count = max(
-                        next_count,
-                        min(PLANNER_CONCERN_MAX_RECORDS, needed),
-                    )
-            if next_count == 0:
-                break
-
             # Small models can repeat the preceding page despite an explicit
             # cursor. Reject that candidate transactionally and reauthor the
             # SAME semantic page with the collision evidence, without counting
@@ -1140,6 +1211,7 @@ def _generate_concern_pages(
                 ledger_hash.update(identity.encode("utf-8"))
                 ledger_hash.update(b"\\0")
             accepted.extend(next_rows)
+            remaining -= len(next_rows)
             for index, value in next_results:
                 merged_pages[index][concern].extend(deepcopy(value[concern]))
         return accepted, [(index, merged_pages[index]) for index, _ in pages]
