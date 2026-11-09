@@ -1334,6 +1334,8 @@ def author_structured_sections(
     media_paths: Sequence[str | Path] = (),
     budget: Any = None,
     shared_state_variables: Sequence[Mapping[str, Any]] = (),
+    checkpoint: Any = None,
+    feature: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Author the canonical design as a finite host-owned dependency DAG."""
 
@@ -1370,6 +1372,28 @@ def author_structured_sections(
         snapshot = deepcopy(completed)
 
         def run(section: str) -> tuple[str, dict[str, Any]]:
+            prerequisites = {
+                dependency: deepcopy(snapshot[dependency])
+                for dependency in SECTION_DEPENDENCIES.get(section, ())
+                if dependency in snapshot
+            }
+            if checkpoint is not None and feature is not None:
+                cached = checkpoint.load_request_design_section(
+                    feature, shared_state_variables, section, prerequisites,
+                )
+                if cached is not None:
+                    try:
+                        verified = normalize_structured_sections({section: cached})
+                    except ValueError:
+                        pass
+                    else:
+                        print(
+                            "REQUEST_DESIGN_SECTION_REUSED: "
+                            + str(feature["requirement_id"])
+                            + " " + section,
+                            flush=True,
+                        )
+                        return section, verified[section]
             if budget is not None:
                 budget.consume(f"structured.{section}.cardinality")
             record_counts = _generate_section_record_counts(
@@ -1387,10 +1411,16 @@ def author_structured_sections(
                 record_counts=record_counts,
                 shared_state_variables=shared_state_variables,
             )
-            return section, _author_section(
+            authored_section = _author_section(
                 request,
                 allow_parallel=len(ready) == 1,
             )
+            if checkpoint is not None and feature is not None:
+                checkpoint.save_request_design_section(
+                    feature, shared_state_variables, section,
+                    prerequisites, authored_section,
+                )
+            return section, authored_section
 
         authored = _ordered_bounded_planning_results(
             ready, run, slots=slots, stage="authored-design-wave",

@@ -101,6 +101,7 @@ def author_request_structured_sections(
             sections = design.author_structured_sections(
                 router, focused, media_paths=media_paths, budget=budget,
                 shared_state_variables=variables,
+                checkpoint=checkpoint, feature=feature,
             )
         sections = bind_request_records(sections, feature["requirement_id"])
         completed = merge_request_sections(completed, sections)

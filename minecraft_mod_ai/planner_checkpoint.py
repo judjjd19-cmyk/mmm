@@ -218,6 +218,7 @@ class PlannerCheckpoint:
             "structured_sections": None,
             "request_scope": None,
             "request_designs": {},
+            "request_design_sections": {},
             "catalog_sha256": None,
             "content_progress": {},
             "content_design": None,
@@ -294,6 +295,50 @@ class PlannerCheckpoint:
             value = row.get("sections")
             return deepcopy(value) if isinstance(value, dict) else None
 
+    def load_request_design_section(
+        self, feature, shared_variables, section, prerequisites,
+    ):
+        """Resume one validated section if its COMPLETE source/dependency ABI matches."""
+        identity = _digest({
+            "feature": feature, "shared_variables": shared_variables,
+            "section": section, "prerequisites": prerequisites,
+        })
+        key = str(feature["requirement_id"]) + "::" + str(section)
+        with self._lock:
+            cache = self._data.get("request_design_sections")
+            row = cache.get(key) if isinstance(cache, dict) else None
+            if not isinstance(row, dict) or row.get("input_sha256") != identity:
+                return None
+            saved = row.get("section_data")
+            return deepcopy(saved) if isinstance(saved, dict) else None
+
+    def save_request_design_section(
+        self, feature, shared_variables, section, prerequisites, section_data,
+    ) -> None:
+        """Publish only a complete canonical section after atomic validation."""
+        from .authored_structured_design import normalize_structured_sections
+        checked = normalize_structured_sections({section: section_data})
+        identity = _digest({
+            "feature": feature, "shared_variables": shared_variables,
+            "section": section, "prerequisites": prerequisites,
+        })
+        key = str(feature["requirement_id"]) + "::" + str(section)
+        with self._lock:
+            cache = self._data.setdefault("request_design_sections", {})
+            previous = cache.get(key)
+            cache[key] = {
+                "input_sha256": identity,
+                "section_data": deepcopy(checked[section]),
+            }
+            try:
+                self._write()
+            except BaseException:
+                if previous is None:
+                    cache.pop(key, None)
+                else:
+                    cache[key] = previous
+                raise
+
     def save_request_design(self, feature, shared_variables, sections):
         identity = _digest({"feature": feature, "shared_variables": shared_variables})
         with self._lock:
@@ -301,6 +346,13 @@ class PlannerCheckpoint:
             cache[str(feature["requirement_id"])] = {
                 "input_sha256": identity, "sections": deepcopy(dict(sections)),
             }
+            # Per-section checkpoints are scratch space, not permanent
+            # duplicates of the now accepted full-feature contract.
+            partials = self._data.setdefault("request_design_sections", {})
+            prefix = str(feature["requirement_id"]) + "::"
+            for key in list(partials):
+                if key.startswith(prefix):
+                    partials.pop(key, None)
             self._write()
 
     def save_sections(self, sections: Mapping[str, Any]) -> None:
