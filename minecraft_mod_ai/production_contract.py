@@ -503,7 +503,7 @@ def validate_production_contract(
             raise ProductionContractError(f'coverage group ref is not code-owned: {group_ref}')
         if item['implementation_catalog_ref'] != 'catalog:implementations':
             raise ProductionContractError(f'invalid implementation catalog ref: {group_ref}')
-        direct_refs = _require_string_list(item['implementation_refs'], 'implementation refs', nonempty=True)
+        direct_refs = _require_string_list(item['implementation_refs'], 'implementation refs', nonempty=False)
         if len(direct_refs) != len(set(direct_refs)) or not set(direct_refs) <= implementation_refs:
             raise ProductionContractError(f'invalid implementation refs: {group_ref}')
         if normalized_evidence_plan is not None:
@@ -582,6 +582,26 @@ def evaluate_quality_contract(contract: Mapping[str, Any], evidence: Mapping[str
         if result['plateau']:
             plateau_dimensions.append(dimension_id)
         dimension_results.append(result)
+    # Independent build/runtime receipts do not justify PASS if an original
+    # requirement has no identified implementation. Keep such gaps explicit
+    # in the correctness dimension rather than inventing module bindings.
+    unbound_requirements = [
+        group['requirement_ref']
+        for group in contract['coverage_groups']
+        if not group['implementation_refs']
+    ]
+    if unbound_requirements:
+        correctness = next(
+            item for item in dimension_results
+            if item['dimension_id'] == 'correctness'
+        )
+        if correctness['status'] != 'FAIL':
+            correctness['status'] = 'MISSING'
+            correctness['reason'] = (
+                f"{len(unbound_requirements)} original requirements lack "
+                "direct implementation bindings; "
+                + ", ".join(unbound_requirements[:3])
+            )
     unresolved = [item['dimension_id'] for item in dimension_results if item['status'] != 'PASS']
     overall_status = 'PASS' if not unresolved else 'FAIL' if any(item['status'] == 'FAIL' for item in dimension_results) else 'MISSING'
     report: dict[str, Any] = {'schema_version': REPORT_SCHEMA, 'proposal_hash': proposal_hash, 'contract_sha256': contract['contract_sha256'], 'iteration': iteration, 'overall_status': overall_status, 'dimensions': dimension_results, 'unresolved_dimension_ids': unresolved, 'plateau': {'detected': bool(plateau_dimensions), 'dimension_ids': plateau_dimensions, 'identical_failure_threshold': _PLATEAU_THRESHOLD}, 'report_sha256': ''}
@@ -987,7 +1007,7 @@ def _build_token_index(search: Mapping[str, set[str]]) -> dict[str, list[str]]:
             index.setdefault(token, []).append(ref)
     return index
 
-def _bounded_matches(seed: str, text: str, search: Mapping[str, set[str]], index: Mapping[str, list[str]], limit: int, *, fallback: bool=True) -> list[str]:
+def _bounded_matches(seed: str, text: str, search: Mapping[str, set[str]], index: Mapping[str, list[str]], limit: int, *, fallback: bool=False) -> list[str]:
     if not search or limit <= 0:
         return []
     query_terms = _tokens(text)
@@ -1005,11 +1025,10 @@ def _bounded_matches(seed: str, text: str, search: Mapping[str, set[str]], index
     scored = sorted(((len(query_terms & search[ref]), ref) for ref in candidate_refs if query_terms & search[ref]), key=lambda item: (-item[0], item[1]))
     if scored:
         return [ref for _, ref in scored[:limit]]
-    if not fallback:
-        return []
-    refs = list(search)
-    offset = seed_number % len(refs)
-    return [refs[(offset + index) % len(refs)] for index in range(min(limit, len(refs)))]
+    # A deterministic hash choice is not evidence of implementing a requirement.
+    # Preserve an explicit unbound relationship instead of manufacturing
+    # coverage from unrelated modules/assets.
+    return []
 
 def _normalize_evidence(evidence: Mapping[str, Any] | Sequence[Mapping[str, Any]]) -> dict[str, list[Mapping[str, Any]]]:
     if isinstance(evidence, Mapping) and 'receipts' in evidence:
