@@ -297,6 +297,33 @@ class PlannerCheckpoint:
             value = row.get("sections")
             return deepcopy(value) if isinstance(value, dict) else None
 
+    def invalidate_request_design_stages(
+        self, feature, section: str, concern: str | None = None,
+    ) -> None:
+        """Prevent replaying a semantically rejected section/concern forever."""
+        prefix = (
+            str(feature["requirement_id"]) + "::"
+            + str(section) + "::"
+        )
+        if concern is not None:
+            prefix += str(concern) + "::"
+        with self._lock:
+            cache = self._data.setdefault("request_design_stages", {})
+            invalid = {
+                key: deepcopy(value)
+                for key, value in cache.items()
+                if key.startswith(prefix)
+            }
+            if not invalid:
+                return
+            for key in invalid:
+                cache.pop(key, None)
+            try:
+                self._write()
+            except BaseException:
+                cache.update(invalid)
+                raise
+
     def load_request_design_stage(
         self, feature, shared_variables, stage: str, inputs,
     ):
