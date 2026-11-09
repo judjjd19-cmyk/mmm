@@ -84,3 +84,47 @@ def test_property_pages_keep_exact_schema_and_resume(monkeypatch):
     assert props.batched_property_records(
         object(), template, context, requested, saved, None) == results
     assert len(schema_calls) < len(requested)
+
+
+@pytest.mark.parametrize("requested", [
+    ["display_name"],
+    ["display_name", "main_color"],
+    ["display_name", "main_color", "shape", "material"],
+    ["display_name", "main_color", "shape", "material", "surface", "stack_limit"],
+])
+def test_required_content_properties_always_use_schema_bounded_batches(
+    monkeypatch, requested,
+):
+    from minecraft_mod_ai import design_property_batching as batching
+
+    calls = []
+    saved = {}
+
+    def fake_generate(_router, _role, _messages, *, response_schema, **_kwargs):
+        calls.append(tuple(response_schema["required"]))
+        values = {}
+        for name, schema in response_schema["properties"].items():
+            if "enum" in schema:
+                values[name] = schema["enum"][0]
+            elif name == "main_color":
+                values[name] = "#FFFFFF"
+            elif name == "stack_limit":
+                values[name] = "1"
+            else:
+                values[name] = "testvalue"
+        return values
+
+    monkeypatch.setattr(batching, "generate_fixed_template_value", fake_generate)
+    context = {
+        "requirement": "Create each Minecraft item without omitting properties",
+        "allowed_properties": requested,
+        "required_properties": requested,
+    }
+    records, _context = runtime._run_properties(
+        object(), "design/content_property", context, saved,
+        lambda key, value: saved.setdefault(key, value),
+    )
+    assert [row["property"] for row in records] == requested
+    assert [name for page in calls for name in page] == requested
+    assert len(calls) <= len(requested)
+    assert len(saved) == len(calls)

@@ -248,52 +248,18 @@ def _run_properties(router, identifier, context, progress, checkpoint):
     unknown = [name for name in required_properties if name not in allowed_set]
     if unknown:
         raise TemplateBlocked(f"TEMPLATE_REQUIRED_PROPERTY_UNKNOWN: {unknown}")
-    if len(required_properties) > 4:
-        from .design_property_batching import batched_property_records
-        return batched_property_records(
-            router, template, normalized, required_properties, progress,
-            serialized_callback(checkpoint),
-        ), normalized
+    if not required_properties:
+        return [], normalized
 
-    # Required properties are host-selected independent slots. Feeding previously
-    # generated property records into later calls created an artificial dependency,
-    # grew every subsequent prompt, and forced otherwise independent model work into
-    # a serial chain. Keep one immutable base context for every slot and let the
-    # native model concurrency policy schedule only the model calls.
-    safe_checkpoint = serialized_callback(checkpoint)
-    jobs = tuple(enumerate(required_properties))
-
-    def run_property(job):
-        index, requested_property = job
-        record = run_single_record_template(
-            router,
-            identifier,
-            context={
-                **normalized,
-                "allowed_properties": [requested_property],
-                "requested_property": requested_property,
-                "record_index": index,
-                "record_count": len(required_properties),
-                "accepted_records": [],
-            },
-            progress=progress,
-            checkpoint=safe_checkpoint,
-        )
-        if record.get("property") != requested_property:
-            raise TemplateBlocked(
-                f"TEMPLATE_REQUIRED_PROPERTY_MISMATCH: expected {requested_property}, "
-                f"received {record.get('property')}"
-            )
-        return record
-
-    records = deterministic_model_map(
-        router,
-        jobs,
-        run_property,
-        role="planner",
-        thread_name_prefix="design-property",
-    )
-    return records, normalized
+    # Independent host-owned properties are always grouped by their actual
+    # structured-output schema capacity, regardless of whether there are two,
+    # four, or forty. The previous <=4 branch spent one model call PER field,
+    # duplicating the entire entity context without adding correctness.
+    from .design_property_batching import batched_property_records
+    return batched_property_records(
+        router, template, normalized, required_properties, progress,
+        serialized_callback(checkpoint),
+    ), normalized
 
 
 def _run_entities(router, identifier, context, progress, checkpoint):
