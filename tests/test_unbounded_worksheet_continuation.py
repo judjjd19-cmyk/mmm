@@ -1,0 +1,166 @@
+"""Worksheet transport pages are never total feature cardinality limits.
+
+Test the actual host page merger using model-facing stubs; no specific game
+request, dependency on a live model, or CI provider is involved.
+"""
+from collections import Counter
+
+import pytest
+
+from minecraft_mod_ai import authored_structured_design as design
+from minecraft_mod_ai.planning_detail_slots import DETAIL_RECORDS
+from minecraft_mod_ai.worksheet_atomic_chunker import pack_section_concerns
+
+
+def _request(section, concern, initial=4):
+    counts = {name: 0 for name in DETAIL_RECORDS[section]}
+    counts[concern] = initial
+    chunks = pack_section_concerns(section, record_counts=counts)
+    return design._PlannerSectionRequest(
+        router=object(),
+        prompt="Implement every source-owned action, no omissions",
+        section=section,
+        completed={},
+        media_paths=(),
+        chunks=chunks,
+        slots=1,
+        record_counts=counts,
+    )
+
+
+def _simulate_transport(monkeypatch, continuation_counts, *, repeat=False):
+    decisions = iter(continuation_counts)
+    performed = []
+    cardinalities = []
+
+    def count(_router, _prompt, *, section, concern, section_context=None, **_kwargs):
+        assert section_context is not None
+        assert "accepted_prior_total" in section_context
+        cardinalities.append(section_context["accepted_prior_total"])
+        return next(decisions)
+
+    def generate(_router, _prompt, *, page, section_context, record_counts, **_kwargs):
+        concern = page.concerns[0]
+        fields = page.concerns.field_projection[concern]
+        size = record_counts[concern]
+        offset = section_context.get("accepted_prior_total", 0)
+        if repeat:
+            offset = 0
+        performed.append((offset, size, tuple(fields)))
+        return {concern: [
+            {name: f"{name}_{offset + i}" for name in fields}
+            for i in range(size)
+        ]}
+
+    monkeypatch.setattr(design, "_generate_concern_record_count", count)
+    monkeypatch.setattr(design, "_generate_authored_chunk", generate)
+    return performed, cardinalities
+
+
+def test_one_feature_concern_can_author_nine_records_over_three_batches(monkeypatch):
+    _calls, counts = _simulate_transport(monkeypatch, [3, 2, 0])
+    request = _request("persistence", "stored_state")
+    indexed = [
+        (index, page)
+        for index, page in enumerate(request.chunks, 1)
+        if page[0] == "stored_state"
+    ]
+    rows, pages = design._generate_concern_pages(request, "stored_state", indexed)
+    assert len(rows) == 9
+    assert counts == [4, 7, 9]
+    assert len({tuple(sorted(row.items())) for row in rows}) == 9
+    assert set(dict(pages)) == {index for index, _ in indexed}
+    for _, value in pages:
+        assert len(value["stored_state"]) == 9
+    assert all(
+        row[field] == f"{field}_{i}"
+        for i, row in enumerate(rows)
+        for field in DETAIL_RECORDS["persistence"]["stored_state"].split()
+    )
+
+
+def test_final_worksheet_accepts_more_than_four_host_merged_rows(monkeypatch):
+    _simulate_transport(monkeypatch, [4, 4, 1, 0])
+    request = _request("persistence", "stored_state")
+    section = design._author_section(request, allow_parallel=False)
+    assert len(section["specification"]["stored_state"]) == 13
+    assert len({row["source"] for row in section["specification"]["stored_state"]}) == 13 if "source" in DETAIL_RECORDS["persistence"]["stored_state"].split() else True
+
+
+def test_continuation_rejects_duplicate_records_instead_of_silently_truncating(monkeypatch):
+    _simulate_transport(monkeypatch, [1], repeat=True)
+    request = _request("persistence", "stored_state")
+    indexed = [
+        (index, page)
+        for index, page in enumerate(request.chunks, 1)
+        if page[0] == "stored_state"
+    ]
+    with pytest.raises(ValueError, match="CONTINUATION_NO_PROGRESS"):
+        design._generate_concern_pages(request, "stored_state", indexed)
+
+
+def test_action_repair_accepts_more_than_four_source_actions(monkeypatch):
+    import minecraft_mod_ai.model_concurrency as concurrency
+
+    monkeypatch.setattr(
+        concurrency, "router_native_model_parallelism", lambda *_a, **_kw: 1,
+    )
+    monkeypatch.setattr(
+        design, "_generate_section_record_counts",
+        lambda *_a, **_kw: {
+            key: 0 for key in DETAIL_RECORDS["state_model"]
+        },
+    )
+    requests = []
+
+    def fake_section(request, *, allow_parallel):
+        requests.append(request)
+        return {
+            "specification": {
+                **{key: [] for key in DETAIL_RECORDS["state_model"]},
+                "updates": [{"trigger": f"op_{i}"} for i in range(11)],
+            },
+            "constraint_evidence_refs": [],
+        }
+
+    monkeypatch.setattr(design, "_author_section", fake_section)
+    result = design.author_state_repair_section(
+        object(), "eleven distinct source-owned operations",
+        behavior_contract={"specification": {}, "constraint_evidence_refs": []},
+        required_action_count=11,
+        shared_state_variables=(),
+    )
+    assert len(result["state_model"]["specification"]["updates"]) == 11
+    assert requests[0].record_counts["updates"] == 4
+    assert requests[0].minimum_action_count == 11
+
+
+def test_action_repair_cannot_count_underfilled_page_as_coverage(monkeypatch):
+    import minecraft_mod_ai.model_concurrency as concurrency
+
+    monkeypatch.setattr(
+        concurrency, "router_native_model_parallelism", lambda *_a, **_kw: 1,
+    )
+    monkeypatch.setattr(
+        design, "_generate_section_record_counts",
+        lambda *_a, **_kw: {
+            key: 0 for key in DETAIL_RECORDS["state_model"]
+        },
+    )
+    monkeypatch.setattr(
+        design, "_author_section",
+        lambda _request, *, allow_parallel: {
+            "specification": {
+                **{key: [] for key in DETAIL_RECORDS["state_model"]},
+                "updates": [{"trigger": "one_op"}],
+            },
+            "constraint_evidence_refs": [],
+        },
+    )
+    with pytest.raises(ValueError, match="ACTION_REPAIR_SOURCE_OPERATIONS_MISSING"):
+        design.author_state_repair_section(
+            object(), "eleven independent operations",
+            behavior_contract={"specification": {}, "constraint_evidence_refs": []},
+            required_action_count=11,
+            shared_state_variables=(),
+        )
