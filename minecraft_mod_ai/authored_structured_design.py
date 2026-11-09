@@ -1508,11 +1508,41 @@ def author_structured_sections(
                             flush=True,
                         )
                         return section, verified[section]
-            if budget is not None:
-                budget.consume(f"structured.{section}.cardinality")
-            record_counts = _generate_section_record_counts(
-                router, prompt, section=section, completed=snapshot,
+            count_stage = section + "::counts"
+            count_inputs = {
+                "prompt": prompt,
+                "prerequisites": prerequisites,
+            }
+            stored_counts = (
+                checkpoint.load_request_design_stage(
+                    feature, shared_state_variables, count_stage,
+                    count_inputs,
+                )
+                if checkpoint is not None and feature is not None
+                else None
             )
+            required = _CORE_REQUIRED_CONCERNS.get(section, ())
+            if (
+                isinstance(stored_counts, Mapping)
+                and set(stored_counts) == set(DETAIL_RECORDS[section])
+                and all(
+                    type(value) is int and 0 <= value <= PLANNER_CONCERN_MAX_RECORDS
+                    for value in stored_counts.values()
+                )
+                and all(stored_counts[name] >= 1 for name in required)
+            ):
+                record_counts = dict(stored_counts)
+            else:
+                if budget is not None:
+                    budget.consume(f"structured.{section}.cardinality")
+                record_counts = _generate_section_record_counts(
+                    router, prompt, section=section, completed=snapshot,
+                )
+                if checkpoint is not None and feature is not None:
+                    checkpoint.save_request_design_stage(
+                        feature, shared_state_variables,
+                        count_stage, count_inputs, record_counts,
+                    )
             request = _PlannerSectionRequest(
                 router=router,
                 prompt=prompt,
