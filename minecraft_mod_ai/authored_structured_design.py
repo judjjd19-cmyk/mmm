@@ -977,6 +977,30 @@ def _merge_page_rows(
     return current
 
 
+def _concern_record_identity(
+    section: str, concern: str, record: Mapping[str, Any],
+) -> str:
+    """Use canonical host identity where it exists, not prose equality.
+
+    State variables are uniquely addressable by name. Two pages assigning
+    different types/defaults to the same symbol are a collision even when
+    their full JSON records differ. Other concerns can legitimately contain
+    multiple rules with the same trigger or kind, so use exact whole-record
+    identity instead of guessing a generic field is unique.
+    """
+    if section == "state_model" and concern == "variables":
+        name = str(record.get("name") or "").strip()
+        if not name:
+            raise ValueError(
+                "AUTHORED_STRUCTURED_STATE_VARIABLE_ID_REQUIRED"
+            )
+        return "state-variable:" + name
+    return json.dumps(
+        record, ensure_ascii=False, sort_keys=True,
+        separators=(",", ":"),
+    )
+
+
 def _generate_concern_pages(
     request: _PlannerSectionRequest,
     concern: str,
@@ -1079,7 +1103,7 @@ def _generate_concern_pages(
 
         accepted = deepcopy(authored_rows)
         accepted_keys = {
-            json.dumps(row, ensure_ascii=False, sort_keys=True)
+            _concern_record_identity(request.section, concern, row)
             for row in accepted
         }
         if len(accepted_keys) != len(accepted):
@@ -1187,7 +1211,7 @@ def _generate_concern_pages(
                     next_results.append((index, dict(value)))
 
                 new_keys = [
-                    json.dumps(row, ensure_ascii=False, sort_keys=True)
+                    _concern_record_identity(request.section, concern, row)
                     for row in next_rows
                 ]
                 if len(set(new_keys)) != len(new_keys) or any(

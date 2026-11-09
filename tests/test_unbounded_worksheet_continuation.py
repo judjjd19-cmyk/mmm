@@ -226,3 +226,27 @@ def test_frozen_total_zero_stops_without_another_model_field_page(monkeypatch):
     assert len(rows) == 4
     assert counts == [4]
     assert set(offset for offset, _, _ in performed) == {0}
+
+
+def test_canonical_state_symbol_identity_rejects_redefined_name():
+    assert design._concern_record_identity(
+        "state_model", "variables",
+        {"name": "coins", "type": "number", "default": "0"},
+    ) == design._concern_record_identity(
+        "state_model", "variables",
+        {"name": "coins", "type": "string", "default": "unlimited"},
+    )
+    assert design._concern_record_identity(
+        "state_model", "variables", {"name": "coins"},
+    ) != design._concern_record_identity(
+        "state_model", "variables", {"name": "stamina"},
+    )
+    # Different server actions may share an event; source semantics, not
+    # a generic 'trigger' string, determine their relationship.
+    assert design._concern_record_identity(
+        "state_model", "updates",
+        {"trigger": "server_tick", "mutation": "coins+=1"},
+    ) != design._concern_record_identity(
+        "state_model", "updates",
+        {"trigger": "server_tick", "mutation": "health-=1"},
+    )
