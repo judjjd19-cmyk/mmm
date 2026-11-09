@@ -65,19 +65,13 @@ def _collision_safe_entity_id(
     requirement_id: str,
     entities: Mapping[str, Mapping],
 ) -> str:
-    """Resolve global entity identity in the host, not in expanding model context.
+    """Keep global identity host-owned without conflating distinct requested items.
 
-    Reuse an existing owner ONLY for an exact semantic kind+role match.
-    The model need not receive every previously-authored entity just to avoid
-    duplicate IDs; no requirement is omitted from host-owned provenance.
+    An ID is a stable semantic reference. The same kind and descriptive role
+    alone are NOT proof of identity: two ores may both be 'crafting material'.
+    Reuse only the exact proposed ID when kind+role agree; otherwise resolve
+    the collision under a requirement-bound deterministic suffix.
     """
-
-    for existing_id, existing in entities.items():
-        if (
-            existing.get("kind") == node.get("kind")
-            and existing.get("role") == node.get("role")
-        ):
-            return existing_id
 
     entity_id = str(node["entity_id"])
     prior = entities.get(entity_id)

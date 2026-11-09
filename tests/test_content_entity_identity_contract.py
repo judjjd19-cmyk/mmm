@@ -70,15 +70,15 @@ def test_same_kind_but_distinct_role_receives_unique_owner_id() -> None:
     assert assigned == content_graph._collision_safe_entity_id(next_owner, "req_reactor", existing)
 
 
-def test_global_semantic_owner_is_reused_without_model_visible_entity_ledger() -> None:
+def test_same_role_different_entity_ids_are_never_silently_merged() -> None:
     entities = {
-        "ore_coin": {"entity_id": "ore_coin", "kind": "item", "role": "trade currency"},
-        "ore_ingot": {"entity_id": "ore_ingot", "kind": "item", "role": "metal ingredient"},
+        "moon_ore": {"entity_id": "moon_ore", "kind": "item", "role": "crafting material"},
+        "mars_ore": {"entity_id": "mars_ore", "kind": "item", "role": "crafting material"},
     }
-    authored = {"entity_id": "currency_item", "kind": "item", "role": "trade currency"}
+    authored = {"entity_id": "venus_ore", "kind": "item", "role": "crafting material"}
     assert (
-        content_graph._collision_safe_entity_id(authored, "req_market", entities)
-        == "ore_coin"
+        content_graph._collision_safe_entity_id(authored, "req_venus", entities)
+        == "venus_ore"
     )
 
 
