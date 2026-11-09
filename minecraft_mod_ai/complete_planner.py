@@ -202,6 +202,14 @@ class CompleteGameDesignPlanner:
         structured_sections = canonicalize_boolean_context_keywords(
             plan.structured_sections
         )
+        # Generic authored persistence events are not player respawns.
+        # Normalize demonstrably non-transfer worksheet rows BEFORE the
+        # expensive content graph, typed state, and Java generation. Genuine
+        # requested transfers remain intact and fail closed unless supported.
+        from .persistence_transfer_semantics import normalize_transfer_obligations
+        structured_sections = normalize_transfer_obligations(
+            structured_sections, original_request=prompt,
+        )
         from .request_scope import request_scope_context
 
         request_scope = plan.request_scope
