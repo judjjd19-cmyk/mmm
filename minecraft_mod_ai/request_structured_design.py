@@ -1,6 +1,7 @@
 """Preserve request scope by authoring one bounded worksheet DAG per feature."""
 from collections.abc import Mapping
 from copy import deepcopy
+import hashlib
 import json
 
 from . import authored_structured_design as design
@@ -79,8 +80,19 @@ def author_request_structured_sections(
     completed = {}
     requirements = request_scope.get("requirements", ())
     if not requirements:
+        # An unscoped original request must have exactly the same restart
+        # protection as a feature-decomposed request. This is a checkpoint
+        # identity only; it does not invent a gameplay feature.
+        root = {
+            "requirement_id": "root_" + hashlib.sha256(
+                str(prompt).encode("utf-8")
+            ).hexdigest()[:16],
+            "statement": str(prompt),
+            "source_span": {"text": str(prompt)},
+        }
         return design.author_structured_sections(
             router, prompt, media_paths=media_paths, budget=budget,
+            checkpoint=checkpoint, feature=root,
         )
     original = str(request_scope.get("requested_prompt") or prompt)
     for feature in requirements:
