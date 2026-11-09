@@ -165,3 +165,40 @@ def test_action_repair_cannot_count_underfilled_page_as_coverage(monkeypatch):
             required_action_count=11,
             shared_state_variables=(),
         )
+
+
+def test_duplicate_continuation_page_is_repaired_without_accepting_failed_rows(monkeypatch):
+    decision_counts = iter([1, 0])
+    retry_receipts = []
+
+    def count(_router, _prompt, *, section_context=None, **kwargs):
+        return next(decision_counts)
+
+    def generate(_router, _prompt, *, page, section_context, record_counts, **kwargs):
+        concern = page.concerns[0]
+        fields = page.concerns.field_projection[concern]
+        if section_context.get("accepted_prior_total"):
+            duplicate = "rejected_duplicate_rows" not in section_context
+            offset = 0 if duplicate else section_context["accepted_prior_total"]
+            retry_receipts.append(not duplicate)
+        else:
+            offset = 0
+        return {concern: [
+            {field: f"{field}_{offset + index}" for field in fields}
+            for index in range(record_counts[concern])
+        ]}
+
+    monkeypatch.setattr(design, "_generate_concern_record_count", count)
+    monkeypatch.setattr(design, "_generate_authored_chunk", generate)
+    request = _request("persistence", "stored_state")
+    pages = [
+        (i, chunk)
+        for i, chunk in enumerate(request.chunks, 1)
+        if chunk[0] == "stored_state"
+    ]
+    rows, output_pages = design._generate_concern_pages(
+        request, "stored_state", pages,
+    )
+    assert len(rows) == 5
+    assert all(len(value["stored_state"]) == 5 for _, value in output_pages)
+    assert True in retry_receipts
