@@ -202,13 +202,15 @@ class CompleteGameDesignPlanner:
         structured_sections = canonicalize_boolean_context_keywords(
             plan.structured_sections
         )
-        # Generic authored persistence events are not player respawns.
-        # Normalize demonstrably non-transfer worksheet rows BEFORE the
-        # expensive content graph, typed state, and Java generation. Genuine
-        # requested transfers remain intact and fail closed unless supported.
-        from .persistence_transfer_semantics import normalize_transfer_obligations
-        structured_sections = normalize_transfer_obligations(
-            structured_sections, original_request=prompt,
+        # Review an authored transfer only if that worksheet concern is active.
+        # A source-grounded, schema-constrained semantic decision distinguishes
+        # an accidental worksheet row from an actual lifecycle state transfer.
+        # This applies identically to every user request: no prompt keyword
+        # lists, hard-coded gameplay examples, or dropping source obligations.
+        from .persistence_transfer_semantics import resolve_transfer_obligations
+        structured_sections, transfer_adjudications = resolve_transfer_obligations(
+            self.router, structured_sections,
+            {**plan.request_scope, "requested_prompt": prompt},
         )
         from .request_scope import request_scope_context
 
@@ -274,6 +276,12 @@ class CompleteGameDesignPlanner:
             request_scope=request_scope,
         )
         content_design: dict[str, Any] = {}
+        if transfer_adjudications:
+            # Preserve exact excluded MODEL-authored records for audit. User
+            # requirements themselves remain authoritative in request_scope.
+            content_design["_rejected_authored_transfer_rows"] = deepcopy(
+                transfer_adjudications
+            )
         if content_catalog["requirements"]:
             from .content_design_graph import compile_content_graph
 
@@ -304,6 +312,10 @@ class CompleteGameDesignPlanner:
                         )
                     )
                 checkpoint.save_content_design(content_catalog, content_design)
+        if transfer_adjudications:
+            content_design["_rejected_authored_transfer_rows"] = deepcopy(
+                transfer_adjudications
+            )
         # A resumed production plan may already carry host-stamped research
         # results. Preserve those receipts across content graph regeneration;
         # they remain reference-only until source inspection and compile proof.
@@ -431,25 +443,34 @@ class CompleteGameDesignPlanner:
             raise TypeError("compile_for_production requires AuthoredPlan")
         plan = prompt
         if plan.typed_plan_ir:
-            # Saved plans compiled by an older runtime can already contain
-            # the false 'any persistence transfer = player respawn' binding.
-            # A stale Typed PlanIR must not bypass the corrected production
-            # semantic boundary just because its blob is non-empty.
-            from dataclasses import replace
-            from .persistence_transfer_semantics import normalize_transfer_obligations
-            normalized = normalize_transfer_obligations(
-                plan.structured_sections, original_request=plan.requested_prompt,
+            # Even an already-authored executable plan is not evidence of a
+            # valid runtime binding for free-text persistence transfers.
+            from .persistence_transfer_semantics import (
+                assert_supported_transfer_coverage,
+                resolve_transfer_obligations,
             )
-            if normalized != plan.structured_sections:
+            from dataclasses import replace
+            try:
+                assert_supported_transfer_coverage(plan.structured_sections)
+            except ValueError:
+                normalized, adjudications = resolve_transfer_obligations(
+                    self.router, plan.structured_sections,
+                    {**plan.request_scope, "requested_prompt": plan.requested_prompt},
+                )
+                if normalized == plan.structured_sections:
+                    # A genuine unsupported transfer cannot be silently
+                    # counted as an implementation by a player-respawn hook.
+                    assert_supported_transfer_coverage(normalized)
                 prior = dict(plan.content_design or {})
                 prior.pop("_request_runtime_owners", None)
+                prior["_rejected_authored_transfer_rows"] = deepcopy(adjudications)
                 plan = replace(
                     plan, structured_sections=normalized,
                     content_design=prior, typed_plan_ir={},
                 )
                 print(
-                    "PLAN_TYPED_IR_INVALIDATED: outdated persistence transfer "
-                    "scope; authored requirements remain checkpointed",
+                    "PLAN_TYPED_IR_INVALIDATED: transfer ABI is not supported "
+                    "by saved plan; authoring from preserved source requirements",
                     flush=True,
                 )
         if not plan.typed_plan_ir:
