@@ -284,8 +284,13 @@ class PlannerCheckpoint:
 
     def save_request_scope(self, scope: Mapping[str, Any]) -> None:
         with self._lock:
+            previous = self._data.get("request_scope")
             self._data["request_scope"] = deepcopy(dict(scope))
-            self._write()
+            try:
+                self._write()
+            except BaseException:
+                self._data["request_scope"] = previous
+                raise
 
     def load_request_design(self, feature, shared_variables):
         identity = _digest({"feature": feature, "shared_variables": shared_variables})
@@ -450,9 +455,11 @@ class PlannerCheckpoint:
     def save_sections(self, sections: Mapping[str, Any]) -> None:
         with self._lock:
             previous_sections = self._data.get("structured_sections")
+            previous_features = self._data.get("request_designs", {})
             previous_partials = self._data.get("request_design_sections", {})
             previous_stages = self._data.get("request_design_stages", {})
             self._data["structured_sections"] = deepcopy(dict(sections))
+            self._data["request_designs"] = {}
             # Every feature and every subpage is now represented by the
             # canonical complete request design. Retaining copies indefinitely
             # makes the checkpoint grow quadratically with project size.
@@ -462,6 +469,7 @@ class PlannerCheckpoint:
                 self._write()
             except BaseException:
                 self._data["structured_sections"] = previous_sections
+                self._data["request_designs"] = previous_features
                 self._data["request_design_sections"] = previous_partials
                 self._data["request_design_stages"] = previous_stages
                 raise
