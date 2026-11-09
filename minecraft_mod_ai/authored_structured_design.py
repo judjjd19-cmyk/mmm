@@ -490,6 +490,7 @@ class _PlannerSectionRequest:
     record_counts: Mapping[str, int] | None = None
     shared_state_variables: Sequence[Mapping[str, Any]] = ()
     fixed_state_trigger: str | None = None
+    minimum_action_count: int = 0
 
 
 _UNAUTHORED_TEXT = frozenset({
@@ -987,7 +988,9 @@ def _generate_concern_pages(
     # they are kept in canonical host state and individually deduplicated;
     # model pages only receive the latest rows, absolute cursor and digest.
     # The original full source request remains in every planner call.
-    if fixed_count and not request.fixed_state_trigger:
+    if fixed_count and (
+        not request.fixed_state_trigger or concern not in {"updates", "transitions"}
+    ):
         import hashlib
 
         accepted = deepcopy(authored_rows)
@@ -1021,6 +1024,23 @@ def _generate_concern_pages(
                 state_symbols=state_symbols,
                 section_context={**dict(base_context or {}), **continuation},
             )
+            if request.section == "state_model" and concern == "updates":
+                # Action repair authoring is source-owned. If the request has
+                # more operations than a single transport page permits, the
+                # required remaining transactions must still be authored.
+                # A mistaken model "done" cannot make an incomplete repair pass.
+                prior_transitions = len(
+                    (base_context or {}).get("transitions", ())
+                )
+                needed = max(
+                    0, request.minimum_action_count
+                    - prior_transitions - len(accepted),
+                )
+                if needed:
+                    next_count = max(
+                        next_count,
+                        min(PLANNER_CONCERN_MAX_RECORDS, needed),
+                    )
             if next_count == 0:
                 break
 
@@ -1300,11 +1320,12 @@ def author_state_repair_section(
     from .model_concurrency import router_native_model_parallelism
     from .worksheet_atomic_chunker import pack_section_concerns
 
-    if not 1 <= required_action_count <= PLANNER_CONCERN_MAX_RECORDS:
+    if required_action_count < 1:
+        raise ValueError("ACTION_REPAIR_ACTION_COUNT_REQUIRED")
+    if fixed_state_trigger and required_action_count != 1:
         raise ValueError(
-            "ACTION_REPAIR_FEATURE_SPLIT_REQUIRED: feature contains "
-            + str(required_action_count)
-            + " unbound commands; decompose the requested actions"
+            "ACTION_REPAIR_FIXED_TRIGGER_REQUIRES_SINGLE_TRANSACTION: "
+            "distinct source actions cannot share one executable state trigger"
         )
     completed = {"behavior_contract": deepcopy(dict(behavior_contract))}
     if budget is not None:
@@ -1328,9 +1349,14 @@ def author_state_repair_section(
         else:
             counts["updates"], counts["transitions"] = 1, 0
     elif counts.get("updates", 0) + counts.get("transitions", 0) < required_action_count:
+        # Counts only ever select the NEXT fixed-size model transport page;
+        # the complete action count is a host-owned completion obligation.
         counts["updates"] = max(
             counts.get("updates", 0),
-            required_action_count - counts.get("transitions", 0),
+            min(
+                PLANNER_CONCERN_MAX_RECORDS,
+                required_action_count - counts.get("transitions", 0),
+            ),
         )
     request = _PlannerSectionRequest(
         router=router, prompt=prompt, section="state_model",
@@ -1340,8 +1366,18 @@ def author_state_repair_section(
         budget=budget, record_counts=counts,
         shared_state_variables=shared_state_variables,
         fixed_state_trigger=fixed_state_trigger,
+        minimum_action_count=required_action_count,
     )
-    return {"state_model": _author_section(request, allow_parallel=True)}
+    result = _author_section(request, allow_parallel=True)
+    spec = result["specification"]
+    actual_count = len(spec.get("updates", ())) + len(spec.get("transitions", ()))
+    if actual_count < required_action_count:
+        raise ValueError(
+            "ACTION_REPAIR_SOURCE_OPERATIONS_MISSING: "
+            f"required={required_action_count} authored={actual_count}. "
+            "Never accept partial source action coverage."
+        )
+    return {"state_model": result}
 
 
 __all__ = [
