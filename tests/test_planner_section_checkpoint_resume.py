@@ -138,3 +138,29 @@ def test_unscoped_request_uses_exact_original_prompt_as_checkpoint_owner(monkeyp
     assert recorded[0][1]["checkpoint"] is checkpoint
     assert recorded[0][1]["feature"]["requirement_id"] != recorded[1][1]["feature"]["requirement_id"]
     assert recorded[0][1]["feature"]["source_span"]["text"] == "A generic source requirement"
+
+
+def test_semantically_failed_section_eviction_preserves_other_accepted_sections(tmp_path, monkeypatch):
+    monkeypatch.setenv("MMM_PLAN_CHECKPOINT_DIR", str(tmp_path))
+    feature = {"requirement_id": "one", "statement": "source one"}
+    ckpt = PlannerCheckpoint(prompt="request", model_id="failed-section")
+    persistence_inputs = {"cursor": "first_page"}
+    other_inputs = {"cursor": "other_page"}
+    ckpt.save_request_design_stage(
+        feature, [], "persistence::stored_state::batch:0",
+        persistence_inputs, {"rows": ["needs reauthoring"]},
+    )
+    ckpt.save_request_design_stage(
+        feature, [], "verification::success_cases::batch:0",
+        other_inputs, {"rows": ["accepted"]},
+    )
+    ckpt.invalidate_request_design_stages(feature, "persistence")
+    restarted = PlannerCheckpoint(prompt="request", model_id="failed-section")
+    assert restarted.load_request_design_stage(
+        feature, [], "persistence::stored_state::batch:0",
+        persistence_inputs,
+    ) is None
+    assert restarted.load_request_design_stage(
+        feature, [], "verification::success_cases::batch:0",
+        other_inputs,
+    ) == {"rows": ["accepted"]}
