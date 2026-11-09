@@ -1054,73 +1054,87 @@ def _generate_concern_pages(
             if next_count == 0:
                 break
 
-            next_rows: list[dict[str, Any]] = []
-            next_results: list[tuple[int, dict[str, Any]]] = []
-            next_symbols = state_symbols
-            if request.section == "state_model" and concern == "variables":
-                from .structured_state_runtime import StateSymbolTable
-                from .state_definition_merge import merge_state_definitions
-                next_symbols = StateSymbolTable(
-                    merge_state_definitions(
-                        request.shared_state_variables, accepted,
+            # Small models can repeat the preceding page despite an explicit
+            # cursor. Reject that candidate transactionally and reauthor the
+            # SAME semantic page with the collision evidence, without counting
+            # the invalid rows as completed work.
+            rejected_duplicate_rows = None
+            for retry_attempt in range(3):
+                next_rows: list[dict[str, Any]] = []
+                next_results: list[tuple[int, dict[str, Any]]] = []
+                next_symbols = state_symbols
+                if request.section == "state_model" and concern == "variables":
+                    from .structured_state_runtime import StateSymbolTable
+                    from .state_definition_merge import merge_state_definitions
+                    next_symbols = StateSymbolTable(
+                        merge_state_definitions(
+                            request.shared_state_variables, accepted,
+                        )
                     )
-                )
 
-            for index, concerns in pages:
-                page_context = {
-                    **deepcopy(dict(base_context or {})),
-                    **deepcopy(continuation),
-                }
-                if next_rows:
-                    page_context[concern] = deepcopy(next_rows)
-                page = _PlannerPageRequest(
-                    section=request.section,
-                    chunk_index=index,
-                    chunk_count=len(request.chunks),
-                    concerns=concerns,
-                    completed=request.completed,
-                    media_paths=request.media_paths,
-                    fixed_state_trigger=request.fixed_state_trigger,
-                )
-                if request.budget is not None:
-                    request.budget.consume(
-                        f"structured.{request.section}.page",
-                        count=(next_count if request.section == "state_model" else 1),
+                for index, concerns in pages:
+                    page_context = {
+                        **deepcopy(dict(base_context or {})),
+                        **deepcopy(continuation),
+                    }
+                    if next_rows:
+                        page_context[concern] = deepcopy(next_rows)
+                    page = _PlannerPageRequest(
+                        section=request.section,
+                        chunk_index=index,
+                        chunk_count=len(request.chunks),
+                        concerns=concerns,
+                        completed=request.completed,
+                        media_paths=request.media_paths,
+                        fixed_state_trigger=request.fixed_state_trigger,
                     )
-                value = _generate_authored_chunk(
-                    request.router,
-                    request.prompt,
-                    page=page,
-                    state_symbols=next_symbols,
-                    section_context=page_context,
-                    record_counts={concern: next_count},
-                    on_additional_call=(
-                        (lambda: request.budget.consume(
-                            f"structured.{request.section}.page_recovery"
-                        )) if request.budget is not None else None
-                    ),
-                )
-                rows = value.get(concern)
-                if not isinstance(rows, list) or len(rows) != next_count:
-                    raise ValueError(
-                        "AUTHORED_STRUCTURED_DESIGN_CONTINUATION_CARDINALITY_DRIFT: "
-                        f"{request.section}.{concern} expected {next_count} rows"
+                    if request.budget is not None:
+                        request.budget.consume(
+                            f"structured.{request.section}.page",
+                            count=(next_count if request.section == "state_model" else 1),
+                        )
+                    value = _generate_authored_chunk(
+                        request.router,
+                        request.prompt,
+                        page=page,
+                        state_symbols=next_symbols,
+                        section_context=page_context,
+                        record_counts={concern: next_count},
+                        on_additional_call=(
+                            (lambda: request.budget.consume(
+                                f"structured.{request.section}.page_recovery"
+                            )) if request.budget is not None else None
+                        ),
                     )
-                next_rows = _merge_page_rows(next_rows, rows)
-                next_results.append((index, dict(value)))
+                    rows = value.get(concern)
+                    if not isinstance(rows, list) or len(rows) != next_count:
+                        raise ValueError(
+                            "AUTHORED_STRUCTURED_DESIGN_CONTINUATION_CARDINALITY_DRIFT: "
+                            f"{request.section}.{concern} expected {next_count} rows"
+                        )
+                    next_rows = _merge_page_rows(next_rows, rows)
+                    next_results.append((index, dict(value)))
 
-            new_keys = [
-                json.dumps(row, ensure_ascii=False, sort_keys=True)
-                for row in next_rows
-            ]
-            if len(set(new_keys)) != len(new_keys) or any(
-                identity in accepted_keys for identity in new_keys
-            ):
-                raise ValueError(
-                    "AUTHORED_STRUCTURED_DESIGN_CONTINUATION_NO_PROGRESS: "
-                    f"{request.section}.{concern} repeated an existing semantic "
-                    "record. Do not admit duplicates or silently truncate."
-                )
+                new_keys = [
+                    json.dumps(row, ensure_ascii=False, sort_keys=True)
+                    for row in next_rows
+                ]
+                if len(set(new_keys)) != len(new_keys) or any(
+                    identity in accepted_keys for identity in new_keys
+                ):
+                    if retry_attempt == 2:
+                        raise ValueError(
+                            "AUTHORED_STRUCTURED_DESIGN_CONTINUATION_NO_PROGRESS: "
+                            f"{request.section}.{concern} repeatedly returned "
+                            "semantic duplicates; no partial page was accepted"
+                        )
+                    continuation["rejected_duplicate_rows"] = deepcopy(next_rows)
+                    if request.budget is not None:
+                        request.budget.consume(
+                            f"structured.{request.section}.continuation_repair"
+                        )
+                    continue
+                break
             accepted_keys.update(new_keys)
             for identity in new_keys:
                 ledger_hash.update(identity.encode("utf-8"))
