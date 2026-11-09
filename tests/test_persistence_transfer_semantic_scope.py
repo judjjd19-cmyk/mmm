@@ -180,10 +180,18 @@ def test_precompiled_plan_with_false_respawn_scope_reauthors_typed_ir(monkeypatc
     monkeypatch.setattr(
         CompleteGameDesignPlanner, "_author_for_production", lambda self, authored: reauthor(authored),
     )
+    from types import SimpleNamespace
+    from contextlib import nullcontext
+    import minecraft_mod_ai.complete_planner as planner_module
     monkeypatch.setattr(
         production, "compile_authored_design",
-        lambda router, authored, **kwargs: authored,
+        lambda router, authored, **kwargs: SimpleNamespace(
+            assets=(), typed_plan_ir=authored.typed_plan_ir,
+        ),
     )
+    monkeypatch.setattr(planner_module, "trace_scope", lambda *args, **kwargs: nullcontext())
+    monkeypatch.setattr(planner_module, "emit_root_cause", lambda *args, **kwargs: None)
+    monkeypatch.setattr(planner_module, "repository_revision", lambda: {})
     planner = CompleteGameDesignPlanner(router=object())
     compiled = planner.compile_for_production(plan)
     assert len(seen) == 1
