@@ -250,3 +250,55 @@ def test_canonical_state_symbol_identity_rejects_redefined_name():
         "state_model", "updates",
         {"trigger": "server_tick", "mutation": "health-=1"},
     )
+
+
+def test_completed_worksheet_batches_resume_without_repeating_model_calls(monkeypatch):
+    from dataclasses import replace
+    from copy import deepcopy
+    import json
+
+    class InMemoryCheckpoint:
+        def __init__(self):
+            self.values = {}
+            self.saved = []
+
+        def _key(self, feature, shared, stage, inputs):
+            return (
+                feature["requirement_id"], stage,
+                json.dumps(inputs, sort_keys=True, default=str),
+            )
+
+        def load_request_design_stage(self, feature, shared, stage, inputs):
+            return deepcopy(self.values.get(self._key(feature, shared, stage, inputs)))
+
+        def save_request_design_stage(self, feature, shared, stage, inputs, value):
+            key = self._key(feature, shared, stage, inputs)
+            self.values[key] = deepcopy(value)
+            self.saved.append(stage)
+
+    _simulate_transport(monkeypatch, 9)
+    cache = InMemoryCheckpoint()
+    feature = {"requirement_id": "arbitrary_source_feature"}
+    request = replace(
+        _request("persistence", "stored_state"),
+        checkpoint=cache, feature=feature,
+    )
+    first = design._author_section(request, allow_parallel=False)
+    assert len(first["specification"]["stored_state"]) == 13
+    assert any("additional-total" in stage for stage in cache.saved)
+    assert sum("batch:" in stage for stage in cache.saved) >= 4
+
+    # The same request, verified source context, and previous ledger must
+    # reuse every successful batch without a new model call.
+    def forbidden(*_args, **_kwargs):
+        raise AssertionError("a source-addressed accepted page must not rerun")
+
+    monkeypatch.setattr(design, "_generate_authored_chunk", forbidden)
+    monkeypatch.setattr(design, "_generate_concern_additional_record_total", forbidden)
+    resumed = design._author_section(request, allow_parallel=False)
+    assert resumed == first
+
+    # A changed source requirement can never borrow those pages.
+    changed = replace(request, prompt="different source request")
+    with pytest.raises(AssertionError, match="must not rerun"):
+        design._author_section(changed, allow_parallel=False)

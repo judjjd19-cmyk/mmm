@@ -65,3 +65,32 @@ def test_full_feature_acceptance_clears_only_its_temporary_section_cache(tmp_pat
     assert checkpoint.load_request_design(feature_a, []) == {"persistence": section}
     assert checkpoint.load_request_design_section(feature_a, [], "persistence", {}) is None
     assert checkpoint.load_request_design_section(feature_b, [], "persistence", {}) == section
+
+
+def test_accepted_batch_stage_is_input_addressed_and_removed_after_full_feature(tmp_path, monkeypatch):
+    monkeypatch.setenv("MMM_PLAN_CHECKPOINT_DIR", str(tmp_path))
+    feature = {"requirement_id": "feature_1", "statement": "Source feature"}
+    section = _section()
+    checkpoint = PlannerCheckpoint(prompt="Source feature", model_id="stage-test")
+    inputs = {"absolute_offset": 20, "schema": "canonical-page-v1",
+              "source_revision": "source-only"}
+    checkpoint.save_request_design_stage(
+        feature, [], "persistence::stored_state::batch:20", inputs,
+        [{"index": 1, "value": {"stored_state": [{"state": "x"}]}}],
+    )
+    saved = PlannerCheckpoint(
+        prompt="Source feature", model_id="stage-test",
+    ).load_request_design_stage(
+        feature, [], "persistence::stored_state::batch:20", inputs,
+    )
+    assert saved[0]["value"]["stored_state"][0]["state"] == "x"
+    assert checkpoint.load_request_design_stage(
+        feature, [], "persistence::stored_state::batch:20",
+        {**inputs, "absolute_offset": 24},
+    ) is None
+    checkpoint.save_request_design_section(
+        feature, [], "persistence", {}, section,
+    )
+    assert checkpoint.load_request_design_stage(
+        feature, [], "persistence::stored_state::batch:20", inputs,
+    ) is None
