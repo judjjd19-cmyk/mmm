@@ -102,6 +102,107 @@ def _transfer_response_schema(indices: tuple[int, ...]) -> dict[str, Any]:
     }
 
 
+def _choose_respawn_transfer_state_names(
+    router: Any,
+    *,
+    request: Mapping[str, Any],
+    state_rows: tuple[Mapping[str, Any], ...],
+) -> tuple[str, ...]:
+    """Evaluate every canonical player state for one native respawn obligation.
+
+    True/false membership decisions are host-indexed, schema-closed and
+    partitioned by active decoder capacity. No arbitrary first-N state
+    selection, role-name synonym matching or copying of unrelated state.
+    """
+    player_rows = tuple(
+        row for row in state_rows
+        if isinstance(row, Mapping)
+        and str(row.get("owner") or "").strip() == "player"
+    )
+    names = tuple(str(row.get("name") or "").strip() for row in player_rows)
+    if not names or any(not name for name in names) or len(names) != len(set(names)):
+        raise ValueError(
+            "PERSISTENCE_TRANSFER_PLAYER_STATE_UNBOUND: cannot select "
+            "respawn state without unique canonical player-owned variables"
+        )
+    from .fixed_template_generation import generate_fixed_template_value
+    from .llama_finish_reason_contract import (
+        CONTEXT_PRESSURE, completion_boundary_error,
+    )
+    from .model_output_atomicity_contract import structured_output_token_ceiling
+
+    accepted: list[str] = []
+
+    def decide(indices: tuple[int, ...]) -> None:
+        if not indices:
+            return
+        keys = [f"v{index}" for index in indices]
+        schema = {
+            "type": "object",
+            "properties": {key: {"type": "boolean"} for key in keys},
+            "required": keys,
+            "additionalProperties": False,
+        }
+        try:
+            ceiling = structured_output_token_ceiling(schema)
+        except (ValueError, RuntimeError):
+            if len(indices) <= 1:
+                raise
+            pivot = len(indices) // 2
+            decide(indices[:pivot])
+            decide(indices[pivot:])
+            return
+        try:
+            reply = generate_fixed_template_value(
+                router, "planner",
+                (
+                    {"role": "system", "content": (
+                        "Decide whether each listed, canonical player-owned state "
+                        "variable must be copied from old to new player identity "
+                        "on respawn to satisfy THIS exact original source requirement. "
+                        "True ONLY when this state is required to persist across "
+                        "the respawn; false otherwise. Do not assume all player "
+                        "variables are transferred. Return every host-defined key."
+                    )},
+                    {"role": "user", "content": json.dumps({
+                        "source_requirement": request["source_requirement"],
+                        "authored_transfer": request["authored_record"],
+                        "candidate_states": [
+                            {"key": f"v{index}",
+                             "name": names[index],
+                             "type": player_rows[index].get("type"),
+                             "unit": player_rows[index].get("unit")}
+                            for index in indices
+                        ],
+                    }, ensure_ascii=False, sort_keys=True, default=str)},
+                ),
+                response_schema=schema,
+                enable_tools=False,
+                description="Bind one respawn transfer to exact canonical player state keys.",
+                output_token_ceiling=ceiling,
+            )
+        except Exception as exc:
+            boundary = completion_boundary_error(exc)
+            if boundary is None or boundary.kind != CONTEXT_PRESSURE or len(indices) <= 1:
+                raise
+            pivot = len(indices) // 2
+            decide(indices[:pivot])
+            decide(indices[pivot:])
+            return
+        Draft202012Validator(schema).validate(reply)
+        accepted.extend(names[index] for index in indices if reply[f"v{index}"])
+
+    for offset in range(0, len(player_rows), 8):
+        decide(tuple(range(offset, min(len(player_rows), offset + 8))))
+    if not accepted:
+        raise ValueError(
+            "PERSISTENCE_TRANSFER_STATE_SELECTION_EMPTY: source-required "
+            "respawn transfer cannot be implemented without an exact "
+            "canonical player-state binding"
+        )
+    return tuple(accepted)
+
+
 def resolve_transfer_obligations(
     router: Any,
     sections: Mapping[str, Any],
@@ -268,16 +369,15 @@ def resolve_transfer_obligations(
                 updated.get("state_model", {})
                 .get("specification", {}).get("variables", ())
             )
-            if not any(
-                isinstance(variable, Mapping)
-                and str(variable.get("owner") or "").strip() == "player"
-                for variable in state_rows
-            ):
-                raise ValueError(
-                    "PERSISTENCE_TRANSFER_PLAYER_STATE_UNBOUND: "
-                    f"record {index} claims player respawn transfer without "
-                    "any canonical player-owned state"
-                )
+            selected_names = _choose_respawn_transfer_state_names(
+                router,
+                request=source_input[index],
+                state_rows=tuple(state_rows),
+            )
+            record = deepcopy(dict(row))
+            record["transfer_state_names"] = list(selected_names)
+            kept.append(record)
+            continue
         kept.append(deepcopy(row))
     spec["transfers"] = kept
     return updated, rejected
