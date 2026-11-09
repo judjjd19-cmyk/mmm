@@ -1007,6 +1007,41 @@ def authored_base_proposal(plan: AuthoredPlan) -> Proposal:
         evidence_sources=(),
     )
 
+def _assert_compiled_transfer_source_bindings(plan: AuthoredPlan) -> None:
+    """Native player-respawn generation is authorized by the ORIGINAL source.
+
+    A structural event name and a list of player-owned variables do not prove
+    that the user requested a respawn copy. Validate the host's immutable
+    source/row/state receipt at the last canonical-to-runtime boundary,
+    including paths that bypass the conversational planner.
+    """
+    persistence = plan.structured_sections.get("persistence", {})
+    specification = (
+        persistence.get("specification", {})
+        if isinstance(persistence, Mapping) else {}
+    )
+    transfers = specification.get("transfers", ()) if isinstance(
+        specification, Mapping
+    ) else ()
+    if not transfers:
+        return
+    from .persistence_transfer_semantics import (
+        transfer_bindings_are_host_verified,
+    )
+    source_scope = {
+        **dict(plan.request_scope or {}),
+        "requested_prompt": plan.requested_prompt,
+    }
+    if not transfer_bindings_are_host_verified(
+        plan.structured_sections, source_scope,
+    ):
+        raise ValueError(
+            "PRODUCTION_TRANSFER_SOURCE_PROVENANCE_UNVERIFIED: "
+            "native state transfer is not bound to the original request, "
+            "exact state variables and supported lifecycle event"
+        )
+
+
 def compile_authored_design(
     router: Any, plan: AuthoredPlan, *, existing_input_sha256: str = ""
 ) -> CompleteProposal:
@@ -1022,6 +1057,7 @@ def compile_authored_design(
         raise ValueError("TYPED_STRUCTURED_AUTHORITY_REQUIRED: canonical structured design is required.")
     if structured != plan.structured_sections:
         raise ValueError("TYPED_STRUCTURED_AUTHORITY_NONCANONICAL: planning must persist canonical records.")
+    _assert_compiled_transfer_source_bindings(plan)
     effective_existing = str(existing_input_sha256 or plan.existing_input_sha256 or "").strip()
     content_design = plan.content_design if isinstance(plan.content_design, Mapping) else {}
     base = authored_base_proposal(plan)
@@ -1121,6 +1157,9 @@ def compile_authored_design(
                 plan = replace(plan, structured_sections=updated_sections)
         design["authored_plan"] = plan.to_dict()
 
+    # Late behavior-state additions can change the exact respawn transfer
+    # membership. The refreshed receipt must still match before compilation.
+    _assert_compiled_transfer_source_bindings(plan)
     production_state_section = compile_production_state_section(plan)
     modules, manifest = _compile_new_authored_modules(
         plan,
