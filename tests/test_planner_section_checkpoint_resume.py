@@ -164,3 +164,45 @@ def test_semantically_failed_section_eviction_preserves_other_accepted_sections(
         feature, [], "verification::success_cases::batch:0",
         other_inputs,
     ) == {"rows": ["accepted"]}
+
+
+def test_rejected_full_design_invalidates_feature_and_page_caches(tmp_path, monkeypatch):
+    monkeypatch.setenv("MMM_PLAN_CHECKPOINT_DIR", str(tmp_path))
+    ckpt = PlannerCheckpoint(prompt="Generic feature", model_id="reject-all")
+    feature = {"requirement_id": "source_1", "statement": "Source"}
+    state = _section()
+    ckpt.save_request_design(feature, [], {"persistence": state})
+    ckpt.save_request_design_section(feature, [], "persistence", {}, state)
+    ckpt.save_request_design_stage(feature, [], "persistence::counts", {"a": 1}, {"n": 1})
+    ckpt.save_sections({"persistence": state})
+    ckpt.clear_sections()
+    resumed = PlannerCheckpoint(prompt="Generic feature", model_id="reject-all")
+    assert resumed.load_sections() is None
+    assert resumed.load_request_design(feature, []) is None
+    assert resumed.load_request_design_section(feature, [], "persistence", {}) is None
+    assert resumed.load_request_design_stage(
+        feature, [], "persistence::counts", {"a": 1},
+    ) is None
+
+
+def test_failed_feature_checkpoint_write_does_not_publish_memory_only_success(tmp_path, monkeypatch):
+    import pytest
+
+    monkeypatch.setenv("MMM_PLAN_CHECKPOINT_DIR", str(tmp_path))
+    ckpt = PlannerCheckpoint(prompt="Generic feature", model_id="atomic-save")
+    feature = {"requirement_id": "source_2", "statement": "Source"}
+    section = _section()
+    ckpt.save_request_design_section(feature, [], "persistence", {}, section)
+    original = ckpt._write
+
+    def fail():
+        raise OSError("simulated storage failure")
+
+    monkeypatch.setattr(ckpt, "_write", fail)
+    with pytest.raises(OSError, match="storage failure"):
+        ckpt.save_request_design(feature, [], {"persistence": section})
+    assert ckpt.load_request_design(feature, []) is None
+    assert ckpt.load_request_design_section(feature, [], "persistence", {}) == section
+    monkeypatch.setattr(ckpt, "_write", original)
+    ckpt.save_request_design(feature, [], {"persistence": section})
+    assert ckpt.load_request_design(feature, []) == {"persistence": section}
