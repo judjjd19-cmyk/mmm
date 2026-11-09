@@ -40,7 +40,11 @@ def _persistent_plan(*, variables=None, behaviors=None):
             migration=[{"source_version": "legacy", "operation": "rename_key",
                         "source_key": "old_credits", "destination_key": variables[0]["name"],
                         "value": None}],
-            transfers=[{"event": "respawn", "copy_rule": "copy player state", "ownership": "server"}],
+            transfers=[{"event": "respawn", "copy_rule": "copy player state",
+                        "ownership": "server",
+                        "transfer_state_names": [
+                            row["name"] for row in variables if row["owner"] == "player"
+                        ]}],
         ),
         "authority_and_network": _section(
             "authority_and_network",
