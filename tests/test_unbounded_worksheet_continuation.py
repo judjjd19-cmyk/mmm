@@ -84,7 +84,8 @@ def test_final_worksheet_accepts_more_than_four_host_merged_rows(monkeypatch):
     request = _request("persistence", "stored_state")
     section = design._author_section(request, allow_parallel=False)
     assert len(section["specification"]["stored_state"]) == 13
-    assert len({row["source"] for row in section["specification"]["stored_state"]}) == 13 if "source" in DETAIL_RECORDS["persistence"]["stored_state"].split() else True
+    identifier = DETAIL_RECORDS["persistence"]["stored_state"].split()[0]
+    assert len({row[identifier] for row in section["specification"]["stored_state"]}) == 13
 
 
 def test_continuation_rejects_duplicate_records_instead_of_silently_truncating(monkeypatch):
