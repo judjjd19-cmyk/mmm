@@ -1,120 +1,229 @@
-"""Scope authored persistence transfers to executable host event contracts.
+"""Source-grounded, host-owned classification of persistence transfer records.
 
-The worksheet's 'transfers' column is free-form prose, and small planning
-models sometimes fill it with normal game events such as cooking_session_started.
-Such rows are NOT evidence that a player is being respawned or that state is
-copied across owners. Do not turn them into a Minecraft COPY_FROM listener.
+A free-text worksheet row is a *proposal*, not a native runtime hook binding.
+Model-authored rows cannot claim ServerPlayerEvents.COPY_FROM merely because
+they are stored under persistence.transfers. No request-language keywords or
+prompt-specific examples influence native hook selection.
 
-The only native transfer implemented by the state_store backend is copying
-player-owned state during a player respawn. Other genuine transfer requirements
-remain in the canonical plan so they cannot be claimed as implemented.
+The host keeps all original user requirements. A misfiled design row can only
+be excluded after semantic review against its source requirement and a separate
+authored implementation obligation for the same requirement.
 """
 from __future__ import annotations
 
-from copy import deepcopy
 import json
-import re
 from collections.abc import Mapping
+from copy import deepcopy
 from typing import Any
 
+from jsonschema import Draft202012Validator
 
-# These are *transport* event identifiers, not a keyword list used to invent
-# features from the original request.
-_RESPAWN_EVENT = re.compile(
-    r"(?:^|[^a-z0-9])(?:player[_ -]?respawn|respawn|player[_ -]?clone|"
-    r"clone[_ -]?player|death[_ -]?clone)(?:$|[^a-z0-9])",
-    re.IGNORECASE,
-)
-_OTHER_TRANSFER_EVENT = re.compile(
-    r"(?:^|[^a-z0-9])(?:dimension[_ -]?(?:change|transfer|travel)|"
-    r"cross[_ -]?dimension|teleport(?:ation)?|entity[_ -]?clone|"
-    r"transfer|handoff|state[_ -]?copy|inventory[_ -]?copy|"
-    r"player[_ -]?death|world[_ -]?change)(?:$|[^a-z0-9])",
-    re.IGNORECASE,
-)
-_TRANSFER_OPERATION = re.compile(
-    r"(?:^|[^a-z0-9])(?:copy|clone|transfer|move[_ -]?to|"
-    r"copy[_ -]?to|handoff|carry[_ -]?over|inherit|migration)(?:$|[^a-z0-9])",
-    re.IGNORECASE,
-)
-_EXPLICIT_REQUEST = re.compile(
-    # Preserve unclear rows when the source explicitly requests STATE or
-    # INVENTORY transfer. Generic travel, moving, death or teleport gameplay
-    # is not a persistence cloning instruction by itself.
-    r"(?i)(?:respawn|리스폰|"
-    r"\b(?:state|data|inventory|items|ingredients|currency|resources)\b"
-    r"[^\n.]{0,50}\b(?:copy|clone|transfer|inherit|carry.?over)\b|"
-    r"\b(?:copy|clone|transfer|inherit|carry.?over)\b"
-    r"[^\n.]{0,50}\b(?:state|data|inventory|items|ingredients|currency|resources|player)\b|"
-    r"(?:상태|데이터|인벤토리|아이템|재화|자원|금액|플레이어)"
-    r".{0,30}(?:복사|복제|전송|옮기|이관|승계|인계|계승|유지)|"
-    r"(?:복사|복제|전송|옮기|이관|승계|인계|계승)"
-    r".{0,30}(?:상태|데이터|인벤토리|아이템|재화|자원|금액))",
+_NATIVE_PLAYER_RESPAWN_EVENTS = frozenset({"respawn", "player_respawn"})
+_TRANSFER_CLASSES = (
+    "not_a_state_transfer",
+    "player_respawn_transfer",
+    "other_state_transfer",
 )
 
 
-def transfer_event_scope(row: Mapping[str, Any]) -> str:
-    """Classify an authored row, without deriving an event or a state value."""
-    event = str(row.get("event") or "").strip()
-    rule = str(row.get("copy_rule") or "").strip()
-    if _RESPAWN_EVENT.search(event):
-        return "respawn"
-    if _OTHER_TRANSFER_EVENT.search(event) or _TRANSFER_OPERATION.search(rule):
-        return "other_transfer"
-    return "not_a_transfer"
+def _source_requirements(request_scope: Mapping[str, Any]) -> dict[str, str]:
+    lookup = {}
+    for record in request_scope.get("requirements", ()):
+        if not isinstance(record, Mapping):
+            raise ValueError("PERSISTENCE_SOURCE_REQUIREMENT_INVALID")
+        source_id = record.get("requirement_id")
+        statement = record.get("statement") or record.get("semantic_statement")
+        if not isinstance(source_id, str) or not source_id:
+            raise ValueError("PERSISTENCE_SOURCE_REQUIREMENT_ID_REQUIRED")
+        if not isinstance(statement, str) or not statement.strip():
+            raise ValueError("PERSISTENCE_SOURCE_REQUIREMENT_TEXT_REQUIRED")
+        if source_id in lookup:
+            raise ValueError("PERSISTENCE_SOURCE_REQUIREMENT_DUPLICATE")
+        lookup[source_id] = statement
+    return lookup
 
 
-def normalize_transfer_obligations(
+def _other_authored_obligation(
+    sections: Mapping[str, Any], owner: str,
+) -> bool:
+    """A misfiled worksheet row must not erase its only source obligation."""
+    for section_name, section in sections.items():
+        if not isinstance(section, Mapping):
+            continue
+        spec = section.get("specification")
+        if not isinstance(spec, Mapping):
+            continue
+        for concern_name, rows in spec.items():
+            if (section_name, concern_name) == ("persistence", "transfers"):
+                continue
+            if not isinstance(rows, list) or concern_name == "inapplicable_concerns":
+                continue
+            for row in rows:
+                if (
+                    isinstance(row, Mapping)
+                    and row.get("source_requirement_id") == owner
+                ):
+                    return True
+    return False
+
+
+def _transfer_response_schema(indices: tuple[int, ...]) -> dict[str, Any]:
+    keys = [f"row_{index}" for index in indices]
+    return {
+        "type": "object",
+        "properties": {
+            key: {"type": "string", "enum": list(_TRANSFER_CLASSES)}
+            for key in keys
+        },
+        "required": keys,
+        "additionalProperties": False,
+    }
+
+
+def resolve_transfer_obligations(
+    router: Any,
     sections: Mapping[str, Any],
-    *,
-    original_request: str,
-) -> dict[str, Any]:
-    """Remove only non-transfer worksheet artifacts unsupported by source text.
+    request_scope: Mapping[str, Any],
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Semantically review authored transfers, preserving source obligations.
 
-    Never drop an actual requested transfer or a transfer described by the
-    authored rule. A non-transfer row has no executable copying semantics.
+    Only active transfer concerns require a review. One schema-closed page
+    resolves multiple records. A live context-pressure exception can split
+    a page, but cannot delete, truncate, or falsely approve an obligation.
     """
     updated = deepcopy(dict(sections))
     persistence = updated.get("persistence")
     if not isinstance(persistence, Mapping):
-        return updated
+        return updated, []
     spec = persistence.get("specification")
     if not isinstance(spec, dict):
-        return updated
+        return updated, []
     rows = spec.get("transfers")
     if not isinstance(rows, list) or not rows:
-        return updated
-    # When the original request asks for a transfer, no heuristic removal is
-    # permitted: a missing copy contract is a semantic error to repair, not
-    # permission to omit requested gameplay.
-    if _EXPLICIT_REQUEST.search(str(original_request)):
-        return updated
-    skipped: list[dict[str, Any]] = []
-    kept: list[dict[str, Any]] = []
-    for row in rows:
-        if isinstance(row, dict) and transfer_event_scope(row) == "not_a_transfer":
-            skipped.append(row)
-        else:
-            kept.append(row)
-    if skipped:
-        spec["transfers"] = kept
-        import hashlib
-        receipt = hashlib.sha256(json.dumps(
-            skipped, ensure_ascii=False, sort_keys=True, default=str,
-        ).encode("utf-8")).hexdigest()[:16]
-        print(
-            "PERSISTENCE_NONTRANSFER_ROWS_REJECTED: "
-            f"count={len(skipped)} sha256_prefix={receipt} "
-            "reason=no_copy_event_or_transfer_in_original_request",
-            flush=True,
-        )
-    return updated
+        return updated, []
+    sources = _source_requirements(request_scope)
+    source_input: list[dict[str, Any]] = []
+    for index, row in enumerate(rows):
+        if not isinstance(row, Mapping):
+            raise ValueError(f"PERSISTENCE_TRANSFER_ROW_INVALID: {index}")
+        owner = row.get("source_requirement_id")
+        if sources and (not isinstance(owner, str) or owner not in sources):
+            raise ValueError(
+                "PERSISTENCE_TRANSFER_SOURCE_UNBOUND: "
+                f"record {index} lacks a verified request requirement owner"
+            )
+        source_input.append({
+            "row_index": index,
+            "authored_record": dict(row),
+            "source_requirement_id": owner,
+            "source_requirement": (
+                sources[owner] if sources else
+                str(request_scope.get("requested_prompt") or "")
+            ),
+        })
+    from .fixed_template_generation import generate_fixed_template_value
+    from .model_output_atomicity_contract import structured_output_token_ceiling
+    from .llama_finish_reason_contract import (
+        CONTEXT_PRESSURE, completion_boundary_error,
+    )
+
+    decisions: dict[int, str] = {}
+
+    def evaluate_page(page: tuple[int, ...]) -> None:
+        if not page:
+            return
+        schema = _transfer_response_schema(page)
+        try:
+            output_ceiling = structured_output_token_ceiling(schema)
+        except (ValueError, RuntimeError):
+            if len(page) == 1:
+                raise
+            middle = len(page) // 2
+            evaluate_page(page[:middle])
+            evaluate_page(page[middle:])
+            return
+        try:
+            response = generate_fixed_template_value(
+                router, "planner",
+                (
+                    {"role": "system", "content": (
+                        "Classify existing persistence worksheet records by "
+                        "their ACTUAL semantics and the original source requirement. "
+                        "Do not create or remove requirements. "
+                        "not_a_state_transfer means the record describes an ordinary "
+                        "event, saving/loading, migration or other behavior with no "
+                        "copying of state across runtime owner lifecycles. "
+                        "player_respawn_transfer means copying player-owned state "
+                        "from an old player identity to a new player identity during "
+                        "Minecraft player respawn. other_state_transfer means a genuine "
+                        "state-copy obligation requiring a different runtime hook. "
+                        "Select exactly one class for each host-owned row key, "
+                        "without changing or rewriting any row."
+                    )},
+                    {"role": "user", "content": json.dumps(
+                        {"records": [source_input[index] for index in page]},
+                        ensure_ascii=False, sort_keys=True,
+                    )},
+                ),
+                response_schema=schema,
+                enable_tools=False,
+                description="Classify source-owned persistence transfer obligations.",
+                output_token_ceiling=output_ceiling,
+            )
+        except BaseException as exc:
+            boundary = completion_boundary_error(exc)
+            if boundary is None or boundary.kind != CONTEXT_PRESSURE or len(page) == 1:
+                raise
+            middle = len(page) // 2
+            evaluate_page(page[:middle])
+            evaluate_page(page[middle:])
+            return
+        Draft202012Validator(schema).validate(response)
+        decisions.update({
+            index: response[f"row_{index}"] for index in page
+        })
+
+    # This is only a model transport page, never a limit on total obligations.
+    # Complete pages are formed until every input row is classified.
+    for offset in range(0, len(rows), 8):
+        evaluate_page(tuple(range(offset, min(len(rows), offset + 8))))
+
+    kept = []
+    rejected = []
+    for index, row in enumerate(rows):
+        classification = decisions[index]
+        owner = row.get("source_requirement_id")
+        if classification == "not_a_state_transfer":
+            if not isinstance(owner, str) or not _other_authored_obligation(
+                updated, owner,
+            ):
+                raise ValueError(
+                    "PERSISTENCE_TRANSFER_UNVERIFIED_EXCLUSION: "
+                    f"record {index} has no separately authored gameplay "
+                    "obligation for its source requirement"
+                )
+            rejected.append({
+                "classification": classification,
+                "source_requirement_id": owner,
+                "record": deepcopy(row),
+            })
+            continue
+        if classification == "player_respawn_transfer":
+            if str(row.get("event") or "").strip().casefold() not in _NATIVE_PLAYER_RESPAWN_EVENTS:
+                raise ValueError(
+                    "PERSISTENCE_TRANSFER_NATIVE_EVENT_MISMATCH: "
+                    f"record {index} was classified as player respawn, "
+                    "but its event is not a host-supported player respawn ABI"
+                )
+        kept.append(deepcopy(row))
+    spec["transfers"] = kept
+    return updated, rejected
 
 
 def assert_supported_transfer_coverage(
     sections: Mapping[str, Any] | None,
 ) -> None:
-    """A state store cannot impersonate an unsupported arbitrary event hook."""
+    """Only a concrete runtime ABI can justify host state-store coverage."""
     if not isinstance(sections, Mapping):
         return
     persistence = sections.get("persistence")
@@ -129,12 +238,10 @@ def assert_supported_transfer_coverage(
     for index, row in enumerate(rows):
         if not isinstance(row, Mapping):
             raise ValueError(f"TYPED_STATE_TRANSFER_ROW_INVALID: {index}")
-        scope = transfer_event_scope(row)
-        if scope != "respawn":
+        event = str(row.get("event") or "").strip().casefold()
+        if event not in _NATIVE_PLAYER_RESPAWN_EVENTS:
             raise ValueError(
                 "TYPED_STATE_TRANSFER_HOOK_UNSUPPORTED: "
-                f"persistence.transfers[{index}] event={row.get('event')!r} "
-                f"scope={scope}; only player respawn is implemented by "
-                "the native typed state_store; this obligation cannot be "
-                "counted as completed by that backend"
+                f"persistence.transfers[{index}] event={row.get('event')!r}; "
+                "the native state_store implements player respawn only"
             )
