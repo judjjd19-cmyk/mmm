@@ -38,9 +38,18 @@ _TRANSFER_OPERATION = re.compile(
     re.IGNORECASE,
 )
 _EXPLICIT_REQUEST = re.compile(
-    r"(?i)(?:respawn|clone|copy|transfer|teleport|handoff|"
-    r"cross.?dimension|리스폰|부활|사망|죽었|죽을|복사|복제|전송|"
-    r"이동|옮기|이관|승계|인계|계승)",
+    # Preserve unclear rows when the source explicitly requests STATE or
+    # INVENTORY transfer. Generic travel, moving, death or teleport gameplay
+    # is not a persistence cloning instruction by itself.
+    r"(?i)(?:respawn|리스폰|"
+    r"(?:state|data|inventory|items|currency|resources|player)"
+    r"[^.\\n]{0,50}(?:copy|clone|transfer|inherit|carry.over)|"
+    r"(?:copy|clone|transfer|inherit|carry.over)"
+    r"[^.\\n]{0,50}(?:state|data|inventory|items|currency|resources)|"
+    r"(?:상태|데이터|인벤토리|아이템|재화|자원|금액|플레이어)"
+    r".{0,30}(?:복사|복제|전송|옮기|이관|승계|인계|계승|유지)|"
+    r"(?:복사|복제|전송|옮기|이관|승계|인계|계승)"
+    r".{0,30}(?:상태|데이터|인벤토리|아이템|재화|자원|금액))",
 )
 
 

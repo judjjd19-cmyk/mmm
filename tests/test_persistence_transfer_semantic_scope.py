@@ -134,3 +134,23 @@ def test_seasonal_cooking_keeps_persistence_without_respawn_transfer():
         structured_sections=normalized, transfer_required=False,
     )
     assert config["transfer_on_respawn"] is False
+
+
+@pytest.mark.parametrize("original", [
+    "계절이 바뀌면 농장으로 이동할 수 있는 작물 요리 모드",
+    "Teleport to seasonal farms to grow food",
+    "Make recipes players can copy into a cookbook",
+])
+def test_nontransfer_planning_row_does_not_survive_unrelated_movement_request(original):
+    rows = [{"event": "cooking_session_started", "copy_rule": "event", "ownership": "cooking_system"}]
+    result = normalize_transfer_obligations(_design(rows), original_request=original)
+    assert result["persistence"]["specification"]["transfers"] == []
+
+
+def test_explicit_inventory_transfer_still_requires_executable_binding():
+    rows = [{"event": "inventory_button_pressed", "copy_rule": "event", "ownership": "player"}]
+    original = "사망 후 플레이어 인벤토리 아이템을 다른 플레이어에게 옮기게 해줘"
+    result = normalize_transfer_obligations(_design(rows), original_request=original)
+    assert result["persistence"]["specification"]["transfers"] == rows
+    with pytest.raises(ValueError, match="TYPED_STATE_TRANSFER_HOOK_UNSUPPORTED"):
+        assert_supported_transfer_coverage(result)
