@@ -1,0 +1,177 @@
+"""General source-ownership and runtime-hook invariants for persistence transfers.
+
+These tests do not depend on a particular Minecraft gameplay request.
+"""
+from copy import deepcopy
+from types import SimpleNamespace
+from contextlib import nullcontext
+import json
+
+import pytest
+
+from minecraft_mod_ai.persistence_transfer_semantics import (
+    resolve_transfer_obligations,
+    assert_supported_transfer_coverage,
+)
+
+
+def _sections(events, *, keep_source_obligation=True):
+    result = {
+        "persistence": {"specification": {
+            "transfers": deepcopy(events), "stored_state": [],
+            "inapplicable_concerns": [],
+        }},
+    }
+    if keep_source_obligation:
+        result["integration"] = {"specification": {
+            "entry_points": [{"source_requirement_id": "source_a",
+                              "event": "entry_event", "owner": "host"}],
+        }}
+    return result
+
+
+def _rows(count, *, event="unbound_event"):
+    return [{
+        "source_requirement_id": "source_a",
+        "event": event,
+        "copy_rule": "an authored semantic description",
+        "ownership": "world",
+    } for _ in range(count)]
+
+
+def _scope():
+    return {"requirements": [{
+        "requirement_id": "source_a",
+        "statement": "The original source requirement remains authoritative.",
+    }]}
+
+
+@pytest.fixture
+def answer(monkeypatch):
+    import minecraft_mod_ai.fixed_template_generation as fixed
+    calls = []
+    result = {"decision": "not_a_state_transfer"}
+
+    def fake_generate(_router, _role, messages, *, response_schema, **_kwargs):
+        raw = json.loads(messages[-1]["content"])
+        calls.append(raw)
+        return {
+            key: result["decision"]
+            for key in response_schema["required"]
+        }
+
+    monkeypatch.setattr(fixed, "generate_fixed_template_value", fake_generate)
+    return result, calls
+
+
+def test_no_transfer_rows_require_no_model_calls(answer):
+    _, calls = answer
+    sections = _sections([])
+    actual, audit = resolve_transfer_obligations(object(), sections, _scope())
+    assert actual == sections
+    assert audit == []
+    assert calls == []
+
+
+def test_excluded_worksheet_artifact_keeps_original_source_requirement(answer):
+    _, calls = answer
+    sections = _sections(_rows(1))
+    original = deepcopy(sections)
+    actual, audit = resolve_transfer_obligations(object(), sections, _scope())
+    assert actual["persistence"]["specification"]["transfers"] == []
+    assert len(audit) == 1
+    assert audit[0]["record"] == original["persistence"]["specification"]["transfers"][0]
+    assert audit[0]["source_requirement_id"] == "source_a"
+    assert calls[0]["records"][0]["source_requirement_id"] == "source_a"
+    assert calls[0]["records"][0]["source_requirement"] == _scope()["requirements"][0]["statement"]
+    assert sections == original
+
+
+def test_cannot_exclude_only_authored_obligation_of_source_requirement(answer):
+    sections = _sections(_rows(1), keep_source_obligation=False)
+    with pytest.raises(ValueError, match="UNVERIFIED_EXCLUSION"):
+        resolve_transfer_obligations(object(), sections, _scope())
+
+
+def test_transfer_cardinality_does_not_limit_total_records(answer):
+    _, calls = answer
+    sections = _sections(_rows(29))
+    actual, audit = resolve_transfer_obligations(object(), sections, _scope())
+    assert actual["persistence"]["specification"]["transfers"] == []
+    assert len(audit) == 29
+    assert sum(len(call["records"]) for call in calls) == 29
+    assert len(calls) < 29
+
+
+def test_native_player_respawn_requires_exact_runtime_binding(answer):
+    state, _ = answer
+    state["decision"] = "player_respawn_transfer"
+    rows = _rows(1, event="player_respawn")
+    actual, audit = resolve_transfer_obligations(object(), _sections(rows), _scope())
+    assert actual["persistence"]["specification"]["transfers"] == rows
+    assert audit == []
+    assert_supported_transfer_coverage(actual)
+
+
+def test_native_event_mismatch_cannot_be_renamed_by_model(answer):
+    state, _ = answer
+    state["decision"] = "player_respawn_transfer"
+    with pytest.raises(ValueError, match="NATIVE_EVENT_MISMATCH"):
+        resolve_transfer_obligations(object(), _sections(_rows(1)), _scope())
+
+
+def test_other_transfer_preserved_but_not_falsely_counted_as_respawn(answer):
+    state, _ = answer
+    state["decision"] = "other_state_transfer"
+    rows = _rows(1, event="lifecycle_handoff")
+    actual, audit = resolve_transfer_obligations(object(), _sections(rows), _scope())
+    assert audit == []
+    assert actual["persistence"]["specification"]["transfers"] == rows
+    with pytest.raises(ValueError, match="TYPED_STATE_TRANSFER_HOOK_UNSUPPORTED"):
+        assert_supported_transfer_coverage(actual)
+
+
+def test_row_cannot_claim_unrecognized_source_requirement(answer):
+    rows = _rows(1)
+    rows[0]["source_requirement_id"] = "not_in_request"
+    with pytest.raises(ValueError, match="SOURCE_UNBOUND"):
+        resolve_transfer_obligations(object(), _sections(rows), _scope())
+
+
+def test_saved_executable_plan_must_revalidate_its_runtime_hook(monkeypatch, answer):
+    from minecraft_mod_ai.authored_plan import AuthoredPlan
+    from minecraft_mod_ai.complete_planner import CompleteGameDesignPlanner
+    import minecraft_mod_ai.complete_planner as planner_module
+    import minecraft_mod_ai.authored_production as production
+
+    old = AuthoredPlan(
+        requested_prompt="Generic requested feature",
+        text="Generic requested feature design",
+        structured_sections=_sections(_rows(1)),
+        request_scope=_scope(),
+        typed_plan_ir={"schema_version": "saved_but_unverified"},
+    )
+    observed = []
+
+    def regenerate(_self, plan):
+        observed.append(plan)
+        from dataclasses import replace
+        return replace(plan, typed_plan_ir={"regenerated": True})
+
+    monkeypatch.setattr(CompleteGameDesignPlanner, "_author_for_production", regenerate)
+    monkeypatch.setattr(
+        production, "compile_authored_design",
+        lambda _router, plan, **_kw: SimpleNamespace(
+            assets=(), typed_plan_ir=plan.typed_plan_ir,
+        ),
+    )
+    monkeypatch.setattr(planner_module, "trace_scope", lambda *_a, **_kw: nullcontext())
+    monkeypatch.setattr(planner_module, "emit_root_cause", lambda *_a, **_kw: None)
+    monkeypatch.setattr(planner_module, "repository_revision", lambda: {})
+    planner = CompleteGameDesignPlanner(router=object())
+    compiled = planner.compile_for_production(old)
+    assert compiled.typed_plan_ir == {"regenerated": True}
+    assert len(observed) == 1
+    assert observed[0].structured_sections["persistence"]["specification"]["transfers"] == []
+    assert observed[0].content_design["_rejected_authored_transfer_rows"]
+    assert old.typed_plan_ir == {"schema_version": "saved_but_unverified"}
