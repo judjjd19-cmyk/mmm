@@ -16,6 +16,18 @@ verify_java_toolchain_bootstrap:
   rules:
     - if: '$CI_PIPELINE_SOURCE == "api" || $CI_PIPELINE_SOURCE == "web"'
 
+verify_content_entity_transport_paging:
+  stage: verify
+  image: python:3.13-slim
+  timeout: 12m
+  before_script:
+    - python -m pip install --disable-pip-version-check "pytest>=8,<10" "jsonschema>=4.23,<5" "PyYAML>=6,<7" "httpx>=0.27,<1"
+  script:
+    - python -m py_compile minecraft_mod_ai/content_design_graph.py tests/test_content_entity_transport_paging.py
+    - python -m pytest --noconftest -q tests/test_content_entity_transport_paging.py tests/test_bounded_record_template_contract.py
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "api" || $CI_PIPELINE_SOURCE == "web"'
+
 verify_planner_semantics:
   stage: verify
   image: python:3.13-slim
