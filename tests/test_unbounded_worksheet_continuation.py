@@ -26,16 +26,13 @@ def _request(section, concern, initial=4):
     )
 
 
-def _simulate_transport(monkeypatch, continuation_counts, *, repeat=False):
-    decisions = iter(continuation_counts)
+def _simulate_transport(monkeypatch, additional_total, *, repeat=False):
     performed = []
     cardinalities = []
 
-    def count(_router, _prompt, *, section, concern, section_context=None, **_kwargs):
-        assert section_context is not None
-        assert "accepted_prior_total" in section_context
-        cardinalities.append(section_context["accepted_prior_total"])
-        return next(decisions)
+    def count(_router, _prompt, *, section, concern, first_rows, **_kwargs):
+        cardinalities.append(len(first_rows))
+        return additional_total
 
     def generate(_router, _prompt, *, page, section_context, record_counts, **_kwargs):
         concern = page.concerns[0]
@@ -50,13 +47,13 @@ def _simulate_transport(monkeypatch, continuation_counts, *, repeat=False):
             for i in range(size)
         ]}
 
-    monkeypatch.setattr(design, "_generate_concern_record_count", count)
+    monkeypatch.setattr(design, "_generate_concern_additional_record_total", count)
     monkeypatch.setattr(design, "_generate_authored_chunk", generate)
     return performed, cardinalities
 
 
 def test_one_feature_concern_can_author_nine_records_over_three_batches(monkeypatch):
-    _calls, counts = _simulate_transport(monkeypatch, [3, 2, 0])
+    _calls, counts = _simulate_transport(monkeypatch, 5)
     request = _request("persistence", "stored_state")
     indexed = [
         (index, page)
@@ -65,7 +62,7 @@ def test_one_feature_concern_can_author_nine_records_over_three_batches(monkeypa
     ]
     rows, pages = design._generate_concern_pages(request, "stored_state", indexed)
     assert len(rows) == 9
-    assert counts == [4, 7, 9]
+    assert counts == [4]
     assert len({tuple(sorted(row.items())) for row in rows}) == 9
     assert set(dict(pages)) == {index for index, _ in indexed}
     for _, value in pages:
@@ -78,7 +75,7 @@ def test_one_feature_concern_can_author_nine_records_over_three_batches(monkeypa
 
 
 def test_final_worksheet_accepts_more_than_four_host_merged_rows(monkeypatch):
-    _simulate_transport(monkeypatch, [4, 4, 1, 0])
+    _simulate_transport(monkeypatch, 9)
     request = _request("persistence", "stored_state")
     section = design._author_section(request, allow_parallel=False)
     assert len(section["specification"]["stored_state"]) == 13
@@ -87,7 +84,7 @@ def test_final_worksheet_accepts_more_than_four_host_merged_rows(monkeypatch):
 
 
 def test_continuation_rejects_duplicate_records_instead_of_silently_truncating(monkeypatch):
-    _simulate_transport(monkeypatch, [1], repeat=True)
+    _simulate_transport(monkeypatch, 1, repeat=True)
     request = _request("persistence", "stored_state")
     indexed = [
         (index, page)
@@ -166,11 +163,10 @@ def test_action_repair_cannot_count_underfilled_page_as_coverage(monkeypatch):
 
 
 def test_duplicate_continuation_page_is_repaired_without_accepting_failed_rows(monkeypatch):
-    decision_counts = iter([1, 0])
     retry_receipts = []
 
-    def count(_router, _prompt, *, section_context=None, **kwargs):
-        return next(decision_counts)
+    def count(_router, _prompt, **kwargs):
+        return 1
 
     def generate(_router, _prompt, *, page, section_context, record_counts, **kwargs):
         concern = page.concerns[0]
@@ -186,7 +182,7 @@ def test_duplicate_continuation_page_is_repaired_without_accepting_failed_rows(m
             for index in range(record_counts[concern])
         ]}
 
-    monkeypatch.setattr(design, "_generate_concern_record_count", count)
+    monkeypatch.setattr(design, "_generate_concern_additional_record_total", count)
     monkeypatch.setattr(design, "_generate_authored_chunk", generate)
     request = _request("persistence", "stored_state")
     pages = [
@@ -203,10 +199,30 @@ def test_duplicate_continuation_page_is_repaired_without_accepting_failed_rows(m
 
 
 def test_hundred_source_records_are_not_limited_by_one_transport_page(monkeypatch):
-    _simulate_transport(monkeypatch, [4] * 24 + [0])
+    _simulate_transport(monkeypatch, 96)
     request = _request("persistence", "stored_state")
     records = design._author_section(request, allow_parallel=False)
     rows = records["specification"]["stored_state"]
     assert len(rows) == 100
     identifying_field = DETAIL_RECORDS["persistence"]["stored_state"].split()[0]
     assert len({row[identifying_field] for row in rows}) == 100
+
+
+def test_single_frozen_total_never_requeries_model_on_each_worksheet_page(monkeypatch):
+    performed, counts = _simulate_transport(monkeypatch, 17)
+    request = _request("persistence", "stored_state")
+    rows = design._author_section(request, allow_parallel=False)[
+        "specification"]["stored_state"]
+    assert len(rows) == 21
+    assert counts == [4]
+    assert sorted(set(offset for offset, size, _ in performed)) == [0, 4, 8, 12, 16, 20]
+
+
+def test_frozen_total_zero_stops_without_another_model_field_page(monkeypatch):
+    performed, counts = _simulate_transport(monkeypatch, 0)
+    request = _request("persistence", "stored_state")
+    rows = design._author_section(request, allow_parallel=False)[
+        "specification"]["stored_state"]
+    assert len(rows) == 4
+    assert counts == [4]
+    assert set(offset for offset, _, _ in performed) == {0}
