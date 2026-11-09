@@ -781,7 +781,7 @@ def _generate_authored_page_value(
                 {
                     key: section_context[key]
                     for key in ("accepted_prior_records", "accepted_prior_total",
-                                "accepted_prior_digest")
+                                "accepted_prior_digest", "rejected_duplicate_rows")
                     if key in section_context
                 },
                 ensure_ascii=False, sort_keys=True,
