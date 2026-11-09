@@ -1126,60 +1126,92 @@ def _generate_concern_pages(
         if fixed_count == 0:
             return [], [(idx, {concern: []}) for idx, _page in pages]
 
-    for i, (index, concerns) in enumerate(pages):
-        context = deepcopy(dict(base_context or {}))
-        if authored_rows:
-            context[concern] = deepcopy(authored_rows)
-        page = _PlannerPageRequest(
-            section=request.section,
-            chunk_index=index,
-            chunk_count=len(request.chunks),
-            concerns=concerns,
-            completed=request.completed,
-            media_paths=request.media_paths,
-            fixed_state_trigger=request.fixed_state_trigger,
+    initial_stage = request.section + "::" + concern + "::batch:0"
+    initial_inputs = _concern_batch_cache_input(
+        request, concern, pages, count=fixed_count,
+        base_context=base_context, prior_digest="", state_symbols=state_symbols,
+    )
+    saved_initial = (
+        _load_accepted_concern_batch(
+            request, concern, pages, stage=initial_stage,
+            inputs=initial_inputs, expected_count=fixed_count,
+        ) if type(fixed_count) is int else None
+    )
+    if saved_initial is not None:
+        results = saved_initial
+        for _, value in results:
+            authored_rows = _merge_page_rows(authored_rows, value[concern])
+    else:
+        for i, (index, concerns) in enumerate(pages):
+            context = deepcopy(dict(base_context or {}))
+            if authored_rows:
+                context[concern] = deepcopy(authored_rows)
+            page = _PlannerPageRequest(
+                section=request.section,
+                chunk_index=index,
+                chunk_count=len(request.chunks),
+                concerns=concerns,
+                completed=request.completed,
+                media_paths=request.media_paths,
+                fixed_state_trigger=request.fixed_state_trigger,
+            )
+            if request.budget is not None:
+                call_count = 1
+                if request.section == "state_model" and fixed_count is not None:
+                    # Every state page now emits exactly one model call per host-fixed
+                    # row, regardless of how many semantic fields the page projects.
+                    call_count = max(1, int(fixed_count))
+                request.budget.consume(
+                    f"structured.{request.section}.page",
+                    count=call_count,
+                )
+            value = _generate_authored_chunk(
+                request.router,
+                request.prompt,
+                page=page,
+                state_symbols=state_symbols,
+                section_context=context or None,
+                record_counts={concern: fixed_count},
+                on_additional_call=(
+                    (lambda: request.budget.consume(
+                        f"structured.{request.section}.page_recovery"))
+                    if request.budget is not None else None
+                ),
+            )
+            rows = value.get(concern, [])
+            if not isinstance(rows, list):
+                raise ValueError(
+                    f"AUTHORED_STRUCTURED_DESIGN: {request.section}.{concern} page "
+                    f"{index} must return a record array"
+                )
+            if request.section != "state_model" and i == 0 and fixed_count is None:
+                fixed_count = len(rows)
+                if fixed_count == 0:
+                    return [], [(idx, {concern: []}) for idx, _page in pages]
+            elif fixed_count is not None and len(rows) != fixed_count:
+                raise ValueError(
+                    f"AUTHORED_STRUCTURED_DESIGN_CARDINALITY_DRIFT: "
+                    f"{request.section}.{concern} expected {fixed_count} rows, "
+                    f"got {len(rows)}"
+                )
+            authored_rows = _merge_page_rows(authored_rows, rows)
+            results.append((index, value))
+    # Source-owned row identity is checked before committing any batch:
+    # resume must never canonize duplicate or partial worksheet data.
+    initial_ids = [
+        _concern_record_identity(request.section, concern, row)
+        for row in authored_rows
+    ]
+    if len(set(initial_ids)) != len(initial_ids):
+        raise ValueError(
+            "AUTHORED_STRUCTURED_DESIGN_CONTINUATION_NO_PROGRESS: "
+            f"{request.section}.{concern} first batch duplicated a canonical record"
         )
-        if request.budget is not None:
-            call_count = 1
-            if request.section == "state_model" and fixed_count is not None:
-                # Every state page now emits exactly one model call per host-fixed
-                # row, regardless of how many semantic fields the page projects.
-                call_count = max(1, int(fixed_count))
-            request.budget.consume(
-                f"structured.{request.section}.page",
-                count=call_count,
-            )
-        value = _generate_authored_chunk(
-            request.router,
-            request.prompt,
-            page=page,
-            state_symbols=state_symbols,
-            section_context=context or None,
-            record_counts={concern: fixed_count},
-            on_additional_call=(
-                (lambda: request.budget.consume(
-                    f"structured.{request.section}.page_recovery"))
-                if request.budget is not None else None
-            ),
+    if saved_initial is None and type(fixed_count) is int and fixed_count > 0:
+        _save_accepted_concern_batch(
+            request, stage=initial_stage, inputs=initial_inputs,
+            pages=results,
         )
-        rows = value.get(concern, [])
-        if not isinstance(rows, list):
-            raise ValueError(
-                f"AUTHORED_STRUCTURED_DESIGN: {request.section}.{concern} page "
-                f"{index} must return a record array"
-            )
-        if request.section != "state_model" and i == 0 and fixed_count is None:
-            fixed_count = len(rows)
-            if fixed_count == 0:
-                return [], [(idx, {concern: []}) for idx, _page in pages]
-        elif fixed_count is not None and len(rows) != fixed_count:
-            raise ValueError(
-                f"AUTHORED_STRUCTURED_DESIGN_CARDINALITY_DRIFT: "
-                f"{request.section}.{concern} expected {fixed_count} rows, "
-                f"got {len(rows)}"
-            )
-        authored_rows = _merge_page_rows(authored_rows, rows)
-        results.append((index, value))
     # The first fixed count is one transport page, not the semantic total.
     # Continue on a zero-cardinality signal, with every page admitted to the
     # complete host ledger. Do not send all prior rows back on every call:
@@ -1207,21 +1239,49 @@ def _generate_concern_pages(
             ledger_hash.update(identity.encode("utf-8"))
             ledger_hash.update(b"\\0")
         merged_pages = {index: deepcopy(value) for index, value in results}
-        # A single source-grounded total freezes the continuation worklist.
-        # No model is permitted to move the finish line while producing rows.
-        if request.budget is not None:
-            request.budget.consume(
-                f"structured.{request.section}.continuation_total"
+        # One semantic total is checkpointed along with the exact accepted
+        # first page so a restarted run does not change its remaining count.
+        total_stage = request.section + "::" + concern + "::additional-total"
+        total_inputs = {
+            "prompt": request.prompt,
+            "completed": request.completed,
+            "first_rows": accepted,
+            "base_context": base_context,
+            "state_symbols": (
+                state_symbols.prompt_text()
+                if hasattr(state_symbols, "prompt_text")
+                else str(state_symbols) if state_symbols is not None else ""
+            ),
+        }
+        cached_total = (
+            request.checkpoint.load_request_design_stage(
+                request.feature, request.shared_state_variables,
+                total_stage, total_inputs,
             )
-        additional_total = _generate_concern_additional_record_total(
-            request.router, request.prompt,
-            section=request.section,
-            concern=concern,
-            completed=request.completed,
-            first_rows=accepted,
-            state_symbols=state_symbols,
-            section_context=base_context,
+            if request.checkpoint is not None and request.feature is not None
+            else None
         )
+        if type(cached_total) is int and cached_total >= 0:
+            additional_total = cached_total
+        else:
+            if request.budget is not None:
+                request.budget.consume(
+                    f"structured.{request.section}.continuation_total"
+                )
+            additional_total = _generate_concern_additional_record_total(
+                request.router, request.prompt,
+                section=request.section,
+                concern=concern,
+                completed=request.completed,
+                first_rows=accepted,
+                state_symbols=state_symbols,
+                section_context=base_context,
+            )
+            if request.checkpoint is not None and request.feature is not None:
+                request.checkpoint.save_request_design_stage(
+                    request.feature, request.shared_state_variables,
+                    total_stage, total_inputs, additional_total,
+                )
         if request.section == "state_model" and concern == "updates":
             prior_transitions = len((base_context or {}).get("transitions", ()))
             additional_total = max(
