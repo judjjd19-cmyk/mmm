@@ -68,3 +68,31 @@ def test_same_kind_but_distinct_role_receives_unique_owner_id() -> None:
     assigned = content_graph._collision_safe_entity_id(next_owner, "req_reactor", existing)
     assert assigned != "ore"
     assert assigned == content_graph._collision_safe_entity_id(next_owner, "req_reactor", existing)
+
+
+def test_global_semantic_owner_is_reused_without_model_visible_entity_ledger() -> None:
+    entities = {
+        "ore_coin": {"entity_id": "ore_coin", "kind": "item", "role": "trade currency"},
+        "ore_ingot": {"entity_id": "ore_ingot", "kind": "item", "role": "metal ingredient"},
+    }
+    authored = {"entity_id": "currency_item", "kind": "item", "role": "trade currency"}
+    assert (
+        content_graph._collision_safe_entity_id(authored, "req_market", entities)
+        == "ore_coin"
+    )
+
+
+def test_host_semantic_reuse_does_not_merge_same_named_but_different_role() -> None:
+    entities = {
+        "ore_coin": {"entity_id": "ore_coin", "kind": "item", "role": "trade currency"},
+    }
+    authored = {"entity_id": "ore_coin", "kind": "item", "role": "crafting ingredient"}
+    result = content_graph._collision_safe_entity_id(authored, "req_recipe", entities)
+    assert result != "ore_coin"
+
+
+def test_content_graph_does_not_embed_all_prior_owners_in_each_model_context() -> None:
+    import inspect
+    source = inspect.getsource(content_graph.compile_content_graph)
+    assert 'entity_context = dict(context)' in source
+    assert '"existing_entities": [' not in source

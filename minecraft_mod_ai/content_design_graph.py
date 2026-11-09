@@ -65,7 +65,19 @@ def _collision_safe_entity_id(
     requirement_id: str,
     entities: Mapping[str, Mapping],
 ) -> str:
-    """Keep authored IDs when possible; deterministically split hard kind collisions."""
+    """Resolve global entity identity in the host, not in expanding model context.
+
+    Reuse an existing owner ONLY for an exact semantic kind+role match.
+    The model need not receive every previously-authored entity just to avoid
+    duplicate IDs; no requirement is omitted from host-owned provenance.
+    """
+
+    for existing_id, existing in entities.items():
+        if (
+            existing.get("kind") == node.get("kind")
+            and existing.get("role") == node.get("role")
+        ):
+            return existing_id
 
     entity_id = str(node["entity_id"])
     prior = entities.get(entity_id)
@@ -620,10 +632,11 @@ def compile_content_graph(
         if grounded:
             context["research_facts"] = grounded
 
-        entity_context = {**context, "existing_entities": [
-            {key: node[key] for key in ("entity_id", "kind", "role")}
-            for node in entities.values()
-        ]}
+        # The complete entity ledger remains in host memory. Re-serializing
+        # all prior entities into each new model call makes prompt size grow
+        # with cumulative output and eventually defeats every source page.
+        # Identity reuse and collision handling are host-owned below.
+        entity_context = dict(context)
         nodes = _author_content_entity_records(records, entity_context)
         gameplay_context = context.get("design_context")
         gameplay_obligation = (
