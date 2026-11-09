@@ -320,6 +320,18 @@ class CompleteGameDesignPlanner:
             prior = prior_content_design.get(field)
             if isinstance(prior, Mapping):
                 content_design[field] = deepcopy(dict(prior))
+        # An accepted correction must not lose its complete audit trail when
+        # the next production stage regenerates only the content graph.
+        prior_transfer_audit = prior_content_design.get(
+            "_rejected_authored_transfer_rows",
+        )
+        if isinstance(prior_transfer_audit, list):
+            accepted_audit = content_design.setdefault(
+                "_rejected_authored_transfer_rows", [],
+            )
+            for decision in prior_transfer_audit:
+                if decision not in accepted_audit:
+                    accepted_audit.append(deepcopy(decision))
         external_content_refs = content_owned_refs(
             structured_sections,
             content_design,
