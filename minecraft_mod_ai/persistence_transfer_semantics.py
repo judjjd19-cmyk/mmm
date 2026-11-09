@@ -27,6 +27,90 @@ _TRANSFER_CLASSES = (
 )
 
 
+def _binding_receipt(
+    row: Mapping[str, Any],
+    source_requirement: str,
+    state_rows: tuple[Mapping[str, Any], ...],
+) -> str:
+    """Host-owned integrity binding for exact source/ABI/state membership.
+
+    This is a validity fingerprint, not a claim that a model decision proves
+    gameplay works. A change to the requirement, row or state table invalidates
+    a cached binding instead of silently reusing stale player UUID copying.
+    """
+    authored = {
+        key: value for key, value in row.items()
+        if key not in {"transfer_binding_receipt"}
+    }
+    player_state = [
+        dict(record)
+        for record in state_rows
+        if isinstance(record, Mapping)
+        and str(record.get("owner") or "").strip() == "player"
+    ]
+    payload = {
+        "source_requirement": source_requirement,
+        "authored_transfer": authored,
+        "player_state": player_state,
+        "abi": "fabric-player-respawn-copy-from-v1",
+    }
+    data = json.dumps(
+        payload, ensure_ascii=False, sort_keys=True,
+        separators=(",", ":"), default=str,
+    ).encode("utf-8")
+    return "sha256:" + sha256(data).hexdigest()
+
+
+def transfer_bindings_are_host_verified(
+    sections: Mapping[str, Any],
+    request_scope: Mapping[str, Any],
+) -> bool:
+    """Reuse a saved semantic binding only if its entire source proof is intact."""
+    persistence = sections.get("persistence")
+    spec = persistence.get("specification") if isinstance(persistence, Mapping) else None
+    rows = spec.get("transfers", ()) if isinstance(spec, Mapping) else ()
+    if not isinstance(rows, (list, tuple)) or not rows:
+        return False
+    sources = _source_requirements(request_scope)
+    original = str(request_scope.get("requested_prompt") or "").strip()
+    state = sections.get("state_model")
+    specification = state.get("specification") if isinstance(state, Mapping) else None
+    variables = tuple(specification.get("variables", ())) if isinstance(specification, Mapping) else ()
+    player_names = {
+        str(value.get("name") or "").strip()
+        for value in variables if isinstance(value, Mapping)
+        and str(value.get("owner") or "").strip() == "player"
+    }
+    if not player_names or "" in player_names:
+        return False
+    for row in rows:
+        if not isinstance(row, Mapping):
+            return False
+        if str(row.get("event") or "").strip().casefold() not in _NATIVE_PLAYER_RESPAWN_EVENTS:
+            return False
+        selected = row.get("transfer_state_names")
+        if (
+            not isinstance(selected, list) or not selected
+            or len(selected) != len(set(selected))
+            or any(name not in player_names for name in selected)
+        ):
+            return False
+        owner = row.get("source_requirement_id")
+        if sources:
+            if not isinstance(owner, str) or owner not in sources:
+                return False
+            source = sources[owner]
+        else:
+            if not original or owner is not None:
+                return False
+            source = original
+        if row.get("transfer_binding_receipt") != _binding_receipt(
+            row, source, variables,
+        ):
+            return False
+    return True
+
+
 def _source_requirements(request_scope: Mapping[str, Any]) -> dict[str, str]:
     lookup = {}
     for record in request_scope.get("requirements", ()):
@@ -169,7 +253,7 @@ def _choose_respawn_transfer_state_names(
                         "authored_transfer": {
                             key: value
                             for key, value in request["authored_record"].items()
-                            if key != "transfer_state_names"
+                            if key not in {"transfer_state_names", "transfer_binding_receipt"}
                         },
                         "candidate_states": [
                             {"key": f"v{index}",
@@ -380,6 +464,11 @@ def resolve_transfer_obligations(
             )
             record = deepcopy(dict(row))
             record["transfer_state_names"] = list(selected_names)
+            record["transfer_binding_receipt"] = _binding_receipt(
+                record,
+                source_input[index]["source_requirement"],
+                tuple(state_rows),
+            )
             kept.append(record)
             continue
         kept.append(deepcopy(row))
@@ -446,6 +535,9 @@ def refresh_respawn_transfer_bindings(
             state_rows=state_rows,
         )
         row["transfer_state_names"] = list(chosen)
+        row["transfer_binding_receipt"] = _binding_receipt(
+            row, statement, state_rows,
+        )
     return updated
 
 

@@ -23,6 +23,10 @@ def accumulated_record_schema(schema, concerns, *, section=None):
                 "uniqueItems": True,
                 "items": {"type": "string", "minLength": 1},
             }
+            records["items"]["properties"]["transfer_binding_receipt"] = {
+                "type": "string",
+                "pattern": r"^sha256:[0-9a-f]{64}$",
+            }
     return schema
 
 
