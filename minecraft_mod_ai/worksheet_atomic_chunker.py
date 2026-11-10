@@ -811,7 +811,14 @@ def merge_worksheet_section_chunks(
     for concern in sorted(empty_concerns):
         reason = inapplicable_by_concern.get(concern)
         if not reason:
-            reason = f"No {concern.replace('_', ' ')} required for this {key.replace('_', ' ')}."
+            if key == "integration" and concern == "target_bindings":
+                reason = (
+                    "External target symbols are deferred until platform source "
+                    "verification; this does not waive the required behavior or "
+                    "authorize inventing an API name."
+                )
+            else:
+                reason = f"No {concern.replace('_', ' ')} required for this {key.replace('_', ' ')}."
         final_inapplicable.append({"concern": concern, "reason": reason})
 
     return _finalize_worksheet_section(

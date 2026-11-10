@@ -108,6 +108,16 @@ def author_request_structured_sections(
                 sections = design.normalize_structured_sections(sections)
             except ValueError:
                 sections = None
+            else:
+                # Historic design checkpoints could contain symbols invented
+                # from requirement IDs before the platform was researched.
+                # Do not replay that claim as verified implementation evidence.
+                integration = sections.get("integration", {})
+                bindings = integration.get("specification", {}).get(
+                    "target_bindings", (),
+                )
+                if bindings:
+                    sections = None
         if sections is None:
             focused = _feature_prompt(original, feature, variables)
             sections = design.author_structured_sections(

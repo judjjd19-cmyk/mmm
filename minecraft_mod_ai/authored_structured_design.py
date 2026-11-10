@@ -20,6 +20,7 @@ from .execution_contract_policy import PLANNER_CONCERN_MAX_RECORDS
 from .model_output_atomicity_contract import structured_output_token_ceiling
 from .planning_detail_slots import DETAIL_RECORDS
 from .planning_detail_template import WORKSHEET_SECTIONS, worksheet_section_schema
+from .worksheet_row_identity import compact_identical_completed_rows
 
 
 # These are the information slots indispensable to any executable gameplay
@@ -610,12 +611,18 @@ def _generate_section_record_counts(
     required = frozenset(_CORE_REQUIRED_CONCERNS.get(section, ()))
     # Constrain the count *before* inference: a short small-model response must
     # never erase the actual behavior while aggressively pruning optional work.
+    # A target binding asserts a verified external API symbol. In this stage
+    # the host has request text and design records, NOT platform source evidence.
+    # The source-neutral planner must not ask a model to invent bindings.
+    evidence_bound = {"target_bindings"} if section == "integration" else set()
     schema = {
         "type": "object",
-        "properties": {name: {"type": "string", "enum": [
-            str(n) for n in range(1 if name in required else 0,
-                                   PLANNER_CONCERN_MAX_RECORDS + 1)
-        ]} for name in concerns},
+        "properties": {name: {"type": "string", "enum": (
+            ["0"] if name in evidence_bound else [
+                str(n) for n in range(1 if name in required else 0,
+                                       PLANNER_CONCERN_MAX_RECORDS + 1)
+            ]
+        )} for name in concerns},
         "required": list(concerns),
         "additionalProperties": False,
     }
@@ -645,6 +652,8 @@ def _generate_section_record_counts(
     # the next page must author the missing record, not silently omit gameplay.
     for name in required:
         counts[name] = max(1, counts[name])
+    for name in evidence_bound:
+        counts[name] = 0
     return counts
 
 @dataclass(frozen=True)
@@ -1378,21 +1387,41 @@ def _generate_concern_pages(
                 )
             authored_rows = _merge_page_rows(authored_rows, rows)
             results.append((index, value))
-    # Source-owned row identity is checked before committing any batch:
-    # resume must never canonize duplicate or partial worksheet data.
-    initial_ids = [
-        _concern_record_identity(request.section, concern, row)
-        for row in authored_rows
-    ]
-    if len(set(initial_ids)) != len(initial_ids):
-        raise ValueError(
-            "AUTHORED_STRUCTURED_DESIGN_CONTINUATION_NO_PROGRESS: "
-            f"{request.section}.{concern} first batch duplicated a canonical record"
+    # Only fully assembled rows have identities. A single repeated field
+    # (such as a common source-evidence ID) is NOT an identity collision.
+    # A model-selected cardinality is not proof that identical complete rows
+    # represent different requested behaviors. Compact exact duplicates
+    # across *all* field pages in lockstep, leaving distinct rows untouched.
+    # Preserve the original transport batch in the checkpoint so its schema
+    # still matches the host-requested cardinality on restart.
+    raw_initial_results = results
+    if request.section == "state_model" and concern == "variables":
+        # State variables have stronger symbol-name identity. A repeated name
+        # may hide incompatible type/default declarations and must not collapse.
+        initial_ids = [
+            _concern_record_identity(request.section, concern, row)
+            for row in authored_rows
+        ]
+        if len(set(initial_ids)) != len(initial_ids):
+            raise ValueError(
+                "AUTHORED_STRUCTURED_STATE_VARIABLE_ID_COLLISION: "
+                "duplicate state symbol in a first authoring batch"
+            )
+    else:
+        authored_rows, results, collapsed = compact_identical_completed_rows(
+            concern, authored_rows, results,
+            required_fields=DETAIL_RECORDS[request.section][concern].split(),
         )
+        if collapsed:
+            print(
+                f"AUTHORED_STRUCTURED_DESIGN_EXACT_DUPLICATES_COMPACTED: "
+                f"{request.section}.{concern} removed={collapsed}",
+                flush=True,
+            )
     if saved_initial is None and type(fixed_count) is int and fixed_count > 0:
         _save_accepted_concern_batch(
             request, stage=initial_stage, inputs=initial_inputs,
-            pages=results,
+            pages=raw_initial_results,
         )
     # The first fixed count is one transport page, not the semantic total.
     # Continue on a zero-cardinality signal, with every page admitted to the
@@ -1841,9 +1870,15 @@ def author_structured_sections(
                 for dependency in SECTION_DEPENDENCIES.get(section, ())
                 if dependency in snapshot
             }
+            checkpoint_prerequisites = dict(prerequisites)
+            if section == "integration":
+                checkpoint_prerequisites["_source_evidence_contract"] = (
+                    "verified_bindings_only_v3"
+                )
             if checkpoint is not None and feature is not None:
                 cached = checkpoint.load_request_design_section(
-                    feature, shared_state_variables, section, prerequisites,
+                    feature, shared_state_variables, section,
+                    checkpoint_prerequisites,
                 )
                 if cached is not None:
                     try:
@@ -1861,7 +1896,7 @@ def author_structured_sections(
             count_stage = section + "::counts"
             count_inputs = {
                 "prompt": prompt,
-                "prerequisites": prerequisites,
+                "prerequisites": checkpoint_prerequisites,
             }
             stored_counts = (
                 checkpoint.load_request_design_stage(
@@ -1880,6 +1915,10 @@ def author_structured_sections(
                     for value in stored_counts.values()
                 )
                 and all(stored_counts[name] >= 1 for name in required)
+                and (
+                    section != "integration"
+                    or stored_counts.get("target_bindings") == 0
+                )
             ):
                 record_counts = dict(stored_counts)
             else:
@@ -1914,7 +1953,7 @@ def author_structured_sections(
             if checkpoint is not None and feature is not None:
                 checkpoint.save_request_design_section(
                     feature, shared_state_variables, section,
-                    prerequisites, authored_section,
+                    checkpoint_prerequisites, authored_section,
                 )
             return section, authored_section
 
