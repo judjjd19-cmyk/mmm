@@ -1360,6 +1360,25 @@ def _generate_source_gap_targeted_page(
     return deepcopy(dict(value))
 
 
+def _feature_original_source_text(
+    feature: Mapping[str, Any] | None,
+) -> str | None:
+    """Return the verbatim source span, never a model-authored feature summary.
+
+    The source span is host-owned in request_scope. A malformed optional
+    feature fixture must not turn a paraphrase into original user evidence.
+    """
+    if not isinstance(feature, Mapping):
+        return None
+    span = feature.get("source_span")
+    if not isinstance(span, Mapping):
+        return None
+    value = span.get("text")
+    if not isinstance(value, str):
+        return None
+    return value.strip() or None
+
+
 def _generate_concern_pages(
     request: _PlannerSectionRequest,
     concern: str,
@@ -1566,11 +1585,8 @@ def _generate_concern_pages(
                 first_rows=accepted,
                 state_symbols=state_symbols,
                 section_context=base_context,
-                original_source_text=(
-                    str((request.feature.get("source_span") or {}).get("text") or "")
-                    if isinstance(request.feature, Mapping)
-                    and isinstance(request.feature.get("source_span"), Mapping)
-                    else None
+                original_source_text=_feature_original_source_text(
+                    request.feature
                 ),
             )
             if request.checkpoint is not None and request.feature is not None:
@@ -1721,13 +1737,8 @@ def _generate_concern_pages(
                                 accepted=accepted,
                                 rejected=next_rows,
                                 remaining=remaining,
-                                original_source_text=(
-                                    str(
-                                        (request.feature.get("source_span") or {})
-                                        .get("text") or ""
-                                    ).strip()
-                                    if isinstance(request.feature, Mapping)
-                                    else None
+                                original_source_text=_feature_original_source_text(
+                                    request.feature
                                 ),
                             )
                             # A model-estimated total must not silently override
