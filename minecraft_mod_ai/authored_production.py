@@ -86,13 +86,6 @@ def _main_class_name(mod_id: str) -> str:
 
     return "".join(part.capitalize() for part in str(mod_id).split("_")) + "Mod"
 
-_CANDIDATE_ARTIFACT_EXECUTOR_TYPES = frozenset({
-    "deterministic_renderer",
-    "deterministic",
-    "template",
-})
-
-
 def _fact_artifact_route_ready(fact: Any, version_context: Any) -> bool:
     """Return whether a registered canonical leaf can produce a build candidate.
 
@@ -104,7 +97,9 @@ def _fact_artifact_route_ready(fact: Any, version_context: Any) -> bool:
 
     from .artifact_expansion import FACT_TO_CANONICAL_LEAVES
     from .prompt_fact_types import FactType
-    from .registered_leaf_binding import require_registered_leaf_binding
+    from .registered_leaf_binding import (
+        require_registered_leaf_binding, is_registered_candidate_artifact,
+    )
 
     # CONTENT_RELATION is runtime/content topology, not a file-generating
     # artifact fact and not production scheduling. Its executable meaning is
@@ -121,16 +116,8 @@ def _fact_artifact_route_ready(fact: Any, version_context: Any) -> bool:
         binding = require_registered_leaf_binding(version_context, leaf)
         if binding.get("state") == "admitted":
             continue
-        implementation = binding.get("implementation")
-        if not isinstance(implementation, Mapping):
+        if not is_registered_candidate_artifact(binding):
             return False
-        implementation_id = str(implementation.get("implementation_id") or "")
-        executor_type = str(implementation.get("executor_type") or "")
-        if implementation_id.startswith("python_generator:"):
-            continue
-        if executor_type in _CANDIDATE_ARTIFACT_EXECUTOR_TYPES:
-            continue
-        return False
     return True
 
 

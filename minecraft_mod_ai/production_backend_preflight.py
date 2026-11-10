@@ -47,6 +47,7 @@ def resource_content_target_readiness(
             "PRODUCTION_TARGET_EXECUTION_RECEIPT_REQUIRED: no artifact bindings"
         )
     statuses: dict[str, int] = {}
+    from .registered_leaf_binding import is_registered_candidate_artifact
     admitted = []
     candidates = []
     for leaf, raw in bindings.items():
@@ -63,19 +64,10 @@ def resource_content_target_readiness(
         if status == "admitted":
             admitted.append(str(leaf))
         elif status == "not_reviewed":
-            implementation = raw.get("implementation")
-            if isinstance(implementation, Mapping):
-                identity = str(implementation.get("implementation_id") or "")
-                executor = str(implementation.get("executor_type") or "")
-                # Only registered host candidate executors qualify. Mere
-                # availability of API symbols, names or a template is not an
-                # executable candidate. No candidate is marked 'admitted'.
-                from .authored_production import _CANDIDATE_ARTIFACT_EXECUTOR_TYPES
-                if (
-                    identity.startswith("python_generator:")
-                    or executor in _CANDIDATE_ARTIFACT_EXECUTOR_TYPES
-                ):
-                    candidates.append(str(leaf))
+            # Reuse the exact validator consumed by artifact lowering.
+            # A bogus partial registration cannot pass only this preflight.
+            if is_registered_candidate_artifact(raw):
+                candidates.append(str(leaf))
     available = tuple(sorted(deterministic_backend_capabilities(adapter)))
     return {
         "target": {

@@ -21,6 +21,11 @@ _REGISTRATION_FIELDS = (
     "output_schema_sha256",
     "authority_sha256",
 )
+_CANDIDATE_ARTIFACT_EXECUTOR_TYPES = frozenset({
+    "deterministic_renderer",
+    "deterministic",
+    "template",
+})
 _HASH_FIELDS = (
     "implementation_sha256",
     "validator_sha256",
@@ -106,4 +111,31 @@ def require_registered_leaf_binding(resolved, leaf_id: str) -> Mapping:
     return binding
 
 
-__all__ = ["require_registered_leaf_binding"]
+def is_registered_candidate_artifact(binding: Mapping) -> bool:
+    """Eligible to TRY generation; never evidence of a released artifact.
+
+    Use exactly the registration fields checked by the registered-leaf
+    resolver. This avoids a separate loose predicate at production preflight
+    falsely admitting a malformed or unreviewed implementation.
+    """
+    if not isinstance(binding, Mapping):
+        return False
+    if binding.get("state") != "not_reviewed":
+        return False
+    impl = binding.get("implementation")
+    if not isinstance(impl, Mapping):
+        return False
+    if any(not isinstance(impl.get(field), str) or not impl[field].strip()
+           for field in _REGISTRATION_FIELDS):
+        return False
+    if any(not impl[field].startswith("sha256:") for field in _HASH_FIELDS):
+        return False
+    return (
+        impl["implementation_id"].startswith("python_generator:")
+        or impl["executor_type"] in _CANDIDATE_ARTIFACT_EXECUTOR_TYPES
+    )
+
+
+__all__ = [
+    "require_registered_leaf_binding", "is_registered_candidate_artifact",
+]
