@@ -190,3 +190,57 @@ def test_canonical_content_obligation_is_not_a_requirement_to_create_new_entity(
             "requirement_id": owner["requirement_id"],
         }], "modules": [], "_content_entities": [], "_implementation_facts": []},
     )
+
+
+@pytest.mark.parametrize("concern,content_kind", [
+    ("interactions", "gui"),
+    ("interactions", "item"),
+    ("displayed_state", "gui"),
+])
+def test_passive_content_cannot_fake_runtime_implementation_coverage(
+    concern, content_kind,
+):
+    from minecraft_mod_ai.content_design_contract import CONTENT_KIND_TO_FACT_TYPE
+    structured = _resource_section(
+        concern,
+        [{field: "source-owned" for field in
+          DETAIL_RECORDS["resources_and_ui"][concern].split()}],
+    )
+    catalog = content_request_catalog(
+        structured, requested_prompt="An independent runtime behavior",
+    )
+    requirement = next(row for row in catalog["requirements"]
+                       if row.get("coverage_ref") == f"resources_and_ui.{concern}")
+    id_ = "existing_semantic_owner"
+    design = {
+        "_content_requirements": [{
+            "requirement_id": requirement["requirement_id"],
+            "coverage_ref": requirement["coverage_ref"],
+            "source_records": requirement["source_records"],
+        }],
+        "_content_entities": [{
+            "entity_id": id_, "kind": content_kind,
+            "requirement_refs": [requirement["requirement_id"]],
+        }],
+        "modules": [{"module_id": id_}],
+        "_implementation_facts": [{
+            "subject": id_,
+            "fact_type": CONTENT_KIND_TO_FACT_TYPE[content_kind].value,
+        }],
+    }
+    assert f"resources_and_ui.{concern}" not in content_owned_refs(
+        structured, design,
+    )
+
+
+def test_legacy_content_facts_without_binding_ledger_do_not_claim_every_concern():
+    structured = _resource_section(
+        "interactions",
+        [{field: "source" for field in
+          DETAIL_RECORDS["resources_and_ui"]["interactions"].split()}],
+    )
+    assert "resources_and_ui.interactions" not in content_owned_refs(
+        structured, {"_implementation_facts": [
+            {"subject": "irrelevant", "fact_type": "item_exists"},
+        ]},
+    )

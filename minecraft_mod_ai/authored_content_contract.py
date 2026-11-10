@@ -344,21 +344,32 @@ def content_owned_refs(
                     continue
                 kind = entity.get("kind")
                 entity_id = entity.get("entity_id")
+                if kind not in CONTENT_CONCERN_KINDS[concern]:
+                    continue
+                # An ITEM_EXISTS or GUI_EXISTS fact proves registration of
+                # content, not that a UI callback updates state or that a
+                # screen displays the required dynamic value. Do not waive
+                # these source-owned runtime obligations merely because some
+                # passive content with the same requirement ref exists.
+                if concern == "interactions" and kind not in {
+                    "custom_item_behavior", "custom_block_behavior",
+                }:
+                    continue
+                if concern == "displayed_state":
+                    # A bound dynamic display is proven by a concrete GUI
+                    # platform/runtime implementation, not GUI existence.
+                    continue
                 if (
                     rid in entity.get("requirement_refs", ())
-                    and kind in CONTENT_CONCERN_KINDS[concern]
                     and entity_id in modules
                     and (entity_id, CONTENT_KIND_TO_FACT_TYPE[kind].value) in facts
                 ):
                     owned.add(ref)
                     break
         return frozenset(owned)
-    if design.get("_implementation_facts"):
-        owned.update(
-            f"resources_and_ui.{concern}"
-            for concern in CONTENT_GRAPH_CONTEXT_CONCERNS
-            if records.get(concern)
-        )
+    # Old/partial graphs without an ownership ledger cannot justify ANY
+    # driver-concern coverage. A prior fallback treated one unrelated fact
+    # as proof of *all* active resource/UI concerns.
     return frozenset(owned)
 
 
