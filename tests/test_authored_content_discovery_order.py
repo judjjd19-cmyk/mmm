@@ -244,3 +244,47 @@ def test_legacy_content_facts_without_binding_ledger_do_not_claim_every_concern(
             {"subject": "irrelevant", "fact_type": "item_exists"},
         ]},
     )
+
+
+def test_executable_content_owner_can_cover_interaction_without_gui_shortcut():
+    from minecraft_mod_ai.content_design_contract import CONTENT_KIND_TO_FACT_TYPE
+    kind = "custom_item_behavior"
+    structured = _resource_section(
+        "interactions",
+        [{field: "original requirement" for field in
+          DETAIL_RECORDS["resources_and_ui"]["interactions"].split()}],
+    )
+    catalog = content_request_catalog(
+        structured, requested_prompt="A user-defined runtime action",
+    )
+    owner = next(row for row in catalog["requirements"]
+                 if row.get("coverage_ref") == "resources_and_ui.interactions")
+    entity_id = "verified_interaction_owner"
+    design = {
+        "_content_requirements": [{
+            "requirement_id": owner["requirement_id"],
+            "coverage_ref": owner["coverage_ref"],
+            "source_records": owner["source_records"],
+        }],
+        "_content_entities": [{
+            "entity_id": entity_id, "kind": kind,
+            "requirement_refs": [owner["requirement_id"]],
+        }],
+        "modules": [{"module_id": entity_id}],
+        "_implementation_facts": [{
+            "subject": entity_id,
+            "fact_type": CONTENT_KIND_TO_FACT_TYPE[kind].value,
+        }],
+    }
+    assert "resources_and_ui.interactions" in content_owned_refs(
+        structured, design,
+    )
+
+
+def test_runtime_ui_concerns_have_separate_typed_platform_owners():
+    from minecraft_mod_ai.typed_platform_ir import platform_coverable_refs
+    assert platform_coverable_refs(
+        "gui", ["resources_and_ui.interactions",
+                "resources_and_ui.displayed_state"],
+    ) == ("resources_and_ui.interactions",
+          "resources_and_ui.displayed_state")
