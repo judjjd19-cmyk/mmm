@@ -162,3 +162,14 @@ def test_generic_concern_contract_prevents_unrelated_result_as_activation():
     rules = " ".join(contract.get("rules", ())).lower()
     assert "distinct activation event" in rules
     assert "operation's output" in rules
+
+
+def test_ordering_and_timing_semantics_define_distinct_temporal_records():
+    from minecraft_mod_ai.task_template_catalog import load_record_template
+    contract = load_record_template(
+        "feature/behavior_contract/ordering_and_timing"
+    )
+    rules = " ".join(contract["rules"]).lower()
+    assert "independently meaningful activation" in rules
+    assert "different resulting state" in rules
+    assert "distinct source-required event" in rules

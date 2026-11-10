@@ -33,3 +33,5 @@ rules:
 - Preserve supplied evidence identifiers. Never invent external APIs, paths or facts.
 - Do not emit continuation, completion, applicability, retry, or loop-control decisions; the host owns cardinality and iteration.
 - Author the requested gameplay record, choosing missing mechanics and values consistently with the requirement. These are design choices and do not require external evidence.
+- An ordering-and-timing record defines the sequencing, frequency, or cooldown for one independently meaningful activation or recurring event. A different resulting state, item, UI display, or postcondition of the same event is not by itself another timing record.
+- Before authoring an additional timing row, identify a DISTINCT source-required event or independent temporal constraint not already represented by an accepted record. Do not multiply timing rows merely because the feature has several downstream effects.
