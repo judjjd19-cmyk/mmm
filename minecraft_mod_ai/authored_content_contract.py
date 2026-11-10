@@ -171,16 +171,15 @@ CONTENT_GRAPH_CONTEXT_CONCERNS = (
     *tuple(sorted(CONTENT_GRAPH_HOST_CONSTRAINT_CONCERNS)),
 )
 
-# Registry/data-resource rows are engineering constraints. They may describe a
-# binding or data file without introducing a new Minecraft content identity of
-# their own. Keep those coverage units active, but do not force the small model
-# to invent a pseudo item/recipe/tag merely to satisfy cardinality.
+# A source-owned resource/UI concern is an IMPLEMENTATION obligation, never
+# proof that a *new* Minecraft content identity must be generated. It can be
+# implemented by existing content, a bound runtime function, or a deterministic
+# platform backend. The content-graph may discover zero new identities; later
+# content_owned_refs and the Typed PlanIR host-support gate must still prove
+# executable coverage of the original concern. This rule is identical for
+# every concern and does not depend on prompt vocabulary.
 CONTENT_CONCERN_MINIMUM_ENTITY_COUNT = {
-    "registries": 0,
-    "data_resources": 0,
-    "assets": 1,
-    "interactions": 1,
-    "displayed_state": 1,
+    concern: 0 for concern in CONTENT_CONCERN_KINDS
 }
 
 

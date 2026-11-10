@@ -746,8 +746,11 @@ def compile_content_graph(
             nodes = [*original_nodes, *nodes]
         if len(nodes) < context.get("minimum_entity_count", 0):
             raise SlotFillError(f"CONTENT_REQUIREMENT_UNIMPLEMENTED: {rid}")
-        # Generic behavioral requirements may still have no concrete content.
-        # Canonical resource obligations above require a bound implementation.
+        # Entity discovery is optional; canonical resource/UI obligations
+        # remain in _content_requirements even if this stage created no
+        # primary content. Only a verified content fact or later executable
+        # Typed PlanIR/platform backend may cover those obligations. Zero
+        # new entities must not be mislabeled as fulfilled implementation.
         for node in nodes:
             eid = _collision_safe_entity_id(node, rid, entities)
             if eid != node["entity_id"]:
