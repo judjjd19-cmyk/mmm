@@ -310,15 +310,28 @@ def _materialized_resource_rows_proven(
         for row in design.get("_implementation_facts", ())
         if isinstance(row, Mapping)
     }
-    unmatched: list[tuple[str, str]] = []
-    for row in source_rows:
+    ledger = [
+        item for item in design.get("_content_requirements", ())
+        if isinstance(item, Mapping)
+        and item.get("coverage_ref") == "resources_and_ui.data_resources"
+        and item.get("source_records") == source_rows
+    ]
+    if len(ledger) != 1 or not isinstance(ledger[0].get("requirement_id"), str):
+        return False
+    rid = ledger[0]["requirement_id"]
+    unmatched: list[tuple[int, str, str, str]] = []
+    for index, row in enumerate(source_rows):
         if not isinstance(row, Mapping):
             return False
         kind = resource_definition_kind_for_data_resource(row.get("kind", ""))
         purpose = str(row.get("purpose") or "").strip()[:128]
         if kind is None or not purpose:
             return False
-        unmatched.append((kind, purpose))
+        digest = hashlib.sha256(json.dumps(
+            dict(row), ensure_ascii=False, sort_keys=True,
+            separators=(",", ":"), default=str,
+        ).encode("utf-8")).hexdigest()
+        unmatched.append((index, digest, kind, purpose))
 
     candidates = []
     for node in design.get("_content_entities", ()):
@@ -331,7 +344,16 @@ def _materialized_resource_rows_proven(
             and entity_id in modules
             and (entity_id, CONTENT_KIND_TO_FACT_TYPE[kind].value) in facts
         ):
-            candidates.append((kind, str(node.get("role") or "").strip()))
+            if rid not in node.get("requirement_refs", ()):
+                continue
+            index = node.get("source_resource_record_index")
+            digest = node.get("source_resource_record_sha256")
+            if type(index) is not int or not isinstance(digest, str):
+                continue
+            candidates.append((
+                index, digest, kind,
+                str(node.get("role") or "").strip(),
+            ))
 
     for required in unmatched:
         try:

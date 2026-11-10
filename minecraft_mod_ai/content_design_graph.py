@@ -205,6 +205,13 @@ def _materialize_authored_resource_definitions(
         if not role:
             role = f"{kind} resource"
         role = role[:128]
+        # Persist the exact canonical worksheet row identity. A role text
+        # alone cannot distinguish two otherwise identical resources or prove
+        # that a renamed recipe still satisfies the original obligation.
+        source_record_sha256 = sha256(json.dumps(
+            dict(row), ensure_ascii=False, sort_keys=True,
+            separators=(",", ":"), default=str,
+        ).encode("utf-8")).hexdigest()
         stem = _sanitize_stem(str(row.get("owner") or role or kind))
         entity_id = canonical_spec_id(f"{stem}_{kind}_{digest}")
 
@@ -218,6 +225,8 @@ def _materialize_authored_resource_definitions(
                 "source_clauses": list(source_clauses),
                 "implementation_obligations": [role],
                 "host_derived_resource_definition": True,
+                "source_resource_record_index": index,
+                "source_resource_record_sha256": source_record_sha256,
             }
             created.append(entity_id)
             continue
