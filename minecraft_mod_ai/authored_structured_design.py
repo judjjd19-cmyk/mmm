@@ -454,6 +454,7 @@ def _generate_concern_additional_record_total(
     first_rows: Sequence[Mapping[str, Any]],
     state_symbols: Any = None,
     section_context: Mapping[str, Any] | None = None,
+    original_source_text: str | None = None,
 ) -> int:
     """Freeze a finite semantic total after the first bounded transport page.
 
@@ -488,8 +489,12 @@ def _generate_concern_additional_record_total(
     # the count request. The original scope, current concern and first page
     # are the semantic evidence the model needs for this decision.
     concern_template = load_record_template(f"feature/{section}/{concern}")
+    # The model-authored feature summary is not the authority for extra
+    # user-requested work. Count candidate concern rows from original source
+    # and already accepted canonical records, never from a paraphrased feature.
+    source_request = str(original_source_text or prompt).strip()
     evidence = {
-        "source_request": prompt,
+        "source_request": source_request,
         "section": section,
         "concern": concern,
         "concern_fields": DETAIL_RECORDS[section][concern].split(),
@@ -582,17 +587,18 @@ def _reconcile_duplicate_concern_continuation(
         "required": ["gap_status", "source_quote", "missing_action"],
         "additionalProperties": False,
     }
+    # A rejected page and the model-generated feature summary are not source
+    # evidence. Including either teaches a weaker model to quote its own
+    # English paraphrase rather than the user's original Korean/other text.
+    # The frozen additional-total estimate is not evidence either.
     evidence = {
         "original_user_source": source,
-        "active_feature_context": prompt,
         "section": section,
         "concern": concern,
         "concern_record_fields": DETAIL_RECORDS[section][concern].split(),
         "concern_task": concern_template.get("task", ""),
         "concern_rules": concern_template.get("rules", ()),
         "accepted_records": list(accepted),
-        "rejected_repetition": list(rejected),
-        "unfilled_estimated_slots": remaining,
     }
     decision = generate_fixed_template_value(
         router,
@@ -644,11 +650,19 @@ def _reconcile_duplicate_concern_continuation(
         not source_quote or not missing_action
         or _source_quote_bounds(source, source_quote) is None
     ):
-        raise ValueError(
-            "AUTHORED_STRUCTURED_DESIGN_CONTINUATION_UNGROUNDED_GAP: "
-            f"{section}.{concern} review did not identify a verbatim "
-            "source-backed distinct concern record"
+        # A model-guessed extra count and an English paraphrase do not
+        # establish a user-owned obligation. Once repeated rows show no
+        # progress, an unsupported *positive* audit cannot force additional
+        # invented work or turn a bounded estimate into a fatal error.
+        # Required state action minimums are separately guarded by the
+        # caller and still fail closed on missing executable actions.
+        print(
+            "AUTHORED_STRUCTURED_DESIGN_UNPROVEN_CONTINUATION_REJECTED: "
+            f"{section}.{concern} no verbatim user-source support for "
+            "the model-estimated additional record",
+            flush=True,
         )
+        return None
     return {"source_quote": source_quote, "missing_action": missing_action}
 
 
@@ -1189,7 +1203,7 @@ def _concern_batch_cache_input(
             for index, page in pages
         ],
         "count": count,
-        "semantic_contract_revision": "source_authority_concern_scope_v4",
+        "semantic_contract_revision": "source_authority_only_stop_rule_v5",
         "base_context": base_context,
         "prior_digest": prior_digest,
         "state_symbols": (
@@ -1518,7 +1532,7 @@ def _generate_concern_pages(
         # first page so a restarted run does not change its remaining count.
         total_stage = request.section + "::" + concern + "::additional-total"
         total_inputs = {
-            "semantic_contract_revision": "source_authority_concern_scope_v4",
+            "semantic_contract_revision": "source_authority_only_stop_rule_v5",
             "prompt": request.prompt,
             "completed": request.completed,
             "first_rows": accepted,
@@ -1552,6 +1566,12 @@ def _generate_concern_pages(
                 first_rows=accepted,
                 state_symbols=state_symbols,
                 section_context=base_context,
+                original_source_text=(
+                    str((request.feature.get("source_span") or {}).get("text") or "")
+                    if isinstance(request.feature, Mapping)
+                    and isinstance(request.feature.get("source_span"), Mapping)
+                    else None
+                ),
             )
             if request.checkpoint is not None and request.feature is not None:
                 request.checkpoint.save_request_design_stage(
