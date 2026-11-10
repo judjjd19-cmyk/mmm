@@ -150,3 +150,40 @@ def test_unreviewed_leaf_with_unrecognized_executor_does_not_enable_generation()
     with pytest.raises(ValueError, match="CONTENT_BACKEND_UNAVAILABLE"):
         assert_resource_content_target_viable(_sections(["assets"]), target)
 
+
+
+def test_explicit_target_binding_failure_is_never_discarded(monkeypatch):
+    from minecraft_mod_ai import api
+
+    def broken_provider(*_args, **_kwargs):
+        raise ValueError("authoritative target receipt invalid")
+
+    monkeypatch.setattr(
+        "minecraft_mod_ai.platform_catalog.adapter_for_target",
+        broken_provider,
+    )
+    owner = SimpleNamespace()
+    with pytest.raises(ValueError, match="authoritative target receipt invalid"):
+        api._attach_target_constraints(
+            owner, minecraft_version="26.2", loader="fabric",
+        )
+    assert not hasattr(owner, "_mmm_target_adapter")
+    assert not hasattr(owner, "_mmm_deterministic_module_kinds")
+
+
+def test_successful_explicit_target_binding_keeps_immutable_receipt(monkeypatch):
+    from minecraft_mod_ai import api
+
+    exact = _target(reviewed=("item", "recipe"))
+    monkeypatch.setattr(
+        "minecraft_mod_ai.platform_catalog.adapter_for_target",
+        lambda *_args, **_kwargs: exact,
+    )
+    owner = SimpleNamespace()
+    api._attach_target_constraints(
+        owner, minecraft_version="26.2", loader="fabric",
+    )
+    assert owner._mmm_target_adapter is exact
+    assert owner._mmm_deterministic_module_kinds == frozenset({
+        "item", "recipe",
+    })
