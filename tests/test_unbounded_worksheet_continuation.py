@@ -729,14 +729,13 @@ def test_contradictory_covered_concern_cannot_assert_new_required_record(
             "missing_action": "additional event",
         },
     )
-    with pytest.raises(ValueError, match="CONCERN_SCOPE_CONTRADICTION"):
-        design._reconcile_duplicate_concern_continuation(
-            object(), "missing user event",
-            section="behavior_contract", concern="entry_conditions",
-            accepted=[{"trigger": "event-A", "owner": "component"}],
-            rejected=[{"trigger": "event-A", "owner": "component"}],
-            remaining=1,
-        )
+    assert design._reconcile_duplicate_concern_continuation(
+        object(), "missing user event",
+        section="behavior_contract", concern="entry_conditions",
+        accepted=[{"trigger": "event-A", "owner": "component"}],
+        rejected=[{"trigger": "event-A", "owner": "component"}],
+        remaining=1,
+    ) is None
 
 
 def test_duplicate_estimated_count_ends_on_out_of_concern_source_gap(monkeypatch):

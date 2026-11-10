@@ -638,11 +638,15 @@ def _reconcile_duplicate_concern_continuation(
     source_quote = decision["source_quote"].strip()
     missing_action = decision["missing_action"].strip()
     if status != "missing_current_concern":
+        # A model can fill descriptive fields despite choosing an explicit
+        # no-new-current-concern status. Those extra strings have no authority
+        # to manufacture work; reject them without treating noisy prose as
+        # an engine-level exception or semantic forward progress.
         if source_quote or missing_action:
-            raise ValueError(
-                "AUTHORED_STRUCTURED_DESIGN_CONCERN_SCOPE_CONTRADICTION: "
-                f"{section}.{concern}: unrelated/covered concern cannot "
-                "claim a new record with positive missing-action evidence"
+            print(
+                "AUTHORED_STRUCTURED_DESIGN_NONCURRENT_GAP_IGNORED: "
+                f"{section}.{concern} status={status}",
+                flush=True,
             )
         return None
     from .request_scope import _source_quote_bounds
