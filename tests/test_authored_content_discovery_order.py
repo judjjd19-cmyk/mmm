@@ -338,27 +338,58 @@ def test_all_materialized_data_resource_rows_require_distinct_matching_facts():
     ]
     structured = _resource_section("data_resources", rows)
     def evidence(include_second=True):
+        import hashlib
+        import json
+        rid = "content-data-resource-req"
         entries = [
-            ("registry_tag", "tag-one", "tag_1"),
-            ("crafting_recipe", "recipe-two", "recipe_2"),
+            (0, "registry_tag", "tag-one", "tag_1"),
+            (1, "crafting_recipe", "recipe-two", "recipe_2"),
         ]
         if not include_second:
             entries = entries[:1]
         return {
+            "_content_requirements": [{
+                "requirement_id": rid,
+                "coverage_ref": "resources_and_ui.data_resources",
+                "source_records": rows,
+            }],
             "_content_entities": [{
                 "kind": kind, "role": role, "entity_id": ident,
+                "requirement_refs": [rid],
                 "host_derived_resource_definition": True,
-            } for kind, role, ident in entries],
-            "modules": [{"module_id": ident} for _, _, ident in entries],
+                "source_resource_record_index": index,
+                "source_resource_record_sha256": hashlib.sha256(
+                    json.dumps(rows[index], ensure_ascii=False,
+                               sort_keys=True, separators=(",", ":"),
+                               default=str).encode("utf-8")
+                ).hexdigest(),
+            } for index, kind, role, ident in entries],
+            "modules": [{"module_id": ident} for _, _, _, ident in entries],
             "_implementation_facts": [{
-                "subject": ident, "fact_type": CONTENT_KIND_TO_FACT_TYPE[kind].value,
-            } for kind, _, ident in entries],
+                "subject": ident,
+                "fact_type": CONTENT_KIND_TO_FACT_TYPE[kind].value,
+            } for _, kind, _, ident in entries],
         }
     assert "resources_and_ui.data_resources" in content_owned_refs(
         structured, evidence(),
     )
     assert "resources_and_ui.data_resources" not in content_owned_refs(
         structured, evidence(include_second=False),
+    )
+    stale = evidence()
+    stale["_content_entities"][0]["source_resource_record_sha256"] = "0" * 64
+    assert "resources_and_ui.data_resources" not in content_owned_refs(
+        structured, stale,
+    )
+    foreign = evidence()
+    foreign["_content_entities"][0]["requirement_refs"] = ["other-requirement"]
+    assert "resources_and_ui.data_resources" not in content_owned_refs(
+        structured, foreign,
+    )
+    reordered = evidence()
+    reordered["_content_entities"][0]["source_resource_record_index"] = 1
+    assert "resources_and_ui.data_resources" not in content_owned_refs(
+        structured, reordered,
     )
 
 
