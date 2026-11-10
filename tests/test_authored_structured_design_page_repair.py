@@ -127,3 +127,38 @@ def test_entry_condition_prompt_contains_no_unrequested_domain_examples(feature)
     assert feature.lower() in joined
     assert "screen-opening event" not in joined
     assert "do not invent a ui merely" not in joined
+
+
+def test_all_canonical_concerns_share_one_semantic_authority_with_first_page():
+    """No section may rely on a different semantic contract during repair."""
+    from minecraft_mod_ai.planning_detail_slots import DETAIL_RECORDS
+    from minecraft_mod_ai.task_template_catalog import load_record_template
+
+    for section, concerns in DETAIL_RECORDS.items():
+        chunks = pack_section_concerns(
+            section, record_counts={name: 1 for name in concerns},
+        )
+        for concern in concerns:
+            page = next(chunk for chunk in chunks if chunk[0] == concern)
+            template = load_record_template(f"feature/{section}/{concern}")
+            messages = design._authored_chunk_messages(
+                "Original source requirement without domain assumptions",
+                section=section,
+                chunk_index=1,
+                chunk_count=len(chunks),
+                concerns=page,
+                completed={},
+                record_counts={concern: 1},
+            )
+            authoring = messages[-1]["content"]
+            assert template["task"] in authoring, (section, concern)
+            assert "Active concern semantic contract" in authoring
+            assert "Original source requirement" in authoring
+
+
+def test_generic_concern_contract_prevents_unrelated_result_as_activation():
+    from minecraft_mod_ai.task_template_catalog import load_record_template
+    contract = load_record_template("feature/behavior_contract/entry_conditions")
+    rules = " ".join(contract.get("rules", ())).lower()
+    assert "distinct activation event" in rules
+    assert "operation's output" in rules
