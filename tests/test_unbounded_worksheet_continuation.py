@@ -423,3 +423,45 @@ def test_required_state_actions_cannot_be_truncated_by_coverage_guess(monkeypatc
         design._generate_concern_pages(
             request, "updates", pages,
         )
+
+
+def test_reconciled_total_survives_checkpoint_resume(monkeypatch):
+    from copy import deepcopy
+    from dataclasses import replace
+    import json
+
+    class Checkpoint:
+        def __init__(self):
+            self.values = {}
+        def _key(self, feature, stage, inputs):
+            return feature["requirement_id"], stage, json.dumps(inputs, sort_keys=True, default=str)
+        def load_request_design_stage(self, feature, shared, stage, inputs):
+            return deepcopy(self.values.get(self._key(feature, stage, inputs)))
+        def save_request_design_stage(self, feature, shared, stage, inputs, value):
+            self.values[self._key(feature, stage, inputs)] = deepcopy(value)
+
+    performed, counts = _simulate_transport(monkeypatch, 1, repeat=True)
+    monkeypatch.setattr(
+        design, "_reconcile_duplicate_concern_continuation",
+        lambda *_args, **_kwargs: None,
+    )
+    checkpoint = Checkpoint()
+    request = replace(
+        _request("persistence", "stored_state", initial=1),
+        checkpoint=checkpoint,
+        feature={"requirement_id": "arbitrary_feature"},
+    )
+    first = design._author_section(request, allow_parallel=False)
+    assert len(first["specification"]["stored_state"]) == 1
+    assert counts == [1]
+    assert any(
+        "additional-total" in key[1] and value == 0
+        for key, value in checkpoint.values.items()
+    )
+    def fail(*_args, **_kwargs):
+        raise AssertionError("an accepted reconciled concern must resume from cache")
+    monkeypatch.setattr(design, "_generate_authored_chunk", fail)
+    monkeypatch.setattr(design, "_reconcile_duplicate_concern_continuation", fail)
+    monkeypatch.setattr(design, "_generate_concern_additional_record_total", fail)
+    resumed = design._author_section(request, allow_parallel=False)
+    assert resumed == first
