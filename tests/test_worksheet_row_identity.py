@@ -77,3 +77,17 @@ def test_partial_duplicate_subsets_preserve_first_occurrence_order():
     assert removed == 3
     assert [r["action"] for r in kept] == ["a", "b", "c", "d", "e"]
     assert [r["action"] for r in result_pages[0][1]["ops"]] == ["a", "b", "c", "d", "e"]
+
+
+def test_partial_shared_source_page_does_not_deduplicate_before_completion():
+    # A single field is shared, but the eventual records have distinct actions.
+    rows = [{"action": "plant", "source": "one request"},
+            {"action": "harvest", "source": "one request"}]
+    pages = [(1, {"ops": [{"source": "one request"}, {"source": "one request"}]}),
+             (2, {"ops": [{"action": "plant"}, {"action": "harvest"}]})]
+    compact, page_results, removed = compact_identical_completed_rows(
+        "ops", rows, pages, required_fields=("action", "source"),
+    )
+    assert removed == 0
+    assert len(compact) == 2
+    assert all(len(value["ops"]) == 2 for _, value in page_results)
