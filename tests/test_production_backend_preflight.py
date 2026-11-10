@@ -71,7 +71,10 @@ def test_host_owned_path_or_policy_does_not_require_content_backend(concern):
     )
 
 
-def test_candidate_only_is_not_an_approved_backend():
+def test_one_admitted_artifact_route_passes_the_global_feasibility_gate():
+    # The exact concern-to-leaf match is still verified during content
+    # lowering; this gate deliberately asks only whether ANY admitted route
+    # makes content production possible in principle.
     assert_resource_content_target_viable(
         _sections(["assets"]), _target(admitted=["minecraft/item/registration"]),
     )
