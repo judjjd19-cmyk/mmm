@@ -327,3 +327,60 @@ def test_registry_or_data_rows_cannot_be_waived_by_unrelated_content_facts():
             {"fact_type": "item_exists", "subject": "irrelevant_item"}
         ], "_content_entities": [], "modules": []},
     ) == frozenset()
+
+
+def test_all_materialized_data_resource_rows_require_distinct_matching_facts():
+    from minecraft_mod_ai.content_design_contract import CONTENT_KIND_TO_FACT_TYPE
+
+    rows = [
+        {"kind": "tag", "purpose": "tag-one", "owner": "runtime"},
+        {"kind": "crafting recipe", "purpose": "recipe-two", "owner": "runtime"},
+    ]
+    structured = _resource_section("data_resources", rows)
+    def evidence(include_second=True):
+        entries = [
+            ("registry_tag", "tag-one", "tag_1"),
+            ("crafting_recipe", "recipe-two", "recipe_2"),
+        ]
+        if not include_second:
+            entries = entries[:1]
+        return {
+            "_content_entities": [{
+                "kind": kind, "role": role, "entity_id": ident,
+                "host_derived_resource_definition": True,
+            } for kind, role, ident in entries],
+            "modules": [{"module_id": ident} for _, _, ident in entries],
+            "_implementation_facts": [{
+                "subject": ident, "fact_type": CONTENT_KIND_TO_FACT_TYPE[kind].value,
+            } for kind, _, ident in entries],
+        }
+    assert "resources_and_ui.data_resources" in content_owned_refs(
+        structured, evidence(),
+    )
+    assert "resources_and_ui.data_resources" not in content_owned_refs(
+        structured, evidence(include_second=False),
+    )
+
+
+def test_duplicate_data_resource_requests_cannot_share_one_resource_fact():
+    from minecraft_mod_ai.content_design_contract import CONTENT_KIND_TO_FACT_TYPE
+
+    rows = [
+        {"kind": "tag", "purpose": "shared-purpose", "owner": "runtime"},
+        {"kind": "tag", "purpose": "shared-purpose", "owner": "runtime"},
+    ]
+    structured = _resource_section("data_resources", rows)
+    data = {
+        "_content_entities": [{
+            "kind": "registry_tag", "role": "shared-purpose",
+            "entity_id": "one", "host_derived_resource_definition": True,
+        }],
+        "modules": [{"module_id": "one"}],
+        "_implementation_facts": [{
+            "subject": "one",
+            "fact_type": CONTENT_KIND_TO_FACT_TYPE["registry_tag"].value,
+        }],
+    }
+    assert "resources_and_ui.data_resources" not in content_owned_refs(
+        structured, data,
+    )
