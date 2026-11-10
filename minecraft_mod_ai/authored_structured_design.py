@@ -518,30 +518,50 @@ def _reconcile_duplicate_concern_continuation(
     accepted: Sequence[Mapping[str, Any]],
     rejected: Sequence[Mapping[str, Any]],
     remaining: int,
+    original_source_text: str | None = None,
 ) -> dict[str, str] | None:
-    """Check a failed continuation against the source, not its guessed count.
+    """Adjudicate a duplicate against the *named concern*, not all gameplay.
 
-    An additional-record total is a model estimate, not proof that another
-    source-owned behavior exists. An empty, independently authored coverage
-    gap ends only that concern; an evidenced missing action gets a final,
-    specifically targeted page attempt. Never treat duplicates as progress.
+    A model-counted continuation is not an executable obligation. Missing
+    outcomes in other concerns cannot force another activation record.
+    Independently authored feature paraphrases cannot cite themselves as
+    original user evidence.
     """
     from .fixed_template_generation import generate_fixed_template_value
+    from .task_template_catalog import load_record_template
 
+    # A focused planner prompt embeds model-authored summaries. Only the
+    # original user source span is an admissible quote authority.
+    source = str(original_source_text or prompt).strip()
+    if not source:
+        raise ValueError("AUTHORED_STRUCTURED_DESIGN_SOURCE_REQUIRED")
+
+    concern_template = load_record_template(f"feature/{section}/{concern}")
     schema = {
         "type": "object",
         "properties": {
+            "gap_status": {
+                "type": "string",
+                "enum": [
+                    "covered",
+                    "missing_current_concern",
+                    "missing_other_concern",
+                ],
+            },
             "source_quote": {"type": "string", "maxLength": 300},
             "missing_action": {"type": "string", "maxLength": 300},
         },
-        "required": ["source_quote", "missing_action"],
+        "required": ["gap_status", "source_quote", "missing_action"],
         "additionalProperties": False,
     }
     evidence = {
-        "original_request": prompt,
+        "original_user_source": source,
+        "active_feature_context": prompt,
         "section": section,
         "concern": concern,
         "concern_record_fields": DETAIL_RECORDS[section][concern].split(),
+        "concern_task": concern_template.get("task", ""),
+        "concern_rules": concern_template.get("rules", ()),
         "accepted_records": list(accepted),
         "rejected_repetition": list(rejected),
         "unfilled_estimated_slots": remaining,
@@ -551,19 +571,24 @@ def _reconcile_duplicate_concern_continuation(
         "planner",
         (
             {"role": "system", "content": (
-                "Audit whether the original source requirement still needs a "
-                "DISTINCT record IN THE NAMED CONCERN and its listed fields. "
-                "A downstream output, state change or UI result is NOT an extra "
-                "entry trigger unless it requires a distinct activation event; "
-                "similarly, do not count an activation as an extra output. "
-                "The previously guessed additional count is not evidence of a "
-                "missing behavior. A repeated record is not progress. If all "
-                "source-required actions for this concern are covered, return "
-                "empty strings for BOTH source_quote and missing_action. "
-                "Otherwise return ONE verbatim contiguous quote from "
-                "original_request supporting a missing behavior and a concrete "
-                "description of the DISTINCT missing action. Do not invent "
-                "features or use unrelated worksheet instructions as evidence."
+                "Audit ONLY whether another distinct record is required in "
+                "the NAMED worksheet concern. Its task, field names, and "
+                "existing accepted records define what that concern represents. "
+                "The original USER SOURCE, not any model-authored active feature "
+                "summary or guessed additional count, is the sole authority "
+                "for a missing obligation. 'covered': no separate record in "
+                "the named concern is required. 'missing_other_concern': "
+                "a different kind of behavior/result is needed but must be "
+                "authored under another concern; it is NOT a missing row in "
+                "this concern. 'missing_current_concern': the source requires "
+                "a distinct additional record with the NAMED concern's fields, "
+                "not just an unimplemented downstream outcome. For this last "
+                "case quote a contiguous exact string from original_user_source "
+                "and describe the separate concern-specific record; for "
+                "covered/missing_other_concern return empty strings for "
+                "source_quote and missing_action. Do not infer an additional "
+                "record merely because the accepted record does not implement "
+                "the entire game feature."
             )},
             {"role": "user", "content": json.dumps(
                 evidence, ensure_ascii=False, sort_keys=True, default=str,
@@ -571,19 +596,26 @@ def _reconcile_duplicate_concern_continuation(
         ),
         response_schema=schema,
         enable_tools=False,
-        description=f"Reconcile semantic continuation for {section}.{concern}.",
+        description=f"Constrain continuation scope for {section}.{concern}.",
         output_token_ceiling=structured_output_token_ceiling(schema),
     )
     Draft202012Validator(schema).validate(decision)
+    status = decision["gap_status"]
     source_quote = decision["source_quote"].strip()
     missing_action = decision["missing_action"].strip()
-    if not source_quote and not missing_action:
+    if status != "missing_current_concern":
+        if source_quote or missing_action:
+            raise ValueError(
+                "AUTHORED_STRUCTURED_DESIGN_CONCERN_SCOPE_CONTRADICTION: "
+                f"{section}.{concern}: unrelated/covered concern cannot "
+                "claim a new record with positive missing-action evidence"
+            )
         return None
-    if not source_quote or not missing_action or source_quote not in prompt:
+    if not source_quote or not missing_action or source_quote not in source:
         raise ValueError(
             "AUTHORED_STRUCTURED_DESIGN_CONTINUATION_UNGROUNDED_GAP: "
-            f"{section}.{concern} review did not identify a source-backed "
-            "distinct remaining behavior"
+            f"{section}.{concern} review did not identify a verbatim "
+            "source-backed distinct concern record"
         )
     return {"source_quote": source_quote, "missing_action": missing_action}
 
@@ -1125,7 +1157,7 @@ def _concern_batch_cache_input(
             for index, page in pages
         ],
         "count": count,
-        "semantic_contract_revision": "source_event_and_gap_target_v2",
+        "semantic_contract_revision": "source_authority_concern_scope_v4",
         "base_context": base_context,
         "prior_digest": prior_digest,
         "state_symbols": (
@@ -1447,7 +1479,7 @@ def _generate_concern_pages(
         # first page so a restarted run does not change its remaining count.
         total_stage = request.section + "::" + concern + "::additional-total"
         total_inputs = {
-            "semantic_contract_revision": "source_event_and_gap_target_v2",
+            "semantic_contract_revision": "source_authority_concern_scope_v4",
             "prompt": request.prompt,
             "completed": request.completed,
             "first_rows": accepted,
@@ -1630,6 +1662,14 @@ def _generate_concern_pages(
                                 accepted=accepted,
                                 rejected=next_rows,
                                 remaining=remaining,
+                                original_source_text=(
+                                    str(
+                                        (request.feature.get("source_span") or {})
+                                        .get("text") or ""
+                                    ).strip()
+                                    if isinstance(request.feature, Mapping)
+                                    else None
+                                ),
                             )
                             # A model-estimated total must not silently override
                             # source-owned action count invariants.
