@@ -1,8 +1,8 @@
-"""Independent source-only authority for runtime owner-identity transfers.
+"""Source-only semantic authorization for transfer of canonical runtime state.
 
-A worksheet row containing a copy_rule is not evidence that the user
-requested a state transfer. Positive proof must come from the original
-feature requirement alone, never from the model-authored transfer record.
+A worksheet record is a proposal, not evidence that the user requested its
+operation. State-copy semantics are defined by the source/target contexts and
+the transported payload, never by game-specific vocabulary.
 """
 from __future__ import annotations
 
@@ -52,16 +52,16 @@ def classify_source_transfer_intent(
     *,
     original_source_excerpt: str | None = None,
 ) -> str:
-    """Authorize an owner-identity copy using ONLY the original requirement.
+    """Authorize a canonical-state handoff using only the source requirement.
 
-    Updating a value of the same world/player, writing a save file, changing
-    a calendar phase, transferring an item, or executing a recipe is not a
-    transfer across distinct runtime-owner identities. Classification never
-    uses the worksheet's event or copy_rule as source evidence.
+    A state transfer requires the *same logical state* to be copied or handed
+    off from one runtime ownership/lifetime context into a distinct context.
+    Mutating one context or persisting it in-place does not create a transfer.
+    This operation definition is independent of game genre and target APIs.
 
-    For genuine positive obligations require a grounded verbatim source quote
-    and a described old owner, new owner and payload. If a model cannot
-    ground a positive claim, fail closed instead of assigning a runtime hook.
+    Positive assertions must cite an exact user-source span and identify
+    both contexts and the state payload; otherwise fail closed. Backends are
+    selected separately, so a valid but unsupported transfer remains required.
     """
     source = str(source_requirement or "").strip()
     if not source:
@@ -85,25 +85,28 @@ def classify_source_transfer_intent(
         router, "planner",
         (
             {"role": "system", "content": (
-                "Decide from ONLY the supplied original user feature requirement "
-                "whether it explicitly requires state values to be COPIED from "
-                "one runtime owner identity to a DIFFERENT replacement owner "
-                "identity across an owner lifecycle. Do not infer a transfer "
-                "from ordinary variable updates, saving/loading, modifying "
-                "world state, changing seasons, changing inventory contents, "
-                "crafting, or event handling. An ordinary event affecting the "
-                "SAME owner does not create a new owner identity. "
-                "Classify player_respawn_transfer only for state carried from "
-                "the old player to the replacement player on Minecraft respawn; "
-                "other_state_transfer only for a different genuinely required "
-                "owner-identity copy. Otherwise classify not_a_state_transfer. "
-                "For NOT a transfer, put empty strings in all other fields. "
-                "For a genuine transfer, quote one contiguous exact span of the "
-                "ORIGINAL USER SOURCE EXCERPT, when provided, establishing "
-                "this active feature's copy obligation (not another feature), "
-                "and identify the old owner, replacement owner and exact state "
-                "copied. Do not invent an obligation or derive one from a "
-                "worksheet record (none is provided)."
+                "Classify the REQUIRED operation from the original user feature "
+                "requirement alone. A canonical-state transfer copies or hands off "
+                "an existing logical state value from one runtime ownership or "
+                "lifetime context into a DIFFERENT destination context, preserving "
+                "that value's identity across the boundary. A modification to "
+                "values within a single context, persistence input/output for the "
+                "same context, and an action producing a new result are NOT "
+                "automatically state transfers. Do not infer a state transfer "
+                "from the presence of a variable, event, storage, or a worksheet "
+                "field. Only classify player_respawn_transfer for a required "
+                "state handoff from the original player to its replacement "
+                "during Minecraft player respawn. Classify all other required "
+                "cross-context state handoffs as other_state_transfer, regardless "
+                "of current backend support. If no transfer is required, choose "
+                "not_a_state_transfer and leave all other fields empty. For a "
+                "positive claim, cite one EXACT contiguous quote from the "
+                "original user source excerpt when supplied (otherwise from "
+                "the original request). Identify the source context, destination "
+                "context, and the state payload using old_runtime_owner, "
+                "new_runtime_owner, and copied_state. The two contexts must "
+                "represent different owners or lifetimes. Never fabricate a "
+                "transfer or decide based on an authored design record."
             )},
             {"role": "user", "content": request_input},
         ),
@@ -115,6 +118,17 @@ def classify_source_transfer_intent(
     Draft202012Validator(_SOURCE_INTENT_SCHEMA).validate(result)
     classification = result["classification"]
     if classification == "not_a_state_transfer":
+        # A negative decision cannot simultaneously assert an encoded copy.
+        # Treat an internally contradictory model completion as unresolved
+        # rather than silently erasing an actual source-owned obligation.
+        if any(str(result[field]).strip() for field in (
+            "source_quote", "old_runtime_owner",
+            "new_runtime_owner", "copied_state",
+        )):
+            raise ValueError(
+                "PERSISTENCE_TRANSFER_SOURCE_CONTRADICTORY_DECISION: "
+                "negative transfer classification includes positive copy evidence"
+            )
         return classification
     quote = result["source_quote"].strip()
     old = result["old_runtime_owner"].strip()
@@ -127,7 +141,7 @@ def classify_source_transfer_intent(
     ):
         raise ValueError(
             "PERSISTENCE_TRANSFER_SOURCE_PROOF_INVALID: positive transfer "
-            "claim requires an exact original source span, distinct owner "
-            "identities and the copied state payload"
+            "claim requires an exact original source span, distinct runtime "
+            "contexts and the copied state payload"
         )
     return classification

@@ -183,3 +183,66 @@ def test_source_only_prompt_carries_original_span_without_draft_worksheet(monkey
         "active_feature_statement": summary,
         "original_user_source_excerpt": original,
     }]
+
+
+def test_negative_classification_with_positive_copy_claim_fails_closed(monkeypatch):
+    monkeypatch.setattr(
+        fixed, "generate_fixed_template_value",
+        lambda *_a, **_kw: {
+            "classification": "not_a_state_transfer",
+            "source_quote": "copy state into a distinct context",
+            "old_runtime_owner": "A",
+            "new_runtime_owner": "B",
+            "copied_state": "energy",
+        },
+    )
+    with pytest.raises(ValueError, match="SOURCE_CONTRADICTORY_DECISION"):
+        classify_source_transfer_intent(
+            object(), "copy state into a distinct context",
+        )
+
+
+@pytest.mark.parametrize("source,target,payload", [
+    ("tenant A", "tenant B", "credit balance"),
+    ("world instance old", "world instance new", "quest progress"),
+    ("robot controller previous", "robot controller successor", "task memory"),
+    ("actor epoch 1", "actor epoch 2", "remaining resource"),
+    ("entity original", "entity clone", "mod-owned attributes"),
+    ("session old", "session restored", "persistent counters"),
+    ("simulation branch left", "simulation branch right", "owned vectors"),
+])
+def test_transfer_semantics_accept_multiple_unrelated_runtime_contexts(
+    monkeypatch, source, target, payload,
+):
+    # The contract is structural and does not depend on named game objects.
+    statement = f"Copy {payload} from {source} into {target}."
+    def fake(*_a, **_kw):
+        return {
+            "classification": "other_state_transfer",
+            "source_quote": statement,
+            "old_runtime_owner": source,
+            "new_runtime_owner": target,
+            "copied_state": payload,
+        }
+    monkeypatch.setattr(fixed, "generate_fixed_template_value", fake)
+    assert classify_source_transfer_intent(object(), statement) == "other_state_transfer"
+
+
+def test_prompt_includes_no_prior_gameplay_regression_fixtures(monkeypatch):
+    source = "Transfer counter X from runtime context A into context B."
+    seen = []
+    def fake(_router, _role, messages, *, response_schema, **_kw):
+        seen.append(messages[0]["content"].lower())
+        return {
+            "classification": "other_state_transfer",
+            "source_quote": source,
+            "old_runtime_owner": "context A",
+            "new_runtime_owner": "context B",
+            "copied_state": "counter X",
+        }
+    monkeypatch.setattr(fixed, "generate_fixed_template_value", fake)
+    assert classify_source_transfer_intent(object(), source) == "other_state_transfer"
+    assert all(
+        forbidden not in seen[0]
+        for forbidden in ("season", "crop", "recipe", "cooking", "farm")
+    )
