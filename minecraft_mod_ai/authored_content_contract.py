@@ -291,22 +291,27 @@ def content_owned_refs(
     structured_sections: Mapping[str, Any],
     content_design: Mapping[str, Any] | None,
 ) -> frozenset[str]:
-    """Return resource/UI refs owned outside Typed PlanIR platform modules.
+    """Return only externally implemented resource/UI coverage refs.
 
-    Path binding is always host-owned: artifact implementations choose concrete
-    output paths deterministically. Other content concerns are externally covered
-    only after the persisted content graph contains implementation facts.
+    Host-created file-path placement is owned by artifact production. A design
+    instruction to create a registry, data file, GUI or interaction is NOT
+    implementation evidence: it remains required by Typed PlanIR unless
+    source-bound content facts with the correct semantics prove otherwise.
     """
 
     records = active_concern_records(
         structured_sections,
         "resources_and_ui",
     )
-    owned = {
-        f"resources_and_ui.{concern}"
-        for concern in CONTENT_GRAPH_HOST_CONSTRAINT_CONCERNS
-        if records.get(concern)
-    }
+    # Paths are host-owned artifact placement constraints. Merely having a
+    # registry or data-resource *description*, however, does not prove that
+    # a registry binding, tag or recipe file was generated. Those active
+    # concerns must remain for a real Typed PlanIR/platform implementation
+    # unless a separately verified implementation receipt is available.
+    owned = (
+        {"resources_and_ui.paths"}
+        if records.get("paths") else set()
+    )
 
     design = content_design if isinstance(content_design, Mapping) else {}
     if "_content_requirements" in design:

@@ -44,7 +44,7 @@ def _resource_section(concern: str, rows: list[dict]) -> dict:
     }
 
 
-def test_registry_constraint_is_externally_owned_without_synthetic_entity() -> None:
+def test_registry_constraint_requires_backend_even_without_synthetic_entity() -> None:
     structured = _resource_section(
         "registries",
         [{
@@ -54,12 +54,10 @@ def test_registry_constraint_is_externally_owned_without_synthetic_entity() -> N
         }],
     )
 
-    assert content_owned_refs(structured, {}) == frozenset({
-        "resources_and_ui.registries",
-    })
+    assert content_owned_refs(structured, {}) == frozenset()
 
 
-def test_data_resource_constraint_is_externally_owned_without_synthetic_entity() -> None:
+def test_data_resource_requires_backend_even_without_synthetic_entity() -> None:
     structured = _resource_section(
         "data_resources",
         [{
@@ -69,9 +67,7 @@ def test_data_resource_constraint_is_externally_owned_without_synthetic_entity()
         }],
     )
 
-    assert content_owned_refs(structured, {}) == frozenset({
-        "resources_and_ui.data_resources",
-    })
+    assert content_owned_refs(structured, {}) == frozenset()
 
 
 def test_host_constraints_are_preserved_without_driver_requirements() -> None:
@@ -288,3 +284,46 @@ def test_runtime_ui_concerns_have_separate_typed_platform_owners():
                 "resources_and_ui.displayed_state"],
     ) == ("resources_and_ui.interactions",
           "resources_and_ui.displayed_state")
+
+
+def test_only_file_path_placement_is_automatically_host_covered():
+    from minecraft_mod_ai.typed_platform_ir import platform_coverable_refs
+    source = _resource_section(
+        "paths",
+        [{field: "source path requirement" for field in
+          DETAIL_RECORDS["resources_and_ui"]["paths"].split()}],
+    )
+    assert content_owned_refs(source, {}) == frozenset({
+        "resources_and_ui.paths"
+    })
+    # Registry/data-resource implementation is a real backend obligation.
+    assert "resources_and_ui.registries" in platform_coverable_refs(
+        "item", ["resources_and_ui.registries"],
+    )
+    assert "resources_and_ui.data_resources" in platform_coverable_refs(
+        "item", ["resources_and_ui.data_resources"],
+    )
+
+
+def test_registry_or_data_rows_cannot_be_waived_by_unrelated_content_facts():
+    from minecraft_mod_ai.planning_detail_slots import DETAIL_RECORDS
+    specification = {
+        name: [] for name in DETAIL_RECORDS["resources_and_ui"]
+    }
+    for concern in ("registries", "data_resources"):
+        specification[concern] = [
+            {key: "authored requirement"
+             for key in DETAIL_RECORDS["resources_and_ui"][concern].split()}
+        ]
+    specification["inapplicable_concerns"] = []
+    structured = {
+        "resources_and_ui": {
+            "specification": specification, "constraint_evidence_refs": [],
+        }
+    }
+    assert content_owned_refs(
+        structured,
+        {"_implementation_facts": [
+            {"fact_type": "item_exists", "subject": "irrelevant_item"}
+        ], "_content_entities": [], "modules": []},
+    ) == frozenset()
