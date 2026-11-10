@@ -18,6 +18,7 @@ from copy import deepcopy
 from typing import Any
 
 from jsonschema import Draft202012Validator
+from .source_transfer_intent import classify_source_transfer_intent
 
 _NATIVE_PLAYER_RESPAWN_EVENTS = frozenset({"respawn", "player_respawn"})
 _TRANSFER_CLASSES = (
@@ -356,7 +357,24 @@ def resolve_transfer_obligations(
         CONTEXT_PRESSURE, completion_boundary_error,
     )
 
-    decisions: dict[int, str] = {}
+    # Source-first authority: a model-authored copy_rule cannot itself prove
+    # that the user asked to copy state between distinct runtime identities.
+    # Review each source requirement ONCE, without presenting any worksheet row.
+    # A false transfer row is discarded only after the independent behavioral
+    # obligation + verification coverage check below.
+    source_intents: dict[str, str] = {}
+    for item in source_input:
+        owner = item["source_requirement_id"]
+        if owner not in source_intents:
+            source_intents[owner] = classify_source_transfer_intent(
+                router, item["source_requirement"],
+            )
+
+    decisions: dict[int, str] = {
+        item["row_index"]: "not_a_state_transfer"
+        for item in source_input
+        if source_intents[item["source_requirement_id"]] == "not_a_state_transfer"
+    }
 
     def evaluate_page(page: tuple[int, ...]) -> None:
         if not page:
@@ -412,16 +430,32 @@ def resolve_transfer_obligations(
             index: response[f"row_{index}"] for index in page
         })
 
-    # This is only a model transport page, never a limit on total obligations.
-    # Complete pages are formed until every input row is classified.
-    for offset in range(0, len(rows), 8):
-        evaluate_page(tuple(range(offset, min(len(rows), offset + 8))))
+    # A row authored under the wrong worksheet column does not get to ask
+    # the same model to justify a state-copy hook it was never authorized to
+    # create. Only positively grounded source obligations need row-level
+    # review. Batching remains unbounded for legitimately many obligations.
+    pending = tuple(
+        item["row_index"] for item in source_input
+        if source_intents[item["source_requirement_id"]] != "not_a_state_transfer"
+    )
+    for offset in range(0, len(pending), 8):
+        evaluate_page(pending[offset:offset + 8])
 
     kept = []
     rejected = []
     for index, row in enumerate(rows):
         classification = decisions[index]
         owner = source_input[index]["source_requirement_id"]
+        source_intent = source_intents[owner]
+        if (source_intent != "not_a_state_transfer"
+                and classification != source_intent):
+            raise ValueError(
+                "PERSISTENCE_TRANSFER_SOURCE_ROW_MISMATCH: "
+                f"source-backed owner-transfer class {source_intent!r} "
+                f"does not match authored row {index} class {classification!r}; "
+                "neither the source obligation nor the runtime hook may be "
+                "silently reinterpreted or discarded"
+            )
         if classification == "not_a_state_transfer":
             if not _other_authored_obligation(
                 updated, owner, unscoped=unscoped,
