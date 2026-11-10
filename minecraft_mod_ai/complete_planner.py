@@ -462,6 +462,21 @@ class CompleteGameDesignPlanner:
         bound_adapter = (
             self.adapter or getattr(self.router, "_mmm_target_adapter", None)
         )
+        if bound_adapter is None:
+            # Direct callers may only have the explicitly selected target key
+            # rather than the resolved adapter object. Resolve its pinned
+            # execution receipt now, before any production model work.
+            version = (
+                getattr(self.router, "_mmm_requested_minecraft_version", None)
+                or getattr(self.router, "_mmm_existing_minecraft_version", None)
+            )
+            loader = (
+                getattr(self.router, "_mmm_requested_loader", None)
+                or getattr(self.router, "_mmm_existing_loader", None)
+            )
+            if version and loader:
+                from .platform_catalog import adapter_for_target
+                bound_adapter = adapter_for_target(str(version), str(loader))
         if bound_adapter is not None:
             from .production_backend_preflight import (
                 assert_resource_content_target_viable,

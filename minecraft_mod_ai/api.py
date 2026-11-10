@@ -388,6 +388,22 @@ def _prepare_production_scaffold(
 ) -> Any | None:
     """Create the real fresh-project scaffold before any production model work."""
     if session.existing_input is not None or getattr(proposal, "existing_input_sha256", ""):
+        # Imported/edited projects must not bypass content-backend admission.
+        # The existing source inventory is not a receipt for NEW requested
+        # resources or runtime interfaces.
+        if isinstance(proposal, AuthoredPlan) and platform is not None:
+            from .platform_catalog import adapter_for_lock_values
+            from .target_contract import TargetContract
+            from .production_backend_preflight import (
+                assert_resource_content_target_viable,
+            )
+            pinned = (
+                platform if isinstance(platform, TargetContract)
+                else adapter_for_lock_values(platform)
+            )
+            assert_resource_content_target_viable(
+                proposal.structured_sections, pinned,
+            )
         return platform
     from .platform_catalog import adapter_for_lock_values
     from .target_contract import TargetContract
