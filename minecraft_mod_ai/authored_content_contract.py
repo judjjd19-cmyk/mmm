@@ -287,6 +287,61 @@ def content_request_catalog(
     }
 
 
+def _materialized_resource_rows_proven(
+    source_rows: list[dict[str, Any]],
+    design: Mapping[str, Any],
+) -> bool:
+    """Prove EVERY declared data-resource definition has an actual fact/module.
+
+    A tag or recipe authored by the host may already be implemented. Requiring
+    Typed PlanIR to regenerate the same data would duplicate registry entries.
+    Conversely, one existing recipe cannot waive several different source rows.
+    Unknown definition kinds remain open obligations rather than guessing.
+    """
+    from .content_design_contract import resource_definition_kind_for_data_resource
+
+    modules = {
+        row.get("module_id")
+        for row in design.get("modules", ())
+        if isinstance(row, Mapping)
+    }
+    facts = {
+        (row.get("subject"), row.get("fact_type"))
+        for row in design.get("_implementation_facts", ())
+        if isinstance(row, Mapping)
+    }
+    unmatched: list[tuple[str, str]] = []
+    for row in source_rows:
+        if not isinstance(row, Mapping):
+            return False
+        kind = resource_definition_kind_for_data_resource(row.get("kind", ""))
+        purpose = str(row.get("purpose") or "").strip()[:128]
+        if kind is None or not purpose:
+            return False
+        unmatched.append((kind, purpose))
+
+    candidates = []
+    for node in design.get("_content_entities", ()):
+        if not isinstance(node, Mapping) or node.get("host_derived_resource_definition") is not True:
+            continue
+        kind = node.get("kind")
+        entity_id = node.get("entity_id")
+        if (
+            kind in CONTENT_KIND_TO_FACT_TYPE
+            and entity_id in modules
+            and (entity_id, CONTENT_KIND_TO_FACT_TYPE[kind].value) in facts
+        ):
+            candidates.append((kind, str(node.get("role") or "").strip()))
+
+    for required in unmatched:
+        try:
+            index = candidates.index(required)
+        except ValueError:
+            return False
+        candidates.pop(index)
+    return bool(unmatched)
+
+
 def content_owned_refs(
     structured_sections: Mapping[str, Any],
     content_design: Mapping[str, Any] | None,
@@ -314,6 +369,12 @@ def content_owned_refs(
     )
 
     design = content_design if isinstance(content_design, Mapping) else {}
+    # Real host-derived resource definitions are valid implementation evidence.
+    # Match all source rows to distinct proven facts, never a partial subset.
+    if records.get("data_resources") and _materialized_resource_rows_proven(
+        records["data_resources"], design,
+    ):
+        owned.add("resources_and_ui.data_resources")
     if "_content_requirements" in design:
         requirements = design["_content_requirements"]
         if not isinstance(requirements, list):
