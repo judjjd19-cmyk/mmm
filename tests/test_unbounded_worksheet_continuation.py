@@ -465,3 +465,92 @@ def test_reconciled_total_survives_checkpoint_resume(monkeypatch):
     monkeypatch.setattr(design, "_generate_concern_additional_record_total", fail)
     resumed = design._author_section(request, allow_parallel=False)
     assert resumed == first
+
+
+def test_reconciled_source_gap_authors_new_entry_event_even_if_standard_model_repeats(monkeypatch):
+    """Regression for a small model stuck on an unrelated menu-open trigger."""
+    from minecraft_mod_ai.worksheet_atomic_chunker import worksheet_chunk_schema
+    from minecraft_mod_ai import fixed_template_generation
+
+    monkeypatch.setattr(
+        design, "_generate_concern_additional_record_total",
+        lambda *_a, **_kw: 1,
+    )
+    monkeypatch.setattr(
+        design, "_reconcile_duplicate_concern_continuation",
+        lambda *_a, **_kw: {
+            "source_quote": "season changes",
+            "missing_action": "When the season changes, update the available crops.",
+        },
+    )
+    seen = []
+    def repeating_generation(_router, _prompt, *, page, record_counts, **_kw):
+        fields = page.concerns.field_projection["entry_conditions"]
+        return {"entry_conditions": [
+            {f: ("player opens farm menu" if f == "trigger" else "farm")
+             for f in fields}
+            for _ in range(record_counts["entry_conditions"])
+        ]}
+    def author_targeted(_router, _role, messages, *, response_schema, **_kw):
+        body = messages[-1]["content"]
+        seen.append(body)
+        assert "When the season changes" in body
+        assert "player opens farm menu" in body
+        return {"entry_conditions": [{
+            "trigger": "server season transition updates farmable crop eligibility",
+            "owner": "farm",
+        }]}
+    monkeypatch.setattr(design, "_generate_authored_chunk", repeating_generation)
+    monkeypatch.setattr(
+        fixed_template_generation, "generate_fixed_template_value",
+        author_targeted,
+    )
+    request = _request("behavior_contract", "entry_conditions", initial=1)
+    indexed = [
+        (index, page) for index, page in enumerate(request.chunks, 1)
+        if page[0] == "entry_conditions"
+    ]
+    rows, results = design._generate_concern_pages(
+        request, "entry_conditions", indexed,
+    )
+    assert len(rows) == 2
+    assert rows[1]["trigger"].startswith("server season transition")
+    assert seen and all(len(value["entry_conditions"]) == 2 for _, value in results)
+
+
+def test_targeted_source_gap_cannot_canonize_prior_repeated_rows(monkeypatch):
+    from minecraft_mod_ai import fixed_template_generation
+
+    monkeypatch.setattr(
+        design, "_generate_concern_additional_record_total",
+        lambda *_a, **_kw: 1,
+    )
+    monkeypatch.setattr(
+        design, "_reconcile_duplicate_concern_continuation",
+        lambda *_a, **_kw: {
+            "source_quote": "another behavior",
+            "missing_action": "a distinct gameplay transition",
+        },
+    )
+    def repeat(_router, _prompt, *, page, record_counts, **_kw):
+        return {"entry_conditions": [{
+            "trigger": "same",
+            "owner": "authority",
+        }]}
+    monkeypatch.setattr(design, "_generate_authored_chunk", repeat)
+    monkeypatch.setattr(
+        fixed_template_generation, "generate_fixed_template_value",
+        lambda *_a, **_kw: {"entry_conditions": [{
+            "trigger": "same",
+            "owner": "authority",
+        }]},
+    )
+    request = _request("behavior_contract", "entry_conditions", initial=1)
+    indexed = [
+        (index, page) for index, page in enumerate(request.chunks, 1)
+        if page[0] == "entry_conditions"
+    ]
+    with pytest.raises(ValueError, match="CONTINUATION_NO_PROGRESS"):
+        design._generate_concern_pages(
+            request, "entry_conditions", indexed,
+        )

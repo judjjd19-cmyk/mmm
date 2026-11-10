@@ -280,6 +280,14 @@ def _authored_chunk_messages(
                 ensure_ascii=False, sort_keys=True,
             )
         )
+    if section == "behavior_contract" and "entry_conditions" in concerns:
+        user_parts.append(
+            "Entry conditions describe the ACTUAL EVENT that activates the "
+            "requested feature. A screen-opening event is not a substitute for "
+            "a world, time, state, or gameplay event unless the ACTIVE feature "
+            "specifically requests opening a screen. Do not invent a UI merely "
+            "to supply an entry condition."
+        )
     user_parts.append(
         worksheet_chunk_prompt(
             section,
@@ -1111,6 +1119,7 @@ def _concern_batch_cache_input(
             for index, page in pages
         ],
         "count": count,
+        "semantic_contract_revision": "source_event_and_gap_target_v2",
         "base_context": base_context,
         "prior_digest": prior_digest,
         "state_symbols": (
@@ -1174,6 +1183,90 @@ def _save_accepted_concern_batch(
             for index, value in pages
         ],
     )
+
+
+def _generate_source_gap_targeted_page(
+    router: Any,
+    prompt: str,
+    *,
+    page: _PlannerPageRequest,
+    record_counts: Mapping[str, int],
+    section_context: Mapping[str, Any],
+    state_symbols: Any = None,
+) -> dict[str, Any]:
+    """Use an independent, source-specific authoring request after repetition.
+
+    The ordinary authoring prompt can be a fixed point for a small model, even
+    when told three times not to repeat its last page. A semantic gap reviewer
+    can identify a different action. Give that action its own bounded JSON
+    authoring call without the previous worksheet prompt or rejected
+    completion as a completion example. The host still validates the
+    canonical page and its duplicate identities before accepting anything.
+    """
+    from .fixed_template_generation import generate_fixed_template_value
+    from .worksheet_atomic_chunker import worksheet_chunk_schema
+    from .planning_timing_provenance import invented_numeric_timing_fields
+
+    concern = str(page.concerns[0])
+    gap = section_context.get("uncovered_source_action")
+    if not isinstance(gap, Mapping) or not str(gap.get("missing_action", "")).strip():
+        raise ValueError("AUTHORED_STRUCTURED_GAP_ACTION_REQUIRED")
+    schema = worksheet_chunk_schema(
+        page.section, page.concerns,
+        record_counts=record_counts, state_symbols=state_symbols,
+    )
+    evidence = {
+        "original_feature_request": prompt,
+        "source_quote": gap["source_quote"],
+        "required_missing_behavior": gap["missing_action"],
+        "active_section": page.section,
+        "active_concern": concern,
+        "fields_to_author": list(page.concerns.field_projection[concern]),
+        "record_count": record_counts[concern],
+        "already_accepted_canonical_records": (
+            section_context.get("accepted_prior_records", {}).get(concern, ())
+        ),
+        "partial_rows_for_this_new_page": section_context.get(concern, ()),
+    }
+    value = generate_fixed_template_value(
+        router, "planner", (
+            {"role": "system", "content": (
+                "Author the indicated MISSING source-required behavior as a NEW "
+                "canonical record of the specified concern, with exactly the "
+                "specified fields and row count. Work from the specific "
+                "missing behavior, NOT a prior model output. For a trigger or "
+                "entry condition, specify the event that INITIATES the missing "
+                "behavior, not the behavior's result; for an output or state "
+                "change, specify the actual result. A UI action is only an "
+                "activation if the active user feature requires that UI. "
+                "Never copy previously accepted records, never fabricate "
+                "neighboring features, and preserve the identities and order "
+                "of any partial rows for this NEW page. No placeholders."
+            )},
+            {"role": "user", "content": json.dumps(
+                evidence, ensure_ascii=False, sort_keys=True, default=str,
+            )},
+        ),
+        response_schema=schema,
+        media_paths=(),
+        enable_tools=False,
+        description=(
+            f"Source-specific canonical gap repair for {page.section}.{concern}."
+        ),
+        output_token_ceiling=structured_output_token_ceiling(schema),
+    )
+    value = _normalize_authored_nullable_absence(value, schema)
+    Draft202012Validator(schema).validate(value)
+    missing = _unresolved_authored_page(
+        value, schema, section=page.section, section_context=section_context,
+    ) + invented_numeric_timing_fields(
+        prompt, section=page.section, concern=concern, value=value,
+    )
+    if missing:
+        raise ValueError(
+            "AUTHORED_STRUCTURED_GAP_PAGE_UNAUTHORED: " + ", ".join(missing)
+        )
+    return deepcopy(dict(value))
 
 
 def _generate_concern_pages(
@@ -1328,6 +1421,7 @@ def _generate_concern_pages(
         # first page so a restarted run does not change its remaining count.
         total_stage = request.section + "::" + concern + "::additional-total"
         total_inputs = {
+            "semantic_contract_revision": "source_event_and_gap_target_v2",
             "prompt": request.prompt,
             "completed": request.completed,
             "first_rows": accepted,
@@ -1454,19 +1548,33 @@ def _generate_concern_pages(
                                 f"structured.{request.section}.page",
                                 count=(next_count if request.section == "state_model" else 1),
                             )
-                        value = _generate_authored_chunk(
-                            request.router,
-                            request.prompt,
-                            page=page,
-                            state_symbols=next_symbols,
-                            section_context=page_context,
-                            record_counts={concern: next_count},
-                            on_additional_call=(
-                                (lambda: request.budget.consume(
-                                    f"structured.{request.section}.page_recovery"
-                                )) if request.budget is not None else None
-                            ),
-                        )
+                        if (
+                            retry_attempt == 2
+                            and "uncovered_source_action" in continuation
+                            and request.section != "state_model"
+                        ):
+                            value = _generate_source_gap_targeted_page(
+                                request.router,
+                                request.prompt,
+                                page=page,
+                                state_symbols=next_symbols,
+                                section_context=page_context,
+                                record_counts={concern: next_count},
+                            )
+                        else:
+                            value = _generate_authored_chunk(
+                                request.router,
+                                request.prompt,
+                                page=page,
+                                state_symbols=next_symbols,
+                                section_context=page_context,
+                                record_counts={concern: next_count},
+                                on_additional_call=(
+                                    (lambda: request.budget.consume(
+                                        f"structured.{request.section}.page_recovery"
+                                    )) if request.budget is not None else None
+                                ),
+                            )
                         rows = value.get(concern)
                         if not isinstance(rows, list) or len(rows) != next_count:
                             raise ValueError(
