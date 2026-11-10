@@ -404,6 +404,7 @@ def test_semantic_coverage_review_rejects_unquoted_missing_action(monkeypatch):
     monkeypatch.setattr(
         fixed_template_generation, "generate_fixed_template_value",
         lambda *_args, **_kwargs: {
+            "gap_status": "missing_current_concern",
             "source_quote": "not from the user request",
             "missing_action": "invented requirement",
         },
@@ -629,3 +630,137 @@ def test_rows_with_same_requirement_and_evidence_but_distinct_symbols_are_preser
     assert len(rows) == 2
     assert {row["verified_symbol"] for row in rows} == {"symbol_A", "symbol_B"}
     assert all(len(value["target_bindings"]) == 2 for _, value in result_pages)
+
+
+@pytest.mark.parametrize("concern", (
+    "entry_conditions", "outputs", "success_postconditions",
+))
+def test_cross_concern_gap_never_creates_extra_record_in_current_concern(
+    monkeypatch, concern,
+):
+    """Incomplete gameplay outcome is not evidence of another activation row."""
+    from minecraft_mod_ai import fixed_template_generation
+    calls = []
+    def classify(_router, _role, messages, *, response_schema, **_kwargs):
+        calls.append(messages[-1]["content"])
+        assert "concern_record_fields" in calls[-1]
+        assert "original_user_source" in calls[-1]
+        return {
+            "gap_status": "missing_other_concern",
+            "source_quote": "", "missing_action": "",
+        }
+    monkeypatch.setattr(
+        fixed_template_generation, "generate_fixed_template_value", classify,
+    )
+    assert design._reconcile_duplicate_concern_continuation(
+        object(), "generated description: implement several independent features",
+        section="behavior_contract", concern=concern,
+        accepted=[{"trigger": "event-A", "owner": "component"}],
+        rejected=[{"trigger": "event-A", "owner": "component"}],
+        remaining=12,
+        original_source_text="Original user requirement with other results.",
+    ) is None
+    assert calls
+
+
+def test_reconciler_never_uses_generated_feature_description_as_source_proof(
+    monkeypatch,
+):
+    from minecraft_mod_ai import fixed_template_generation
+    original = "The user requested a general operation on the runtime."
+    generated = "Add another copy of every event with invented extra effects."
+    def answer(_router, _role, messages, *, response_schema, **_kwargs):
+        import json
+        request = json.loads(messages[-1]["content"])
+        assert request["original_user_source"] == original
+        assert generated in request["active_feature_context"]
+        return {
+            "gap_status": "missing_current_concern",
+            "source_quote": generated,
+            "missing_action": "duplicate model-authored statement",
+        }
+    monkeypatch.setattr(
+        fixed_template_generation, "generate_fixed_template_value", answer,
+    )
+    with pytest.raises(ValueError, match="CONTINUATION_UNGROUNDED_GAP"):
+        design._reconcile_duplicate_concern_continuation(
+            object(), generated,
+            section="behavior_contract", concern="entry_conditions",
+            accepted=[{"trigger": "event-A", "owner": "component"}],
+            rejected=[{"trigger": "event-A", "owner": "component"}],
+            remaining=1, original_source_text=original,
+        )
+
+
+def test_reconciler_accepts_only_verbatim_missing_current_concern_proof(
+    monkeypatch,
+):
+    from minecraft_mod_ai import fixed_template_generation
+    source = "Call event A, then separately call event B for a different action."
+    monkeypatch.setattr(
+        fixed_template_generation, "generate_fixed_template_value",
+        lambda *_a, **_kw: {
+            "gap_status": "missing_current_concern",
+            "source_quote": "separately call event B",
+            "missing_action": "A second trigger for event B",
+        },
+    )
+    assert design._reconcile_duplicate_concern_continuation(
+        object(), "model feature summary",
+        section="behavior_contract", concern="entry_conditions",
+        accepted=[{"trigger": "event-A", "owner": "component"}],
+        rejected=[{"trigger": "event-A", "owner": "component"}],
+        remaining=1,
+        original_source_text=source,
+    ) == {
+        "source_quote": "separately call event B",
+        "missing_action": "A second trigger for event B",
+    }
+
+
+def test_contradictory_covered_concern_cannot_assert_new_required_record(
+    monkeypatch,
+):
+    from minecraft_mod_ai import fixed_template_generation
+    monkeypatch.setattr(
+        fixed_template_generation, "generate_fixed_template_value",
+        lambda *_a, **_kw: {
+            "gap_status": "covered",
+            "source_quote": "missing user event",
+            "missing_action": "additional event",
+        },
+    )
+    with pytest.raises(ValueError, match="CONCERN_SCOPE_CONTRADICTION"):
+        design._reconcile_duplicate_concern_continuation(
+            object(), "missing user event",
+            section="behavior_contract", concern="entry_conditions",
+            accepted=[{"trigger": "event-A", "owner": "component"}],
+            rejected=[{"trigger": "event-A", "owner": "component"}],
+            remaining=1,
+        )
+
+
+def test_duplicate_estimated_count_ends_on_out_of_concern_source_gap(monkeypatch):
+    """The model's extra count cannot override a concern-specific completion."""
+    _simulate_transport(monkeypatch, 1, repeat=True)
+    from minecraft_mod_ai import fixed_template_generation
+    audits = []
+    def review(_router, _role, messages, *, response_schema, **_kwargs):
+        audits.append(messages[-1]["content"])
+        return {
+            "gap_status": "missing_other_concern",
+            "source_quote": "",
+            "missing_action": "",
+        }
+    monkeypatch.setattr(
+        fixed_template_generation, "generate_fixed_template_value", review,
+    )
+    request = _request("behavior_contract", "entry_conditions", initial=1)
+    pages = [(i, chunk) for i, chunk in enumerate(request.chunks, 1)
+             if chunk[0] == "entry_conditions"]
+    rows, values = design._generate_concern_pages(
+        request, "entry_conditions", pages,
+    )
+    assert len(rows) == 1
+    assert all(len(value["entry_conditions"]) == 1 for _, value in values)
+    assert len(audits) == 1
