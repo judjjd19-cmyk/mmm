@@ -140,3 +140,46 @@ def test_planner_source_gate_preserves_required_real_transfer_when_count_model_s
         feature={"requirement_id": "r2", "statement": "Copy state across replacement owners"},
     )
     assert captured[0]["transfers"] == 1
+
+
+def test_source_quote_must_come_from_original_user_text_not_model_summary(monkeypatch):
+    summary = "Copy persistent crop state to a new world owner."
+    original = "계절마다 다른 작물을 재배하고 요리하는 모드를 만들어줘."
+    monkeypatch.setattr(
+        fixed, "generate_fixed_template_value",
+        lambda *_a, **_kw: {
+            "classification": "other_state_transfer",
+            "source_quote": summary,
+            "old_runtime_owner": "prior world owner",
+            "new_runtime_owner": "new world owner",
+            "copied_state": "crop state",
+        },
+    )
+    with pytest.raises(ValueError, match="SOURCE_PROOF_INVALID"):
+        classify_source_transfer_intent(
+            object(), summary, original_source_excerpt=original,
+        )
+
+
+def test_source_only_prompt_carries_original_span_without_draft_worksheet(monkeypatch):
+    summary = "Preserve player experience on respawn."
+    original = "Upon respawn copy experience from the old player to the new player."
+    observed = []
+    def fake(_router, _role, messages, *, response_schema, **_kwargs):
+        import json
+        observed.append(json.loads(messages[-1]["content"]))
+        return {
+            "classification": "player_respawn_transfer",
+            "source_quote": original,
+            "old_runtime_owner": "old player",
+            "new_runtime_owner": "new player",
+            "copied_state": "experience",
+        }
+    monkeypatch.setattr(fixed, "generate_fixed_template_value", fake)
+    assert classify_source_transfer_intent(
+        object(), summary, original_source_excerpt=original,
+    ) == "player_respawn_transfer"
+    assert observed == [{
+        "active_feature_statement": summary,
+        "original_user_source_excerpt": original,
+    }]
