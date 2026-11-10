@@ -1877,6 +1877,13 @@ def author_structured_sections(
                 checkpoint_prerequisites["_source_evidence_contract"] = (
                     "verified_bindings_only_v3"
                 )
+            if section == "persistence":
+                # Old optional-transfer counts and accepted whole sections
+                # were selected before an independent source-only review.
+                # Invalidate both without discarding unrelated sections.
+                checkpoint_prerequisites["_source_transfer_intent_contract"] = (
+                    "source_owner_identity_only_v1"
+                )
             if checkpoint is not None and feature is not None:
                 cached = checkpoint.load_request_design_section(
                     feature, shared_state_variables, section,
@@ -1935,6 +1942,30 @@ def author_structured_sections(
                 record_counts = _generate_section_record_counts(
                     router, prompt, section=section, completed=snapshot,
                 )
+                if section == "persistence":
+                    # The user-authored feature source is authoritative.
+                    # A worksheet cardinality guess must not create false
+                    # state-copy obligations, or erase genuine requested ones.
+                    from .source_transfer_intent import classify_source_transfer_intent
+                    source_requirement = (
+                        str(feature.get("statement") or "").strip()
+                        if isinstance(feature, Mapping) else ""
+                    )
+                    if not source_requirement and isinstance(feature, Mapping):
+                        source_requirement = str(
+                            (feature.get("source_span") or {}).get("text") or ""
+                        ).strip()
+                    if not source_requirement:
+                        source_requirement = prompt
+                    transfer_intent = classify_source_transfer_intent(
+                        router, source_requirement,
+                    )
+                    if transfer_intent == "not_a_state_transfer":
+                        record_counts["transfers"] = 0
+                    else:
+                        record_counts["transfers"] = max(
+                            1, record_counts.get("transfers", 0),
+                        )
                 if checkpoint is not None and feature is not None:
                     checkpoint.save_request_design_stage(
                         feature, shared_state_variables,
