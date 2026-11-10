@@ -548,6 +548,7 @@ def _reconcile_duplicate_concern_continuation(
         "original_request": prompt,
         "section": section,
         "concern": concern,
+        "concern_record_fields": DETAIL_RECORDS[section][concern].split(),
         "accepted_records": list(accepted),
         "rejected_repetition": list(rejected),
         "unfilled_estimated_slots": remaining,
@@ -558,7 +559,10 @@ def _reconcile_duplicate_concern_continuation(
         (
             {"role": "system", "content": (
                 "Audit whether the original source requirement still needs a "
-                "DISTINCT record in the named concern after all accepted records. "
+                "DISTINCT record IN THE NAMED CONCERN and its listed fields. "
+                "A downstream output, state change or UI result is NOT an extra "
+                "entry trigger unless it requires a distinct activation event; "
+                "similarly, do not count an activation as an extra output. "
                 "The previously guessed additional count is not evidence of a "
                 "missing behavior. A repeated record is not progress. If all "
                 "source-required actions for this concern are covered, return "
