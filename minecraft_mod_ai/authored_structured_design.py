@@ -270,6 +270,16 @@ def _authored_chunk_messages(
             "those are incomplete rows in THIS page: preserve their row count and "
             "order while filling the remaining projected fields."
         )
+    if section_context and section_context.get("uncovered_source_action"):
+        user_parts.append(
+            "A separate source-coverage review identified the following still "
+            "unimplemented action. Author a distinct record implementing that "
+            "action; do not restate any accepted or rejected record:\n"
+            + json.dumps(
+                section_context["uncovered_source_action"],
+                ensure_ascii=False, sort_keys=True,
+            )
+        )
     user_parts.append(
         worksheet_chunk_prompt(
             section,
@@ -496,6 +506,81 @@ def _generate_concern_additional_record_total(
     )
     Draft202012Validator(schema).validate(answer)
     return int(answer["additional_records"])
+
+
+def _reconcile_duplicate_concern_continuation(
+    router: Any,
+    prompt: str,
+    *,
+    section: str,
+    concern: str,
+    accepted: Sequence[Mapping[str, Any]],
+    rejected: Sequence[Mapping[str, Any]],
+    remaining: int,
+) -> dict[str, str] | None:
+    """Check a failed continuation against the source, not its guessed count.
+
+    An additional-record total is a model estimate, not proof that another
+    source-owned behavior exists. An empty, independently authored coverage
+    gap ends only that concern; an evidenced missing action gets a final,
+    specifically targeted page attempt. Never treat duplicates as progress.
+    """
+    from .fixed_template_generation import generate_fixed_template_value
+
+    schema = {
+        "type": "object",
+        "properties": {
+            "source_quote": {"type": "string", "maxLength": 300},
+            "missing_action": {"type": "string", "maxLength": 300},
+        },
+        "required": ["source_quote", "missing_action"],
+        "additionalProperties": False,
+    }
+    evidence = {
+        "original_request": prompt,
+        "section": section,
+        "concern": concern,
+        "accepted_records": list(accepted),
+        "rejected_repetition": list(rejected),
+        "unfilled_estimated_slots": remaining,
+    }
+    decision = generate_fixed_template_value(
+        router,
+        "planner",
+        (
+            {"role": "system", "content": (
+                "Audit whether the original source requirement still needs a "
+                "DISTINCT record in the named concern after all accepted records. "
+                "The previously guessed additional count is not evidence of a "
+                "missing behavior. A repeated record is not progress. If all "
+                "source-required actions for this concern are covered, return "
+                "empty strings for BOTH source_quote and missing_action. "
+                "Otherwise return ONE verbatim contiguous quote from "
+                "original_request supporting a missing behavior and a concrete "
+                "description of the DISTINCT missing action. Do not invent "
+                "features or use unrelated worksheet instructions as evidence."
+            )},
+            {"role": "user", "content": json.dumps(
+                evidence, ensure_ascii=False, sort_keys=True, default=str,
+            )},
+        ),
+        response_schema=schema,
+        enable_tools=False,
+        description=f"Reconcile semantic continuation for {section}.{concern}.",
+        output_token_ceiling=structured_output_token_ceiling(schema),
+    )
+    Draft202012Validator(schema).validate(decision)
+    source_quote = decision["source_quote"].strip()
+    missing_action = decision["missing_action"].strip()
+    if not source_quote and not missing_action:
+        return None
+    if not source_quote or not missing_action or source_quote not in prompt:
+        raise ValueError(
+            "AUTHORED_STRUCTURED_DESIGN_CONTINUATION_UNGROUNDED_GAP: "
+            f"{section}.{concern} review did not identify a source-backed "
+            "distinct remaining behavior"
+        )
+    return {"source_quote": source_quote, "missing_action": missing_action}
 
 
 def _generate_section_record_counts(
@@ -1334,7 +1419,7 @@ def _generate_concern_pages(
                         "cached records conflict with canonical host ledger"
                     )
             else:
-                rejected_duplicate_rows = None
+                semantic_complete = False
                 for retry_attempt in range(3):
                     next_rows: list[dict[str, Any]] = []
                     next_results: list[tuple[int, dict[str, Any]]] = []
@@ -1398,11 +1483,39 @@ def _generate_concern_pages(
                     if len(set(new_keys)) != len(new_keys) or any(
                         identity in accepted_keys for identity in new_keys
                     ):
+                        if retry_attempt == 1:
+                            if request.budget is not None:
+                                request.budget.consume(
+                                    f"structured.{request.section}.continuation_reconcile"
+                                )
+                            missing = _reconcile_duplicate_concern_continuation(
+                                request.router,
+                                request.prompt,
+                                section=request.section,
+                                concern=concern,
+                                accepted=accepted,
+                                rejected=next_rows,
+                                remaining=remaining,
+                            )
+                            # A model-estimated total must not silently override
+                            # source-owned action count invariants.
+                            missing_minimum_action = (
+                                request.section == "state_model"
+                                and concern == "updates"
+                                and len(accepted) + prior_transitions
+                                < request.minimum_action_count
+                            )
+                            if missing is None and not missing_minimum_action:
+                                semantic_complete = True
+                                break
+                            if missing is not None:
+                                continuation["uncovered_source_action"] = missing
                         if retry_attempt == 2:
                             raise ValueError(
                                 "AUTHORED_STRUCTURED_DESIGN_CONTINUATION_NO_PROGRESS: "
                                 f"{request.section}.{concern} repeatedly returned "
-                                "semantic duplicates; no partial page was accepted"
+                                "semantic duplicates despite source-coverage review; "
+                                "no partial page was accepted"
                             )
                         continuation["rejected_duplicate_rows"] = deepcopy(next_rows)
                         if request.budget is not None:
@@ -1411,8 +1524,17 @@ def _generate_concern_pages(
                             )
                         continue
                     break
-                # The first attempt may have repeated a prior record; only
-                # the final accepted batch reaches persistent checkpoint state.
+                if semantic_complete:
+                    # Correct the bad frozen semantic total so checkpoint
+                    # resume does not re-enter the same duplicate loop.
+                    if request.checkpoint is not None and request.feature is not None:
+                        request.checkpoint.save_request_design_stage(
+                            request.feature, request.shared_state_variables,
+                            total_stage, total_inputs,
+                            len(accepted) - len(authored_rows),
+                        )
+                    break
+                # Only a fully distinct page reaches the durable host ledger.
             accepted_keys.update(new_keys)
             for identity in new_keys:
                 ledger_hash.update(identity.encode("utf-8"))

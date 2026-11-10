@@ -85,6 +85,13 @@ def test_final_worksheet_accepts_more_than_four_host_merged_rows(monkeypatch):
 
 def test_continuation_rejects_duplicate_records_instead_of_silently_truncating(monkeypatch):
     _simulate_transport(monkeypatch, 1, repeat=True)
+    monkeypatch.setattr(
+        design, "_reconcile_duplicate_concern_continuation",
+        lambda *_args, **_kwargs: {
+            "source_quote": "source-owned action",
+            "missing_action": "implement a distinct source-owned action",
+        },
+    )
     request = _request("persistence", "stored_state")
     indexed = [
         (index, page)
@@ -302,3 +309,117 @@ def test_completed_worksheet_batches_resume_without_repeating_model_calls(monkey
     changed = replace(request, prompt="different source request")
     with pytest.raises(AssertionError, match="must not rerun"):
         design._author_section(changed, allow_parallel=False)
+
+
+def test_false_additional_cardinality_is_reconciled_without_fake_records(monkeypatch):
+    _simulate_transport(monkeypatch, 1, repeat=True)
+    reviews = []
+    def review(_router, _prompt, *, accepted, rejected, remaining, **_kwargs):
+        reviews.append((len(accepted), len(rejected), remaining))
+        return None  # independent source-coverage audit found no missing behavior
+
+    monkeypatch.setattr(
+        design, "_reconcile_duplicate_concern_continuation", review,
+    )
+    request = _request("persistence", "stored_state", initial=1)
+    pages = [
+        (i, chunk)
+        for i, chunk in enumerate(request.chunks, 1)
+        if chunk[0] == "stored_state"
+    ]
+    rows, results = design._generate_concern_pages(
+        request, "stored_state", pages,
+    )
+    assert reviews == [(1, 1, 1)]
+    assert len(rows) == 1
+    assert all(len(value["stored_state"]) == 1 for _, value in results)
+
+
+def test_reconciled_missing_action_drives_distinct_final_page(monkeypatch):
+    monkeypatch.setattr(
+        design, "_generate_concern_additional_record_total",
+        lambda *_args, **_kwargs: 1,
+    )
+    monkeypatch.setattr(
+        design, "_reconcile_duplicate_concern_continuation",
+        lambda *_args, **_kwargs: {
+            "source_quote": "source-owned action",
+            "missing_action": "second independently required action",
+        },
+    )
+    attempts = []
+    def generate(_router, _prompt, *, page, section_context, record_counts, **_kwargs):
+        concern = page.concerns[0]
+        fields = page.concerns.field_projection[concern]
+        if not section_context.get("accepted_prior_total"):
+            token = "first"
+        elif section_context.get("uncovered_source_action"):
+            token = "second"
+            assert section_context["uncovered_source_action"]["missing_action"] == (
+                "second independently required action"
+            )
+        else:
+            token = "first"
+        attempts.append(token)
+        return {concern: [
+            {field: f"{field}_{token}" for field in fields}
+            for _ in range(record_counts[concern])
+        ]}
+
+    monkeypatch.setattr(design, "_generate_authored_chunk", generate)
+    request = _request("persistence", "stored_state", initial=1)
+    pages = [
+        (i, chunk)
+        for i, chunk in enumerate(request.chunks, 1)
+        if chunk[0] == "stored_state"
+    ]
+    rows, _results = design._generate_concern_pages(
+        request, "stored_state", pages,
+    )
+    assert len(rows) == 2
+    assert attempts.count("second") > 0
+
+
+def test_semantic_coverage_review_rejects_unquoted_missing_action(monkeypatch):
+    from minecraft_mod_ai import fixed_template_generation
+
+    monkeypatch.setattr(
+        fixed_template_generation, "generate_fixed_template_value",
+        lambda *_args, **_kwargs: {
+            "source_quote": "not from the user request",
+            "missing_action": "invented requirement",
+        },
+    )
+    with pytest.raises(ValueError, match="CONTINUATION_UNGROUNDED_GAP"):
+        design._reconcile_duplicate_concern_continuation(
+            object(),
+            "user asks for an unrelated original feature",
+            section="persistence",
+            concern="stored_state",
+            accepted=[{"key": "existing"}],
+            rejected=[{"key": "existing"}],
+            remaining=1,
+        )
+
+
+def test_required_state_actions_cannot_be_truncated_by_coverage_guess(monkeypatch):
+    from dataclasses import replace
+
+    _simulate_transport(monkeypatch, 1, repeat=True)
+    monkeypatch.setattr(
+        design, "_reconcile_duplicate_concern_continuation",
+        lambda *_args, **_kwargs: None,
+    )
+    request = replace(
+        _request("state_model", "updates", initial=1),
+        minimum_action_count=2,
+    )
+    pages = [
+        (i, chunk)
+        for i, chunk in enumerate(request.chunks, 1)
+        if chunk[0] == "updates"
+    ]
+    with pytest.raises(ValueError, match="CONTINUATION_NO_PROGRESS"):
+        design._generate_concern_pages(
+            request, "updates", pages,
+        )
