@@ -455,6 +455,20 @@ class CompleteGameDesignPlanner:
         if not isinstance(prompt, AuthoredPlan):
             raise TypeError("compile_for_production requires AuthoredPlan")
         plan = prompt
+        # API.build performs this preflight before Gradle/bootstrap. Callers
+        # compiling an AuthoredPlan directly must satisfy the same immutable
+        # target feasibility gate before spending model tokens on typed
+        # production. A missing/unbound target is handled at target binding.
+        bound_adapter = (
+            self.adapter or getattr(self.router, "_mmm_target_adapter", None)
+        )
+        if bound_adapter is not None:
+            from .production_backend_preflight import (
+                assert_resource_content_target_viable,
+            )
+            assert_resource_content_target_viable(
+                plan.structured_sections, bound_adapter,
+            )
         if plan.typed_plan_ir:
             # A cached typed plan is not proof that its free-text transfer
             # proposal is bound to a real runtime event. Recheck the source
