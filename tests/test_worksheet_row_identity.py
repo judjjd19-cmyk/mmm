@@ -47,3 +47,33 @@ def test_no_rows_no_duplicate_and_no_partial_mutation():
         "operations", [], [(1, {"operations": []})], required_fields=("rule",),
     )
     assert rows == [] and pages == [(1, {"operations": []})] and removed == 0
+
+
+def test_many_records_are_neither_page_capped_nor_reordered():
+    size = 1027
+    rows = [{"action": f"action_{i}", "shared_source": "one user request"}
+            for i in range(size)]
+    pages = [(1, {"operations": [{"action": row["action"]} for row in rows]}),
+             (2, {"operations": [{"shared_source": row["shared_source"]}
+                                  for row in rows]})]
+    retained, result_pages, removed = compact_identical_completed_rows(
+        "operations", rows, pages,
+        required_fields=("action", "shared_source"),
+    )
+    assert removed == 0 and len(retained) == size
+    assert retained[0]["action"] == "action_0"
+    assert retained[-1]["action"] == f"action_{size-1}"
+    assert len(result_pages[0][1]["operations"]) == size
+
+
+def test_partial_duplicate_subsets_preserve_first_occurrence_order():
+    actions = ["a", "a", "b", "c", "b", "d", "d", "e"]
+    rows = [{"action": action, "source": "shared"} for action in actions]
+    pages = [(1, {"ops": [{"action": action} for action in actions]}),
+             (2, {"ops": [{"source": "shared"} for action in actions]})]
+    kept, result_pages, removed = compact_identical_completed_rows(
+        "ops", rows, pages, required_fields=("action", "source"),
+    )
+    assert removed == 3
+    assert [r["action"] for r in kept] == ["a", "b", "c", "d", "e"]
+    assert [r["action"] for r in result_pages[0][1]["ops"]] == ["a", "b", "c", "d", "e"]
