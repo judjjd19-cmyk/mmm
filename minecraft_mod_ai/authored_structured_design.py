@@ -611,10 +611,11 @@ def _generate_section_record_counts(
     required = frozenset(_CORE_REQUIRED_CONCERNS.get(section, ()))
     # Constrain the count *before* inference: a short small-model response must
     # never erase the actual behavior while aggressively pruning optional work.
-    # A target binding asserts a verified external API symbol. In this stage
-    # the host has request text and design records, NOT platform source evidence.
-    # The source-neutral planner must not ask a model to invent bindings.
-    evidence_bound = {"target_bindings"} if section == "integration" else set()
+    # Source-neutral planning has only requirement/design records, not
+    # externally verified platform symbols. Derive evidence-only concerns
+    # from the canonical record catalog rather than a hard-coded mod feature.
+    from .task_template_catalog import evidence_bound_worksheet_concerns
+    evidence_bound = evidence_bound_worksheet_concerns(section, concerns)
     schema = {
         "type": "object",
         "properties": {name: {"type": "string", "enum": (
@@ -1871,7 +1872,8 @@ def author_structured_sections(
                 if dependency in snapshot
             }
             checkpoint_prerequisites = dict(prerequisites)
-            if section == "integration":
+            from .task_template_catalog import evidence_bound_worksheet_concerns
+            if evidence_bound_worksheet_concerns(section, DETAIL_RECORDS[section]):
                 checkpoint_prerequisites["_source_evidence_contract"] = (
                     "verified_bindings_only_v3"
                 )
@@ -1880,6 +1882,10 @@ def author_structured_sections(
                     feature, shared_state_variables, section,
                     checkpoint_prerequisites,
                 )
+                if cached is not None:
+                    from .task_template_catalog import has_unevidenced_design_bindings
+                    if has_unevidenced_design_bindings({section: cached}):
+                        cached = None
                 if cached is not None:
                     try:
                         verified = normalize_structured_sections({section: cached})
@@ -1915,9 +1921,14 @@ def author_structured_sections(
                     for value in stored_counts.values()
                 )
                 and all(stored_counts[name] >= 1 for name in required)
-                and (
-                    section != "integration"
-                    or stored_counts.get("target_bindings") == 0
+                and all(
+                    stored_counts.get(name) == 0
+                    for name in __import__(
+                        "minecraft_mod_ai.task_template_catalog",
+                        fromlist=["evidence_bound_worksheet_concerns"],
+                    ).evidence_bound_worksheet_concerns(
+                        section, DETAIL_RECORDS[section],
+                    )
                 )
             ):
                 record_counts = dict(stored_counts)

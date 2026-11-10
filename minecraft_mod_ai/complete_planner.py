@@ -140,17 +140,13 @@ class CompleteGameDesignPlanner:
         if structured_sections is not None:
             try:
                 structured_sections = normalize_structured_sections(structured_sections)
-                # A full-plan checkpoint can bypass feature/section checkpoint
-                # validation. Older planners allowed a requirement ID to be
-                # misrepresented as a verified target API symbol. Such ungrounded
-                # external claims must never be replayed as a valid design.
-                integration = structured_sections.get("integration", {})
-                bindings = integration.get("specification", {}).get(
-                    "target_bindings", (),
-                )
-                if bindings:
+                # A full-plan checkpoint can bypass feature/section
+                # validation. Recheck every evidence-bound concern against
+                # host policy, not a one-off hard-coded external API field.
+                from .task_template_catalog import has_unevidenced_design_bindings
+                if has_unevidenced_design_bindings(structured_sections):
                     raise ValueError(
-                        "PLAN_CHECKPOINT_UNVERIFIED_EXTERNAL_TARGET_BINDINGS"
+                        "PLAN_CHECKPOINT_UNVERIFIED_EXTERNAL_BINDINGS"
                     )
                 print("PLAN_CHECKPOINT: restored structured design", flush=True)
             except ValueError:

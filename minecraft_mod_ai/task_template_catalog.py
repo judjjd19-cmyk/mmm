@@ -104,6 +104,42 @@ def _record_requires_external_evidence(identifier: str) -> bool:
     return False
 
 
+def evidence_bound_worksheet_concerns(
+    section: str, concerns: Mapping | tuple | list,
+) -> set[str]:
+    """Get external-evidence-required concerns from the canonical task catalog."""
+    return {
+        str(concern)
+        for concern in concerns
+        if _record_requires_external_evidence(
+            f"feature/{section}/{concern}"
+        )
+    }
+
+
+def has_unevidenced_design_bindings(sections: Mapping) -> bool:
+    """Old model-authored external bindings cannot certify their own evidence.
+
+    Used at both whole-plan and per-feature checkpoint boundaries. Planning
+    currently lacks verified platform-source evidence; it must defer such
+    records to target-specific research/production instead of guessing APIs.
+    """
+    if not isinstance(sections, Mapping):
+        return False
+    for section, value in sections.items():
+        if not isinstance(value, Mapping):
+            continue
+        specification = value.get("specification", {})
+        if not isinstance(specification, Mapping):
+            continue
+        bound = evidence_bound_worksheet_concerns(
+            str(section), specification.keys(),
+        )
+        if any(specification.get(concern) for concern in bound):
+            return True
+    return False
+
+
 def _apply_record_host_policy(identifier: str, value: dict):
     return _architecture_impl__apply_record_host_policy((identifier, value))
 

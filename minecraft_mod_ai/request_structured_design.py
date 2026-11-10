@@ -109,14 +109,9 @@ def author_request_structured_sections(
             except ValueError:
                 sections = None
             else:
-                # Historic design checkpoints could contain symbols invented
-                # from requirement IDs before the platform was researched.
-                # Do not replay that claim as verified implementation evidence.
-                integration = sections.get("integration", {})
-                bindings = integration.get("specification", {}).get(
-                    "target_bindings", (),
-                )
-                if bindings:
+                # A model-authored external fact cannot certify its own source.
+                from .task_template_catalog import has_unevidenced_design_bindings
+                if has_unevidenced_design_bindings(sections):
                     sections = None
         if sections is None:
             focused = _feature_prompt(original, feature, variables)
