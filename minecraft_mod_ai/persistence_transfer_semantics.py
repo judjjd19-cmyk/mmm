@@ -53,7 +53,10 @@ def _binding_receipt(
         "source_requirement": source_requirement,
         "authored_transfer": authored,
         "player_state": player_state,
-        "abi": "fabric-player-respawn-copy-from-v1",
+        # Change the receipt ABI when the authority for transfer classification
+        # changes. A pre-source-audit receipt must never bypass independent
+        # source-only semantic verification through a saved typed plan.
+        "abi": "fabric-player-respawn-copy-from-v2-source-intent",
     }
     data = json.dumps(
         payload, ensure_ascii=False, sort_keys=True,
