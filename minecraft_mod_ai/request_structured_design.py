@@ -62,8 +62,9 @@ def _feature_prompt(original, feature, shared_variables):
         }, ensure_ascii=False, separators=(",", ":"))
         + "\nAuthor this feature's concrete activation, result and implementation only. "
         "Keep its state changes, UI interactions and verification in the same scope. "
-        "Preserve every distinct action within this feature. Opening a screen alone "
-        "does not implement the requested gameplay."
+        "Preserve every distinct source-required action and its observable "
+        "effects within this feature. An unrelated presentation or auxiliary "
+        "interaction is not a substitute for an executable requested action."
         + "\n\nPreviously accepted shared state declarations (read-only):\n"
         + json.dumps(shared_variables, ensure_ascii=False, separators=(",", ":"))
         + "\nThese symbols are available to state expressions and mutations. Declare "
