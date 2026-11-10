@@ -58,9 +58,36 @@ def _scope():
 def answer(monkeypatch):
     import minecraft_mod_ai.fixed_template_generation as fixed
     calls = []
-    result = {"decision": "not_a_state_transfer", "selected_states": None}
+    result = {
+        "decision": "not_a_state_transfer",
+        "source_intent": None,
+        "selected_states": None,
+    }
 
     def fake_generate(_router, _role, messages, *, response_schema, **_kwargs):
+        if "classification" in response_schema["properties"]:
+            # The new independent classifier sees ONLY source requirement text.
+            source = messages[-1]["content"]
+            calls.append({"source_only_requirement": source})
+            source_class = result["source_intent"] or result["decision"]
+            return {
+                "classification": source_class,
+                "source_quote": (
+                    source if source_class != "not_a_state_transfer" else ""
+                ),
+                "old_runtime_owner": (
+                    "old runtime identity" if source_class != "not_a_state_transfer"
+                    else ""
+                ),
+                "new_runtime_owner": (
+                    "new runtime identity" if source_class != "not_a_state_transfer"
+                    else ""
+                ),
+                "copied_state": (
+                    "source-requested state" if source_class != "not_a_state_transfer"
+                    else ""
+                ),
+            }
         raw = json.loads(messages[-1]["content"])
         calls.append(raw)
         return {
@@ -99,8 +126,9 @@ def test_excluded_worksheet_artifact_keeps_original_source_requirement(answer):
     assert len(audit) == 1
     assert audit[0]["record"] == original["persistence"]["specification"]["transfers"][0]
     assert audit[0]["source_requirement_id"] == "source_a"
-    assert calls[0]["records"][0]["source_requirement_id"] == "source_a"
-    assert calls[0]["records"][0]["source_requirement"] == _scope()["requirements"][0]["statement"]
+    assert calls == [{
+        "source_only_requirement": _scope()["requirements"][0]["statement"],
+    }]
     assert sections == original
 
 
@@ -116,8 +144,10 @@ def test_transfer_cardinality_does_not_limit_total_records(answer):
     actual, audit = resolve_transfer_obligations(object(), sections, _scope())
     assert actual["persistence"]["specification"]["transfers"] == []
     assert len(audit) == 29
-    assert sum(len(call["records"]) for call in calls) == 29
-    assert len(calls) < 29
+    # One independent source decision covers all 29 false transfer rows.
+    assert calls == [{
+        "source_only_requirement": _scope()["requirements"][0]["statement"],
+    }]
 
 
 def test_native_player_respawn_requires_exact_runtime_binding(answer):
@@ -521,3 +551,71 @@ def test_production_without_transfer_obligation_needs_no_respawn_source_receipt(
         typed_plan_ir={},
     )
     _assert_compiled_transfer_source_bindings(plan)
+
+
+def test_logged_seasonal_world_and_recipe_rows_do_not_claim_owner_transfer(answer):
+    """Replay the actual three post-planning rows from production-logs (10)."""
+    state, calls = answer
+    state["decision"] = "other_state_transfer"  # contaminated row reviewer
+    state["source_intent"] = "not_a_state_transfer"
+    sources = [
+        ("crop", "Add a seasonal crop system where each season unlocks a distinct set of farmable crops."),
+        ("dish", "Add a cooking system where harvested seasonal crops can be cooked into finished dishes."),
+        ("calendar", "Add a seasonal calendar that determines which crops are currently farmable and when each season begins."),
+    ]
+    rows = [
+        {"source_requirement_id": "crop", "event": "season_change",
+         "ownership": "world",
+         "copy_rule": "Re-derive crop availability for the new season."},
+        {"source_requirement_id": "dish", "event": "cooking_completed",
+         "ownership": "player",
+         "copy_rule": "Add dish to player inventory and subtract ingredients."},
+        {"source_requirement_id": "calendar", "event": "season_event",
+         "ownership": "world",
+         "copy_rule": "Save current season and crop plots in world storage."},
+    ]
+    sections = _sections(rows)
+    for name in ("behavior_contract", "verification"):
+        spec = sections[name]["specification"]
+        for key in spec:
+            spec[key] = [
+                {**spec[key][0], "source_requirement_id": source_id}
+                for source_id, _ in sources
+            ]
+    scope = {"requirements": [
+        {"requirement_id": source_id, "statement": statement}
+        for source_id, statement in sources
+    ]}
+    actual, audit = resolve_transfer_obligations(object(), sections, scope)
+    assert actual["persistence"]["specification"]["transfers"] == []
+    assert len(audit) == 3
+    assert len(calls) == 3  # one source-only review for each independent feature
+    assert all("records" not in call for call in calls)
+
+
+def test_genuine_unsupported_nonrespawn_owner_copy_still_blocks(answer):
+    state, calls = answer
+    state["source_intent"] = "other_state_transfer"
+    state["decision"] = "other_state_transfer"
+    source = {"requirements": [{
+        "requirement_id": "source_a",
+        "statement": "When the old avatar is replaced, copy saved gold into the new avatar.",
+    }]}
+    rows = _rows(1, event="avatar_replacement")
+    with pytest.raises(ValueError, match="PERSISTENCE_TRANSFER_BACKEND_UNSUPPORTED"):
+        resolve_transfer_obligations(object(), _sections(rows), source)
+    assert any("records" in call for call in calls)
+
+
+def test_source_and_row_transfer_classes_must_not_conflict(answer):
+    state, _ = answer
+    state["source_intent"] = "other_state_transfer"
+    state["decision"] = "not_a_state_transfer"
+    with pytest.raises(ValueError, match="SOURCE_ROW_MISMATCH"):
+        resolve_transfer_obligations(
+            object(), _sections(_rows(1)),
+            {"requirements": [{
+                "requirement_id": "source_a",
+                "statement": "Copy the previous owner's state into the replacement owner.",
+            }]},
+        )
