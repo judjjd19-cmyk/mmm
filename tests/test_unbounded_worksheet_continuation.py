@@ -409,16 +409,15 @@ def test_semantic_coverage_review_rejects_unquoted_missing_action(monkeypatch):
             "missing_action": "invented requirement",
         },
     )
-    with pytest.raises(ValueError, match="CONTINUATION_UNGROUNDED_GAP"):
-        design._reconcile_duplicate_concern_continuation(
-            object(),
-            "user asks for an unrelated original feature",
-            section="persistence",
-            concern="stored_state",
-            accepted=[{"key": "existing"}],
-            rejected=[{"key": "existing"}],
-            remaining=1,
-        )
+    assert design._reconcile_duplicate_concern_continuation(
+        object(),
+        "user asks for an unrelated original feature",
+        section="persistence",
+        concern="stored_state",
+        accepted=[{"key": "existing"}],
+        rejected=[{"key": "existing"}],
+        remaining=1,
+    ) is None
 
 
 def test_required_state_actions_cannot_be_truncated_by_coverage_guess(monkeypatch):
@@ -673,7 +672,8 @@ def test_reconciler_never_uses_generated_feature_description_as_source_proof(
         import json
         request = json.loads(messages[-1]["content"])
         assert request["original_user_source"] == original
-        assert generated in request["active_feature_context"]
+        assert "active_feature_context" not in request
+        assert generated not in request["original_user_source"]
         return {
             "gap_status": "missing_current_concern",
             "source_quote": generated,
@@ -682,14 +682,13 @@ def test_reconciler_never_uses_generated_feature_description_as_source_proof(
     monkeypatch.setattr(
         fixed_template_generation, "generate_fixed_template_value", answer,
     )
-    with pytest.raises(ValueError, match="CONTINUATION_UNGROUNDED_GAP"):
-        design._reconcile_duplicate_concern_continuation(
-            object(), generated,
-            section="behavior_contract", concern="entry_conditions",
-            accepted=[{"trigger": "event-A", "owner": "component"}],
-            rejected=[{"trigger": "event-A", "owner": "component"}],
-            remaining=1, original_source_text=original,
-        )
+    assert design._reconcile_duplicate_concern_continuation(
+        object(), generated,
+        section="behavior_contract", concern="entry_conditions",
+        accepted=[{"trigger": "event-A", "owner": "component"}],
+        rejected=[{"trigger": "event-A", "owner": "component"}],
+        remaining=1, original_source_text=original,
+    ) is None
 
 
 def test_reconciler_accepts_only_verbatim_missing_current_concern_proof(
@@ -827,8 +826,120 @@ def test_reconciler_accepts_quote_whitespace_changes_but_no_added_words(
         "source_quote": answer["source_quote"],
         "missing_action": answer["missing_action"],
     }
-    with pytest.raises(ValueError, match="CONTINUATION_UNGROUNDED_GAP"):
-        design._reconcile_duplicate_concern_continuation(
-            object(), "irrelevant model paraphrase",
-            **{**params, "original_source_text": "operation A then operation C"},
+    assert design._reconcile_duplicate_concern_continuation(
+        object(), "irrelevant model paraphrase",
+        **{**params, "original_source_text": "operation A then operation C"},
+    ) is None
+
+
+def test_logged_korean_source_english_feature_paraphrase_is_not_new_timing_work(monkeypatch):
+    """Actual 47 log: English self-quotation cannot create another timing row."""
+    from minecraft_mod_ai import fixed_template_generation
+    source = "계절마다 다른 작물을 재배하고 요리하는 모드를 만들어줘."
+    poisoned_summary = (
+        "Add a cooking system where harvested seasonal crops "
+        "can be cooked into finished dishes."
+    )
+    audit_payloads = []
+    def llm(_router, _role, messages, *, response_schema, **_kw):
+        import json
+        evidence = json.loads(messages[-1]["content"])
+        audit_payloads.append(evidence)
+        return {
+            "gap_status": "missing_current_concern",
+            "source_quote": poisoned_summary,
+            "missing_action": "Produce a cooked result after an already accepted timing row.",
+        }
+    monkeypatch.setattr(fixed_template_generation, "generate_fixed_template_value", llm)
+    outcome = design._reconcile_duplicate_concern_continuation(
+        object(), poisoned_summary,
+        section="behavior_contract", concern="ordering_and_timing",
+        accepted=[{
+            "event": "event-once", "order": "after input", "frequency": "once",
+            "cooldown": None,
+        }],
+        rejected=[{
+            "event": "event-once", "order": "after input", "frequency": "once",
+            "cooldown": None,
+        }],
+        remaining=1,
+        original_source_text=source,
+    )
+    assert outcome is None
+    assert len(audit_payloads) == 1
+    assert audit_payloads[0]["original_user_source"] == source
+    assert "active_feature_context" not in audit_payloads[0]
+    assert "rejected_repetition" not in audit_payloads[0]
+    assert "unfilled_estimated_slots" not in audit_payloads[0]
+
+
+def test_korean_original_source_used_for_extra_count_instead_of_english_summary(
+    monkeypatch,
+):
+    from minecraft_mod_ai import fixed_template_generation
+    import json
+    original = "사용자가 여러 개의 서로 다른 기능을 요구합니다."
+    paraphrase = "Generated model summary inventing an additional operation."
+    captured = []
+    def count(_router, _role, messages, *, response_schema, **_kw):
+        data = json.loads(messages[-1]["content"])
+        captured.append(data)
+        return {"additional_records": "0"}
+    monkeypatch.setattr(fixed_template_generation, "generate_fixed_template_value", count)
+    assert design._generate_concern_additional_record_total(
+        object(), paraphrase,
+        section="behavior_contract", concern="ordering_and_timing",
+        completed={},
+        first_rows=[{
+            "event": "A", "order": "after prerequisite",
+            "frequency": "once", "cooldown": None,
+        }],
+        original_source_text=original,
+    ) == 0
+    assert captured[0]["source_request"] == original
+    assert paraphrase not in str(captured[0])
+
+
+def test_unproven_count_does_not_claim_additional_work_or_discard_host_minimum(
+    monkeypatch,
+):
+    from dataclasses import replace
+    from minecraft_mod_ai import fixed_template_generation
+    _simulate_transport(monkeypatch, 1, repeat=True)
+    monkeypatch.setattr(
+        fixed_template_generation, "generate_fixed_template_value",
+        lambda *_a, **_kw: {
+            "gap_status": "missing_current_concern",
+            "source_quote": "model-authored English statement",
+            "missing_action": "invented downstream output",
+        },
+    )
+    base = _request("behavior_contract", "ordering_and_timing", initial=1)
+    pages = [(i, chunk) for i, chunk in enumerate(base.chunks, 1)
+             if chunk[0] == "ordering_and_timing"]
+    selected = replace(
+        base, feature={
+            "requirement_id": "req-from-other-genre",
+            "source_span": {"text": "사용자 원문 기능 요구"},
+        },
+    )
+    rows, result_pages = design._generate_concern_pages(
+        selected, "ordering_and_timing", pages,
+    )
+    assert len(rows) == 1
+    assert all(len(value["ordering_and_timing"]) == 1 for _, value in result_pages)
+
+    strict = replace(
+        _request("state_model", "updates", initial=1),
+        minimum_action_count=2,
+        feature={
+            "requirement_id": "req-with-two-state-effects",
+            "source_span": {"text": "두 개의 독립적인 상태 효과"},
+        },
+    )
+    strict_pages = [(i, chunk) for i, chunk in enumerate(strict.chunks, 1)
+                    if chunk[0] == "updates"]
+    with pytest.raises(ValueError, match="CONTINUATION_NO_PROGRESS"):
+        design._generate_concern_pages(
+            strict, "updates", strict_pages,
         )
