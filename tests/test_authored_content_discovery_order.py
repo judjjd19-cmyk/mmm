@@ -160,3 +160,33 @@ def test_host_constraint_cannot_be_smuggled_as_content_requirement() -> None:
             object(),
             request_catalog=catalog,
         )
+
+
+@pytest.mark.parametrize("concern", (
+    "assets", "interactions", "displayed_state",
+))
+def test_canonical_content_obligation_is_not_a_requirement_to_create_new_entity(concern):
+    from minecraft_mod_ai.authored_content_contract import (
+        CONTENT_CONCERN_MINIMUM_ENTITY_COUNT,
+    )
+    fields = DETAIL_RECORDS["resources_and_ui"][concern].split()
+    sample = {field: "user-owned value" for field in fields}
+    structured = _resource_section(concern, [sample])
+    catalog = content_request_catalog(
+        structured, requested_prompt="An arbitrary gameplay request",
+    )
+    owner = next(row for row in catalog["requirements"]
+                 if row.get("coverage_ref") == f"resources_and_ui.{concern}")
+    assert owner["minimum_entity_count"] == 0
+    assert owner["source_records"] == [sample]
+    assert CONTENT_CONCERN_MINIMUM_ENTITY_COUNT[concern] == 0
+    # Discovery is not implementation. Without backend fact proofs, this
+    # concern must remain uncovered for Typed PlanIR rather than waived.
+    assert f"resources_and_ui.{concern}" not in content_owned_refs(
+        structured,
+        {"_content_requirements": [{
+            "coverage_ref": f"resources_and_ui.{concern}",
+            "source_records": [sample],
+            "requirement_id": owner["requirement_id"],
+        }], "modules": [], "_content_entities": [], "_implementation_facts": []},
+    )

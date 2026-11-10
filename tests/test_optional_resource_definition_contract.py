@@ -36,12 +36,12 @@ def _primary(kind: str, entity_id: str) -> dict[str, object]:
     }
 
 
-def test_engineering_resource_concerns_do_not_force_content_identity() -> None:
-    assert CONTENT_CONCERN_MINIMUM_ENTITY_COUNT["registries"] == 0
-    assert CONTENT_CONCERN_MINIMUM_ENTITY_COUNT["data_resources"] == 0
-    assert CONTENT_CONCERN_MINIMUM_ENTITY_COUNT["assets"] == 1
-    assert CONTENT_CONCERN_MINIMUM_ENTITY_COUNT["interactions"] == 1
-    assert CONTENT_CONCERN_MINIMUM_ENTITY_COUNT["displayed_state"] == 1
+def test_all_source_concerns_keep_coverage_separate_from_new_entity_count() -> None:
+    # A gameplay interaction may be a method on an existing owner or a typed
+    # event handler. An asset may be data attached to an existing item/screen.
+    # A display may use an existing GUI. None requires inventing a NEW entity.
+    assert set(CONTENT_CONCERN_MINIMUM_ENTITY_COUNT) == set(CONTENT_CONCERN_KINDS)
+    assert all(value == 0 for value in CONTENT_CONCERN_MINIMUM_ENTITY_COUNT.values())
 
 
 def test_primary_discovery_vocabulary_excludes_resource_definitions() -> None:

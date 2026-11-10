@@ -122,3 +122,41 @@ def test_model_content_context_does_not_duplicate_original_user_request():
     assert scoped["design_context"]["gameplay_record"] == source["design_context"]["gameplay_record"]
     assert "requested_prompt" not in scoped["design_context"]
     assert source["design_context"]["requested_prompt"].startswith("the full")
+
+
+def test_many_source_owned_interactions_can_be_handled_by_existing_runtime_owner():
+    """The production (11) failure: both source partitions elect zero NEW entities.
+
+    Count zero does not erase interaction requirements: source records are
+    retained by the content catalog and must be implemented downstream.
+    """
+    original = _rows(19)
+    examined = []
+    def identify(identifier, context):
+        assert identifier == "design/content_entity"
+        assert context["minimum_entity_count"] == 0
+        examined.extend(row["source_id"] for row in context["source_records"])
+        return []
+    result = _author_content_entity_records(identify, {
+        "requirement_id": "interaction_source_123",
+        "requirement": "Update a bound runtime owner when its event fires",
+        "coverage_ref": "resources_and_ui.interactions",
+        "minimum_entity_count": 0,
+        "source_records": original,
+    })
+    assert result == []
+    assert examined == [row["source_id"] for row in original]
+
+
+def test_explicit_minimum_still_fails_when_no_authorized_content_identity():
+    """Do not weaken an independently proven positive entity obligation."""
+    sources = _rows(23)
+    examined = []
+    def no_entity(identifier, context):
+        examined.extend(x["source_id"] for x in context["source_records"])
+        return []
+    with pytest.raises(SlotFillError, match="CONTENT_ENTITY_MINIMUM_UNRESOLVED"):
+        _author_content_entity_records(no_entity, {
+            "source_records": sources, "minimum_entity_count": 1,
+        })
+    assert examined == [row["source_id"] for row in sources]
