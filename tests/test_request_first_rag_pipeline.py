@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from minecraft_mod_ai.authored_content_contract import content_request_catalog
 from minecraft_mod_ai.authored_plan import AuthoredPlan
 
@@ -336,3 +338,57 @@ def test_broad_source_quote_does_not_hide_unhandled_trade(monkeypatch):
         prompt[row["source_span"]["start"]:row["source_span"]["end"]]
         == row["source_span"]["text"] for row in rows
     )
+
+
+@pytest.mark.parametrize(
+    "stalled_output, expected_calls",
+    [("duplicate", 4), ("paraphrased_quote", 4), ("invalid_json", 2)],
+)
+def test_stalled_scope_recovers_actions_hidden_by_an_accepted_broad_quote(
+    monkeypatch, stalled_output, expected_calls,
+):
+    from minecraft_mod_ai import request_scope
+
+    monkeypatch.setattr(request_scope, "_template_rag", lambda: None)
+    prompt = "Mine ore, trade ore"
+    first = {
+        "status": "feature", "statement": "Mine ore", "search_query": "ore",
+        "source_quote": prompt, "implementation_role": "gameplay",
+    }
+
+    class Router:
+        calls = 0
+
+        def generate_text(self, _role, _messages, **_kwargs):
+            self.calls += 1
+            if self.calls == 1 or stalled_output == "duplicate":
+                return json.dumps(first)
+            if stalled_output == "paraphrased_quote":
+                return json.dumps({**first, "statement": "Trade ore", "source_quote": "Sell the ore"})
+            return "{"
+
+    router = Router()
+    scope = request_scope.author_request_scope(router, prompt)
+
+    assert router.calls == expected_calls
+    assert [row["statement"] for row in scope["requirements"]] == ["Mine ore", "trade ore"]
+    recovered = scope["requirements"][1]
+    assert recovered["source_recovery"] is True
+    assert recovered["source_span"] == {"text": "trade ore", "start": 10, "end": 19}
+
+
+def test_stalled_scope_does_not_duplicate_an_already_owned_source_clause(monkeypatch):
+    from minecraft_mod_ai import request_scope
+
+    monkeypatch.setattr(request_scope, "_template_rag", lambda: None)
+
+    class Router:
+        def generate_text(self, _role, _messages, **_kwargs):
+            return json.dumps({
+                "status": "feature", "statement": "Take ore from rocks", "search_query": "ore",
+                "source_quote": "Collect ore", "implementation_role": "gameplay",
+            })
+
+    scope = request_scope.author_request_scope(Router(), "Collect ore")
+
+    assert [row["statement"] for row in scope["requirements"]] == ["Take ore from rocks"]

@@ -210,8 +210,10 @@ def _recover_quoted_action_families(
     chunk: str,
     families: tuple[str, ...],
     index: Any,
+    *,
+    prior: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
-    """Preserve exact authored clauses when the model falsely reports complete.
+    """Preserve exact authored clauses when extraction misses explicit actions.
 
     A single broad source_quote may span many independent actions, making a
     whitespace-only uncovered-spans fallback useless. Select clauses around
@@ -221,7 +223,7 @@ def _recover_quoted_action_families(
 
     originals = dict(_ACTION_FAMILIES)
     found: list[dict[str, Any]] = []
-    identities: set[tuple[int, int]] = set()
+    identities = {_source_quote_bounds(chunk, row["source_quote"]) for row in prior}
     for family in families:
         matcher = originals.get(family)
         hit = matcher.search(chunk) if matcher is not None else None
@@ -289,6 +291,7 @@ def author_request_scope(router: Any, prompt: str, *, budget: Any = None) -> dic
         repeats = 0
         premature_completions = 0
         repair_note = ""
+        page_complete = False
         # One ordered response loop handles both progress and recovery. A finite
         # source page cannot cause endless paraphrases; exhaustion keeps its text.
         for _ in range(max(3, len(chunk) * 3)):
@@ -300,29 +303,14 @@ def author_request_scope(router: Any, prompt: str, *, budget: Any = None) -> dic
                     response_schema=_FEATURE_SCHEMA, enable_tools=False,
                 )
             except StructuredOutputValidationError:
-                features.extend(_source_recovery(prompt, start, chunk, prior, index))
                 break
             if row["status"] == "complete":
                 missing_families = _missing_action_families(chunk, prior)
                 if not missing_families:
+                    page_complete = True
                     break
                 premature_completions += 1
                 if premature_completions >= 3:
-                    # A long quote can cover several independent verbs while
-                    # its single statement expresses only one feature. Recover
-                    # the exact original action clauses, then any remaining
-                    # source text not already claimed by those clauses.
-                    recovered = _recover_quoted_action_families(
-                        prompt, start, chunk, missing_families, index
-                    )
-                    features.extend(recovered)
-                    claimed = [
-                        {"source_quote": item["source_span"]["text"]}
-                        for item in recovered
-                    ]
-                    features.extend(_source_recovery(
-                        prompt, start, chunk, prior + claimed, index
-                    ))
                     break
                 repair_note = (
                     "\nThe page is not complete: explicit action families still "
@@ -342,14 +330,24 @@ def author_request_scope(router: Any, prompt: str, *, budget: Any = None) -> dic
                         "source, or return status=complete if none remains."
                     )
                     continue
-                features.extend(_source_recovery(prompt, start, chunk, prior, index))
                 break
             identities.add(_identity(row))
             prior.append(dict(row))
             features.append(_feature_record(prompt, start, chunk, row, index))
             repeats = 0
             repair_note = ""
-        else:
+        if not page_complete:
+            if prior:
+                # A broad accepted quote can already cover the original text
+                # of actions its authored statement missed.
+                recovered = _recover_quoted_action_families(
+                    prompt, start, chunk, _missing_action_families(chunk, prior), index,
+                    prior=prior,
+                )
+                features.extend(recovered)
+                prior.extend(
+                    {"source_quote": item["source_span"]["text"]} for item in recovered
+                )
             features.extend(_source_recovery(prompt, start, chunk, prior, index))
     recovered = sum(bool(row.get("source_recovery")) for row in features)
     print(f"REQUEST_SCOPE: features={len(features)} source_recovery={recovered}; original request preserved", flush=True)
