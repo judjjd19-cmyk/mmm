@@ -465,6 +465,7 @@ def _generate_concern_additional_record_total(
     """
     from .fixed_template_generation import generate_fixed_template_value
     from .planning_section_dependencies import SECTION_DEPENDENCIES
+    from .task_template_catalog import load_record_template
 
     schema = {
         "type": "object",
@@ -486,10 +487,16 @@ def _generate_concern_additional_record_total(
     # Never copy a growing host ledger or unrelated worksheet sections into
     # the count request. The original scope, current concern and first page
     # are the semantic evidence the model needs for this decision.
+    concern_template = load_record_template(f"feature/{section}/{concern}")
     evidence = {
         "source_request": prompt,
         "section": section,
         "concern": concern,
+        "concern_fields": DETAIL_RECORDS[section][concern].split(),
+        "concern_contract": {
+            "task": concern_template.get("task", ""),
+            "rules": concern_template.get("rules", ()),
+        },
         "already_authored": len(first_rows),
         "first_page_records": list(first_rows),
         "prerequisites": prerequisites,
@@ -503,14 +510,19 @@ def _generate_concern_additional_record_total(
     answer = generate_fixed_template_value(
         router, "planner", (
             {"role": "system", "content": (
-                "Choose a FINITE number of further distinct records needed "
-                "to satisfy the SAME original source requirement after the "
-                "shown first page. This is a single final semantic cardinality "
-                "decision, NOT a new page loop. Count only source-required "
-                "records not already implemented by that page. Answer 0 when "
-                "the shown records fully cover the requested concern. A user "
-                "may request hundreds or thousands: do not apply a default "
-                "four-record limit. Never invent more work to fill a page."
+                "Choose a FINITE number of ADDITIONAL records whose actual "
+                "fields and task belong to ONLY THE NAMED CONCERN. Apply the "
+                "concern_contract and accepted first-page records before "
+                "counting. This is a model estimate, never proof of unfulfilled "
+                "source requirements. One missing downstream result, state "
+                "effect or implementation step is NOT necessarily another "
+                "record of this concern. A record can implement one concern "
+                "without implementing the entire game feature. Answer 0 if "
+                "no further DISTINCT concern-specific record is needed. "
+                "Never invent an extra activation to satisfy a missing "
+                "output, nor an extra output to satisfy a missing activation. "
+                "The host may page any necessary number of genuinely distinct "
+                "source-owned records; do not apply a four-record total cap."
             )},
             {"role": "user", "content": json.dumps(
                 evidence, ensure_ascii=False, sort_keys=True, default=str,
