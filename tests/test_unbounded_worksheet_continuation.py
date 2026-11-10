@@ -764,3 +764,71 @@ def test_duplicate_estimated_count_ends_on_out_of_concern_source_gap(monkeypatch
     assert len(rows) == 1
     assert all(len(value["entry_conditions"]) == 1 for _, value in values)
     assert len(audits) == 1
+
+
+@pytest.mark.parametrize("section,concern", (
+    ("behavior_contract", "entry_conditions"),
+    ("behavior_contract", "success_postconditions"),
+    ("integration", "responsibilities"),
+    ("persistence", "stored_state"),
+    ("verification", "success_cases"),
+))
+def test_frozen_continuation_count_sees_canonical_current_concern_only(
+    monkeypatch, section, concern,
+):
+    from minecraft_mod_ai import fixed_template_generation
+    from minecraft_mod_ai.task_template_catalog import load_record_template
+    import json
+
+    captured = []
+    def count(_router, _role, messages, *, response_schema, **_kwargs):
+        request = json.loads(messages[-1]["content"])
+        captured.append(request)
+        assert request["concern"] == concern
+        assert request["concern_fields"] == DETAIL_RECORDS[section][concern].split()
+        contract = load_record_template(f"feature/{section}/{concern}")
+        assert request["concern_contract"]["task"] == contract["task"]
+        assert request["concern_contract"]["rules"] == contract["rules"]
+        return {"additional_records": "0"}
+    monkeypatch.setattr(
+        fixed_template_generation, "generate_fixed_template_value", count,
+    )
+    assert design._generate_concern_additional_record_total(
+        object(), "Any distinct original request",
+        section=section, concern=concern, completed={},
+        first_rows=[{"host_field": "already authored"}],
+    ) == 0
+    assert len(captured) == 1
+
+
+def test_reconciler_accepts_quote_whitespace_changes_but_no_added_words(
+    monkeypatch,
+):
+    from minecraft_mod_ai import fixed_template_generation
+    answer = {
+        "gap_status": "missing_current_concern",
+        "source_quote": "operation A then operation B",
+        "missing_action": "Separate activation B",
+    }
+    monkeypatch.setattr(
+        fixed_template_generation, "generate_fixed_template_value",
+        lambda *_a, **_kw: answer,
+    )
+    params = dict(
+        section="behavior_contract", concern="entry_conditions",
+        accepted=[{"trigger": "A", "owner": "runtime"}],
+        rejected=[{"trigger": "A", "owner": "runtime"}],
+        remaining=1,
+        original_source_text="operation A\nthen operation B",
+    )
+    assert design._reconcile_duplicate_concern_continuation(
+        object(), "irrelevant model paraphrase", **params,
+    ) == {
+        "source_quote": answer["source_quote"],
+        "missing_action": answer["missing_action"],
+    }
+    with pytest.raises(ValueError, match="CONTINUATION_UNGROUNDED_GAP"):
+        design._reconcile_duplicate_concern_continuation(
+            object(), "irrelevant model paraphrase",
+            **{**params, "original_source_text": "operation A then operation C"},
+        )
