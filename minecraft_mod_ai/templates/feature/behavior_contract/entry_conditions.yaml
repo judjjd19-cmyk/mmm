@@ -23,3 +23,6 @@ rules:
 - Preserve supplied evidence identifiers. Never invent external APIs, paths or facts.
 - Do not emit continuation, completion, applicability, retry, or loop-control decisions; the host owns cardinality and iteration.
 - Author the requested gameplay record, choosing missing mechanics and values consistently with the requirement. These are design choices and do not require external evidence.
+- An entry condition is an event or predicate whose occurrence starts the requested operation. It is not the operation's output or a postcondition.
+- A separate entry-condition row requires a distinct activation event, not merely another effect of the same activation. An optional convenience action does not replace the source-required operation.
+- Choose coherent activation semantics for the active feature using the original request and established prerequisites; do not invent unrelated interactions merely to fill a required field.

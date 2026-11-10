@@ -248,6 +248,22 @@ def _authored_chunk_messages(
         "User request:\n" + prompt,
         "Canonical prerequisite sections:\n" + prerequisite_text,
     ]
+    # Use the same canonical concern definition for initial authoring,
+    # continuation adjudication and targeted repair. Previously first-page
+    # generation received only field names; the later audit alone received
+    # concern semantics and repeatedly contradicted an already-accepted row.
+    from .task_template_catalog import load_record_template
+    if len(concerns) != 1:
+        raise ValueError("AUTHORED_CHUNK_ONE_CONCERN_REQUIRED")
+    concern = str(concerns[0])
+    contract = load_record_template(f"feature/{section}/{concern}")
+    user_parts.append(
+        "Active concern semantic contract (applies to this record only):\n"
+        + json.dumps({
+            "task": contract.get("task", ""),
+            "rules": contract.get("rules", ()),
+        }, ensure_ascii=False, sort_keys=True)
+    )
     if state_symbols:
         symbols_text = (
             state_symbols.prompt_text()
@@ -1243,6 +1259,7 @@ def _generate_source_gap_targeted_page(
     """
     from .fixed_template_generation import generate_fixed_template_value
     from .worksheet_atomic_chunker import worksheet_chunk_schema
+    from .task_template_catalog import load_record_template
     from .planning_timing_provenance import invented_numeric_timing_fields
 
     concern = str(page.concerns[0])
@@ -1261,6 +1278,11 @@ def _generate_source_gap_targeted_page(
         "active_concern": concern,
         "fields_to_author": list(page.concerns.field_projection[concern]),
         "record_count": record_counts[concern],
+        "concern_contract": {
+            "task": load_record_template(
+                f"feature/{page.section}/{concern}"
+            ).get("task", ""),
+        },
         "already_accepted_canonical_records": (
             section_context.get("accepted_prior_records", {}).get(concern, ())
         ),
