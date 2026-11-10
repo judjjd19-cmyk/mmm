@@ -73,3 +73,70 @@ def test_positive_claim_cannot_copy_to_same_runtime_owner(monkeypatch):
     )
     with pytest.raises(ValueError, match="SOURCE_PROOF_INVALID"):
         classify_source_transfer_intent(object(), source)
+
+
+def test_planner_source_gate_zeroes_false_transfer_counts_without_erasing_other_work(monkeypatch):
+    from minecraft_mod_ai import authored_structured_design as design
+    from minecraft_mod_ai import model_concurrency
+    from minecraft_mod_ai import planning_section_dependencies
+    from minecraft_mod_ai.planning_detail_slots import DETAIL_RECORDS
+    from minecraft_mod_ai import source_transfer_intent as intent
+
+    monkeypatch.setattr(design, "WORKSHEET_SECTIONS", ("persistence",))
+    monkeypatch.setitem(planning_section_dependencies.SECTION_DEPENDENCIES, "persistence", ())
+    monkeypatch.setattr(model_concurrency, "router_native_model_parallelism", lambda *_a, **_k: 1)
+    monkeypatch.setattr(design, "_generate_section_record_counts", lambda *_a, **_k: {
+        name: (1 if name in ("transfers", "stored_state") else 0)
+        for name in DETAIL_RECORDS["persistence"]
+    })
+    observed_source = []
+    def classify(_router, source):
+        observed_source.append(source)
+        return "not_a_state_transfer"
+    monkeypatch.setattr(intent, "classify_source_transfer_intent", classify)
+    captured = []
+    def author(request, *, allow_parallel):
+        captured.append(request.record_counts)
+        return {"specification": {}, "constraint_evidence_refs": []}
+    monkeypatch.setattr(design, "_author_section", author)
+    monkeypatch.setattr(design, "normalize_structured_sections", lambda row: row)
+    design.author_structured_sections(
+        object(), "The original user request may have many features",
+        feature={"requirement_id": "r1", "statement": "Seasonal farming"},
+    )
+    assert observed_source == ["Seasonal farming"]
+    assert captured[0]["transfers"] == 0
+    assert captured[0]["stored_state"] == 1
+
+
+def test_planner_source_gate_preserves_required_real_transfer_when_count_model_says_zero(monkeypatch):
+    from minecraft_mod_ai import authored_structured_design as design
+    from minecraft_mod_ai import model_concurrency
+    from minecraft_mod_ai import planning_section_dependencies
+    from minecraft_mod_ai.planning_detail_slots import DETAIL_RECORDS
+    from minecraft_mod_ai import source_transfer_intent as intent
+
+    monkeypatch.setattr(design, "WORKSHEET_SECTIONS", ("persistence",))
+    monkeypatch.setitem(planning_section_dependencies.SECTION_DEPENDENCIES, "persistence", ())
+    monkeypatch.setattr(model_concurrency, "router_native_model_parallelism", lambda *_a, **_k: 1)
+    monkeypatch.setattr(design, "_generate_section_record_counts", lambda *_a, **_k: {
+        name: 0 for name in DETAIL_RECORDS["persistence"]
+    })
+    monkeypatch.setattr(
+        intent, "classify_source_transfer_intent",
+        lambda _router, source: "other_state_transfer",
+    )
+    captured = []
+    monkeypatch.setattr(
+        design, "_author_section",
+        lambda request, *, allow_parallel: (
+            captured.append(request.record_counts)
+            or {"specification": {}, "constraint_evidence_refs": []}
+        ),
+    )
+    monkeypatch.setattr(design, "normalize_structured_sections", lambda row: row)
+    design.author_structured_sections(
+        object(), "A source requirement",
+        feature={"requirement_id": "r2", "statement": "Copy state across replacement owners"},
+    )
+    assert captured[0]["transfers"] == 1
