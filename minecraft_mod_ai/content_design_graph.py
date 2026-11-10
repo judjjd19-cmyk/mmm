@@ -1061,7 +1061,14 @@ def compile_content_graph(
             if key_edges:
                 props["recipe_kind"] = "shaped"
                 symbols = [edge["relation_type"][-1] for edge in key_edges]
-                packed = "".join(symbols)
+                if any(symbol.isdigit() for symbol in symbols):
+                    if any(symbol not in "012345678" for symbol in symbols):
+                        raise SlotFillError(f"CONTENT_RECIPE_GRID_POSITION_INVALID: {eid}")
+                    # Positional keys retain holes and repeated ingredients.
+                    packed = "".join(str(index) if str(index) in symbols else " " for index in range(9))
+                else:
+                    # Older saved graph records used letter keys in packed order.
+                    packed = "".join(symbols)
                 props["pattern"] = [
                     packed[index:index + 3].ljust(3)
                     for index in range(0, len(packed), 3)

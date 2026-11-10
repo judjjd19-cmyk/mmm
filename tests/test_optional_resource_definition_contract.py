@@ -82,6 +82,55 @@ def test_materialized_data_resource_reaches_typed_coverage_and_artifact_jobs(mon
                for job in jobs)
 
 
+def test_recipe_grid_lowers_to_executable_json_without_model_authored_syntax(monkeypatch, tmp_path):
+    import json
+
+    from minecraft_mod_ai import content_design_graph
+    from minecraft_mod_ai.artifact_expansion import expand_facts_to_jobs
+    from minecraft_mod_ai.artifact_graph_executor import execute_artifact_graph
+    from minecraft_mod_ai.artifact_ports import PortKind, PortRegistry, TypedPort
+    from minecraft_mod_ai.host_version_catalog import host_target
+
+    items = ("rivet", "brace", "frame")
+
+    def records(_router, identifier, *, context, **_kwargs):
+        if identifier == "design/content_entity":
+            rows = [{"entity_id": item, "kind": "item", "role": item} for item in items]
+        elif identifier == "design/content_relation":
+            recipe = next(node["entity_id"] for node in context["entities"]
+                          if node["kind"] == "crafting_recipe")
+            rows = [{"relation_type": kind, "source_id": recipe, "target_id": item}
+                    for kind, item in (("produces", "frame"), ("key_0", "rivet"),
+                                       ("key_2", "rivet"), ("key_4", "brace"))]
+        elif identifier == "design/content_property":
+            values = {"display_name": context["entity"]["role"], "main_color": "#456ABC",
+                      "shape": "metal part", "count": "1"}
+            rows = [{"property": key, "value": values[key]} for key in context["required_properties"]]
+        else:
+            rows = []
+        return {"records": rows}
+
+    monkeypatch.setattr(content_design_graph, "run_record_template", records)
+    result = content_design_graph.compile_content_graph("Make a riveted frame", object(), mod_id="metal",
+        request_catalog={"requirements": [{"requirement_id": "frame", "statement": "Make a frame"}],
+            "host_constraints": {"data_resources": [{"kind": "shaped recipe", "purpose": "assemble frame",
+                "owner": "frame", "source_requirement_id": "frame"}]}})
+    recipe = next(fact for fact in result["_implementation_facts"] if fact.fact_type == FactType.CRAFTING_RECIPE)
+    ctx = host_target("26.2").version_context
+    jobs = expand_facts_to_jobs([recipe], mod_id="metal", package_name="test.metal",
+                               minecraft_version=ctx.minecraft, version_context=ctx)
+    ports = PortRegistry()
+    for item in items:
+        ports.publish(TypedPort(f"{item}.registry_id", PortKind.REGISTRY_ID, "Item", f"metal:{item}", ctx.context_id))
+    output = execute_artifact_graph(jobs, base_dir=tmp_path, port_registry=ports,
+        context={"resolved_version_context": ctx.to_dict()})
+
+    assert output["status"] == "PASS"
+    resource = json.loads((tmp_path / jobs[0].target_path).read_text())
+    assert resource["pattern"] == ["0 2", " 4 ", "   "]
+    assert resource["key"] == {"0": "metal:rivet", "2": "metal:rivet", "4": "metal:brace"}
+
+
 def _owned(requirement_id: str) -> dict[str, object]:
     return {
         "requirement_id": requirement_id,

@@ -159,8 +159,7 @@ def test_registry_tag_relations_have_host_owned_nonempty_membership(monkeypatch)
     assert all("uniqueItems" not in str(schema) for schema in seen_schemas)
 
 
-def test_crafting_recipe_relations_have_exact_output_and_bounded_inputs(monkeypatch) -> None:
-    seen_id_enums = []
+def test_shaped_recipe_relations_preserve_repeated_ingredients_and_empty_slots(monkeypatch) -> None:
     seen_schemas = []
 
     def fake_generate(router, role, messages, *, response_schema, **kwargs):
@@ -172,14 +171,15 @@ def test_crafting_recipe_relations_have_exact_output_and_bounded_inputs(monkeypa
                 "mode": "shaped",
                 "output_id": "ship_hull",
             }
-        if "count" in props:
-            return {"count": 2}
-        if "id" in props:
-            choices = list(props["id"]["enum"])
-            seen_id_enums.append(choices)
-            if "steel_plate" in choices:
-                return {"id": "steel_plate"}
-            return {"id": "engine_core"}
+        if set(props) == {"top", "middle", "bottom"}:
+            for row in props.values():
+                assert row["minItems"] == row["maxItems"] == 3
+                assert set(row["items"]["enum"]) == {"", "ship_hull", "steel_plate", "engine_core"}
+            return {
+                "top": ["steel_plate", "", "steel_plate"],
+                "middle": ["", "engine_core", ""],
+                "bottom": ["", "", ""],
+            }
         if props and all(child.get("type") == "boolean" for child in props.values()):
             return {key: False for key in props}
         raise AssertionError(response_schema)
@@ -241,19 +241,22 @@ def test_crafting_recipe_relations_have_exact_output_and_bounded_inputs(monkeypa
             "target_id": "ship_hull",
         },
         {
-            "relation_type": "key_A",
+            "relation_type": "key_0",
             "source_id": "ship_recipe",
             "target_id": "steel_plate",
         },
         {
-            "relation_type": "key_B",
+            "relation_type": "key_2",
+            "source_id": "ship_recipe",
+            "target_id": "steel_plate",
+        },
+        {
+            "relation_type": "key_4",
             "source_id": "ship_recipe",
             "target_id": "engine_core",
         },
     ]
     assert sum(row["relation_type"] == "produces" for row in recipe_edges) == 1
-    assert "steel_plate" in seen_id_enums[0]
-    assert "steel_plate" not in seen_id_enums[1]
     assert all("uniqueItems" not in str(schema) for schema in seen_schemas)
 
 

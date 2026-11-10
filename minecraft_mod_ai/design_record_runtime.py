@@ -523,26 +523,10 @@ def _resource_source_relations(
                 checkpoint=checkpoint,
                 instruction=(
                     "Resolve the crafting recipe mode and exactly one output item. "
-                    "Ingredient cardinality and distinct endpoints are selected in "
-                    "separate host-bounded steps."
+                    "The host selects the ingredient transport separately."
                 ),
             )
-            input_ids = _select_distinct_relation_ids(
-                router,
-                template,
-                normalized,
-                selector_id=f"crafting:{source_id}:inputs",
-                selector_context={
-                    **selector_base,
-                    "mode": value["mode"],
-                    "output_id": value["output_id"],
-                },
-                candidate_ids=list(item_ids),
-                max_count=9,
-                progress=progress,
-                checkpoint=checkpoint,
-                noun="ingredient",
-            )
+            ingredient_context = {**selector_base, "mode": value["mode"], "output_id": value["output_id"]}
             records.append(
                 {
                     "relation_type": "produces",
@@ -551,6 +535,12 @@ def _resource_source_relations(
                 }
             )
             if value["mode"] == "shapeless":
+                input_ids = _select_distinct_relation_ids(
+                    router, template, normalized,
+                    selector_id=f"crafting:{source_id}:inputs",
+                    selector_context=ingredient_context, candidate_ids=item_ids, max_count=9,
+                    progress=progress, checkpoint=checkpoint, noun="ingredient",
+                )
                 for target_id in input_ids:
                     records.append(
                         {
@@ -560,10 +550,35 @@ def _resource_source_relations(
                         }
                     )
             else:
-                for index, target_id in enumerate(input_ids):
+                row_names = ("top", "middle", "bottom")
+                grid_row = {
+                    "type": "array", "minItems": 3, "maxItems": 3,
+                    "items": {"type": "string", "enum": ["", *item_ids]},
+                }
+                grid = _relation_selector(
+                    router, template, normalized,
+                    selector_id=f"crafting:{source_id}:grid",
+                    selector_context={**ingredient_context, "candidate_item_ids": item_ids},
+                    response_schema={
+                        "type": "object", "properties": dict.fromkeys(row_names, grid_row),
+                        "required": list(row_names), "additionalProperties": False,
+                    },
+                    progress=progress, checkpoint=checkpoint,
+                    instruction=(
+                        "Fill the exact 3 by 3 recipe grid, left to right in each row. "
+                        "Use the empty string for an unused slot and repeat the same item ID "
+                        "for every slot using that ingredient. At least one slot must be filled."
+                    ),
+                )
+                slots = [item for row_name in row_names for item in grid[row_name]]
+                if not any(slots):
+                    raise TemplateBlocked(f"TEMPLATE_CRAFTING_GRID_EMPTY: {source_id}")
+                for index, target_id in enumerate(slots):
+                    if not target_id:
+                        continue
                     records.append(
                         {
-                            "relation_type": f"key_{chr(ord('A') + index)}",
+                            "relation_type": f"key_{index}",
                             "source_id": source_id,
                             "target_id": target_id,
                         }
