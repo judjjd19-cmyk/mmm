@@ -123,14 +123,9 @@ def classify_source_transfer_intent(
             "during Minecraft player respawn. Classify all other required "
             "cross-context state handoffs as other_state_transfer, regardless "
             "of current backend support. If no transfer is required, choose "
-            "not_a_state_transfer and leave all other fields empty. For a "
-            "positive claim, cite one EXACT contiguous quote from the "
-            "original user source excerpt when supplied (otherwise from "
-            "the original request). Identify the source context, destination "
-            "context, and the state payload using old_runtime_owner, "
-            "new_runtime_owner, and copied_state. The two contexts must "
-            "represent different owners or lifetimes. Never fabricate a "
-            "transfer or decide based on an authored design record."
+            "not_a_state_transfer. Return ONLY the classification field "
+            "required by the schema, without speculating about proof fields. "
+            "Never fabricate a transfer or decide based on a draft design record."
         )},
         {"role": "user", "content": request_input},
     )
@@ -161,8 +156,25 @@ def classify_source_transfer_intent(
         return classification
 
     from .bounded_structured_object import generate_bounded_fixed_object
+    # Proof is a separate, source-only generation phase. In particular, it
+    # must not infer old/new context identities from a model-authored transfer
+    # worksheet row. The host verifies the cited span after reassembly.
+    proof_messages = (
+        {"role": "system", "content": (
+            "The original source requirement was classified as requiring a "
+            "state handoff between distinct runtime ownership/lifetime contexts "
+            f"(class={classification}). Extract ONLY the remaining evidence "
+            "fields requested by the active output schema. Quote one exact "
+            "contiguous source passage establishing the state handoff, and "
+            "give the actual old context, new context and copied state. "
+            "Use the ORIGINAL user source excerpt when available, not the "
+            "model-generated feature summary. Do not introduce a new operation, "
+            "invent target platform APIs, or change the prior classification."
+        )},
+        {"role": "user", "content": request_input},
+    )
     proof = generate_bounded_fixed_object(
-        router, "planner", messages,
+        router, "planner", proof_messages,
         response_schema=_SOURCE_PROOF_SCHEMA,
         description="Ground positive source-owned state transfer.",
     )
