@@ -38,6 +38,32 @@ _SOURCE_INTENT_SCHEMA = {
 }
 
 
+# The classification and proof fields are separately decoded. When a
+# source does not require a transfer, no proof fields are generated at all.
+# The positive-proof object is host-paged under the same global atomic bound.
+_CLASSIFICATION_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "classification": _SOURCE_INTENT_SCHEMA["properties"]["classification"],
+    },
+    "required": ["classification"],
+    "additionalProperties": False,
+}
+_SOURCE_PROOF_SCHEMA = {
+    "type": "object",
+    "properties": {
+        key: value
+        for key, value in _SOURCE_INTENT_SCHEMA["properties"].items()
+        if key != "classification"
+    },
+    "required": [
+        key for key in _SOURCE_INTENT_SCHEMA["required"]
+        if key != "classification"
+    ],
+    "additionalProperties": False,
+}
+
+
 def _source_quote_is_verbatim(source: str, quote: str) -> bool:
     tokens = quote.split()
     if not tokens:
@@ -81,47 +107,50 @@ def classify_source_transfer_intent(
     from .fixed_template_generation import generate_fixed_template_value
     from .model_output_atomicity_contract import structured_output_token_ceiling
 
-    result = generate_fixed_template_value(
-        router, "planner",
-        (
-            {"role": "system", "content": (
-                "Classify the REQUIRED operation from the original user feature "
-                "requirement alone. A canonical-state transfer copies or hands off "
-                "an existing logical state value from one runtime ownership or "
-                "lifetime context into a DIFFERENT destination context, preserving "
-                "that value's identity across the boundary. A modification to "
-                "values within a single context, persistence input/output for the "
-                "same context, and an action producing a new result are NOT "
-                "automatically state transfers. Do not infer a state transfer "
-                "from the presence of a variable, event, storage, or a worksheet "
-                "field. Only classify player_respawn_transfer for a required "
-                "state handoff from the original player to its replacement "
-                "during Minecraft player respawn. Classify all other required "
-                "cross-context state handoffs as other_state_transfer, regardless "
-                "of current backend support. If no transfer is required, choose "
-                "not_a_state_transfer and leave all other fields empty. For a "
-                "positive claim, cite one EXACT contiguous quote from the "
-                "original user source excerpt when supplied (otherwise from "
-                "the original request). Identify the source context, destination "
-                "context, and the state payload using old_runtime_owner, "
-                "new_runtime_owner, and copied_state. The two contexts must "
-                "represent different owners or lifetimes. Never fabricate a "
-                "transfer or decide based on an authored design record."
-            )},
-            {"role": "user", "content": request_input},
-        ),
-        response_schema=_SOURCE_INTENT_SCHEMA,
-        enable_tools=False,
-        description="Independent source-only state owner transfer intent.",
-        output_token_ceiling=structured_output_token_ceiling(_SOURCE_INTENT_SCHEMA),
+    messages = (
+        {"role": "system", "content": (
+            "Classify the REQUIRED operation from the original user feature "
+            "requirement alone. A canonical-state transfer copies or hands off "
+            "an existing logical state value from one runtime ownership or "
+            "lifetime context into a DIFFERENT destination context, preserving "
+            "that value's identity across the boundary. A modification to "
+            "values within a single context, persistence input/output for the "
+            "same context, and an action producing a new result are NOT "
+            "automatically state transfers. Do not infer a state transfer "
+            "from the presence of a variable, event, storage, or a worksheet "
+            "field. Only classify player_respawn_transfer for a required "
+            "state handoff from the original player to its replacement "
+            "during Minecraft player respawn. Classify all other required "
+            "cross-context state handoffs as other_state_transfer, regardless "
+            "of current backend support. If no transfer is required, choose "
+            "not_a_state_transfer and leave all other fields empty. For a "
+            "positive claim, cite one EXACT contiguous quote from the "
+            "original user source excerpt when supplied (otherwise from "
+            "the original request). Identify the source context, destination "
+            "context, and the state payload using old_runtime_owner, "
+            "new_runtime_owner, and copied_state. The two contexts must "
+            "represent different owners or lifetimes. Never fabricate a "
+            "transfer or decide based on an authored design record."
+        )},
+        {"role": "user", "content": request_input},
     )
-    Draft202012Validator(_SOURCE_INTENT_SCHEMA).validate(result)
-    classification = result["classification"]
+    decision = generate_fixed_template_value(
+        router, "planner", messages,
+        response_schema=_CLASSIFICATION_SCHEMA,
+        enable_tools=False,
+        description="Classify source-owned state transfer intent.",
+        output_token_ceiling=structured_output_token_ceiling(_CLASSIFICATION_SCHEMA),
+    )
+    if not isinstance(decision, dict):
+        raise ValueError("PERSISTENCE_TRANSFER_CLASSIFICATION_OBJECT_REQUIRED")
+    classification = decision.get("classification")
+    Draft202012Validator(_CLASSIFICATION_SCHEMA).validate({
+        "classification": classification,
+    })
     if classification == "not_a_state_transfer":
-        # A negative decision cannot simultaneously assert an encoded copy.
-        # Treat an internally contradictory model completion as unresolved
-        # rather than silently erasing an actual source-owned obligation.
-        if any(str(result[field]).strip() for field in (
+        # The real schema-constrained model cannot return proof fields on a
+        # negative classification. Reject contradictory fake/legacy replies.
+        if any(str(decision.get(field) or "").strip() for field in (
             "source_quote", "old_runtime_owner",
             "new_runtime_owner", "copied_state",
         )):
@@ -130,6 +159,15 @@ def classify_source_transfer_intent(
                 "negative transfer classification includes positive copy evidence"
             )
         return classification
+
+    from .bounded_structured_object import generate_bounded_fixed_object
+    proof = generate_bounded_fixed_object(
+        router, "planner", messages,
+        response_schema=_SOURCE_PROOF_SCHEMA,
+        description="Ground positive source-owned state transfer.",
+    )
+    result = {"classification": classification, **proof}
+    Draft202012Validator(_SOURCE_INTENT_SCHEMA).validate(result)
     quote = result["source_quote"].strip()
     old = result["old_runtime_owner"].strip()
     new = result["new_runtime_owner"].strip()
