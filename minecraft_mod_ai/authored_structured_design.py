@@ -639,7 +639,11 @@ def _reconcile_duplicate_concern_continuation(
                 "claim a new record with positive missing-action evidence"
             )
         return None
-    if not source_quote or not missing_action or source_quote not in source:
+    from .request_scope import _source_quote_bounds
+    if (
+        not source_quote or not missing_action
+        or _source_quote_bounds(source, source_quote) is None
+    ):
         raise ValueError(
             "AUTHORED_STRUCTURED_DESIGN_CONTINUATION_UNGROUNDED_GAP: "
             f"{section}.{concern} review did not identify a verbatim "
