@@ -70,10 +70,22 @@ def answer(monkeypatch):
             source = messages[-1]["content"]
             calls.append({"source_only_requirement": source})
             source_class = result["source_intent"] or result["decision"]
+            source_excerpt = source
+            try:
+                proof_context = json.loads(source)
+            except (ValueError, TypeError):
+                pass
+            else:
+                if isinstance(proof_context, dict):
+                    source_excerpt = (
+                        proof_context.get("original_user_source_excerpt")
+                        or proof_context.get("active_feature_statement")
+                        or source
+                    )
             return {
                 "classification": source_class,
                 "source_quote": (
-                    source if source_class != "not_a_state_transfer" else ""
+                    source_excerpt if source_class != "not_a_state_transfer" else ""
                 ),
                 "old_runtime_owner": (
                     "old runtime identity" if source_class != "not_a_state_transfer"
@@ -619,3 +631,25 @@ def test_source_and_row_transfer_classes_must_not_conflict(answer):
                 "statement": "Copy the previous owner's state into the replacement owner.",
             }]},
         )
+
+
+def test_respawn_receipt_invalidated_when_original_user_source_span_changes(answer):
+    from minecraft_mod_ai.persistence_transfer_semantics import (
+        transfer_bindings_are_host_verified,
+    )
+    state, _ = answer
+    state["decision"] = "player_respawn_transfer"
+    source = _scope()
+    source["requirements"][0]["source_span"] = {
+        "text": "On player respawn, copy the currency into the replacement player."
+    }
+    bound, audit = resolve_transfer_obligations(
+        object(), _sections(_rows(1, event="respawn")), source,
+    )
+    assert not audit
+    assert transfer_bindings_are_host_verified(bound, source)
+    altered = deepcopy(source)
+    altered["requirements"][0]["source_span"]["text"] = (
+        "On player respawn, reset all player currency."
+    )
+    assert not transfer_bindings_are_host_verified(bound, altered)
