@@ -6,6 +6,7 @@ feature requirement alone, never from the model-authored transfer record.
 """
 from __future__ import annotations
 
+import json
 import re
 from typing import Any
 
@@ -48,6 +49,8 @@ def _source_quote_is_verbatim(source: str, quote: str) -> bool:
 def classify_source_transfer_intent(
     router: Any,
     source_requirement: str,
+    *,
+    original_source_excerpt: str | None = None,
 ) -> str:
     """Authorize an owner-identity copy using ONLY the original requirement.
 
@@ -63,6 +66,18 @@ def classify_source_transfer_intent(
     source = str(source_requirement or "").strip()
     if not source:
         raise ValueError("PERSISTENCE_TRANSFER_SOURCE_UNRESOLVED")
+    # A model-authored feature summary is useful for relevance but it is
+    # not itself original user evidence. Where available, require an
+    # exact citation to the actual source span from the user request.
+    original_excerpt = str(original_source_excerpt or "").strip()
+    evidence_source = original_excerpt or source
+    request_input = (
+        json.dumps({
+            "active_feature_statement": source,
+            "original_user_source_excerpt": original_excerpt,
+        }, ensure_ascii=False, sort_keys=True)
+        if original_excerpt else source
+    )
     from .fixed_template_generation import generate_fixed_template_value
     from .model_output_atomicity_contract import structured_output_token_ceiling
 
@@ -84,12 +99,13 @@ def classify_source_transfer_intent(
                 "owner-identity copy. Otherwise classify not_a_state_transfer. "
                 "For NOT a transfer, put empty strings in all other fields. "
                 "For a genuine transfer, quote one contiguous exact span of the "
-                "original requirement establishing the copy obligation and "
-                "identify the old owner, replacement owner and exact state "
+                "ORIGINAL USER SOURCE EXCERPT, when provided, establishing "
+                "this active feature's copy obligation (not another feature), "
+                "and identify the old owner, replacement owner and exact state "
                 "copied. Do not invent an obligation or derive one from a "
                 "worksheet record (none is provided)."
             )},
-            {"role": "user", "content": source},
+            {"role": "user", "content": request_input},
         ),
         response_schema=_SOURCE_INTENT_SCHEMA,
         enable_tools=False,
@@ -105,7 +121,7 @@ def classify_source_transfer_intent(
     new = result["new_runtime_owner"].strip()
     state = result["copied_state"].strip()
     if (
-        not _source_quote_is_verbatim(source, quote)
+        not _source_quote_is_verbatim(evidence_source, quote)
         or not old or not new or not state
         or old.casefold() == new.casefold()
     ):
