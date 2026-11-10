@@ -82,14 +82,17 @@ def _attach_target_constraints(
     if loader is not None:
         owner._mmm_requested_loader = loader
     if minecraft_version is not None and loader is not None:
-        try:
-            from .platform_catalog import adapter_for_target
+        from .platform_catalog import adapter_for_target
 
-            adapter = adapter_for_target(minecraft_version, loader)
-            owner._mmm_target_adapter = adapter
-            owner._mmm_deterministic_module_kinds = deterministic_backend_capabilities(adapter)
-        except Exception:
-            pass
+        # Both target coordinates were provided explicitly and already
+        # validated. Silently swallowing an immutable-receipt resolution
+        # failure erases the backend and converts a real provider error into
+        # a late, misleading 'zero platform kinds' error after model work.
+        adapter = adapter_for_target(minecraft_version, loader)
+        owner._mmm_target_adapter = adapter
+        owner._mmm_deterministic_module_kinds = (
+            deterministic_backend_capabilities(adapter)
+        )
 
 
 def _attach_existing_target(owner: Any, existing_input: Path | None) -> None:
