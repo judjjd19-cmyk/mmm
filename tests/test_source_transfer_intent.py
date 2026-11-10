@@ -179,10 +179,11 @@ def test_source_only_prompt_carries_original_span_without_draft_worksheet(monkey
     assert classify_source_transfer_intent(
         object(), summary, original_source_excerpt=original,
     ) == "player_respawn_transfer"
-    assert observed == [{
+    assert len(observed) >= 2  # classification plus bounded proof pages
+    assert all(value == {
         "active_feature_statement": summary,
         "original_user_source_excerpt": original,
-    }]
+    } for value in observed)
 
 
 def test_negative_classification_with_positive_copy_claim_fails_closed(monkeypatch):

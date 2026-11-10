@@ -100,6 +100,32 @@ def answer(monkeypatch):
                     else ""
                 ),
             }
+        proof_fields = {
+            "source_quote", "old_runtime_owner",
+            "new_runtime_owner", "copied_state",
+        }
+        if proof_fields.intersection(response_schema["properties"]):
+            # Independent source proof is split into bounded field pages.
+            # The most recent user message remains the original requirement.
+            source = messages[-1]["content"]
+            try:
+                proof_context = json.loads(source)
+            except (ValueError, TypeError):
+                proof_context = {}
+            quoted = (
+                proof_context.get("original_user_source_excerpt")
+                or proof_context.get("active_feature_statement")
+                or source
+            )
+            values = {
+                "source_quote": quoted,
+                "old_runtime_owner": "old runtime identity",
+                "new_runtime_owner": "new runtime identity",
+                "copied_state": "source-requested state",
+            }
+            return {
+                key: values[key] for key in response_schema["properties"]
+            }
         raw = json.loads(messages[-1]["content"])
         calls.append(raw)
         return {
