@@ -1957,8 +1957,18 @@ def author_structured_sections(
                         ).strip()
                     if not source_requirement:
                         source_requirement = prompt
+                    source_span = (
+                        feature.get("source_span")
+                        if isinstance(feature, Mapping) else None
+                    )
+                    original_excerpt = (
+                        str(source_span.get("text") or "").strip()
+                        if isinstance(source_span, Mapping) else ""
+                    )
                     transfer_intent = classify_source_transfer_intent(
                         router, source_requirement,
+                        **({"original_source_excerpt": original_excerpt}
+                           if original_excerpt else {}),
                     )
                     if transfer_intent == "not_a_state_transfer":
                         record_counts["transfers"] = 0
