@@ -1,3 +1,5 @@
+import json
+
 import pytest
 
 from minecraft_mod_ai.artifact_expansion import expand_facts_to_jobs
@@ -144,6 +146,30 @@ def test_recipe_requires_exact_distinct_local_ids_without_admission(tmp_path):
             minecraft_version=ctx.minecraft, version_context=ctx,
         )
     assert not list(tmp_path.rglob("conversion.json"))
+
+
+@pytest.mark.parametrize("kind,value,serializer", [
+    (FactType.CRAFTING_RECIPE, {"kind": "shapeless", "ingredients": ["minecraft:iron_ingot"],
+        "result_id": "minecraft:iron_nugget", "count": 9}, "minecraft:crafting_shapeless"),
+    (FactType.SMELTING_RECIPE, {"cooking_type": "blasting", "ingredient": "minecraft:iron_ingot",
+        "result_id": "minecraft:iron_nugget", "experience": 0.1, "cookingtime": 100},
+        "minecraft:blasting"),
+])
+def test_registered_recipe_variants_materialize_on_modern_target(tmp_path, kind, value, serializer):
+    ctx = host_target("26.2").version_context
+    jobs = expand_facts_to_jobs(
+        [resource_fact(kind, value)], mod_id="demo", package_name="org.demo",
+        minecraft_version=ctx.minecraft, version_context=ctx,
+    )
+    assert len(jobs) == 1
+    result = execute_artifact_graph(jobs, base_dir=tmp_path, context={
+        "resolved_version_context": ctx.to_dict(),
+        "known_registry_ids": {"item": ["minecraft:iron_ingot", "minecraft:iron_nugget"]},
+    })
+    assert result["status"] == "PASS"
+    recipe = json.loads((tmp_path / "src/main/resources/data/demo/recipe/conversion.json").read_text())
+    assert recipe["type"] == serializer
+    assert recipe["result"]["id"] == "minecraft:iron_nugget"
 
 
 def test_resource_template_rejects_target_context_mismatch():

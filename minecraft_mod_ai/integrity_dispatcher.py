@@ -139,16 +139,9 @@ def verify_job_binding(job, resolved, context):
             f"registered_impl={actual.implementation_id} "
             f"job_impl={job.implementation_id}"
         )
-    allowed_templates = {
-        template_id
-        for template_id in (
-            impl.get("template"),
-            *impl.get("prerequisite_templates", ()),
-            *impl.get("extra_templates", ()),
-        )
-        if template_id
-    }
-    if job.template_id and job.template_id not in allowed_templates:
+    from .registered_leaf_binding import registered_template_ids
+
+    if job.template_id and job.template_id not in registered_template_ids(impl):
         raise ValueError("RUNTIME_TEMPLATE_BINDING_MISMATCH")
     registry = authority.implementations
     if not registry.verify_implementation_hash(actual.implementation_id, actual.content_sha256):

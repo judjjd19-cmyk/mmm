@@ -364,10 +364,19 @@ def test_all_materialized_data_resource_rows_require_distinct_matching_facts():
                                default=str).encode("utf-8")
                 ).hexdigest(),
             } for index, kind, role, ident in entries],
-            "modules": [{"module_id": ident} for _, _, _, ident in entries],
+            "modules": [{
+                "module_id": ident,
+                "kind": "tag" if kind == "registry_tag" else "recipe",
+                "config": {"requirement_refs": [rid]},
+            } for _, kind, _, ident in entries],
             "_implementation_facts": [{
+                "fact_id": ident + ".resource",
                 "subject": ident,
                 "fact_type": CONTENT_KIND_TO_FACT_TYPE[kind].value,
+                "parent_requirement": rid,
+                "value": ({"registry_kind": "item", "members": ["test:ore"]}
+                          if kind == "registry_tag" else {"kind": "shapeless", "count": 1,
+                          "ingredients": ["test:ore"], "result_id": "test:ingot"}),
             } for _, kind, _, ident in entries],
         }
     assert "resources_and_ui.data_resources" in content_owned_refs(
@@ -391,6 +400,9 @@ def test_all_materialized_data_resource_rows_require_distinct_matching_facts():
     assert "resources_and_ui.data_resources" not in content_owned_refs(
         structured, reordered,
     )
+    invalid = evidence()
+    invalid["_implementation_facts"][0]["value"]["members"] = []
+    assert "resources_and_ui.data_resources" not in content_owned_refs(structured, invalid)
 
 
 def test_duplicate_data_resource_requests_cannot_share_one_resource_fact():

@@ -155,7 +155,7 @@ ARTIFACT_SCHEMAS = {
         "required": ["type", "ingredient", "result"],
         "properties": {
             "type": {"type": "string"},
-            "ingredient": {"type": "object"},
+            "ingredient": {"type": "string"},
             "result": {"type": "object"},
             "experience": {"type": ["number", "string"]},
             "cookingtime": {"type": ["integer", "string"]},

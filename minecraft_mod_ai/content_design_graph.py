@@ -1,11 +1,12 @@
 """Requirement-bound content records and fail-closed lowering to atomic facts."""
 
+import json
+import re
 from collections.abc import Mapping
 from copy import deepcopy
 from hashlib import sha256
-import re
-import json
 
+from .authored_content_contract import data_resource_source_json
 from .spec_identity import SPEC_ID_MAX_LENGTH, canonical_spec_id
 
 class SlotFillError(RuntimeError):
@@ -166,19 +167,15 @@ def _materialize_authored_resource_definitions(
     if not isinstance(rows, list) or not rows:
         return ()
 
-    requirement_refs = [
-        str(context["requirement_id"])
+    requirements = {
+        context["requirement_id"]: context["requirement"]
         for context in owned_requirements
         if isinstance(context.get("requirement_id"), str)
-        and str(context["requirement_id"]).strip()
-    ]
-    source_clauses = [
-        str(context["requirement"])
-        for context in owned_requirements
-        if isinstance(context.get("requirement"), str)
-        and str(context["requirement"]).strip()
-    ]
-    if not requirement_refs or not source_clauses:
+        and context["requirement_id"].strip()
+        and isinstance(context.get("requirement"), str)
+        and context["requirement"].strip()
+    }
+    if not requirements:
         return ()
 
     created: list[str] = []
@@ -188,6 +185,11 @@ def _materialize_authored_resource_definitions(
         kind = resource_definition_kind_for_data_resource(row.get("kind", ""))
         if kind is None or not _resource_definition_has_targets(kind, entities):
             continue
+        source_id = row.get("source_requirement_id")
+        if source_id and source_id not in requirements:
+            continue
+        requirement_refs = [source_id] if source_id else list(requirements)
+        source_clauses = [requirements[ref] for ref in requirement_refs]
 
         encoded = json.dumps(
             {
@@ -208,10 +210,7 @@ def _materialize_authored_resource_definitions(
         # Persist the exact canonical worksheet row identity. A role text
         # alone cannot distinguish two otherwise identical resources or prove
         # that a renamed recipe still satisfies the original obligation.
-        source_record_sha256 = sha256(json.dumps(
-            dict(row), ensure_ascii=False, sort_keys=True,
-            separators=(",", ":"), default=str,
-        ).encode("utf-8")).hexdigest()
+        source_record_sha256 = sha256(data_resource_source_json(row).encode("utf-8")).hexdigest()
         stem = _sanitize_stem(str(row.get("owner") or role or kind))
         entity_id = canonical_spec_id(f"{stem}_{kind}_{digest}")
 
@@ -795,6 +794,12 @@ def compile_content_graph(
         host_constraints,
         owned,
     )
+    data_resource_rows = host_constraints.get("data_resources", ())
+    resource_sources = {
+        eid: deepcopy(data_resource_rows[node["source_resource_record_index"]])
+        for eid, node in entities.items()
+        if node.get("host_derived_resource_definition") is True
+    }
 
     # Discover each ordered entity pair once, with all of its authored context.
     # Repeating the full pair graph for every concern multiplied model work and
@@ -831,6 +836,8 @@ def compile_content_graph(
                     "entity_id", "kind", "implementation_obligations"
                 )},
                 "requirement_refs": list(dict.fromkeys(node["requirement_refs"])),
+                **({"source_resource_record": resource_sources[node["entity_id"]]}
+                   if node["entity_id"] in resource_sources else {}),
             }
             for node in entities.values()
         ],
@@ -906,6 +913,7 @@ def compile_content_graph(
                 for fact in research_facts
                 if fact["parent_requirement"] in node["requirement_refs"]
             ],
+            **({"source_resource_record": resource_sources[eid]} if eid in resource_sources else {}),
         }
 
     # Entity kind is already schema-bound to the authoritative host vocabulary.
@@ -1577,7 +1585,7 @@ def compile_content_graph(
             value=value,
             provenance=FactProvenance.DESIGN,
             parent_requirement=node["requirement_refs"][0],
-            source_clause=node["source_clauses"][0],
+            source_clause=data_resource_source_json(resource_sources[eid]),
         )
         _, normalized_resource_inputs = resource_inputs(fact, effective_mod_id)
         facts.append(fact)

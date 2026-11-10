@@ -13,14 +13,17 @@ DEFAULT_CATALOG = Path(__file__).with_name("data") / "host_version_catalog.json"
 def load_host_catalog():
     location = os.environ.get("MMM_VERSION_BUNDLE_CATALOG", "").strip() or DEFAULT_CATALOG
     try:
-        bundles, auto_context_id = _parse_catalog(Path(location).read_bytes())
+        path = Path(location)
+        bundles, auto_context_id = _parse_catalog(
+            path.read_bytes(), correct_published_recipe_schema=path.resolve() == DEFAULT_CATALOG.resolve(),
+        )
     except (OSError, ValueError) as exc:
         raise VersionContextError("HOST_BUNDLE_CATALOG_INVALID", reason=str(exc)) from exc
     return VersionResolver(bundles, auto_context_id=auto_context_id), bundles
 
 
 @lru_cache(maxsize=2)
-def _parse_catalog(content: bytes):
+def _parse_catalog(content: bytes, *, correct_published_recipe_schema=False):
     # Cache by complete bytes, never by timestamps: edits always revalidate.
     value = json.loads(content)
     if not isinstance(value, dict) or set(value) != {"schema_version", "auto_context_id", "bundles"}:
@@ -40,8 +43,34 @@ def _parse_catalog(content: bytes):
     from .host_generator_catalog_migration import migrate_published_generator_authority
 
     value = migrate_published_generator_authority(value)
+    if correct_published_recipe_schema:
+        _correct_published_recipe_schema(value)
     bundles = tuple(ResolvedVersionContext.from_dict(bundle) for bundle in value["bundles"])
     return bundles, value["auto_context_id"]
+
+
+def _correct_published_recipe_schema(catalog):
+    """Correct the legacy ingredient type on the bundled modern renderer only."""
+    from .resolved_version_context import _encode
+
+    for bundle in catalog["bundles"]:
+        facts = bundle["host_facts"]
+        schema = facts["schemas"].get("fabric/recipe/smelting", {})
+        ingredient = schema.get("properties", {}).get("ingredient")
+        binding = facts["leaf_bindings"].get("minecraft/recipe/serializer", {})
+        if (
+            ingredient != {"type": "object"}
+            or binding.get("state") != "not_reviewed"
+            or "fabric/recipe/smelting" not in binding["implementation"].get("supported_templates", ())
+        ):
+            continue
+        old_context = ResolvedVersionContext.from_dict(bundle)
+        ingredient["type"] = "string"
+        snapshot = {key: value for key, value in bundle.items() if key != "context_id"}
+        new_context_id = ResolvedVersionContext(_encode(snapshot)).context_id
+        bundle["context_id"] = new_context_id
+        if catalog["auto_context_id"] == old_context.context_id:
+            catalog["auto_context_id"] = new_context_id
 
 
 def host_versions(limit):

@@ -136,6 +136,18 @@ def is_registered_candidate_artifact(binding: Mapping) -> bool:
     )
 
 
+def registered_template_ids(implementation: Mapping, *, include_alternatives: bool = True) -> tuple[str, ...]:
+    """Return executable template IDs in dependency order from a leaf receipt."""
+    templates = (
+        *implementation.get("prerequisite_templates", ()),
+        implementation.get("template"),
+        *implementation.get("extra_templates", ()),
+    )
+    if include_alternatives:
+        templates += tuple(implementation.get("supported_templates", ()))
+    return tuple(dict.fromkeys(template for template in templates if template))
+
+
 __all__ = [
-    "require_registered_leaf_binding", "is_registered_candidate_artifact",
+    "is_registered_candidate_artifact", "registered_template_ids", "require_registered_leaf_binding",
 ]

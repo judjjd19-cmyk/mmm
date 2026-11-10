@@ -11,9 +11,10 @@ model to invent an otherwise nonexistent Minecraft content entity.
 """
 
 import hashlib
-from copy import deepcopy
 import json
+from collections import defaultdict
 from collections.abc import Mapping
+from copy import deepcopy
 from typing import Any
 
 from .authored_structured_design import active_concern_records
@@ -287,81 +288,85 @@ def content_request_catalog(
     }
 
 
+def data_resource_source_json(row: Mapping[str, Any]) -> str:
+    return json.dumps(
+        dict(row), ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str,
+    )
+
+
 def _materialized_resource_rows_proven(
     source_rows: list[dict[str, Any]],
     design: Mapping[str, Any],
 ) -> bool:
-    """Prove EVERY declared data-resource definition has an actual fact/module.
-
-    A tag or recipe authored by the host may already be implemented. Requiring
-    Typed PlanIR to regenerate the same data would duplicate registry entries.
-    Conversely, one existing recipe cannot waive several different source rows.
-    Unknown definition kinds remain open obligations rather than guessing.
-    """
-    from .content_design_contract import resource_definition_kind_for_data_resource
+    """Match every source row to a distinct resource fact and its producer."""
+    from .content_design_contract import (
+        CONTENT_FACT_TO_PRODUCTION_KIND,
+        resource_definition_kind_for_data_resource,
+    )
+    from .implementation_fact import ImplementationFact
+    from .resource_fact_inputs import resource_inputs
 
     modules = {
-        row.get("module_id")
+        row.get("module_id"): row
         for row in design.get("modules", ())
         if isinstance(row, Mapping)
     }
     facts = {
-        (row.get("subject"), row.get("fact_type"))
+        (row.get("subject"), row.get("fact_type")): row
         for row in design.get("_implementation_facts", ())
         if isinstance(row, Mapping)
     }
-    ledger = [
-        item for item in design.get("_content_requirements", ())
-        if isinstance(item, Mapping)
-        and item.get("coverage_ref") == "resources_and_ui.data_resources"
-        and item.get("source_records") == source_rows
-    ]
-    if len(ledger) != 1 or not isinstance(ledger[0].get("requirement_id"), str):
-        return False
-    rid = ledger[0]["requirement_id"]
-    unmatched: list[tuple[int, str, str, str]] = []
+    candidates = defaultdict(list)
+    for node in design.get("_content_entities", ()):
+        if not isinstance(node, Mapping) or node.get("host_derived_resource_definition") is not True:
+            continue
+        index = node.get("source_resource_record_index")
+        digest = node.get("source_resource_record_sha256")
+        if type(index) is int and isinstance(digest, str):
+            candidates[index, digest].append(node)
+
+    used_subjects: set[str] = set()
     for index, row in enumerate(source_rows):
-        if not isinstance(row, Mapping):
-            return False
         kind = resource_definition_kind_for_data_resource(row.get("kind", ""))
         purpose = str(row.get("purpose") or "").strip()[:128]
         if kind is None or not purpose:
             return False
-        digest = hashlib.sha256(json.dumps(
-            dict(row), ensure_ascii=False, sort_keys=True,
-            separators=(",", ":"), default=str,
-        ).encode("utf-8")).hexdigest()
-        unmatched.append((index, digest, kind, purpose))
-
-    candidates = []
-    for node in design.get("_content_entities", ()):
-        if not isinstance(node, Mapping) or node.get("host_derived_resource_definition") is not True:
-            continue
-        kind = node.get("kind")
-        entity_id = node.get("entity_id")
-        if (
-            kind in CONTENT_KIND_TO_FACT_TYPE
-            and entity_id in modules
-            and (entity_id, CONTENT_KIND_TO_FACT_TYPE[kind].value) in facts
-        ):
-            if rid not in node.get("requirement_refs", ()):
+        source_id = row.get("source_requirement_id")
+        fact_type = CONTENT_KIND_TO_FACT_TYPE[kind]
+        digest = hashlib.sha256(data_resource_source_json(row).encode("utf-8")).hexdigest()
+        matches = []
+        for node in candidates[index, digest]:
+            entity_id = node.get("entity_id")
+            if (
+                not isinstance(entity_id, str)
+                or entity_id in used_subjects
+                or node.get("kind") != kind
+                or node.get("role") != purpose
+            ):
                 continue
-            index = node.get("source_resource_record_index")
-            digest = node.get("source_resource_record_sha256")
-            if type(index) is not int or not isinstance(digest, str):
-                continue
-            candidates.append((
-                index, digest, kind,
-                str(node.get("role") or "").strip(),
-            ))
-
-    for required in unmatched:
-        try:
-            index = candidates.index(required)
-        except ValueError:
+            module = modules.get(entity_id, {})
+            fact = facts.get((entity_id, fact_type.value), {})
+            config = module.get("config")
+            parent = fact.get("parent_requirement")
+            if (
+                module.get("kind") == CONTENT_FACT_TO_PRODUCTION_KIND[fact_type]
+                and isinstance(config, Mapping)
+                and parent
+                and (not source_id or parent == source_id)
+                and parent in node.get("requirement_refs", ())
+                and parent in config.get("requirement_refs", ())
+            ):
+                try:
+                    resource_inputs(
+                        ImplementationFact.from_dict(dict(fact)), str(design.get("_mod_id") or ""),
+                    )
+                except (KeyError, TypeError, ValueError):
+                    continue
+                matches.append(entity_id)
+        if len(matches) != 1:
             return False
-        candidates.pop(index)
-    return bool(unmatched)
+        used_subjects.add(matches[0])
+    return bool(source_rows)
 
 
 def content_owned_refs(
@@ -470,4 +475,5 @@ __all__ = [
     "RESOURCES_AND_UI_OWNED_CONCERNS",
     "content_owned_refs",
     "content_request_catalog",
+    "data_resource_source_json",
 ]
