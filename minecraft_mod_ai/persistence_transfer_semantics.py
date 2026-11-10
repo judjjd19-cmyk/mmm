@@ -32,6 +32,8 @@ def _binding_receipt(
     row: Mapping[str, Any],
     source_requirement: str,
     state_rows: tuple[Mapping[str, Any], ...],
+    *,
+    original_source_excerpt: str = "",
 ) -> str:
     """Host-owned integrity binding for exact source/ABI/state membership.
 
@@ -51,12 +53,13 @@ def _binding_receipt(
     ]
     payload = {
         "source_requirement": source_requirement,
+        "original_source_excerpt": original_source_excerpt,
         "authored_transfer": authored,
         "player_state": player_state,
         # Change the receipt ABI when the authority for transfer classification
         # changes. A pre-source-audit receipt must never bypass independent
         # source-only semantic verification through a saved typed plan.
-        "abi": "fabric-player-respawn-copy-from-v2-source-intent",
+        "abi": "fabric-player-respawn-copy-from-v3-source-span",
     }
     data = json.dumps(
         payload, ensure_ascii=False, sort_keys=True,
@@ -76,6 +79,7 @@ def transfer_bindings_are_host_verified(
     if not isinstance(rows, (list, tuple)) or not rows:
         return False
     sources = _source_requirements(request_scope)
+    original_excerpts = _original_source_excerpts(request_scope)
     original = str(request_scope.get("requested_prompt") or "").strip()
     state = sections.get("state_model")
     specification = state.get("specification") if isinstance(state, Mapping) else None
@@ -111,9 +115,27 @@ def transfer_bindings_are_host_verified(
             source = original
         if row.get("transfer_binding_receipt") != _binding_receipt(
             row, source, variables,
+            original_source_excerpt=original_excerpts.get(owner, ""),
         ):
             return False
     return True
+
+
+def _original_source_excerpts(
+    request_scope: Mapping[str, Any],
+) -> dict[str, str]:
+    """Return verbatim user request spans; never treat feature summaries as proof."""
+    result: dict[str, str] = {}
+    for record in request_scope.get("requirements", ()):
+        if not isinstance(record, Mapping):
+            continue
+        owner = record.get("requirement_id")
+        span = record.get("source_span")
+        if isinstance(owner, str) and isinstance(span, Mapping):
+            text = str(span.get("text") or "").strip()
+            if text:
+                result[owner] = text
+    return result
 
 
 def _source_requirements(request_scope: Mapping[str, Any]) -> dict[str, str]:
@@ -318,6 +340,7 @@ def resolve_transfer_obligations(
     if not isinstance(rows, list) or not rows:
         return updated, []
     sources = _source_requirements(request_scope)
+    original_excerpts = _original_source_excerpts(request_scope)
     # A plan with no feature ledger still has one original user request.
     # Do not force such small requests through a feature-ID repair loop.
     unscoped = not sources
@@ -353,6 +376,7 @@ def resolve_transfer_obligations(
             "authored_record": dict(row),
             "source_requirement_id": owner,
             "source_requirement": sources[owner] if sources else source_prompt,
+            "original_source_excerpt": original_excerpts.get(owner, ""),
         })
     from .fixed_template_generation import generate_fixed_template_value
     from .model_output_atomicity_contract import structured_output_token_ceiling
@@ -369,8 +393,11 @@ def resolve_transfer_obligations(
     for item in source_input:
         owner = item["source_requirement_id"]
         if owner not in source_intents:
+            original_excerpt = item["original_source_excerpt"]
             source_intents[owner] = classify_source_transfer_intent(
                 router, item["source_requirement"],
+                **({"original_source_excerpt": original_excerpt}
+                   if original_excerpt else {}),
             )
 
     decisions: dict[int, str] = {
@@ -506,6 +533,9 @@ def resolve_transfer_obligations(
                 record,
                 source_input[index]["source_requirement"],
                 tuple(state_rows),
+                original_source_excerpt=source_input[index][
+                    "original_source_excerpt"
+                ],
             )
             kept.append(record)
             continue
@@ -533,6 +563,7 @@ def refresh_respawn_transfer_bindings(
     if not transfers:
         return updated
     sources = _source_requirements(request_scope)
+    original_excerpts = _original_source_excerpts(request_scope)
     original = str(request_scope.get("requested_prompt") or "").strip()
     state_rows = tuple(
         updated.get("state_model", {}).get("specification", {}).get("variables", ())
@@ -575,6 +606,7 @@ def refresh_respawn_transfer_bindings(
         row["transfer_state_names"] = list(chosen)
         row["transfer_binding_receipt"] = _binding_receipt(
             row, statement, state_rows,
+            original_source_excerpt=original_excerpts.get(owner, ""),
         )
     return updated
 
