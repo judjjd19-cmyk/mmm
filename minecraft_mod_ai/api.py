@@ -413,6 +413,11 @@ def _prepare_production_scaffold(
             )
             platform = base.spec.platform
         adapter = platform if isinstance(platform, TargetContract) else adapter_for_lock_values(platform)
+        # The official Fabric scaffold alone cannot execute a generated mod.
+        # Reject a target with zero reviewed resource/content backends BEFORE
+        # Gradle classpath preflight and before the first production LLM call.
+        from .production_backend_preflight import assert_resource_content_target_viable
+        assert_resource_content_target_viable(proposal.structured_sections, adapter)
         from .platform_resolver import PlatformSelection, retarget_proposal
 
         selection = PlatformSelection(
