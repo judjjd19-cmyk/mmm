@@ -65,3 +65,27 @@ def test_optional_empty_worksheet_does_not_crash_merger():
 def test_empty_core_worksheet_is_still_rejected(section):
     with pytest.raises(ValueError, match="contains no gameplay records"):
         merge_worksheet_section_chunks(section, _empty_chunks(section), set())
+
+
+def test_unresearched_target_symbols_cannot_be_model_selected_in_planning():
+    """Integration API symbols require actual external evidence, not request IDs."""
+    class _MaximumCountRouter:
+        def __init__(self):
+            self.schemas = []
+
+        def generate_text(self, role, messages, **kwargs):
+            schema = kwargs["response_schema"]
+            self.schemas.append(schema)
+            return json.dumps({
+                concern: constraint["enum"][-1]
+                for concern, constraint in schema["properties"].items()
+            })
+
+    router = _MaximumCountRouter()
+    counts = design._generate_section_record_counts(
+        router, "Create any source-driven mod", section="integration", completed={},
+    )
+    assert router.schemas[0]["properties"]["target_bindings"]["enum"] == ["0"]
+    assert counts["target_bindings"] == 0
+    assert counts["entry_points"] > 0
+    assert counts["responsibilities"] > 0

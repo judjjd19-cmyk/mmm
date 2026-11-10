@@ -572,3 +572,60 @@ def test_targeted_source_gap_cannot_canonize_prior_repeated_rows(monkeypatch):
         design._generate_concern_pages(
             request, "entry_conditions", indexed,
         )
+
+
+def test_initial_three_identical_full_rows_are_not_a_hard_planner_failure(monkeypatch):
+    """The logged integration target-binding triple is one row, not three APIs."""
+    monkeypatch.setattr(
+        design, "_generate_concern_additional_record_total",
+        lambda *_args, **_kwargs: 0,
+    )
+    def generate(_router, _prompt, *, page, record_counts, **_kwargs):
+        concern = page.concerns[0]
+        fields = page.concerns.field_projection[concern]
+        return {concern: [
+            {name: "request_same" for name in fields}
+            for _ in range(record_counts[concern])
+        ]}
+    monkeypatch.setattr(design, "_generate_authored_chunk", generate)
+    request = _request("integration", "target_bindings", initial=3)
+    pages = [
+        (i, chunk) for i, chunk in enumerate(request.chunks, 1)
+        if chunk[0] == "target_bindings"
+    ]
+    rows, result_pages = design._generate_concern_pages(
+        request, "target_bindings", pages,
+    )
+    assert len(rows) == 1
+    assert all(len(value["target_bindings"]) == 1 for _, value in result_pages)
+
+
+def test_rows_with_same_requirement_and_evidence_but_distinct_symbols_are_preserved(monkeypatch):
+    """Shared provenance cannot be used as a row-identity shortcut."""
+    monkeypatch.setattr(
+        design, "_generate_concern_additional_record_total",
+        lambda *_args, **_kwargs: 0,
+    )
+    def generate(_router, _prompt, *, page, record_counts, **_kwargs):
+        concern = page.concerns[0]
+        fields = page.concerns.field_projection[concern]
+        return {concern: [
+            {name: (
+                "symbol_A" if name == "verified_symbol" and i == 0 else
+                "symbol_B" if name == "verified_symbol" else
+                "shared_source_id"
+            ) for name in fields}
+            for i in range(record_counts[concern])
+        ]}
+    monkeypatch.setattr(design, "_generate_authored_chunk", generate)
+    request = _request("integration", "target_bindings", initial=2)
+    pages = [
+        (i, chunk) for i, chunk in enumerate(request.chunks, 1)
+        if chunk[0] == "target_bindings"
+    ]
+    rows, result_pages = design._generate_concern_pages(
+        request, "target_bindings", pages,
+    )
+    assert len(rows) == 2
+    assert {row["verified_symbol"] for row in rows} == {"symbol_A", "symbol_B"}
+    assert all(len(value["target_bindings"]) == 2 for _, value in result_pages)
