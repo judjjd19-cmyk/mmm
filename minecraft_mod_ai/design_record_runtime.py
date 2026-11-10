@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from collections import Counter
 from typing import Any
 
 from jsonschema import Draft202012Validator
@@ -535,18 +536,28 @@ def _resource_source_relations(
                 }
             )
             if value["mode"] == "shapeless":
-                input_ids = _select_distinct_relation_ids(
+                ingredients = _relation_selector(
                     router, template, normalized,
-                    selector_id=f"crafting:{source_id}:inputs",
-                    selector_context=ingredient_context, candidate_ids=item_ids, max_count=9,
-                    progress=progress, checkpoint=checkpoint, noun="ingredient",
-                )
-                for target_id in input_ids:
+                    selector_id=f"crafting:{source_id}:ingredients",
+                    selector_context={**ingredient_context, "candidate_item_ids": item_ids},
+                    response_schema={
+                        "type": "object", "required": ["ingredients"], "additionalProperties": False,
+                        "properties": {"ingredients": {
+                            "type": "array", "minItems": 1, "maxItems": 9,
+                            "items": {"type": "string", "enum": item_ids},
+                        }},
+                    },
+                    progress=progress, checkpoint=checkpoint,
+                    instruction=("Choose one ingredient ID per occupied slot in the shapeless recipe. "
+                                 "Repeat the same ID when the recipe needs multiple units of it."),
+                )["ingredients"]
+                for target_id, quantity in Counter(ingredients).items():
                     records.append(
                         {
                             "relation_type": "consumes",
                             "source_id": source_id,
                             "target_id": target_id,
+                            "quantity": quantity,
                         }
                     )
             else:

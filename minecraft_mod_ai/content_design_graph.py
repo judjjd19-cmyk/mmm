@@ -1543,7 +1543,15 @@ def compile_content_graph(
                             for edge in edges
                         ):
                             raise ValueError("unsupported recipe relation")
-                        value["ingredients"] = inputs
+                        ingredients = []
+                        for edge in edges:
+                            if edge["relation_type"] != "consumes":
+                                continue
+                            quantity = edge.get("quantity", 1)
+                            if type(quantity) is not int or not 1 <= quantity <= 9:
+                                raise ValueError("ingredient quantity must be an integer from one to nine")
+                            ingredients.extend([edge["target_id"]] * quantity)
+                        value["ingredients"] = ingredients
                     elif mode == "shaped":
                         if any(
                             edge["relation_type"] != "produces"

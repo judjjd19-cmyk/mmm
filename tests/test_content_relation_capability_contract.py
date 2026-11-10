@@ -260,6 +260,31 @@ def test_shaped_recipe_relations_preserve_repeated_ingredients_and_empty_slots(m
     assert all("uniqueItems" not in str(schema) for schema in seen_schemas)
 
 
+def test_shapeless_recipe_preserves_ingredient_quantities(monkeypatch):
+    def generate(_router, _role, _messages, *, response_schema, **_kwargs):
+        fields = response_schema["properties"]
+        if set(fields) == {"mode", "output_id"}:
+            return {"mode": "shapeless", "output_id": "frame"}
+        if set(fields) == {"ingredients"}:
+            assert fields["ingredients"]["maxItems"] == 9
+            return {"ingredients": ["rivet", "rivet", "brace"]}
+        raise AssertionError(response_schema)
+
+    monkeypatch.setattr(design_record_runtime, "generate_fixed_template_value", generate)
+    kinds = {"frame_recipe": "crafting_recipe", "frame": "item", "rivet": "item", "brace": "item"}
+    records, _ = design_record_runtime._resource_source_relations(
+        object(), {"record_schema": {}}, {"entity_ids": list(kinds)},
+        entity_kind_by_id=kinds,
+        entity_by_id={key: {"entity_id": key, "kind": kind} for key, kind in kinds.items()},
+        progress={}, checkpoint=None,
+    )
+    assert records == [
+        {"relation_type": "produces", "source_id": "frame_recipe", "target_id": "frame"},
+        {"relation_type": "consumes", "source_id": "frame_recipe", "target_id": "rivet", "quantity": 2},
+        {"relation_type": "consumes", "source_id": "frame_recipe", "target_id": "brace", "quantity": 1},
+    ]
+
+
 def test_smelting_recipe_relations_have_exact_input_and_output(monkeypatch) -> None:
     def fake_generate(router, role, messages, *, response_schema, **kwargs):
         del router, role, messages, kwargs

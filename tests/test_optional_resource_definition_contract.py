@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from minecraft_mod_ai.authored_content_contract import (
     CONTENT_CONCERN_MINIMUM_ENTITY_COUNT,
 )
@@ -82,7 +84,18 @@ def test_materialized_data_resource_reaches_typed_coverage_and_artifact_jobs(mon
                for job in jobs)
 
 
-def test_recipe_grid_lowers_to_executable_json_without_model_authored_syntax(monkeypatch, tmp_path):
+@pytest.mark.parametrize("kind,ingredient_edges,expected", [
+    ("shaped recipe", [
+        {"relation_type": "key_0", "target_id": "rivet"},
+        {"relation_type": "key_2", "target_id": "rivet"},
+        {"relation_type": "key_4", "target_id": "brace"},
+    ], {"pattern": ["0 2", " 4 ", "   "], "key": {"0": "metal:rivet", "2": "metal:rivet", "4": "metal:brace"}}),
+    ("shapeless recipe", [
+        {"relation_type": "consumes", "target_id": "rivet", "quantity": 2},
+        {"relation_type": "consumes", "target_id": "brace", "quantity": 1},
+    ], {"ingredients": ["metal:rivet", "metal:rivet", "metal:brace"]}),
+])
+def test_recipe_geometry_and_quantities_reach_executable_json(monkeypatch, tmp_path, kind, ingredient_edges, expected):
     import json
 
     from minecraft_mod_ai import content_design_graph
@@ -99,9 +112,9 @@ def test_recipe_grid_lowers_to_executable_json_without_model_authored_syntax(mon
         elif identifier == "design/content_relation":
             recipe = next(node["entity_id"] for node in context["entities"]
                           if node["kind"] == "crafting_recipe")
-            rows = [{"relation_type": kind, "source_id": recipe, "target_id": item}
-                    for kind, item in (("produces", "frame"), ("key_0", "rivet"),
-                                       ("key_2", "rivet"), ("key_4", "brace"))]
+            rows = [{"source_id": recipe, **edge} for edge in (
+                {"relation_type": "produces", "target_id": "frame"}, *ingredient_edges,
+            )]
         elif identifier == "design/content_property":
             values = {"display_name": context["entity"]["role"], "main_color": "#456ABC",
                       "shape": "metal part", "count": "1"}
@@ -113,7 +126,7 @@ def test_recipe_grid_lowers_to_executable_json_without_model_authored_syntax(mon
     monkeypatch.setattr(content_design_graph, "run_record_template", records)
     result = content_design_graph.compile_content_graph("Make a riveted frame", object(), mod_id="metal",
         request_catalog={"requirements": [{"requirement_id": "frame", "statement": "Make a frame"}],
-            "host_constraints": {"data_resources": [{"kind": "shaped recipe", "purpose": "assemble frame",
+            "host_constraints": {"data_resources": [{"kind": kind, "purpose": "assemble frame",
                 "owner": "frame", "source_requirement_id": "frame"}]}})
     recipe = next(fact for fact in result["_implementation_facts"] if fact.fact_type == FactType.CRAFTING_RECIPE)
     ctx = host_target("26.2").version_context
@@ -127,8 +140,7 @@ def test_recipe_grid_lowers_to_executable_json_without_model_authored_syntax(mon
 
     assert output["status"] == "PASS"
     resource = json.loads((tmp_path / jobs[0].target_path).read_text())
-    assert resource["pattern"] == ["0 2", " 4 ", "   "]
-    assert resource["key"] == {"0": "metal:rivet", "2": "metal:rivet", "4": "metal:brace"}
+    assert {key: resource[key] for key in expected} == expected
 
 
 def _owned(requirement_id: str) -> dict[str, object]:
