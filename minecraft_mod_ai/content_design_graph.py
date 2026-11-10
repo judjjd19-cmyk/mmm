@@ -236,6 +236,18 @@ def _materialize_authored_resource_definitions(
                 f"CONTENT_RESOURCE_ID_CONFLICT: {entity_id}: "
                 f"{prior.get('kind')} != {kind}"
             )
+        prior_digest = prior.get("source_resource_record_sha256")
+        prior_index = prior.get("source_resource_record_index")
+        if prior_digest not in (None, source_record_sha256) or prior_index not in (
+            None, index
+        ):
+            raise SlotFillError(
+                f"CONTENT_RESOURCE_SOURCE_IDENTITY_CONFLICT: {entity_id}"
+            )
+        # Upgrade older equivalent candidate graphs only after the canonical
+        # source and deterministic entity ID agree.
+        prior["source_resource_record_index"] = index
+        prior["source_resource_record_sha256"] = source_record_sha256
         for requirement_id in requirement_refs:
             if requirement_id not in prior["requirement_refs"]:
                 prior["requirement_refs"].append(requirement_id)
