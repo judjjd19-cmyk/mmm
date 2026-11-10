@@ -100,3 +100,30 @@ def test_actual_trace_shape_does_not_trigger_repeated_authored_page_retry(monkey
     )
     assert calls and len(calls) == 1
     assert result["inputs"][0]["default"] is None
+
+
+@pytest.mark.parametrize("feature", (
+    "Support configurable object operations.",
+    "Apply user-selected properties to existing entities.",
+    "Build a stateful service with an event-driven trigger.",
+    "Provide an executable behavior with observable results.",
+))
+def test_entry_condition_prompt_contains_no_unrequested_domain_examples(feature):
+    # Source-plus-schema input, not past-failure examples or one game feature.
+    from minecraft_mod_ai.worksheet_atomic_chunker import pack_section_concerns
+    page = next(
+        p for p in pack_section_concerns("behavior_contract")
+        if p[0] == "entry_conditions"
+    )
+    messages = design._authored_chunk_messages(
+        feature,
+        section="behavior_contract",
+        chunk_index=1, chunk_count=1,
+        concerns=page,
+        completed={},
+        record_counts={"entry_conditions": 1},
+    )
+    joined = "\n".join(item["content"].lower() for item in messages)
+    assert feature.lower() in joined
+    assert "screen-opening event" not in joined
+    assert "do not invent a ui merely" not in joined

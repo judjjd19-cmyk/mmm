@@ -281,14 +281,6 @@ def _authored_chunk_messages(
                 ensure_ascii=False, sort_keys=True,
             )
         )
-    if section == "behavior_contract" and "entry_conditions" in concerns:
-        user_parts.append(
-            "Entry conditions describe the ACTUAL EVENT that activates the "
-            "requested feature. A screen-opening event is not a substitute for "
-            "a world, time, state, or gameplay event unless the ACTIVE feature "
-            "specifically requests opening a screen. Do not invent a UI merely "
-            "to supply an entry condition."
-        )
     user_parts.append(
         worksheet_chunk_prompt(
             section,
