@@ -1923,10 +1923,7 @@ def author_structured_sections(
                 and all(stored_counts[name] >= 1 for name in required)
                 and all(
                     stored_counts.get(name) == 0
-                    for name in __import__(
-                        "minecraft_mod_ai.task_template_catalog",
-                        fromlist=["evidence_bound_worksheet_concerns"],
-                    ).evidence_bound_worksheet_concerns(
+                    for name in evidence_bound_worksheet_concerns(
                         section, DETAIL_RECORDS[section],
                     )
                 )
