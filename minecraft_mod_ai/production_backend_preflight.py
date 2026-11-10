@@ -48,6 +48,7 @@ def resource_content_target_readiness(
         )
     statuses: dict[str, int] = {}
     admitted = []
+    candidates = []
     for leaf, raw in bindings.items():
         if not isinstance(raw, Mapping):
             raise ValueError(
@@ -61,6 +62,20 @@ def resource_content_target_readiness(
         statuses[status] = statuses.get(status, 0) + 1
         if status == "admitted":
             admitted.append(str(leaf))
+        elif status == "not_reviewed":
+            implementation = raw.get("implementation")
+            if isinstance(implementation, Mapping):
+                identity = str(implementation.get("implementation_id") or "")
+                executor = str(implementation.get("executor_type") or "")
+                # Only registered host candidate executors qualify. Mere
+                # availability of API symbols, names or a template is not an
+                # executable candidate. No candidate is marked 'admitted'.
+                from .authored_production import _CANDIDATE_ARTIFACT_EXECUTOR_TYPES
+                if (
+                    identity.startswith("python_generator:")
+                    or executor in _CANDIDATE_ARTIFACT_EXECUTOR_TYPES
+                ):
+                    candidates.append(str(leaf))
     available = tuple(sorted(deterministic_backend_capabilities(adapter)))
     return {
         "target": {
@@ -70,6 +85,7 @@ def resource_content_target_readiness(
         "resource_obligations": required,
         "reviewed_deterministic_capabilities": available,
         "admitted_artifact_leaves": tuple(sorted(admitted)),
+        "registered_candidate_leaves": tuple(sorted(candidates)),
         "artifact_status_counts": statuses,
     }
 
@@ -88,6 +104,7 @@ def assert_resource_content_target_viable(
         report["resource_obligations"]
         and not report["reviewed_deterministic_capabilities"]
         and not report["admitted_artifact_leaves"]
+        and not report["registered_candidate_leaves"]
     ):
         raise ValueError(
             "PRODUCTION_TARGET_CONTENT_BACKEND_UNAVAILABLE: "
@@ -96,7 +113,8 @@ def assert_resource_content_target_viable(
             f"target={report['target']!r}; "
             f"active_resource_obligations={list(report['resource_obligations'])!r}; "
             f"deterministic_backends=0; admitted_artifact_leaves=0; "
+            f"registered_candidate_leaves=0; "
             f"leaf_status_counts={report['artifact_status_counts']!r}. "
-            "Do not run the model until an executable artifact binding or "
-            "reviewed native backend is installed for this target."
+            "No reviewed or registered candidate artifact route can execute "
+            "the requested content obligations."
         )
