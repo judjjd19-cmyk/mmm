@@ -100,7 +100,7 @@ def test_missing_immutable_host_receipt_fails_closed():
         resource_content_target_readiness(_sections(["assets"]), bad)
 
 
-def test_real_published_26_2_target_needs_backend_not_another_model_prompt():
+def test_real_published_26_2_target_can_generate_candidate_without_fake_admission():
     from minecraft_mod_ai.host_version_catalog import host_target
     target = host_target("26.2")
     report = resource_content_target_readiness(
@@ -109,7 +109,44 @@ def test_real_published_26_2_target_needs_backend_not_another_model_prompt():
     assert report["reviewed_deterministic_capabilities"] == ()
     assert report["admitted_artifact_leaves"] == ()
     assert report["artifact_status_counts"]["not_reviewed"] > 0
-    with pytest.raises(ValueError, match="PRODUCTION_TARGET_CONTENT_BACKEND_UNAVAILABLE"):
-        assert_resource_content_target_viable(
-            _sections(["assets", "data_resources", "registries"]), target,
-        )
+    # Candidate authoring is allowed; the build/JDT/runtime verification path
+    # must still prove successful artifacts and must not infer admission.
+    assert report["registered_candidate_leaves"]
+    assert_resource_content_target_viable(
+        _sections(["assets", "data_resources", "registries"]), target,
+    )
+
+
+def test_registered_candidate_only_is_not_misreported_as_admitted():
+    target = _target()
+    target.version_context.facts["leaf_bindings"] = {
+        "minecraft/item/registration": {
+            "state": "not_reviewed",
+            "implementation": {
+                "implementation_id": "python_generator:minecraft/item/registration",
+                "executor_type": "canonical_candidate",
+            },
+        }
+    }
+    report = resource_content_target_readiness(_sections(["registries"]), target)
+    assert report["registered_candidate_leaves"] == ("minecraft/item/registration",)
+    assert report["admitted_artifact_leaves"] == ()
+    assert_resource_content_target_viable(_sections(["registries"]), target)
+
+
+def test_unreviewed_leaf_with_unrecognized_executor_does_not_enable_generation():
+    target = _target()
+    target.version_context.facts["leaf_bindings"] = {
+        "placeholder": {
+            "state": "not_reviewed",
+            "implementation": {
+                "implementation_id": "foreign_generator:unknown",
+                "executor_type": "unregistered_executor",
+            },
+        }
+    }
+    report = resource_content_target_readiness(_sections(["assets"]), target)
+    assert not report["registered_candidate_leaves"]
+    with pytest.raises(ValueError, match="CONTENT_BACKEND_UNAVAILABLE"):
+        assert_resource_content_target_viable(_sections(["assets"]), target)
+
