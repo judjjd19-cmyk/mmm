@@ -2,9 +2,10 @@
 
 A Minecraft/Fabric scaffold is not a content backend. Before invoking hundreds
 of planner/model calls, test the pinned target's immutable execution receipt.
-Only an admitted canonical artifact leaf or a reviewed deterministic backend
-can satisfy new resource/UI content. Registered but unreviewed generators are
-candidates, not approved execution evidence.
+An admitted canonical artifact leaf or reviewed deterministic backend is
+already authorized to produce an artifact. A structurally registered but
+not_reviewed generator may produce a CANDIDATE, which still requires build,
+artifact-validation and runtime evidence before declaring the feature complete.
 
 This is a feasibility gate, not a proof that a supported backend can implement
 every individual requirement. The later artifact/host support gates must still
@@ -86,10 +87,11 @@ def assert_resource_content_target_viable(
     structured_sections: Mapping[str, Any],
     adapter: Any,
 ) -> None:
-    """Reject known-impossible resource compilation before costly inference.
+    """Reject only targets lacking both reviewed and candidate execution routes.
 
-    Do not fail for host-only resource policy/path work or for general feature
-    Java candidate generation: those paths have independent authority checks.
+    This is global feasibility, NOT concern-specific implementation proof.
+    Host-only policy/path work and candidate Java generation must remain
+    possible; downstream graph, build and runtime gates still own acceptance.
     """
     report = resource_content_target_readiness(structured_sections, adapter)
     if (
