@@ -53,7 +53,9 @@ def run_generation_target_compile(
         build = {"status": "FAIL", "commands": [], "error": "host-authored integration contract failed"}
     else:
         try:
-            build = GradleRunner(cache).compile_java(root).to_dict()
+            build = GradleRunner(cache).compile_java(
+                root, client=target.startswith("src/client/java/"),
+            ).to_dict()
         except (BuildRunnerError, OSError, TimeoutError) as exc:
             build = {
                 "status": "UNAVAILABLE",

@@ -173,8 +173,8 @@ class GradleRunner:
             cwd=prepared.project_root, env=prepared.environment, log_path=log_path,
         )
 
-    def compile_java(self, project_root: Path) -> BuildReport:
-        """Run only the Java compilation task for fast in-generation source feedback.
+    def compile_java(self, project_root: Path, *, client: bool = False) -> BuildReport:
+        """Compile the requested Java source set for fast source feedback.
 
         Full build/GameTest remains a downstream project gate. The coder loop needs the
         compiler oracle only, so it must not repeatedly package artifacts or run tests.
@@ -183,19 +183,22 @@ class GradleRunner:
         prepared = self._prepare_build_context(self._trusted_project_root(project_root))
         if isinstance(prepared, BuildReport):
             return prepared
-        # Atomic concern generation invokes compileJava many times across temporary
+        task = "compileClientJava" if client else "compileJava"
+        # Atomic concern generation invokes the compiler many times across temporary
         # staging projects that intentionally share one GRADLE_USER_HOME for dependency
         # caches. Do not also share a long-lived Gradle daemon across those projects:
         # a poisoned/stalled daemon can turn an otherwise 1-7s compile into a 1200s
         # process timeout. --no-daemon still reuses the shared Gradle dependency/cache
         # directories while isolating process state for each compiler oracle call.
         result = self._run(
-            name="compile_java",
+            name="compile_client_java" if client else "compile_java",
             executable=prepared.gradle,
-            arguments=("--no-daemon", "compileJava", "--stacktrace"),
+            arguments=("--no-daemon", task, "--stacktrace"),
             cwd=prepared.project_root,
             env=prepared.environment,
-            log_path=prepared.logs / "gradle-compile-java.log",
+            log_path=prepared.logs / (
+                "gradle-compile-client-java.log" if client else "gradle-compile-java.log"
+            ),
         )
         if result.timed_out:
             return BuildReport(
@@ -205,7 +208,7 @@ class GradleRunner:
                 jar_path=None,
                 gametest_report=None,
                 error=(
-                    "Gradle compileJava timed out after "
+                    f"Gradle {task} timed out after "
                     f"{self.command_timeout_seconds} seconds."
                 ),
                 failure_class="infrastructure_timeout",
