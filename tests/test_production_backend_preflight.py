@@ -119,15 +119,28 @@ def test_real_published_26_2_target_can_generate_candidate_without_fake_admissio
 
 def test_registered_candidate_only_is_not_misreported_as_admitted():
     target = _target()
+    from minecraft_mod_ai.registered_leaf_binding import (
+        is_registered_candidate_artifact,
+    )
+    implementation = {
+        "implementation_id": "python_generator:minecraft/item/registration",
+        "executor_type": "canonical_candidate",
+        "implementation_sha256": "sha256:" + "a" * 64,
+        "validator_profile": "json_schema",
+        "validator_sha256": "sha256:" + "b" * 64,
+        "input_schema_sha256": "sha256:" + "c" * 64,
+        "output_schema_sha256": "sha256:" + "d" * 64,
+        "authority_sha256": "sha256:" + "e" * 64,
+    }
     target.version_context.facts["leaf_bindings"] = {
         "minecraft/item/registration": {
             "state": "not_reviewed",
-            "implementation": {
-                "implementation_id": "python_generator:minecraft/item/registration",
-                "executor_type": "canonical_candidate",
-            },
+            "implementation": implementation,
         }
     }
+    assert is_registered_candidate_artifact(
+        target.version_context.facts["leaf_bindings"]["minecraft/item/registration"]
+    )
     report = resource_content_target_readiness(_sections(["registries"]), target)
     assert report["registered_candidate_leaves"] == ("minecraft/item/registration",)
     assert report["admitted_artifact_leaves"] == ()
@@ -187,3 +200,36 @@ def test_successful_explicit_target_binding_keeps_immutable_receipt(monkeypatch)
     assert owner._mmm_deterministic_module_kinds == frozenset({
         "item", "recipe",
     })
+
+
+def test_missing_candidate_hash_can_never_enable_target_feasibility():
+    from minecraft_mod_ai.registered_leaf_binding import (
+        is_registered_candidate_artifact,
+    )
+    fixture = {
+        "state": "not_reviewed",
+        "implementation": {
+            "implementation_id": "python_generator:minecraft/item/registration",
+            "executor_type": "canonical_candidate",
+            "implementation_sha256": "sha256:" + "a" * 64,
+            "validator_profile": "json_schema",
+            "validator_sha256": "sha256:" + "b" * 64,
+            "input_schema_sha256": "sha256:" + "c" * 64,
+            "output_schema_sha256": "sha256:" + "d" * 64,
+            "authority_sha256": "sha256:" + "e" * 64,
+        },
+    }
+    assert is_registered_candidate_artifact(fixture)
+    for missing in ("implementation_sha256", "validator_sha256",
+                    "input_schema_sha256", "output_schema_sha256",
+                    "authority_sha256"):
+        mutated = {**fixture, "implementation": {
+            k: v for k, v in fixture["implementation"].items() if k != missing
+        }}
+        assert not is_registered_candidate_artifact(mutated), missing
+    assert not is_registered_candidate_artifact({
+        **fixture, "state": "unsupported",
+    })
+    assert not is_registered_candidate_artifact({
+        **fixture, "state": "admitted",
+    })  # candidates and admitted are disjoint evidence states
