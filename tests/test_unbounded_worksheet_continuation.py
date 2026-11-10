@@ -92,6 +92,15 @@ def test_continuation_rejects_duplicate_records_instead_of_silently_truncating(m
             "missing_action": "implement a distinct source-owned action",
         },
     )
+    # A source-specific authoring attempt that still repeats the accepted
+    # record is never allowed to count as forward progress.
+    def still_duplicate(_router, _prompt, *, page, record_counts, **_kw):
+        concern = page.concerns[0]
+        return {concern: [
+            {field: f"{field}_0" for field in page.concerns.field_projection[concern]}
+            for _ in range(record_counts[concern])
+        ]}
+    monkeypatch.setattr(design, "_generate_source_gap_targeted_page", still_duplicate)
     request = _request("persistence", "stored_state")
     indexed = [
         (index, page)
@@ -367,6 +376,15 @@ def test_reconciled_missing_action_drives_distinct_final_page(monkeypatch):
         ]}
 
     monkeypatch.setattr(design, "_generate_authored_chunk", generate)
+    targeted_calls = []
+    def targeted(_router, _prompt, *, page, section_context, record_counts, **_kw):
+        targeted_calls.append(section_context["uncovered_source_action"]["missing_action"])
+        concern = page.concerns[0]
+        return {concern: [
+            {field: f"{field}_second" for field in page.concerns.field_projection[concern]}
+            for _ in range(record_counts[concern])
+        ]}
+    monkeypatch.setattr(design, "_generate_source_gap_targeted_page", targeted)
     request = _request("persistence", "stored_state", initial=1)
     pages = [
         (i, chunk)
@@ -377,7 +395,7 @@ def test_reconciled_missing_action_drives_distinct_final_page(monkeypatch):
         request, "stored_state", pages,
     )
     assert len(rows) == 2
-    assert attempts.count("second") > 0
+    assert targeted_calls == ["second independently required action"]
 
 
 def test_semantic_coverage_review_rejects_unquoted_missing_action(monkeypatch):
