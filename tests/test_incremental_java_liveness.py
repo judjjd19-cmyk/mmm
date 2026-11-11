@@ -112,7 +112,9 @@ def test_stalled_model_preserves_state_and_control_flow_construction(idle, looku
             return {"op": "return"}
 
     builder.router = Coder()
-    body = builder.author_block(member, builder.scope, [])
+    # A nested early return is legal; a top-level void return without effects
+    # must not be offered as an apparent implementation.
+    body = builder.author_block(member, builder.scope, ["n0", "body"])
     assert [node["op"] for node in body] == ["return"]
     assert builder._nonprogress_choices[member["id"]] == 0
 

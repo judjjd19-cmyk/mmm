@@ -204,3 +204,22 @@ def test_compiler_repair_does_not_mutate_existing_candidate_source(monkeypatch):
     assert [m["id"] for m in resumed.pending] == ["m2"]
     assert resumed.program["members"][0]["body"] == []
     assert program["members"][0]["body"] == old["body"]
+
+
+def test_void_method_cannot_exit_through_noop_return(monkeypatch):
+    import pytest
+    from jsonschema import ValidationError
+
+    class ReturningCoder:
+        def generate_structured_data(self, _role, _messages, *, data_name, parameters):
+            assert data_name.endswith("_kind")
+            options = parameters["properties"]["op"]["enum"]
+            assert "complete" not in options
+            assert "return" not in options
+            return {"op": "return"}
+
+    b = _builder(ReturningCoder())
+    member = b.member
+    with pytest.raises(ValidationError):
+        b.author_block(member, b.scope, [], body=member.setdefault("body", []))
+    assert member["body"] == []

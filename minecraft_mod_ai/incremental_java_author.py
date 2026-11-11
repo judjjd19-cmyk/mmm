@@ -502,11 +502,16 @@ class IncrementalJavaBuilder:
                 # Pure non-void methods can still finish with a real return.
                 if not path and member.get("kind") == "method":
                     returns = member.get("metadata", {}).get("return_type", "void")
-                    if ((returns != "void" and not body)
-                            or (returns == "void"
-                                and not _member_has_potential_effect(
-                                    member, program=self.program))):
+                    if returns != "void" and not body:
                         options = [option for option in options if option != "complete"]
+                    if returns == "void" and not _member_has_potential_effect(
+                            member, program=self.program):
+                        # An unconditional return bypasses the complete gate
+                        # because author_block stops immediately at a terminal.
+                        # Allow nested guard returns, not an empty top-level
+                        # method escaping its behavior obligation.
+                        options = [option for option in options
+                                   if option not in {"complete", "return"}]
                 # A small model can otherwise repeatedly invent wrappers, helpers,
                 # or evidence reads without writing even one Java action. Restrict
                 # the choice schema itself, rather than re-prompting a forbidden
