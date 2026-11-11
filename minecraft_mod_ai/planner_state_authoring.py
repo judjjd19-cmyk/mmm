@@ -1239,7 +1239,7 @@ def _author_state_mutation(
         "properties": {
             "count": {
                 "type": "string",
-                "enum": ["zero", "one", "two"],
+                "enum": ["zero", "one", "two", "three_or_more"],
             }
         },
         "required": ["count"],
@@ -1255,15 +1255,56 @@ def _author_state_mutation(
         symbols=symbols,
         schema=count_schema,
         instruction=(
-            "Choose only how many state assignments this row requires: zero, one, or two."
+            "Choose zero, one, two, or three_or_more independent state assignments. "
+            "The host will page additional assignments separately when needed."
         ),
         description="Choose state mutation assignment count.",
     )
     count_name = str(raw_count["count"])
-    assignment_count = {"zero": 0, "one": 1, "two": 2}[count_name]
+    assignment_count = {
+        "zero": 0, "one": 1, "two": 2, "three_or_more": 3,
+    }[count_name]
 
     result: list[dict[str, Any]] = []
-    for assignment_index in range(assignment_count):
+    # The original two-assignment ceiling silently made larger atomic
+    # transactions unrepresentable. Keep each model answer tiny, but let
+    # genuinely longer transactions continue one assignment at a time.
+    assignment_index = 0
+    while assignment_index < assignment_count or count_name == "three_or_more":
+        if assignment_index >= assignment_count:
+            # The continuation decision sees the accepted mutation ledger.
+            # It cannot accidentally invent an extra assignment because a
+            # previous decision fell off the current prompt page.
+            continuation_schema = {
+                "type": "object",
+                "properties": {"more": {"type": "boolean"}},
+                "required": ["more"],
+                "additionalProperties": False,
+            }
+            continuation = _author_mutation_object(
+                router, prompt, concern=concern, field=field, index=index,
+                current={**current, "accepted_mutations": result},
+                symbols=symbols, schema=continuation_schema,
+                instruction=(
+                    "Are there any more DISTINCT required state assignments in "
+                    "this same atomic transaction? The already accepted "
+                    "assignments are immutable. Return false once complete."
+                ),
+                description="Continue one more source-grounded state assignment.",
+            )
+            if not continuation["more"]:
+                break
+            # A runaway 'more' loop is a task decomposition failure, not
+            # permission to fabricate unbounded state writes. This generous
+            # safety budget depends on available source evidence and variables.
+            max_assignments = max(
+                16, len(declared) * 8, len(str(prompt)) * 2,
+            )
+            if assignment_index >= max_assignments:
+                raise ValueError(
+                    "STATE_MUTATION_TRANSACTION_REQUIRES_DECOMPOSITION: "
+                    + f"{concern}[{index}]"
+                )
         target_schema = {
             "type": "object",
             "properties": {
@@ -1342,6 +1383,7 @@ def _author_state_mutation(
                 "value": value,
             }
         )
+        assignment_index += 1
 
     validate_mutation_ir(result, symbols=symbols)
     return result

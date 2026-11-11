@@ -565,3 +565,33 @@ def test_log31_repair_cannot_reintroduce_nonnumeric_state_as_context():
             router, "Reject invalid purchase", concern="invariants",
             field="condition", count=1, symbols=symbols,
         )
+
+
+def test_state_mutation_can_express_three_or_more_atomic_assignments():
+    symbols = StateSymbolTable([
+        {"name": "fuel", "owner": "ship", "type": "int",
+         "unit": "units", "default": "0", "domain": "0..100"},
+        {"name": "heat", "owner": "ship", "type": "int",
+         "unit": "units", "default": "0", "domain": "0..100"},
+        {"name": "shield", "owner": "ship", "type": "int",
+         "unit": "units", "default": "0", "domain": "0..100"},
+    ])
+    responses = [{"count": "three_or_more"}]
+    for name in ("fuel", "heat", "shield"):
+        responses.extend([
+            {"target": name},
+            {"operator": "="},
+            {"source": "number"},
+            {"value": "1"},
+        ])
+    responses.append({"more": False})
+    coder = StateChoices(responses)
+    result = author_state_field_page(
+        coder, "When launching: set fuel, heat and shield to one.",
+        concern="updates", field="mutation", count=1, symbols=symbols,
+        existing_rows=[{"trigger": "launch", "owner": "ship"}],
+    )
+    assert [row["target"] for row in result["updates"][0]["mutation"]] == [
+        "fuel", "heat", "shield",
+    ]
+    assert len(coder.calls) == 14
