@@ -101,8 +101,15 @@ def _reachable_nodes(nodes):
     """
     for node in nodes:
         yield node
-        for key in ("body", "otherwise", "finally"):
-            yield from _reachable_nodes(node.get(key) or ())
+        if node.get("op") == "if" and str(node.get("condition", "")).strip() in {"true", "false"}:
+            # Exact boolean constants are authoritative; never count writes
+            # inside an impossible branch as evidence of an implemented action.
+            branch = "body" if node["condition"].strip() == "true" else "otherwise"
+            yield from _reachable_nodes(node.get(branch) or ())
+        else:
+            for key in ("body", "otherwise"):
+                yield from _reachable_nodes(node.get(key) or ())
+        yield from _reachable_nodes(node.get("finally") or ())
         for case in node.get("cases") or ():
             yield from _reachable_nodes(case.get("body") or ())
         for caught in node.get("catches") or ():
@@ -467,11 +474,16 @@ class IncrementalJavaBuilder:
             return True  # Preparatory locals/control flow remain in the AST.
         accepted = self._semantic_operation_keys.setdefault(member["id"], set())
         if signature in accepted:
+            # Repeated operations are not themselves new progress, but deleting
+            # them is unsound: two consecutive increment() or damage() calls
+            # may intentionally produce two distinct gameplay effects. Retain
+            # the AST and keep the nonprogress watchdog active. Inert generated
+            # calls were already rejected above.
             self._record_nonprogress(member)
             self.rejection = {"semantic_diagnostic":
-                "An identical operation and operand set is already accepted. "
-                "Implement the remaining distinct behavior instead of replaying it."}
-            return False
+                "Repeated operation does not discharge a new work obligation. "
+                "Continue with remaining state, listener, or feature work."}
+            return True
         accepted.add(signature)
         self._record_progress(member)
         return True

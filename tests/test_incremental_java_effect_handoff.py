@@ -74,7 +74,7 @@ def test_stalled_statement_does_not_remove_effect_construction_operations():
     assert {"field", "method", "if", "assign", "register"} <= set(options)
 
 
-def test_duplicate_effect_is_not_appended_to_accepted_program(monkeypatch):
+def test_repeated_call_does_not_reset_progress_watchdog(monkeypatch):
     import pytest
     from minecraft_mod_ai import incremental_java_operations as operations
 
@@ -93,7 +93,10 @@ def test_duplicate_effect_is_not_appended_to_accepted_program(monkeypatch):
     with pytest.raises(RuntimeError, match="INCREMENTAL_JAVA_NO_SEMANTIC_PROGRESS"):
         b.author_block(member, b.scope, [], body=member.setdefault("body", []))
     calls = [n for n in member["body"] if n.get("op") == "call"]
-    assert len(calls) == 1
+    # Keep semantically possible repeat calls rather than silently erasing
+    # gameplay effects. Repetitions do not reset the progress watchdog.
+    assert len(calls) > 1
+    assert b._progress_epoch.get(member["id"], 0) == 1
 
 
 def test_generated_selection_filters_inert_statement_helpers(monkeypatch):
@@ -223,3 +226,29 @@ def test_void_method_cannot_exit_through_noop_return(monkeypatch):
     with pytest.raises(ValidationError):
         b.author_block(member, b.scope, [], body=member.setdefault("body", []))
     assert member["body"] == []
+
+
+def test_two_identical_nonidempotent_writes_are_preserved():
+    b = _builder(None)
+    member = b.member
+    first = {"id": "n1", "op": "assign", "target": "this.counter",
+             "operator": "+=", "value": "1"}
+    second = {"id": "n2", "op": "assign", "target": "this.counter",
+              "operator": "+=", "value": "1"}
+    assert b._record_operation_progress(member, first, b.scope)
+    assert b._record_operation_progress(member, second, b.scope)
+    assert b._progress_epoch[member["id"]] == 1
+    assert b._nonprogress_choices[member["id"]] == 1
+
+
+def test_impossible_if_branch_cannot_certify_a_world_effect():
+    from minecraft_mod_ai.incremental_java_author import _member_has_potential_effect
+    member = _method("m1", body=[{
+        "id": "n1", "op": "if", "condition": "false",
+        "body": [{"id": "n2", "op": "assign",
+                  "target": "this.value", "value": "1"}],
+        "otherwise": [],
+    }])
+    assert not _member_has_potential_effect(member, program={"members": [member]})
+    member["body"][0]["condition"] = "true"
+    assert _member_has_potential_effect(member, program={"members": [member]})
