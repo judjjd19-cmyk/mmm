@@ -353,3 +353,29 @@ def test_scoped_state_still_refuses_unauthorized_client_transport(version):
                 {"state": "hull", "recipients": ["owner"]},
             ],
         )
+
+
+def test_malformed_recipients_fail_closed_without_typeerror():
+    from minecraft_mod_ai.typed_plan_production import _network_policy_files
+
+    section = {
+        "specification": {
+            "variables": [{"name": "points", "owner": "player", "type": "int",
+                           "default": "0", "unit": "points", "domain": "nonnegative"}],
+            "invariants": [], "transitions": [], "updates": [],
+            "initialization": [], "cleanup": [], "concurrency": [],
+            "inapplicable_concerns": [],
+        },
+        "constraint_evidence_refs": [],
+    }
+    with pytest.raises(ValueError, match="TYPED_NETWORK_SYNC_RECIPIENT_UNSUPPORTED"):
+        _network_policy_files(
+            package_name="proof", mod_id="proofmod",
+            state_section=section,
+            config={"__covers": ["authority_and_network.synchronization"],
+                    "sync_interval_ticks": 20, "max_payload_bytes": 4096},
+            minecraft_version="26.2",
+            synchronization_records=[{
+                "state": "points", "recipients": [{"unexpected": "object"}],
+            }],
+        )

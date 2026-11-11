@@ -702,7 +702,7 @@ def _network_policy_files(
                 and not isinstance(recipients, (str, bytes, bytearray))
                 else ()
             )
-            if recipient_tuple not in {("owner",), ("all",)}:
+            if recipient_tuple not in (("owner",), ("all",)):
                 # A canonical field with unknown recipients is an invalid
                 # network authorization; a free-form service-to-service row
                 # is a logical synchronization description, not a packet.
