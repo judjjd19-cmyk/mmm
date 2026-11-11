@@ -53,3 +53,62 @@ def test_host_member_mode_bypasses_incremental_ast_ownership():
     assert result == "class Generated {}" and called == [True]
     assert load_candidate({"source": result, "diagnostic": "bad syntax"},
                           context["incremental_state"], True)["source"] == result
+
+
+def test_structural_stall_switches_authoring_strategy_not_retry_limit(monkeypatch):
+    import minecraft_mod_ai.incremental_java_author as author
+    from minecraft_mod_ai.incremental_java_pipeline import compose_source
+
+    class StubApi:
+        symbols = _symbols()
+        bindings = {}
+
+        def callbacks(self):
+            return []
+
+    def stalled(_router, _spec, _messages, *, construction_context, behaviors):
+        construction_context["incremental_state"]["api"] = StubApi()
+        raise RuntimeError(
+            "INCREMENTAL_JAVA_NO_SEMANTIC_PROGRESS: model repeatedly called an empty helper"
+        )
+
+    monkeypatch.setattr(author, "compose_incremental_feature", stalled)
+    visits = []
+
+    def member_source(_router, _spec, _messages, *, construction_context, **kwargs):
+        assert construction_context["host_direct_feature_source"] is False
+        assert construction_context["host_source_owned"] is True
+        assert construction_context["source_owned_work_graph"]["tasks"]
+        visits.append("source-member")
+        return "host source"
+
+    state = {}
+    context = {"host_direct_feature_source": True, "incremental_state": state}
+    result = compose_source(
+        None, {}, [], source_context=[], construction_context=context,
+        behaviors=[{"behavior_id": "b9", "trigger": "Custom world event",
+                    "effects": "Update game state"}],
+        legacy_author=member_source,
+    )
+    assert result == "host source"
+    assert visits == ["source-member"]
+    assert state["engine"] == "host_members"
+
+
+def test_transport_failures_do_not_convert_to_unrelated_reimplementation(monkeypatch):
+    import pytest
+    import minecraft_mod_ai.incremental_java_author as author
+    from minecraft_mod_ai.incremental_java_pipeline import compose_source
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("LLAMA_SERVER_DISCONNECTED")
+
+    monkeypatch.setattr(author, "compose_incremental_feature", broken)
+    with pytest.raises(RuntimeError, match="LLAMA_SERVER_DISCONNECTED"):
+        compose_source(
+            None, {}, [], source_context=[],
+            construction_context={"host_direct_feature_source": True,
+                                  "incremental_state": {}},
+            behaviors=[{"behavior_id": "b1"}],
+            legacy_author=lambda *_a, **_k: "incorrect fallback",
+        )

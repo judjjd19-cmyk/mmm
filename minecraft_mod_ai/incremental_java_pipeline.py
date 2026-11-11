@@ -5,6 +5,16 @@ from itertools import count
 import json
 
 
+_STRUCTURAL_STALLS = (
+    "INCREMENTAL_JAVA_NO_SEMANTIC_PROGRESS",
+    "JAVA_MEMBER_SELECTION_NAVIGATION_CYCLE",
+    "JAVA_CALL_RECEIVER_SELECTION_CYCLE",
+    "JAVA_EVENT_SELECTION_NAVIGATION_CYCLE",
+    "JAVA_HELPER_DEPENDENCY_NESTING_EXHAUSTED",
+    "JAVA_TYPE_EXPRESSION_NESTING_EXHAUSTED",
+)
+
+
 def compose_source(router, spec, messages, *, source_context, construction_context, behaviors, legacy_author):
     if (construction_context.get("host_direct_feature_source")
             and (construction_context.get("incremental_state") or {}).get("engine") == "host_members"):
@@ -24,8 +34,37 @@ def compose_source(router, spec, messages, *, source_context, construction_conte
         )
     if construction_context.get("host_direct_feature_source"):
         from .incremental_java_author import compose_incremental_feature
-        source, program = compose_incremental_feature(router, spec, messages,
-            construction_context=construction_context, behaviors=behaviors)
+        try:
+            source, program = compose_incremental_feature(
+                router, spec, messages,
+                construction_context=construction_context, behaviors=behaviors,
+            )
+        except RuntimeError as exc:
+            if not str(exc).startswith(_STRUCTURAL_STALLS):
+                raise
+            # A failed stream of arbitrary operation choices must not be
+            # replayed with a new threshold or a synonymous instruction.
+            # Change the representation: the source-owned compiler creates
+            # separate checked callback/producer/condition/effect units.
+            state = construction_context["incremental_state"]
+            api = state.get("api")
+            from .incremental_java_work_order import build_incremental_work_graph
+            graph = build_incremental_work_graph(api, behaviors)
+            if graph is None:
+                raise  # Without real API evidence, another mode would guess.
+            state["engine"] = "host_members"
+            print("JAVA_INCREMENTAL_STRUCTURAL_REROUTE: "
+                  + str(exc).split(":", 1)[0], flush=True)
+            return legacy_author(
+                router, spec, messages, source_context=source_context,
+                construction_context={
+                    **construction_context,
+                    "host_direct_feature_source": False,
+                    "host_source_owned": True,
+                    "source_owned_work_graph": graph,
+                },
+                behaviors=behaviors,
+            )
         construction_context["incremental_state"]["program"] = program
         return source
     return legacy_author(router, spec, messages, source_context=source_context,
