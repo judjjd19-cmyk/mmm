@@ -445,6 +445,12 @@ class IncrementalJavaBuilder:
             targets = _targets(node, members)
             if targets:
                 by_id = {row["id"]: row for row in members}
+                if any(by_id[target].get("implementation_status") != "complete"
+                       for target in targets):
+                    # A forward call is valid source structure, but it does
+                    # not certify executable progress until its body exists.
+                    self._record_nonprogress(member)
+                    return True
                 if not any(_member_has_potential_effect(by_id[target],
                                 program=self.program) for target in targets):
                     self._record_nonprogress(member)

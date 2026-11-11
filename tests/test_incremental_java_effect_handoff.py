@@ -46,7 +46,9 @@ def test_unimplemented_forward_declaration_cannot_count_as_effect():
     row = {"id": "m2", "kind": "METHOD", "owner": "Feature", "name": pending["name"],
            **pending["metadata"]}
     assert selectable_generated_call(b, row)
-    assert not selectable_generated_call(b, row, require_effect=True)
+    # Forward calls remain representable. They are checked after the pending
+    # helper has been implemented; they do not prove progress themselves.
+    assert selectable_generated_call(b, row, require_effect=True)
 
 
 def test_old_checkpoint_reopens_inert_void_method(monkeypatch):

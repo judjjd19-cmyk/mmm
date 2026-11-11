@@ -114,10 +114,9 @@ def selectable_generated_call(builder, row, *, require_effect=False):
     if require_effect:
         # A statement call must contribute a reachable effect, not merely
         # invoke a completed void stub or discard a calculated return value.
-        # Unfinished forward declarations have no effect proof either.
-        if target.get("implementation_status") != "complete":
-            return False
-        from .incremental_java_author import _member_has_potential_effect
-        if not _member_has_potential_effect(target, program=builder.program):
-            return False
+        # Pending forward declarations are allowed but do not prove an effect until implemented.
+        if target.get("implementation_status") == "complete":
+            from .incremental_java_author import _member_has_potential_effect
+            if not _member_has_potential_effect(target, program=builder.program):
+                return False
     return True

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import pytest
 from incremental_value_model import structured_values
 
 from test_incremental_java_author import OperationCoder, _inputs, _compile_claims
@@ -67,7 +68,11 @@ def test_cancelled_event_selection_preserves_accepted_local_and_returns_to_autho
         def value_answer(self, role, messages, *, data_name, source_frame):
             return source_frame["prefix"] + "3" + source_frame["suffix"]
     builder = _builder(Coder())
-    body = builder.author_block(builder.member, builder.scope, [])
+    # Cancellation preserves earlier work, but does not certify a no-op
+    # registrar as implemented. The model must supply a real activation.
+    body = []
+    with pytest.raises(Exception, match="complete"):
+        builder.author_block(builder.member, builder.scope, [], body=body)
     assert len(body) == 1 and body[0]["op"] == "local" and body[0]["value"] == "3"
     assert builder.scope["locals"] == [{"name": body[0]["name"], "type": "int"}]
     assert len(builder.program["members"]) == 1
