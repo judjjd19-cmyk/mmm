@@ -191,6 +191,8 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
             source_route = host_member_route_for_missing_producers(
                 behavior_rows, prompt["runtime_state_bindings"],
                 context.get("symbols") or {}, prompt["available_fabric_callbacks"],
+                source_platform_records=json.loads(
+                    bindings.get("source_platform_records_json") or "[]"),
             )
             if source_route is not None:
                 incremental_state["engine"] = "host_members"

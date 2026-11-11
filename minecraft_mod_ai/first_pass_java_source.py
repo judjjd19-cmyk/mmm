@@ -675,6 +675,16 @@ def compose_first_pass_java(
                 "host_behavior_handler": handler,
                 "verified_event_callback": bound_events.get(behavior_id),
             })
+    if (host_mode and not direct_feature
+            and bindings.get("request_feature_entrypoint")
+            and bindings.get("source_platform_records_json")):
+        from .source_platform_member_units import source_platform_units
+        # The existing content producer may supply an item/entity class, but
+        # that does not install this feature's registry/data hookup. Give each
+        # source-owned worksheet record its own fixed-signature task.
+        units.extend(source_platform_units(
+            bindings["source_platform_records_json"], side=spec.get("side"),
+        ))
     declarations: list[tuple[dict[str, Any], dict[str, Any]]] = []
     for index, unit in enumerate(units, 1):
         if host_mode:
@@ -736,7 +746,13 @@ def compose_first_pass_java(
         kind, member_name = unit["kind"], unit["name"]
         nested_type = kind in {"class", "record", "enum"}
         event_callback = unit.get("verified_event_callback")
-        if host_mode and unit.get("host_required_behavior"):
+        if host_mode and unit.get("source_platform_record"):
+            # A worksheet record has an immutable host-owned helper identity.
+            # Do not spend model calls inventing method type/parameters.
+            parts = {"visibility": "private", "static": False,
+                     "return_type": "void", "type_parameters": "",
+                     "parameters": [], "throws": [], "annotations": []}
+        elif host_mode and unit.get("host_required_behavior"):
             # Lifecycle registration has no parameters, but the actual Event
             # registration will be composed from a verified SAM below.
             parts = {"visibility": "private", "static": False,
@@ -893,6 +909,8 @@ def compose_first_pass_java(
             "observed_source_name": selected_host_unit.get("host_observer_source_name"),
             "observed_source_task_id": selected_host_unit.get("host_observer_source_task_id"),
             "assigned_behavior": owned_behavior,
+            "source_platform_record": selected_host_unit.get("source_platform_record"),
+            "source_platform_record_ref": selected_host_unit.get("source_platform_record_ref"),
             "runtime_state_observations": {
                 key: value for key, value in json.loads(
                     bindings.get("runtime_state_bindings_json") or "{}").items()
@@ -958,7 +976,15 @@ def compose_first_pass_java(
             {"role": "system", "content": member_implementation_instruction(direct_feature, kind)},
             {"role": "user", "content": json.dumps(body_task, ensure_ascii=False, default=str)},
         ]
-        if host_mode and unit_event and owned_behavior_id and kind == "method":
+        if host_mode and selected_host_unit.get("source_platform_record"):
+            from .host_java_statement_author import author_java_callback_statements
+            # One bounded statement at a time, not a whole registry/presentation
+            # owner dumped into an arbitrary Java implementation blob.
+            parts["source"] = author_java_callback_statements(
+                router, body_messages, data_name=action, frame=frame,
+                require_effect=True,
+            )
+        elif host_mode and unit_event and owned_behavior_id and kind == "method":
             # The small coder chooses semantic operations and expression
             # values. The host compiles all statement/control-flow syntax;
             # effects can never emit a callback result or return statement.
@@ -1007,7 +1033,11 @@ def compose_first_pass_java(
                 "complete_members": finished[-6:]}, ensure_ascii=False, default=str)},
         ]
         if host_mode and bindings.get("request_feature_entrypoint"):
-            calls = [unit["name"] for unit in units if unit.get("host_required_behavior")]
+            calls = [
+                unit["name"] for unit in units if unit.get("source_platform_record")
+            ] + [
+                unit["name"] for unit in units if unit.get("host_required_behavior")
+            ]
             lifecycle["source"] = frame["prefix"] + "".join(
                 "    this." + name + "();\n" for name in calls
             ).rstrip("\n") + frame["suffix"]

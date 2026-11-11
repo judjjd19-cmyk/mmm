@@ -142,7 +142,10 @@ def seed_unambiguous_native_registrations(builder):
     return installed
 
 
-def host_member_route_for_missing_producers(behaviors, runtime_bindings, symbols, callbacks):
+def host_member_route_for_missing_producers(
+    behaviors, runtime_bindings, symbols, callbacks, *,
+    source_platform_records=(),
+):
     """Route real dependent source work to the existing multi-unit compiler.
 
     The runtime API inventory must come from inspected symbols. A missing
@@ -165,7 +168,12 @@ def host_member_route_for_missing_producers(behaviors, runtime_bindings, symbols
         verified_behavior_ids=route["verified_behavior_ids"],
     )
     kinds = {"custom_event_source", "runtime_producer", "runtime_mutation"}
-    return graph if any(row["kind"] in kinds for row in graph["tasks"]) else None
+    # Registry/data/UI source records are independent executable work, not
+    # evidence that a model has implemented a consumer. A single registrar
+    # cannot author both a resource owner and its gameplay activation.
+    return graph if (source_platform_records or any(
+        row["kind"] in kinds for row in graph["tasks"]
+    )) else None
 
 
 def native_mutation_receipts_required(direct_feature, behaviors, symbols):

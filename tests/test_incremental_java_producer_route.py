@@ -135,3 +135,33 @@ def test_stale_incremental_ast_candidate_cannot_cross_authoring_engines():
          "program_json": '{"schema":"mmm/incremental-java-v1","members":[]}'},
         {"engine": "host_members"}, True,
     ) == {}
+
+
+def test_source_platform_records_force_isolated_member_tasks():
+    from minecraft_mod_ai.source_platform_member_units import source_platform_units
+
+    binding = [
+        {"record_ref": "resources_and_ui.registries[0]",
+         "record": {"kind": "registry", "name": "custom_crops"}},
+        {"record_ref": "resources_and_ui.registries[1]",
+         "record": {"kind": "registry", "name": "custom_recipes"}},
+    ]
+    units = source_platform_units(binding, side="COMMON")
+    assert len(units) == 2
+    assert len({unit["name"] for unit in units}) == 2
+    assert all(unit["kind"] == "method" for unit in units)
+    assert host_member_route_for_missing_producers(
+        [{"behavior_id": "b1", "trigger": "Play a known event",
+          "effects": "React"}], {}, _symbols(), [], source_platform_records=binding,
+    ) is not None
+
+
+def test_source_platform_unit_cannot_masquerade_as_a_common_server_screen():
+    from minecraft_mod_ai.source_platform_member_units import source_platform_units
+    import pytest
+
+    with pytest.raises(ValueError, match="SOURCE_PLATFORM_UNIT_SIDE_MISMATCH"):
+        source_platform_units([
+            {"record_ref": "resources_and_ui.displayed_state[0]",
+             "record": {"kind": "ui", "name": "overview"}},
+        ], side="COMMON")
