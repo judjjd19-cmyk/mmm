@@ -2,6 +2,7 @@
 
 import json
 from copy import deepcopy
+from functools import lru_cache
 from hashlib import sha256
 from pathlib import Path
 from threading import RLock
@@ -17,6 +18,7 @@ from .task_template_catalog import load_template
 _LOCK = RLock()
 _JOB_LOCKS = {}
 _TARGET_LOCKS = {}
+_INPUT_SCHEMA = 'mmm/artifact-job-input-v2'
 
 
 def digest(value):
@@ -93,6 +95,136 @@ def _current_sha256(target):
     return sha256(target.read_bytes()).hexdigest() if target.is_file() else None
 
 
+@lru_cache(maxsize=256)
+def _classpath_file_hash(path, _stat):
+    hasher = sha256()
+    with path.open('rb') as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b''):
+            hasher.update(block)
+    return hasher.hexdigest()
+
+
+def _binary_hash(path):
+    stat = path.stat()
+    return _classpath_file_hash(path, (stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns))
+
+
+def _generator_target_inputs(template, spec, context):
+    if spec['language'] != 'java' and not template.get('resource_contract'):
+        return {}
+    sides = (context.get('classpath_sides') or {}) if spec['language'] == 'java' else {}
+    entries = []
+    for raw in context.get('java_classpath', ()):
+        path = Path(raw)
+        if path.is_dir():
+            content = [(p.relative_to(path).as_posix(), _binary_hash(p))
+                       for p in sorted(path.rglob('*.class'))]
+        else:
+            content = _binary_hash(path) if path.is_file() else None
+        entries.append((str(path), content, sides.get(str(path), 'COMMON')))
+    return {'classpath': entries}
+
+
+def _legacy_approved_inputs(job, definition, template, template_inputs, context, *, is_generator):
+    """Recover the legacy hash only from reproducible execution contexts."""
+    legacy = {k: v for k, v in context.items() if k != '_verified_prerequisite_source_hashes'}
+    contexts = [legacy]
+    if '_artifact_java_source_ports' in legacy:
+        ports = legacy['_artifact_java_source_ports']
+        contexts.append({**legacy, '_artifact_java_source_ports': {
+            name: ports[name] for name in job.requires if name in ports
+        }})
+    if not is_generator:
+        # Previously a pure template shard did not have the classpath supplied
+        # to its later mixed-shard replay. Any live validations still run below.
+        runtime_keys = {'java_classpath', 'classpath_sides'} - template_inputs.keys()
+        contexts.extend([{k: v for k, v in item.items() if k not in runtime_keys}
+                         for item in contexts])
+    return {digest({'job': definition, 'template': template, 'context': item}): item for item in contexts}
+
+
+def _captured_source_hashes(receipt):
+    return {
+        row['path']: row['sha256']
+        for validation in receipt['validations']
+        if validation.get('validator') == 'materialized_prerequisite_source'
+        for row in validation['sources']
+    }
+
+
+def _input_record(approved_binding, dependencies, source_hashes, target_inputs):
+    inputs = {
+        'approved_input_hash': approved_binding,
+        'dependency_hashes': dependencies,
+        'materialized_source_hashes': source_hashes,
+    }
+    return {
+        **inputs,
+        'input_schema': _INPUT_SCHEMA,
+        'input_hash': digest({**inputs, 'target_inputs': target_inputs}),
+    }
+
+
+def _validate_reused_java(receipt, job, spec, resolved, context, root, source_hashes):
+    from .integrity_validators import validate_side
+
+    classpath = context.get('java_classpath')
+    if not classpath:
+        return receipt
+    source = spec.get('java_prefix', '') + receipt['rendered_output'] + spec.get('java_suffix', '')
+    validation = validate_side(
+        source, leaf_id=job.canonical_leaf, side=spec['side'], classpath=classpath,
+        java_version=str(resolved.java), classpath_sides=context.get('classpath_sides'),
+        project_root=root, source_context=tuple(
+            {'path': path, 'sha256': value, 'authority': 'materialized_prerequisite_source'}
+            for path, value in source_hashes.items() if value is not None
+        ),
+    )
+    return {**receipt, 'validations': [
+        row for row in receipt['validations'] if row.get('validator') != 'client_side_only'
+    ] + [validation]}
+
+
+def _update_reused_record(root, job_id, relative, checkpoint):
+    """Upgrade an input binding without replacing another job's target history."""
+    record = _read_record(root, 'paths', relative)
+    if isinstance(record, dict) and record.get('job_id') == job_id:
+        _write_record(root, 'paths', relative, {**record, 'job_checkpoint': checkpoint})
+    _write_record(root, 'jobs', job_id, checkpoint)
+
+
+def _verify_retained_contribution(root, relative, current, checkpoint, operation):
+    """Require this job's contribution to survive later writers of a shared path."""
+    receipt = checkpoint['receipt']
+    materialization = receipt.get('materialization') or {}
+    path = materialization.get('path')
+    if (checkpoint.get('target_path') != relative
+            or materialization.get('after_sha256') != checkpoint.get('after_hash')
+            or not isinstance(path, str) or root / path != root / relative):
+        raise ValueError(f'ARTIFACT_CHECKPOINT_TARGET_DRIFT: {relative}')
+    if current == checkpoint['after_hash']:
+        return
+    if materialization.get('operation') == 'java_patch':
+        from .artifact_java_materialization import read_java_patch_history, verify_java_patch_chain
+
+        history = read_java_patch_history(root, relative, current)
+        if verify_java_patch_chain([materialization, *history], current):
+            return
+    elif materialization.get('operation') == 'json_merge' or operation == 'JSON_ARRAY_MERGE':
+        from .artifact_materializer import MaterializeError, _deep_merge_dicts
+
+        try:
+            actual = json.loads((root / relative).read_text(encoding='utf-8'))
+            part = json.loads(receipt['rendered_output'])
+            if isinstance(actual, dict) and isinstance(part, dict) and _deep_merge_dicts(actual, part) == actual:
+                return
+            if isinstance(actual, list) and isinstance(part, list) and all(value in actual for value in part):
+                return
+        except (MaterializeError, ValueError):
+            pass
+    raise ValueError(f'ARTIFACT_CHECKPOINT_TARGET_DRIFT: {relative}')
+
+
 def _restore_checkpoint(job, receipt, registry):
     restored = deepcopy(receipt)
     for port in restored["ports_published"].values():
@@ -106,12 +238,15 @@ def _restore_checkpoint(job, receipt, registry):
 
 def execute_checkpointed_job(job, *, context, router, registry, base_dir, execute):
     raise_if_model_execution_cancelled()
+    from .artifact_template_runner import prepare_artifact_template, template_approval_inputs
+    from .integrity_dispatcher import _canonical_inputs_for_job, verify_job_binding
     from .resolved_version_context import execution_context
 
+    context = dict(context or {})
     resolved = execution_context(context, job)
+    authority = None
     if resolved is not None:
-        from .integrity_dispatcher import verify_job_binding
-        verify_job_binding(job, resolved, context or {})
+        authority = verify_job_binding(job, resolved, context)
         registry.bind_context(resolved.context_id)
     from .implementation_identity import ExecutorType
     is_generator = job.executor_type == ExecutorType.PYTHON_GENERATOR
@@ -122,14 +257,21 @@ def execute_checkpointed_job(job, *, context, router, registry, base_dir, execut
     if base_dir is None:
         return execute(job, context=context, router=router, port_registry=registry, base_dir=base_dir)
     root = Path(base_dir).resolve()
+    inputs = None
     if is_generator:
-        from .integrity_dispatcher import _canonical_inputs_for_job
-        inputs = _canonical_inputs_for_job(job, context or {})
+        inputs = _canonical_inputs_for_job(job, context)
+    elif resolved is not None:
+        from .registered_leaf_binding import require_registered_leaf_binding
+
+        if require_registered_leaf_binding(resolved, job.canonical_leaf).get('state') == 'admitted':
+            inputs = _canonical_inputs_for_job(job, context)
+    template = load_template(job.canonical_leaf if is_generator else job.template_id)
+    if is_generator:
         if not isinstance(inputs, dict):
             raise ValueError("GENERATOR_CANONICAL_INPUTS_REQUIRED")
-        manifest = load_template(job.canonical_leaf)
-        spec_port = next(p["name"] for p in manifest["inputs"] if p["type"] == "specification")
-        target_relative = inputs[spec_port]["target_path"]
+        spec_port = next(p["name"] for p in template["inputs"] if p["type"] == "specification")
+        spec = inputs[spec_port]
+        target_relative = spec['target_path']
     else:
         target_relative = job.target_path
     target = (root / target_relative).resolve()
@@ -147,45 +289,14 @@ def execute_checkpointed_job(job, *, context, router, registry, base_dir, execut
                 f"ARTIFACT_REQUIRED_PORT_MISSING: {job.job_id!r} requires {name!r}"
             )
         dependencies[name] = digest(port.to_dict())
-    source_hashes = {}
-    verified_sources = dict((context or {}).get('_verified_prerequisite_source_hashes') or {})
-    if is_generator:
-        spec = inputs[spec_port]
-        bindings = spec.get("bindings") or {}
-        raw_paths = bindings.get("content_dependency_paths_json")
-        if raw_paths:
-            paths = json.loads(raw_paths)
-            if not isinstance(paths, list):
-                raise ValueError("ARTIFACT_SOURCE_DEPENDENCY_PATHS_INVALID")
-            for relative_source in paths:
-                path = (root / str(relative_source)).resolve()
-                if not path.is_relative_to(root) or not str(relative_source).startswith(
-                    ("src/main/java/", "src/client/java/")
-                ):
-                    raise ValueError("ARTIFACT_SOURCE_DEPENDENCY_PATH_INVALID")
-                source_hashes[relative_source] = _current_sha256(path)
-    approved_context = dict(context or {})
-    approved_context.pop('_verified_prerequisite_source_hashes', None)
-    template = manifest if is_generator else load_template(job.template_id)
-    legacy_approved_binding = None
-    if "_artifact_java_source_ports" in approved_context:
-        source_ports = approved_context["_artifact_java_source_ports"]
-        owned_ports = {name: source_ports[name] for name in job.requires if name in source_ports}
-        if owned_ports != source_ports:
-            # A producer can be replayed as a prerequisite in another shard.
-            # Only the code ports consumed by this job are part of its approval.
-            legacy_approved_binding = digest({"job": definition, "template": template, "context": approved_context})
-            approved_context["_artifact_java_source_ports"] = owned_ports
-    approved_binding = digest({"job": definition, "template": template, "context": approved_context})
-    binding = digest(
-        {
-            "job": definition,
-            "template": template,
-            "dependency_hashes": dependencies,
-            "materialized_source_hashes": source_hashes,
-            "context": approved_context,
-        }
-    )
+    template_inputs = {} if is_generator else template_approval_inputs(job, template, context)
+    approved_binding = digest({
+        'job': definition,
+        'template': template,
+        'canonical_inputs': inputs,
+        'template_inputs': template_inputs,
+    })
+    target_inputs = _generator_target_inputs(template, spec, context) if is_generator else {}
     job_lock, target_lock = _locks_for(root, job.job_id, relative)
 
     # Job identity and target identity are the only checkpoint collision domains.
@@ -195,49 +306,114 @@ def execute_checkpointed_job(job, *, context, router, registry, base_dir, execut
         current = _current_sha256(target)
         prior = _read_job_record(root, job.job_id, relative)
         recorded = _read_path_hash(root, relative)
+        previous_sources = {}
+        source_hashes = {}
+        if is_generator and spec['language'] == 'java':
+            from .integrity_dispatcher import _generator_source_context
+
+            sources = _generator_source_context(job, spec=spec, context=context,
+                                                port_registry=registry, base_dir=root)
+            source_hashes = {row['path']: row['sha256'] for row in sources}
+            if prior is not None:
+                from .java_source_closure import _materialized_file, _relative_java_path
+
+                captured = _captured_source_hashes(prior['receipt'])
+                previous_sources = {**prior.get('materialized_source_hashes', {}), **captured}
+                for path in captured.keys() - source_hashes.keys():
+                    materialized = _materialized_file(root, _relative_java_path(path))
+                    source_hashes[path] = _current_sha256(materialized) if materialized else None
+        input_record = _input_record(approved_binding, dependencies, source_hashes, target_inputs)
+        binding = input_record['input_hash']
         if prior is not None:
             if resolved is not None:
                 resolved.assert_context(prior["receipt"].get("context_id"), code="REUSE_VERSION_INCOMPATIBLE")
-            if prior["input_hash"] != binding:
-                allowed_bindings = {approved_binding}
-                if legacy_approved_binding is not None:
-                    allowed_bindings.add(legacy_approved_binding)
-                if prior.get('approved_input_hash') not in allowed_bindings:
-                    raise ValueError(f"ARTIFACT_ADAPT_REQUIRED: changed or unbound approved inputs for {job.job_id}")
-                for source, value in source_hashes.items():
-                    if value == prior.get('materialized_source_hashes', {}).get(source):
+            prior_approval = prior.get('approved_input_hash')
+            legacy_context = None
+            if prior.get('input_schema') is None:
+                legacy_context = _legacy_approved_inputs(
+                    job, definition, template, template_inputs, context, is_generator=is_generator,
+                ).get(prior_approval)
+            if legacy_context is None and (prior.get('input_schema') != _INPUT_SCHEMA
+                                           or prior_approval != approved_binding):
+                raise ValueError(f"ARTIFACT_ADAPT_REQUIRED: changed or unbound approved inputs for {job.job_id}")
+            if current is None or recorded != current:
+                raise ValueError(f"ARTIFACT_CHECKPOINT_TARGET_DRIFT: {relative}")
+            if resolved is not None:
+                _verify_retained_contribution(root, relative, current, prior,
+                                              spec.get('operation') if is_generator else job.operation)
+            if not is_generator and resolved is not None:
+                # A deterministic contribution can be validated again in place.
+                # Replaying its write would insert duplicate code into shared files.
+                prepared = prepare_artifact_template(job, context=context, port_registry=registry, authority=authority)
+                reusable = prior['receipt']
+                for key in ('rendered_output', 'ports_published', 'target_file', 'anchor'):
+                    if reusable[key] != prepared[key]:
+                        raise ValueError(f'ARTIFACT_ADAPT_REQUIRED: changed template contribution for {job.job_id}')
+                reusable = {**reusable, 'validations': prepared['validations']}
+                if prior['input_hash'] != binding:
+                    _update_reused_record(root, job.job_id, relative, {**prior, **input_record, 'receipt': reusable})
+                return _restore_checkpoint(job, reusable, registry)
+            sources_match = all(previous_sources.get(path) == source_hashes.get(path)
+                                for path in previous_sources.keys() | source_hashes.keys())
+            legacy_input_matches = legacy_context is not None and sources_match and prior['input_hash'] == digest({
+                'job': definition,
+                'template': template,
+                'dependency_hashes': dependencies,
+                'materialized_source_hashes': prior.get('materialized_source_hashes', {}),
+                'context': legacy_context,
+            })
+            target_changed = prior['input_hash'] != binding
+            # An updated compile classpath can contain the project's own new
+            # build/classes. Revalidate the candidate before asking a model
+            # to rewrite it when the consumed sources and ports are identical.
+            validation_refresh = (is_generator and target_changed and sources_match
+                                  and prior.get('dependency_hashes') == dependencies
+                                  and (legacy_input_matches or prior.get('input_schema') == _INPUT_SCHEMA)
+                                  and (spec['language'] != 'java' or context.get('java_classpath')))
+            refreshing = ((target_changed and not legacy_input_matches and not validation_refresh)
+                          or prior.get('implementation_fingerprint') != implementation_fingerprint)
+            reusable = prior['receipt']
+            if not refreshing and validation_refresh and spec['language'] == 'java':
+                from .java_symbol_resolver import JavaSymbolResolverError
+
+                try:
+                    reusable = _validate_reused_java(reusable, job, spec, resolved, context, root, source_hashes)
+                except (ValueError, JavaSymbolResolverError):
+                    refreshing = True
+            if refreshing and is_generator:
+                verified_sources = context.get('_verified_prerequisite_source_hashes') or {}
+                for source in previous_sources.keys() | source_hashes.keys():
+                    value = source_hashes.get(source)
+                    if value == previous_sources.get(source):
                         continue
                     proof = _read_path_hash(root, source) or verified_sources.get(source)
                     if value is None or proof != value:
                         raise ValueError('ARTIFACT_PREREQUISITE_REFRESH_UNVERIFIED: ' + source)
-            if current is None or recorded != current:
-                raise ValueError(f"ARTIFACT_CHECKPOINT_TARGET_DRIFT: {relative}")
-            refreshing = (prior['input_hash'] != binding
-                          or prior.get('implementation_fingerprint') != implementation_fingerprint)
-            if (refreshing and is_generator and spec.get('operation') in {'CREATE_FILE', 'REPLACE_FILE'}
-                    and current != prior.get('after_hash')):
-                raise ValueError(f"ARTIFACT_CHECKPOINT_TARGET_DRIFT: {relative}")
-            if (prior['input_hash'] == binding
-                    and prior.get('implementation_fingerprint') == implementation_fingerprint):
-                reusable = prior["receipt"]
-                if is_generator and manifest.get("resource_contract"):
+                if spec['operation'] not in {'CREATE_FILE', 'REPLACE_FILE'}:
+                    raise ValueError(f'ARTIFACT_ADAPT_REQUIRED: cannot replace shared contribution for {job.job_id}')
+                if current != prior.get('after_hash'):
+                    raise ValueError(f"ARTIFACT_CHECKPOINT_TARGET_DRIFT: {relative}")
+            if not refreshing:
+                if is_generator and template.get("resource_contract"):
                     from .canonical_resource_contract import (
                         prepare_resource_context,
                         validate_resource_artifact,
                     )
 
                     resources = prepare_resource_context(
-                        manifest, spec, java_classpath=(context or {}).get("java_classpath", ()),
+                        template, spec, java_classpath=context.get("java_classpath", ()),
                         project_root=root,
                     )
                     validation = validate_resource_artifact(
-                        manifest, spec, target.read_text(encoding="utf-8"), resources,
+                        template, spec, target.read_text(encoding="utf-8"), resources,
                     )
                     reusable = deepcopy(reusable)
                     reusable["validations"] = [
                         row for row in reusable["validations"]
                         if row.get("validator") != "resource_references"
                     ] + [validation]
+                if target_changed:
+                    _update_reused_record(root, job.job_id, relative, {**prior, **input_record, 'receipt': reusable})
                 return _restore_checkpoint(job, reusable, registry)
             # Same approved inputs and verified output, new implementation:
             # regenerate under the normal target lock. Preserve old evidence
@@ -247,7 +423,7 @@ def execute_checkpointed_job(job, *, context, router, registry, base_dir, execut
         before = current
         execution_inputs = context
         if prior is not None and is_generator and spec.get('operation') in {'CREATE_FILE', 'REPLACE_FILE'}:
-            execution_inputs = dict(context or {})
+            execution_inputs = dict(context)
             execution_inputs['_artifact_owned_replacement'] = {
                 'job_id': job.job_id, 'target_path': relative,
                 'before_sha256': before, 'input_hash': prior['input_hash'],
@@ -273,6 +449,12 @@ def execute_checkpointed_job(job, *, context, router, registry, base_dir, execut
             materialized = receipt.get('materialization') or {}
             if materialized.get('after_sha256') != after:
                 raise ValueError(f'ARTIFACT_CHECKPOINT_OUTPUT_DRIFT: {relative}')
+            if spec['language'] == 'java':
+                # The compiler may have loaded additional package companions.
+                # Persist the exact source bytes actually used for verification.
+                declared = {row['path']: row['sha256'] for row in sources}
+                used = {**declared, **_captured_source_hashes(receipt)}
+                input_record = _input_record(approved_binding, dependencies, used, target_inputs)
 
         # Re-read the per-target record after execution. This detects any mutation
         # that escaped the in-process target lock without serializing unrelated jobs.
@@ -281,12 +463,9 @@ def execute_checkpointed_job(job, *, context, router, registry, base_dir, execut
             raise ValueError(f"ARTIFACT_CHECKPOINT_TARGET_DRIFT: {relative}")
 
         checkpoint = {
+            **input_record,
             "template_id": job.template_id,
-            "input_hash": binding,
             "implementation_fingerprint": implementation_fingerprint,
-            'approved_input_hash': approved_binding,
-            "dependency_hashes": dependencies,
-            'materialized_source_hashes': source_hashes,
             "target_path": relative,
             "before_hash": before,
             "after_hash": after,

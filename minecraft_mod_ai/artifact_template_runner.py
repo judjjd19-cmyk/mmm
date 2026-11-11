@@ -23,6 +23,7 @@ def _bind_job_dependencies(
         )
     required_types = {port["name"]: port for port in job.required_ports}
     aliases = [dependency.rsplit(".", 1)[-1] for dependency in dependencies]
+    values["dependency_ports"] = dict(values.get("dependency_ports", {}))
     for dep_name in dependencies:
         port = port_registry.get(dep_name)
         if port is None:
@@ -37,7 +38,7 @@ def _bind_job_dependencies(
                 expected["target_type"],
             )
         alias = dep_name.rsplit(".", 1)[-1]
-        values.setdefault("dependency_ports", {})[dep_name] = port.value
+        values["dependency_ports"][dep_name] = port.value
         if aliases.count(alias) > 1:
             continue
         existing = values.get(alias)
@@ -74,6 +75,18 @@ def _logical_port(
     return TypedPort(published_name, kind, logical_name["target_type"], rendered)
 
 
+def template_approval_inputs(job, template, context):
+    """Select contextual values declared as inputs to this deterministic template."""
+    from .template_contract_validation import placeholders
+
+    names = set(template.get("requires") or ()) | set(template.get("inputs") or ())
+    names.update(slot.get("id") or slot.get("slot_id") for slot in template.get("ai_slots", ())
+                 if isinstance(slot, dict))
+    for field in ("render", "target", "produces"):
+        names.update(placeholders(template.get(field)))
+    return {name: context[name] for name in names if name in context and name not in job.deterministic_inputs}
+
+
 def execute_artifact_template(
     job: ArtifactJob,
     context: dict[str, Any] | None = None,
@@ -82,6 +95,58 @@ def execute_artifact_template(
     port_registry: Any = None,
     base_dir: Path | str | None = None,
 ) -> dict[str, Any]:
+    from .implementation_identity import ExecutorType
+
+    context = dict(context or {})
+    if job.executor_type is ExecutorType.PYTHON_GENERATOR:
+        from .integrity_dispatcher import execute_generator_job
+
+        return execute_generator_job(job, context=context, router=router,
+                                     port_registry=port_registry, base_dir=base_dir)
+
+    receipt = prepare_artifact_template(job, context=context, port_registry=port_registry)
+    effective_base_dir = base_dir or context.get("project_root") or context.get("base_dir")
+    if effective_base_dir:
+        from dataclasses import replace
+        from .artifact_materializer import materialize_job_output
+        from .task_template_catalog import load_template
+
+        target_file = receipt["target_file"]
+        anchor = receipt["anchor"]
+        target_spec = load_template(job.template_id).get("target") or {}
+        if job.operation and (job.target_path != target_file or job.anchor != anchor):
+            raise ValueError(
+                "TEMPLATE_JOB_TARGET_DRIFT: re-expand the job against the current template"
+            )
+        materialize_job = replace(job, target_path=target_file, anchor=anchor,
+                                  operation=target_spec.get("operation", job.operation))
+        mat_receipt = materialize_job_output(materialize_job, receipt["rendered_output"],
+                                             base_dir=effective_base_dir)
+        receipt["materialization"] = {
+            "status": mat_receipt.status,
+            "path": mat_receipt.target_path,
+            "target_path": mat_receipt.target_path,
+            "operation": mat_receipt.operation,
+            "before_sha256": mat_receipt.before_sha256,
+            "after_sha256": mat_receipt.after_sha256,
+            "details": mat_receipt.details,
+        }
+        if not Path(mat_receipt.target_path).exists():
+            raise ValueError(f"TEMPLATE_POST_WRITE_FAILED: Target file {mat_receipt.target_path} was not written")
+
+    if port_registry is not None:
+        from .artifact_ports import TypedPort
+
+        for port in receipt["ports_published"].values():
+            port_registry.publish(TypedPort.from_dict(port))
+    job.status = "SUCCESS"
+    job.rendered_output = receipt["rendered_output"]
+    job.validation_receipts = receipt["validations"]
+    return receipt
+
+
+def prepare_artifact_template(job: ArtifactJob, *, context, port_registry, authority=None) -> dict[str, Any]:
+    """Render and validate a template without writing its target or publishing ports."""
     from .artifact_validators import (
         validate_java_fragment,
         validate_json_resource,
@@ -89,20 +154,6 @@ def execute_artifact_template(
     )
     from .implementation_template_renderer import render_template
     from .task_template_catalog import load_template
-
-    from .implementation_identity import ExecutorType
-
-    executor = job.executor_type
-    if executor is ExecutorType.PYTHON_GENERATOR:
-        from .integrity_dispatcher import execute_generator_job
-
-        return execute_generator_job(
-            job,
-            context=dict(context or {}),
-            router=router,
-            port_registry=port_registry,
-            base_dir=base_dir,
-        )
 
     template_id = job.template_id
     if not template_id:
@@ -130,12 +181,13 @@ def execute_artifact_template(
     validate_resolved_template_overrides(resolved, context_map, det_inputs)
     values: dict[str, Any] = resolved_template_values(
         {
-            **context_map,
+            **template_approval_inputs(job, template, context_map),
             **det_inputs,
             "resolved_version_context": resolved,
         }
     )
-    authority = verify_job_binding(job, resolved, context_map)
+    if authority is None:
+        authority = verify_job_binding(job, resolved, context_map)
     from .integrity_dispatcher import canonical_contract
 
     canonical_contract(job, resolved, context_map, authority)
@@ -182,8 +234,6 @@ def execute_artifact_template(
             str(values["registry_path"]),
             (float(strength[0]), float(strength[1])),
         )
-    job.rendered_output = rendered_output
-
     target_spec = template.get("target") or {}
     target_file = job.target_path
     anchor = job.anchor
@@ -227,6 +277,7 @@ def execute_artifact_template(
         raise ValueError(
             f"TEMPLATE_VALIDATOR_UNKNOWN: {template_id!r} declares unsupported validators {unknown}"
         )
+    validation_values = {**context_map, **values}
     for validator_name in declared_validators:
         if validator_name == "java_parse":
             validation_receipts.append(
@@ -235,21 +286,21 @@ def execute_artifact_template(
         elif validator_name in {"registry_identifier_unique", "registry_identifier"}:
             validation_receipts.append(
                 validate_registry_identifier(
-                    f"{values.get('mod_id', '')}:{values.get('registry_path', '')}"
+                    f"{validation_values.get('mod_id', '')}:{validation_values.get('registry_path', '')}"
                 )
             )
         elif validator_name == "resource_references":
             from .artifact_validators.resource_links import validate_resource_links
 
             validation_receipts.append(
-                validate_resource_links(rendered_output, values, port_registry)
+                validate_resource_links(rendered_output, validation_values, port_registry)
             )
         elif validator_name == "json_parse":
             validation_receipts.append(validate_json_resource(rendered_output))
         elif validator_name == "json_schema":
             from .integrity_validators import validate_json_schema
 
-            schema = template.get("output_schema") or values.get("output_schema")
+            schema = template.get("output_schema") or validation_values.get("output_schema")
             if schema is None:
                 schema = resolved.require_fact("schemas", template_id)
             if schema is None:
@@ -263,7 +314,7 @@ def execute_artifact_template(
             validation_receipts.append(
                 validate_semantic_contract(
                     rendered_output,
-                    contract=values["semantic_contract"],
+                    contract=validation_values["semantic_contract"],
                     context_id=resolved.context_id,
                     leaf_id=job.canonical_leaf,
                 )
@@ -275,9 +326,9 @@ def execute_artifact_template(
                 validate_side(
                     rendered_output,
                     leaf_id=job.canonical_leaf,
-                    side=values["side"],
-                    classpath=values["java_classpath"],
-                    java_version=str(values["java_version"]),
+                    side=validation_values["side"],
+                    classpath=validation_values["java_classpath"],
+                    java_version=str(validation_values["java_version"]),
                 )
             )
         elif validator_name == "mod_integration_test":
@@ -286,9 +337,9 @@ def execute_artifact_template(
 
             validation_receipts.append(
                 validate_mod_integration(
-                    store=EvidenceStore(Path(values["evidence_store"])),
-                    evidence_id=values["evidence_id"],
-                    expected=values["evidence_expected"],
+                    store=EvidenceStore(Path(validation_values["evidence_store"])),
+                    evidence_id=validation_values["evidence_id"],
+                    expected=validation_values["evidence_expected"],
                 )
             )
 
@@ -304,8 +355,6 @@ def execute_artifact_template(
                     receipt["implementation_id"] = impl_id
                 if exec_type and "executor_type" not in receipt:
                     receipt["executor_type"] = exec_type
-
-    job.validation_receipts = validation_receipts
 
     logical_outputs = tuple(template.get("produces", ()) or ())
     scoped_outputs = job.produces
@@ -337,58 +386,7 @@ def execute_artifact_template(
                 raise ValueError(f"TEMPLATE_PORT_CONFLICT: {published_name}")
         ports_published[published_name] = port_obj
 
-    effective_base_dir = (
-        base_dir
-        or context_map.get("project_root")
-        or context_map.get("base_dir")
-    )
-    materialization_data = None
-    if effective_base_dir:
-        from dataclasses import replace
-        from .artifact_materializer import materialize_job_output
-
-        materialize_job = replace(
-            job,
-            target_path=target_file,
-            anchor=anchor,
-            operation=target_spec.get(
-                "operation",
-                job.operation,
-            ),
-        )
-        if (
-            job.operation
-            and (job.target_path != target_file or job.anchor != anchor)
-        ):
-            raise ValueError(
-                "TEMPLATE_JOB_TARGET_DRIFT: re-expand the job against the current template"
-            )
-        mat_receipt = materialize_job_output(
-            materialize_job,
-            rendered_output,
-            base_dir=effective_base_dir,
-        )
-        materialization_data = {
-            "status": mat_receipt.status,
-            "path": mat_receipt.target_path,
-            "target_path": mat_receipt.target_path,
-            "operation": mat_receipt.operation,
-            "before_sha256": mat_receipt.before_sha256,
-            "after_sha256": mat_receipt.after_sha256,
-            "details": mat_receipt.details,
-        }
-
-        target_p = Path(mat_receipt.target_path)
-        if not target_p.exists():
-            raise ValueError(
-                f"TEMPLATE_POST_WRITE_FAILED: Target file {target_p} was not written"
-            )
-
-    if port_registry is not None:
-        for port_obj in ports_published.values():
-            port_registry.publish(port_obj)
-
-    receipt = {
+    return {
         "status": "PASS",
         "job_id": job.job_id,
         "template_id": template_id,
@@ -397,13 +395,11 @@ def execute_artifact_template(
         "anchor": anchor,
         "rendered_output": rendered_output,
         "validations": validation_receipts,
-        "materialization": materialization_data,
+        "materialization": None,
         "ports_published": {
             name: port.to_dict() for name, port in ports_published.items()
         },
     }
-    job.status = "SUCCESS"
-    return receipt
 
 
 __all__ = [

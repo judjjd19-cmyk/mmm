@@ -155,11 +155,10 @@ def _assert_network_project_consistency(
         info.fabric_mod_json.read_text(encoding="utf-8"), "fabric.mod.json"
     ).value
     entries = metadata.get("entrypoints", {})
-    client = entries.get("client", ()) if isinstance(entries, Mapping) else ()
-    if not isinstance(client, list):
+    if not isinstance(entries, Mapping) or not isinstance(entries.get("client", []), list):
         raise ValueError("TYPED_NETWORK_CLIENT_ENTRYPOINTS_INVALID")
     values = []
-    for item in client:
+    for item in entries.get("client", []):
         if isinstance(item, str):
             values.append(item)
         elif isinstance(item, Mapping) and isinstance(item.get("value"), str):
