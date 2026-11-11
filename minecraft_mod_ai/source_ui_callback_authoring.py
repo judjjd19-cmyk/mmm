@@ -46,19 +46,30 @@ def _seed_callback(builder, registrar, callback):
     # A physical occurrence has an independent Fabric listener to implement.
     # Do not certify that registrar merely by inserting a UI registration.
     original = registrar["behavior"]
+    # A source-UI callback is an independent interaction, even when it shares
+    # its requirement with an automatic world/tick behavior. Its actual trigger
+    # and action are authoritative; inheriting the registrar's trigger/effects
+    # silently turns an input handler into unrelated gameplay work.
+    action = record["server_action"]
+    ui_intent = str(action["intent"])
+    ui_behavior = {
+        "behavior_id": str(original.get("behavior_id") or "") + "." + callback["action_id"],
+        "intent": ui_intent, "trigger": str(record["trigger"]),
+        "effects": ui_intent, "source_requirement_id": record["source_requirement_id"],
+        "source_quote": str(record["trigger"]),
+        "original_ui_action_id": callback["action_id"],
+        "parent_behavior_id": str(original.get("behavior_id") or ""),
+    }
+    # Retain the original feature's *available state API*, not its unrelated
+    # trigger or state mutation instruction. This avoids losing the verified
+    # state lookup catalog merely because the UI action has its own trigger.
+    for key in ("state_reads", "state_writes", "runtime_state_reads", "runtime_state_writes"):
+        if key in original:
+            ui_behavior[key] = deepcopy(original[key])
     if occurrence_family(original):
         if not ui_record_is_distinct(original, record):
             raise ValueError("SOURCE_NATIVE_OCCURRENCE_UI_SUBSTITUTION: "
                              + str(original.get("behavior_id") or ""))
-        action = record.get("server_action") or {}
-        ui_intent = str(action.get("intent") or record["trigger"]) if isinstance(action, dict) else str(action)
-        ui_behavior = {
-            "behavior_id": str(original.get("behavior_id") or "") + "." + callback["action_id"],
-            "intent": ui_intent, "trigger": str(record["trigger"]),
-            "effects": ui_intent, "source_requirement_id": record["source_requirement_id"],
-            "source_quote": str(record["trigger"]),
-            "original_ui_action_id": callback["action_id"],
-        }
         ui_registrar = builder.new_method(
             owner=registrar["owner"], metadata=method_metadata(),
             name="registerSourceUi" + callback["action_id"].removeprefix("action_")[:12],
@@ -66,9 +77,7 @@ def _seed_callback(builder, registrar, callback):
             behavior=deepcopy(ui_behavior), reuse=False)
         ui_registrar["registrar"] = True
         registrar = ui_registrar
-        selected_behavior = ui_behavior
-    else:
-        selected_behavior = original
+    selected_behavior = ui_behavior
     parameters = [{"type": typ, "name": name} for typ, name in zip(
         callback["parameters"], callback["parameter_names"], strict=True)]
     metadata = method_metadata(callback["return_type"], parameters)

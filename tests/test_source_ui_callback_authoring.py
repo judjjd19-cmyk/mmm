@@ -43,7 +43,11 @@ def test_callbacks_seed_exact_listener_abi_and_accepted_registration_before_mode
     assert listener["metadata"]["parameters"] == [
         {"type": "net.minecraft.commands.CommandSourceStack", "name": "source"},
         {"type": "int", "name": "input_0"}]
-    assert listener["behavior"] == registrar["behavior"]
+    assert listener["behavior"]["intent"] == callbacks[0]["source_ui_record"]["server_action"]["intent"]
+    assert listener["behavior"]["trigger"] == callbacks[0]["trigger"]
+    assert listener["behavior"]["original_ui_action_id"] == callbacks[0]["action_id"]
+    assert listener["behavior"]["parent_behavior_id"] == registrar["behavior"]["behavior_id"]
+    assert listener["behavior"] != registrar["behavior"]
     assert listener["implementation_status"] == "pending"
     assert list(builder.pending) == [listener, registrar]
     registration, = registrar["body"]
@@ -58,7 +62,28 @@ def test_callbacks_seed_exact_listener_abi_and_accepted_registration_before_mode
     builder.scope = {"locals": listener["metadata"]["parameters"]}
     context = builder.payload()
     assert context["current_member"]["event"]["source_ui_record"] == callbacks[0]["source_ui_record"]
-    assert context["assigned_behavior"] == registrar["behavior"]
+    assert context["assigned_behavior"] == listener["behavior"]
+
+
+
+
+def test_independent_ui_event_does_not_inherit_unrelated_world_trigger():
+    spec, callbacks, _ = callback_spec()
+    behaviors = [{"behavior_id": "tick-season", "intent": "Advance world season",
+                  "trigger": "World time crosses a seasonal boundary",
+                  "effects": "Increment season and replace crop roster",
+                  "state_reads": ["current_season"], "state_writes": ["farmable_crops"]}]
+    builder = builder_for(spec, behaviors=behaviors)
+    registrar, listener = builder.program["members"]
+    assert registrar["behavior"] == behaviors[0]
+    assert listener["behavior"]["trigger"] == "Player confirms operation"
+    assert listener["behavior"]["intent"] == "Apply requested operation"
+    assert listener["behavior"]["parent_behavior_id"] == "tick-season"
+    assert listener["behavior"]["state_reads"] == ["current_season"]
+    assert listener["behavior"]["state_writes"] == ["farmable_crops"]
+    builder.member = listener
+    builder.scope = {"locals": listener["metadata"]["parameters"]}
+    assert builder.payload()["assigned_behavior"]["trigger"] == "Player confirms operation"
 
 
 def test_checkpoint_does_not_seed_again_or_discard_accepted_program_work():
