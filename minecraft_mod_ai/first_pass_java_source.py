@@ -247,6 +247,7 @@ def _scope_host_implementation_messages(
             # single record's tiny statement request. The full ledger remains
             # in the host checkpoint; only this record is the coding task.
             payload["source_platform_records"] = [dict(platform_record)]
+            payload["implementation_requirements"] = purpose
         # Hook selection is already finished by the host. Sending alternative
         # event owners again tells the small coder to invent another registration.
         payload.pop("source_owned_inspected_hooks", None)
@@ -271,7 +272,7 @@ def _scope_host_implementation_messages(
         order = payload.get("feature_work_order")
         if isinstance(order, dict):
             order = dict(order)
-            order["behavior_ids"] = [identifier]
+            order["behavior_ids"] = [identifier] if identifier else []
             order["intents"] = [str((behavior or {}).get("intent") or purpose)]
             order["effects"] = [str((behavior or {}).get("effects") or purpose)]
             order["state_reads"] = list((behavior or {}).get("state_reads") or [])
