@@ -351,6 +351,19 @@ class IncrementalJavaBuilder:
         self._nonprogress_choices[member_id] = 0
 
     def _record_operation_progress(self, member, node, scope):
+        # Generated helper calls are not evidence of work when the completed
+        # target is itself effectless. In particular, repeatedly capturing
+        # a no-op helper's return value must not revive the liveness epoch.
+        if node.get("op") == "call":
+            from .incremental_java_dependency_guard import _targets
+            members = self.program.get("members") or ()
+            targets = _targets(node, members)
+            if targets:
+                by_id = {row["id"]: row for row in members}
+                if not any(_member_has_potential_effect(by_id[target],
+                                program=self.program) for target in targets):
+                    self._record_nonprogress(member)
+                    return
         signature = _semantic_operation_key(node, scope)
         if signature is None:
             self._record_nonprogress(member)
@@ -383,6 +396,15 @@ class IncrementalJavaBuilder:
                 )
                 if (member_id, epoch) in self._exhausted_lookup_epochs:
                     options = [option for option in options if option != "lookup"]
+                # A non-void implementation cannot be completed with an empty
+                # body. This also applies to source-UI listeners; a newly
+                # declared helper must author its return or gameplay action
+                # before the caller can use it. Nested empty control-flow
+                # branches remain legal and are checked by later verification.
+                if (not path and not body and member.get("kind") == "method"
+                        and not member.get("registrar")
+                        and member.get("metadata", {}).get("return_type", "void") != "void"):
+                    options = [option for option in options if option != "complete"]
                 # A small model can otherwise repeatedly invent wrappers, helpers,
                 # or evidence reads without writing even one Java action. Restrict
                 # the choice schema itself, rather than re-prompting a forbidden

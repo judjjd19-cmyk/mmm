@@ -102,6 +102,13 @@ def selectable_generated_call(builder, row):
         return False
     if target["id"] == current.get("id") or target.get("implementation_status") == "authoring":
         return False
+    # The host must never publish a completed, bodyless non-void helper as a
+    # callable implementation. It cannot compile or satisfy the caller, even
+    # though its declaration exists in the generated-method catalog.
+    if (target.get("implementation_status") == "complete"
+            and not target.get("body")
+            and target.get("metadata", {}).get("return_type", "void") != "void"):
+        return False
     if current.get("id") in by_id and _reaches(members, target["id"], current["id"]):
         return False
     return True
