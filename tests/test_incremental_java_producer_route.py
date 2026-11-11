@@ -192,3 +192,16 @@ def test_platform_helper_sees_own_record_not_unrelated_records():
     assert task["source_platform_records"] == [rows[0]]
     assert task["assigned_behaviors"] == []
     assert task["requirement"] == "Wire alpha only"
+
+
+def test_structural_java_repair_can_trigger_new_implementation_strategy():
+    from minecraft_mod_ai.incremental_java_pipeline import repair_requires_different_authoring_strategy
+
+    assert repair_requires_different_authoring_strategy(ValueError(
+        "JAVA_INCREMENTAL_OPERATION_REPAIR_EXHAUSTED: m4:n7:value"))
+    assert repair_requires_different_authoring_strategy(ValueError(
+        "JAVA_INCREMENTAL_REPAIR_UNMAPPED_LINE: 122"))
+    assert not repair_requires_different_authoring_strategy(RuntimeError(
+        "LLAMA_SERVER_DISCONNECTED"))
+    assert not repair_requires_different_authoring_strategy(ValueError(
+        "cannot find symbol: a normal javac diagnostic"))

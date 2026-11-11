@@ -137,3 +137,25 @@ def verify_full_source(source, spec, context, *, package, name, source_context=(
         if diagnostic != str(exc):
             raise ValueError(diagnostic) from exc
         raise
+
+
+_REPAIR_STRUCTURAL_FAILURES = (
+    "JAVA_INCREMENTAL_OPERATION_REPAIR_EXHAUSTED",
+    "JAVA_INCREMENTAL_REPAIR_UNMAPPED_LINE",
+    "JAVA_INCREMENTAL_REPAIR_NO_SOURCE_LINE",
+    "JAVA_INCREMENTAL_REPAIR_NO_PROGRESS",
+    "JAVA_INCREMENTAL_REPAIR_NO_AVAILABLE_OPERATION",
+    "JAVA_INCREMENTAL_CHECKPOINT_DEPENDENCY_CYCLE",
+)
+
+
+def repair_requires_different_authoring_strategy(error):
+    """Switch representation only for structural/code-repair dead ends.
+
+    Transport exceptions and ordinary compiler errors are not authorization
+    to switch. The alternative needs inspected source evidence and still goes
+    through javac and runtime admission.
+    """
+    return isinstance(error, (RuntimeError, ValueError)) and str(error).startswith(
+        _REPAIR_STRUCTURAL_FAILURES
+    )

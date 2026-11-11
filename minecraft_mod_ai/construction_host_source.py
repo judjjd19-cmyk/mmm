@@ -316,6 +316,7 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
             # member against the latest compiler diagnostic.
             repair_router = router.router if isinstance(router, JournaledConstructionRouter) else router
             incremental_author = direct_feature and incremental_state.get("engine") != "host_members"
+            repair_switch_attempt = None
             for attempt in compile_attempts(incremental_author, budget):
                 try:
                     _verify_full_source(source, spec, context, package=package,
@@ -331,18 +332,61 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                         ) from compiler_error
                     _save_checkpoint(candidate, identifier, candidate_data(
                         source, str(compiler_error) or type(compiler_error).__name__, incremental_state))
-                    if exhausted(incremental_author, attempt, budget):
+                    if (exhausted(incremental_author, attempt, budget)
+                            or (repair_switch_attempt is not None
+                                and attempt - repair_switch_attempt >= budget)):
                         raise
                     repair_context = _repair_context(spec, context, name, owner, prompt,
                         state_access, behavior_rows, mutation_receipts, attempt)
                     if incremental_author:
-                        from .incremental_java_pipeline import repair_member
-                        source = repair_member(
-                            repair_router, source, str(compiler_error),
-                            context={**context, **repair_context, "implementation_context": prompt,
-                                     "incremental_state": incremental_state, "incremental_spec": effective_spec,
-                                     "incremental_messages": [{"role": "user", "content": json.dumps(prompt, ensure_ascii=False)}],
-                                     "host_state_access": state_access})
+                        from .incremental_java_pipeline import (
+                            repair_member, repair_requires_different_authoring_strategy,
+                        )
+                        try:
+                            source = repair_member(
+                                repair_router, source, str(compiler_error),
+                                context={**context, **repair_context,
+                                         "implementation_context": prompt,
+                                         "incremental_state": incremental_state,
+                                         "incremental_spec": effective_spec,
+                                         "incremental_messages": [{"role": "user", "content": json.dumps(
+                                             prompt, ensure_ascii=False)}],
+                                         "host_state_access": state_access},
+                            )
+                        except (RuntimeError, ValueError) as repair_error:
+                            if not repair_requires_different_authoring_strategy(repair_error):
+                                raise
+                            from .incremental_java_work_order import build_incremental_work_graph
+                            graph = build_incremental_work_graph(
+                                incremental_state.get("api"), behavior_rows,
+                            )
+                            if graph is None:
+                                raise  # No authoritative API graph for alternative.
+                            # Do not keep repairing the AST with different
+                            # thresholds after a structural failure. Rebuild the
+                            # *implementation strategy* from source-owned
+                            # event/producer/condition/effect member tasks.
+                            incremental_state["engine"] = "host_members"
+                            incremental_state.pop("program", None)
+                            context["host_source_owned"] = True
+                            context["source_owned_work_graph"] = graph
+                            incremental_author = False
+                            repair_switch_attempt = attempt
+                            source = compose_first_pass_java(
+                                repair_router, effective_spec, [
+                                    {"role": "system", "content": instructions},
+                                    {"role": "user", "content": json.dumps(
+                                        prompt, ensure_ascii=False, default=str)},
+                                ],
+                                source_context=source_context,
+                                construction_context={
+                                    **context, "host_direct_feature_source": False,
+                                    "runtime_mutation_receipts": mutation_receipts,
+                                },
+                                behaviors=behavior_rows,
+                            )
+                            print("JAVA_INCREMENTAL_REPAIR_STRATEGY_CHANGED: "
+                                  + str(repair_error).split(":", 1)[0], flush=True)
                     else:
                         source = repair_compiler_member(
                             repair_router, source, str(compiler_error), **repair_context)
