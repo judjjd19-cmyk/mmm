@@ -123,3 +123,29 @@ def seed_unambiguous_native_registrations(builder):
         builder.pending.remove(registrar)
         installed = True
     return installed
+
+
+def host_member_route_for_missing_producers(behaviors, runtime_bindings, symbols, callbacks):
+    """Route real dependent source work to the existing multi-unit compiler.
+
+    The runtime API inventory must come from inspected symbols. A missing
+    source-site event or observer is never replaced by a fabricated scalar or
+    an unrelated player-join/tick hook. This selects an *authoring* mechanism,
+    not an implementation success status.
+    """
+    if not symbols:
+        return None
+    from .feature_execution_route import select_feature_execution_route
+    from .feature_source_work_graph import build_source_work_graph
+
+    route = select_feature_execution_route(
+        behaviors, runtime_bindings, symbols, callbacks,
+    )
+    graph = build_source_work_graph(
+        behaviors,
+        producer_obligations=route["producer_obligations"],
+        inspected_hooks=callbacks,
+        verified_behavior_ids=route["verified_behavior_ids"],
+    )
+    kinds = {"custom_event_source", "runtime_producer", "runtime_mutation"}
+    return graph if any(row["kind"] in kinds for row in graph["tasks"]) else None

@@ -178,8 +178,23 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                 bindings.get("retained_typed_behavior_json") or "{}")
             prompt["owned_runtime_records"] = json.loads(
                 bindings.get("owned_runtime_records_json") or "[]")
+            # Missing runtime observations, native mutations, or an original
+            # occurrence source are producer jobs outside one Java method.
+            # Reuse the host-owned per-member compiler, which can create
+            # dependent source units before wiring their callbacks.
+            from .incremental_java_work_order import host_member_route_for_missing_producers
+            source_route = host_member_route_for_missing_producers(
+                behavior_rows, prompt["runtime_state_bindings"],
+                context.get("symbols") or {}, prompt["available_fabric_callbacks"],
+            )
+            if source_route is not None:
+                incremental_state["engine"] = "host_members"
+                context["host_source_owned"] = True
+                context["source_owned_work_graph"] = source_route
             print("FEATURE_SOURCE_AUTHOR: " + json.dumps({
-                "owner": owner, "mode": "incremental_java_operations",
+                "owner": owner,
+                "mode": ("host_owned_member_units" if source_route is not None
+                         else "incremental_java_operations"),
                 "assigned_behaviors": len(behavior_rows),
             }, ensure_ascii=False), flush=True)
         instructions = (
@@ -292,7 +307,8 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
             # failure. Resume the whole candidate, then author only its failing
             # member against the latest compiler diagnostic.
             repair_router = router.router if isinstance(router, JournaledConstructionRouter) else router
-            for attempt in compile_attempts(direct_feature, budget):
+            incremental_author = direct_feature and incremental_state.get("engine") != "host_members"
+            for attempt in compile_attempts(incremental_author, budget):
                 try:
                     _verify_full_source(source, spec, context, package=package,
                                         name=name, source_context=source_context)
@@ -307,11 +323,11 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                         ) from compiler_error
                     _save_checkpoint(candidate, identifier, candidate_data(
                         source, str(compiler_error) or type(compiler_error).__name__, incremental_state))
-                    if exhausted(direct_feature, attempt, budget):
+                    if exhausted(incremental_author, attempt, budget):
                         raise
                     repair_context = _repair_context(spec, context, name, owner, prompt,
                         state_access, behavior_rows, mutation_receipts, attempt)
-                    if direct_feature:
+                    if incremental_author:
                         from .incremental_java_pipeline import repair_member
                         source = repair_member(
                             repair_router, source, str(compiler_error),

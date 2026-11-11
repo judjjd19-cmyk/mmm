@@ -6,6 +6,14 @@ import json
 
 
 def compose_source(router, spec, messages, *, source_context, construction_context, behaviors, legacy_author):
+    if (construction_context.get("host_direct_feature_source")
+            and (construction_context.get("incremental_state") or {}).get("engine") == "host_members"):
+        # A source-site producer needs the existing multi-unit member compiler.
+        # Do not attempt to represent independent source files in one AST.
+        return legacy_author(
+            router, spec, messages, source_context=source_context,
+            construction_context=construction_context, behaviors=behaviors,
+        )
     if construction_context.get("host_direct_feature_source"):
         from .incremental_java_author import compose_incremental_feature
         source, program = compose_incremental_feature(router, spec, messages,
@@ -28,7 +36,7 @@ def load_candidate(pending, state, direct):
         return pending
     if set(pending) - {"source", "diagnostic", "program_json"} or not {"source", "diagnostic"} <= set(pending):
         raise ValueError("JAVA_HOST_CANDIDATE_INVALID")
-    if direct:
+    if direct and state.get("engine") != "host_members":
         if not isinstance(pending.get("program_json"), str):
             # Legacy whole-body candidates are not a new protocol's accepted AST.
             return {}
