@@ -109,7 +109,10 @@ def _node_has_potential_effect(node, local_names):
         return bool(target) and target not in local_names
     if operation in {"call", "register", "constructor_call", "throw"}:
         return True
-    return operation == "return" and bool(node.get("value"))
+    # Returning a computed value is not a world mutation. A helper that merely
+    # returns 0 previously made a no-op callback look implemented through the
+    # generated call graph. Native event decisions are handled at the entrypoint.
+    return False
 
 
 def _member_has_potential_effect(member, *, program=None, seen=None):
@@ -132,6 +135,14 @@ def _member_has_potential_effect(member, *, program=None, seen=None):
         return False
     seen.add(member["id"])
     for node in nodes:
+        # A native decision callback may legitimately veto an operation by
+        # returning a value. A source-owned UI action, however, requires an
+        # actual server-side effect; its success code alone proves nothing.
+        if (node.get("op") == "return" and node.get("value")
+                and member.get("event")
+                and not member["event"].get("source_ui_record")
+                and member.get("metadata", {}).get("return_type") in {"boolean", "int"}):
+            return True
         targets = _targets(node, members)
         for target in targets:
             if _member_has_potential_effect(by_id[target], program=program, seen=seen):

@@ -69,3 +69,37 @@ def test_call_to_empty_helper_does_not_claim_semantic_progress():
     builder._record_operation_progress(member, call, builder.scope)
     assert builder._progress_epoch.get(member["id"], 0) == 1
     assert builder._nonprogress_choices[member["id"]] == 0
+
+
+def test_generated_return_only_helper_does_not_certify_world_mutation():
+    from minecraft_mod_ai.incremental_java_author import _member_has_potential_effect
+
+    helper = {"id": "m2", "kind": "method", "owner": "Feature",
+              "metadata": {"return_type": "int"}, "body": [
+                  {"id": "n1", "op": "return", "value": "0"}]}
+    entrypoint = {"id": "m1", "kind": "method", "registrar": True,
+                  "metadata": {"return_type": "void"}, "body": [
+                      {"id": "n2", "op": "call", "target_member_id": "m2"}]}
+    program = {"members": [entrypoint, helper]}
+    assert not _member_has_potential_effect(entrypoint, program=program)
+
+
+def test_source_ui_action_requires_more_than_success_return_code():
+    from minecraft_mod_ai.incremental_java_author import _member_has_potential_effect
+
+    action = {"id": "m1", "kind": "method", "metadata": {"return_type": "int"},
+              "event": {"source_ui_record": {"server_action": {"intent": "Trade resources", "inputs": []}}},
+              "body": [{"id": "n1", "op": "return", "value": "1"}]}
+    assert not _member_has_potential_effect(action, program={"members": [action]})
+    action["body"].insert(0, {"id": "n2", "op": "assign",
+                               "target": "this.balance", "value": "5"})
+    assert _member_has_potential_effect(action, program={"members": [action]})
+
+
+def test_native_boolean_event_decision_is_not_discarded():
+    from minecraft_mod_ai.incremental_java_author import _member_has_potential_effect
+
+    veto = {"id": "m1", "kind": "method", "event": {"event_id": "world#canAct"},
+            "metadata": {"return_type": "boolean"},
+            "body": [{"id": "n1", "op": "return", "value": "false"}]}
+    assert _member_has_potential_effect(veto, program={"members": [veto]})
