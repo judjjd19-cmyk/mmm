@@ -210,6 +210,7 @@ def _scope_host_implementation_messages(
     behavior: Mapping[str, Any] | None,
     purpose: str,
     for_body: bool = False,
+    platform_record: Mapping[str, Any] | None = None,
 ) -> list[dict[str, str]]:
     """Keep full checked APIs, but only the behavior this member owns.
 
@@ -219,9 +220,9 @@ def _scope_host_implementation_messages(
     had chosen a single behavior. This view never mutates original messages,
     verified API evidence or workspace source.
     """
-    if not behavior:
+    if not behavior and not platform_record:
         return [dict(message) for message in messages]
-    identifier = str(behavior.get("behavior_id") or "")
+    identifier = str((behavior or {}).get("behavior_id") or "")
     scoped = []
     for message in messages:
         item = dict(message)
@@ -240,7 +241,12 @@ def _scope_host_implementation_messages(
             continue
         payload["requirement"] = purpose
         payload["original_feature_goal"] = purpose
-        payload["assigned_behaviors"] = [dict(behavior)]
+        payload["assigned_behaviors"] = [dict(behavior)] if behavior else []
+        if platform_record:
+            # A large registry/asset worksheet must not be dumped into the
+            # single record's tiny statement request. The full ledger remains
+            # in the host checkpoint; only this record is the coding task.
+            payload["source_platform_records"] = [dict(platform_record)]
         # Hook selection is already finished by the host. Sending alternative
         # event owners again tells the small coder to invent another registration.
         payload.pop("source_owned_inspected_hooks", None)
@@ -266,10 +272,10 @@ def _scope_host_implementation_messages(
         if isinstance(order, dict):
             order = dict(order)
             order["behavior_ids"] = [identifier]
-            order["intents"] = [str(behavior.get("intent") or "")]
-            order["effects"] = [str(behavior.get("effects") or "")]
-            order["state_reads"] = list(behavior.get("state_reads") or [])
-            order["state_writes"] = list(behavior.get("state_writes") or [])
+            order["intents"] = [str((behavior or {}).get("intent") or purpose)]
+            order["effects"] = [str((behavior or {}).get("effects") or purpose)]
+            order["state_reads"] = list((behavior or {}).get("state_reads") or [])
+            order["state_writes"] = list((behavior or {}).get("state_writes") or [])
             payload["feature_work_order"] = order
         item["content"] = json.dumps(payload, ensure_ascii=False, default=str)
         scoped.append(item)
@@ -709,8 +715,15 @@ def compose_first_pass_java(
                 dict(item) for item in behaviors
                 if item.get("behavior_id") == behavior_id
             ), None)
+            platform_record = (
+                {"record_ref": unit["source_platform_record_ref"],
+                 "record": unit["source_platform_record"]}
+                if unit.get("source_platform_record") else None
+            )
             metadata_context = _scope_host_implementation_messages(
-                messages, behavior=selected_behavior, purpose=unit["purpose"])
+                messages, behavior=selected_behavior, purpose=unit["purpose"],
+                platform_record=platform_record,
+            )
             if source_work_graph is not None and behavior_id:
                 from .feature_source_work_graph import member_source_work
                 unit_task["source_owned_work"] = member_source_work(
@@ -965,10 +978,16 @@ def compose_first_pass_java(
             body_task["prerequisite_source"] = source_context
         elif not messages:
             body_task["assigned_behaviors"] = [dict(item) for item in behaviors]
+        platform_record = (
+            {"record_ref": selected_host_unit["source_platform_record_ref"],
+             "record": selected_host_unit["source_platform_record"]}
+            if selected_host_unit.get("source_platform_record") else None
+        )
         member_messages = (
             _scope_host_implementation_messages(
                 messages, behavior=owned_behavior, purpose=purpose,
-                for_body=True)
+                for_body=True, platform_record=platform_record,
+            )
             if host_mode else list(messages)
         )
         body_messages = [

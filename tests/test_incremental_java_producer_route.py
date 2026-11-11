@@ -165,3 +165,30 @@ def test_source_platform_unit_cannot_masquerade_as_a_common_server_screen():
             {"record_ref": "resources_and_ui.displayed_state[0]",
              "record": {"kind": "ui", "name": "overview"}},
         ], side="COMMON")
+
+
+def test_platform_helper_sees_own_record_not_unrelated_records():
+    from minecraft_mod_ai.first_pass_java_source import _scope_host_implementation_messages
+    import json
+
+    rows = [
+        {"record_ref": "resources_and_ui.registries[0]",
+         "record": {"kind": "registry", "name": "alpha"}},
+        {"record_ref": "resources_and_ui.registries[1]",
+         "record": {"kind": "registry", "name": "beta"}},
+    ]
+    payload = {
+        "assigned_behaviors": [{"behavior_id": "unrelated"}],
+        "inspected_target_api": {"class_members": []},
+        "source_platform_records": rows,
+        "requirement": "A large unrelated source task",
+    }
+    scoped = _scope_host_implementation_messages(
+        [{"role": "user", "content": json.dumps(payload)}],
+        behavior=None, purpose="Wire alpha only",
+        platform_record=rows[0],
+    )
+    task = json.loads(scoped[0]["content"])
+    assert task["source_platform_records"] == [rows[0]]
+    assert task["assigned_behaviors"] == []
+    assert task["requirement"] == "Wire alpha only"
