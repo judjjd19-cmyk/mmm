@@ -112,3 +112,18 @@ def test_transport_failures_do_not_convert_to_unrelated_reimplementation(monkeyp
             behaviors=[{"behavior_id": "b1"}],
             legacy_author=lambda *_a, **_k: "incorrect fallback",
         )
+
+
+def test_native_mutation_proof_is_mandatory_for_routed_source_and_replay():
+    from minecraft_mod_ai.incremental_java_work_order import native_mutation_receipts_required
+    from minecraft_mod_ai.runtime_mutation_author import verify_native_runtime_mutation_coverage
+    import pytest
+
+    behaviors = [{"behavior_id": "b1", "runtime_state_writes": ["Player health"]}]
+    assert native_mutation_receipts_required(True, behaviors, _symbols())
+    assert native_mutation_receipts_required(False, behaviors, {})
+    assert not native_mutation_receipts_required(True, behaviors, {})
+    with pytest.raises(ValueError, match="NATIVE_MUTATION_PROOF_COVERAGE_MISSING"):
+        verify_native_runtime_mutation_coverage(
+            "class F { void onInitialize() {} }", behaviors, [],
+        )

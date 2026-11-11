@@ -130,8 +130,13 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
     partial_mirror = (Path(mirror_root).expanduser().resolve() / (identifier + ".json")) if mirror_root else None
     proof_path = root / ".mmm" / "construction_host_mutations" / (identifier + ".json")
     from .runtime_mutation_author import verify_native_runtime_mutation_coverage
-    required_native = not direct_feature and any(
-        row.get("runtime_state_writes") for row in behaviors)
+    from .incremental_java_work_order import native_mutation_receipts_required
+    # The source-owned route for newly requested features now emits native
+    # mutations too. Verify its immutable JVM-call receipts on fresh output,
+    # compiler repairs AND checkpoint replay, never only legacy non-direct jobs.
+    required_native = native_mutation_receipts_required(
+        direct_feature, behaviors, context.get("symbols") or {},
+    )
     mutation_receipts = []
     incremental_state = {}
     context["incremental_state"] = incremental_state
@@ -211,7 +216,8 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
         effective_spec["requirement"] = requirement
         try:
             pending = _read_checkpoint(candidate, identifier)
-            if direct_feature and not pending:
+            if (direct_feature and incremental_state.get("engine") != "host_members"
+                    and not pending):
                 saved_partial = _read_checkpoint(partial_checkpoint, identifier)
                 if not saved_partial and partial_mirror is not None:
                     saved_partial = _read_checkpoint(partial_mirror, identifier)

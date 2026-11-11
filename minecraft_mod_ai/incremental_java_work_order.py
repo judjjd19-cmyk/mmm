@@ -166,3 +166,17 @@ def host_member_route_for_missing_producers(behaviors, runtime_bindings, symbols
     )
     kinds = {"custom_event_source", "runtime_producer", "runtime_mutation"}
     return graph if any(row["kind"] in kinds for row in graph["tasks"]) else None
+
+
+def native_mutation_receipts_required(direct_feature, behaviors, symbols):
+    """Require source proof for native writes routed to host-owned units.
+
+    The proof uses exact inspected native signatures plus the generated
+    applyBehavior method, not an LLM-declared success. Existing non-direct
+    routes always require it. Direct source routes require it whenever their
+    inspected target inventory makes the host-member implementation available.
+    """
+    has_writes = any(row.get("runtime_state_writes") for row in behaviors)
+    return bool(has_writes and (
+        not direct_feature or _has_inspected_platform_inventory(symbols or {})
+    ))
