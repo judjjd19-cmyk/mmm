@@ -83,6 +83,11 @@ def load_candidate(pending, state, direct):
         return pending
     if set(pending) - {"source", "diagnostic", "program_json"} or not {"source", "diagnostic"} <= set(pending):
         raise ValueError("JAVA_HOST_CANDIDATE_INVALID")
+    if direct and state.get("engine") == "host_members" and "program_json" in pending:
+        # A candidate from the old incremental AST cannot be repaired through
+        # the source-owned member compiler as if it had an existing work graph.
+        # Regenerate from accepted dependencies in the new representation.
+        return {}
     if direct and state.get("engine") != "host_members":
         if not isinstance(pending.get("program_json"), str):
             # Legacy whole-body candidates are not a new protocol's accepted AST.

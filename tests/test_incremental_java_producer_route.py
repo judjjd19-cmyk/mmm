@@ -127,3 +127,11 @@ def test_native_mutation_proof_is_mandatory_for_routed_source_and_replay():
         verify_native_runtime_mutation_coverage(
             "class F { void onInitialize() {} }", behaviors, [],
         )
+
+
+def test_stale_incremental_ast_candidate_cannot_cross_authoring_engines():
+    assert load_candidate(
+        {"source": "invalid prior AST source", "diagnostic": "old",
+         "program_json": '{"schema":"mmm/incremental-java-v1","members":[]}'},
+        {"engine": "host_members"}, True,
+    ) == {}
