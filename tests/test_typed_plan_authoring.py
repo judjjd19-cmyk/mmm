@@ -1223,3 +1223,19 @@ def test_state_identity_preflight_on_canonical_valid_worksheet():
     }}
     with pytest.raises(ValueError, match="STATE_IDENTITY_MUTATION"):
         preflight_state_guard_semantics(sections)
+
+
+def test_typed_statement_budget_scales_with_owned_work_instead_of_twelve(monkeypatch):
+    from minecraft_mod_ai.typed_plan_authoring import TypedOperationAuthor
+    from minecraft_mod_ai import authored_structured_design
+
+    author = TypedOperationAuthor(None, "Implement many independent effects", {}, {})
+    author.set_scope_covers("feature", ["state_model.updates"])
+    monkeypatch.setattr(
+        authored_structured_design, "active_concern_records",
+        lambda _sections, section: {
+            "updates": [{"mutation": []} for _ in range(8)],
+        } if section == "state_model" else {},
+    )
+    assert author._semantic_statement_budget("feature") >= 33
+    assert author._semantic_statement_budget("feature.then") >= 33

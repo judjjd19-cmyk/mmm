@@ -721,8 +721,16 @@ def author_action_functions(
                     return deepcopy(action_context)
                 return super().expression(scope, env, **kwargs)
 
+        # Larger source-owned transactions need more *small* decisions, not
+        # one large untyped body. The scope and source-owned worksheet determine
+        # the work budget; a repeated AST is still rejected independently.
+        action_statement_budget = max(
+            12, 4 * (1 + len(owned_refs) + len(metadata["inputs"])),
+        )
+        action_call_budget = max(64, 6 * action_statement_budget)
         author = ActionAuthor(
-            router, source_text, sections, capabilities, budget=budget, max_calls=64
+            router, source_text, sections, capabilities, budget=budget,
+            max_calls=action_call_budget,
         )
         parameters = _action_parameters(metadata)
         if "player.uuid" not in (capabilities or {}):
@@ -759,7 +767,7 @@ def author_action_functions(
                     "ui_action." + identity,
                     env={**{p["name"]: p["type"] for p in parameters}, "action_context": "map"},
                     return_type="int",
-                    max_statements=12,
+                    max_statements=action_statement_budget,
                 )
             except ValueError as exc:
                 if not str(exc).startswith((

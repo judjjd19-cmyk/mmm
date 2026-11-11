@@ -421,10 +421,12 @@ class TypedOperationAuthor:
         if units == 0:
             units = 1
 
-        # Normal completion is semantic: every covered concern has been compiled
-        # into this body and the model emits done/return.  This small derived bound
-        # exists only to reject runaway authoring before transport/token ceilings.
-        return min(12, max(2, 1 + units * 2))
+        # A twelve-statement ceiling made larger, legitimate typed workloads
+        # impossible even when every step was a valid bounded model choice.
+        # Scale to actual owned worksheet records. Completion still requires
+        # a semantic 'done'/return, and repeated AST statements are monitored
+        # independently of this resource-safety estimate.
+        return max(4, 1 + units * 4)
 
     @staticmethod
     def _statement_terminates(statement: Mapping[str, Any]) -> bool:
@@ -1115,8 +1117,11 @@ class TypedOperationAuthor:
             if max_statements is None
             else max(1, int(max_statements))
         )
-        nesting_limit = 24 if _depth == 0 else max(2, 16 // (2 ** _depth))
-        limit = min(requested_limit, nesting_limit)
+        # The grammar already prevents nested control-flow beyond depth three.
+        # Shrinking the per-block statement budget to two in a nested body
+        # incorrectly rejected legitimate transactions within if/foreach.
+        # Keep the actual source-backed body budget at every nesting level.
+        limit = requested_limit
         previous_progress = self._body_progress
         seen_statements: set[str] = set()
         try:
