@@ -583,3 +583,40 @@ def test_global_state_access_does_not_require_scoped_identity():
         {"name": "world_day", "owner": "server", "type": "int"},
     ]}}
     validate_scoped_state_identity(plan, state)
+
+
+def test_network_project_consistency_catches_orphan_source_and_entrypoint(tmp_path):
+    import json
+    from minecraft_mod_ai.project_edit import FabricProjectInfo
+    from minecraft_mod_ai.typed_plan_production import (
+        _assert_network_project_consistency,
+        _server_only_network_policy_files,
+    )
+    metadata = tmp_path / "src/main/resources/fabric.mod.json"
+    metadata.parent.mkdir(parents=True)
+    data = {
+        "schemaVersion": 1, "id": "example", "version": "1.0.0",
+        "entrypoints": {
+            "main": ["example.mod.Mod"],
+            "client": ["example.mod.AuthoredNetworkClient"],
+        },
+    }
+    metadata.write_text(json.dumps(data), encoding="utf-8")
+    info = FabricProjectInfo(
+        root=tmp_path, mod_id="example",
+        main_entrypoint="example.mod.Mod",
+        package_name="example.mod", main_class="Mod",
+        main_java=tmp_path / "Mod.java", fabric_mod_json=metadata,
+    )
+    files = _server_only_network_policy_files("example.mod")
+    with pytest.raises(ValueError, match="TYPED_NETWORK_CLIENT_ENTRYPOINT_DRIFT"):
+        _assert_network_project_consistency(info, "example.mod", files)
+    data["entrypoints"]["client"] = []
+    metadata.write_text(json.dumps(data), encoding="utf-8")
+    orphan = tmp_path / "src/client/java/example/mod/AuthoredNetworkClient.java"
+    orphan.parent.mkdir(parents=True)
+    orphan.write_text("// MMM:TYPED_NETWORK_CLIENT_OWNER", encoding="utf-8")
+    with pytest.raises(ValueError, match="TYPED_NETWORK_STALE_GENERATED_SOURCE"):
+        _assert_network_project_consistency(info, "example.mod", files)
+    orphan.unlink()
+    _assert_network_project_consistency(info, "example.mod", files)

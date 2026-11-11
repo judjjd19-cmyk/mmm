@@ -142,6 +142,45 @@ def _retire_obsolete_network_artifacts(
     return tuple(operation["path"] for operation in operations)
 
 
+
+def _assert_network_project_consistency(
+    info,
+    package_name: str,
+    produced_files: Mapping[str, str],
+) -> None:
+    """Verify the materialized Java sources match Fabric's active entrypoints."""
+    from .project_edit import _json_resource
+
+    metadata = _json_resource(
+        info.fabric_mod_json.read_text(encoding="utf-8"), "fabric.mod.json"
+    ).value
+    entries = metadata.get("entrypoints", {})
+    client = entries.get("client", ()) if isinstance(entries, Mapping) else ()
+    if not isinstance(client, list):
+        raise ValueError("TYPED_NETWORK_CLIENT_ENTRYPOINTS_INVALID")
+    values = []
+    for item in client:
+        if isinstance(item, str):
+            values.append(item)
+        elif isinstance(item, Mapping) and isinstance(item.get("value"), str):
+            values.append(item["value"])
+        else:
+            raise ValueError("TYPED_NETWORK_CLIENT_ENTRYPOINTS_INVALID")
+    entrypoint = f"{package_name}.AuthoredNetworkClient"
+    expected = any(path.endswith("/AuthoredNetworkClient.java")
+                   for path in produced_files)
+    if (entrypoint in values) != expected or values.count(entrypoint) > 1:
+        raise ValueError(
+            "TYPED_NETWORK_CLIENT_ENTRYPOINT_DRIFT: network client registration "
+            "does not match the generated source set"
+        )
+    for relative in _obsolete_network_artifacts(package_name, produced_files):
+        if (info.root / relative).exists():
+            raise ValueError(
+                "TYPED_NETWORK_STALE_GENERATED_SOURCE: " + relative
+            )
+
+
 def _normalized_typed_host_configs(
     config: Mapping[str, Any],
 ) -> tuple[
@@ -1633,6 +1672,7 @@ def generate_typed_plan_module(
                 call_line="AuthoredAccessibility.register()",
                 marker="typed-accessibility",
             )
+    _assert_network_project_consistency(info, package_name, files)
     touched_paths = sorted(set(files) | set(retired_network_paths))
     return {
         "schema_version": "mmm/custom-module-result-v3",
@@ -1640,8 +1680,11 @@ def generate_typed_plan_module(
         "kind": module.kind,
         "status": "SOURCE_GENERATED",
         "touched_paths": touched_paths,
+        "retired_network_paths": list(retired_network_paths),
         "patch_receipt": patch_receipt,
-        "operation_count": len(patch_receipt.get("operations") or ()),
+        "operation_count": (
+            len(patch_receipt.get("operations") or ()) + len(retired_network_paths)
+        ),
         "required_gates": list(module.required_gates),
         "generation_verification": {
             "status": "PASS",
