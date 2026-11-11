@@ -92,3 +92,25 @@ def test_duplicate_effect_is_not_appended_to_accepted_program(monkeypatch):
         b.author_block(member, b.scope, [], body=member.setdefault("body", []))
     calls = [n for n in member["body"] if n.get("op") == "call"]
     assert len(calls) == 1
+
+
+def test_generated_selection_filters_inert_statement_helpers(monkeypatch):
+    from minecraft_mod_ai.incremental_java_values_members import _generated_page
+    from minecraft_mod_ai.incremental_java_values_model import JavaReceiver
+    from minecraft_mod_ai import incremental_java_values_members as member_module
+
+    caller = _method("m1", status="authoring")
+    inert = _method("m2", status="complete")
+    active = _method("m3", status="complete",
+                     body=[{"id": "n1", "op": "assign",
+                            "target": "this.progress", "value": "1"}])
+    b = SimpleNamespace(member=caller, program={"members": [caller, inert, active]})
+    monkeypatch.setattr(member_module, "_generated", lambda _b, _owner, _kind: [
+        {"id": m["id"], "kind": "METHOD", "owner": m["owner"],
+         "name": m["name"], **m["metadata"]}
+        for m in (inert, active)])
+    chosen, total = _generated_page(
+        b, JavaReceiver("this", "Feature"), "METHOD", "", 0,
+        {"nonvoid": False, "writable": False, "require_effect": True})
+    assert total == 1
+    assert list(chosen) == ["m3"]

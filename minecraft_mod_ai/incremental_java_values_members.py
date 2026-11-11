@@ -33,7 +33,7 @@ def _default_constructor(builder, owner):
     return implicit_constructor(builder, owner)
 
 
-def _eligible(row, receiver, kind, *, nonvoid=False, writable=False):
+def _eligible(row, receiver, kind, *, nonvoid=False, writable=False, require_effect=False):
     if row.get("kind") != kind:
         return False
     if kind != "CONSTRUCTOR" and not receiver.unbound and _static(row) != receiver.static:
@@ -160,7 +160,9 @@ def _select_call_contract(author, node, *, nonvoid, reference):
             )
             continue
         if selected == "new_helper":
-            selected = author.helper_contract(nonvoid=nonvoid, owner=receiver.java_type, static=receiver.static)
+            selected = author.helper_contract(
+                nonvoid=nonvoid, owner=receiver.java_type, static=receiver.static,
+                require_effect=not nonvoid and not reference)
             if selected is None:
                 allow_helper = False
                 continue

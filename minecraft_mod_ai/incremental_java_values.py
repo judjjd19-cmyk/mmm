@@ -180,7 +180,8 @@ class ValueAuthor:
             prefix = "(" + outer.source + ").new " + inner_type_name(java_type)
         return JavaValue(prefix + "(" + ", ".join(self.frame["arguments"]) + ")", java_type)
 
-    def helper_contract(self, *, nonvoid=True, owner=None, static=None):
+    def helper_contract(self, *, nonvoid=True, owner=None, static=None,
+                        require_effect=False):
         builder = self.builder
         java_type = builder.select_java_type("helper_return_type", expected=self.frame.get("expected_type", ""),
                                             allow_void=not nonvoid)
@@ -192,9 +193,9 @@ class ValueAuthor:
         before = len(builder.pending)
         member = builder.new_method(owner=owner, purpose=details["purpose"], behavior=builder.member.get("behavior", {}), metadata=metadata)
         self.frame["helper"]["member_id"] = member["id"]
-        return self._finish_helper(member, before)
+        return self._finish_helper(member, before, require_effect=require_effect)
 
-    def _finish_helper(self, member, before):
+    def _finish_helper(self, member, before, *, require_effect=False):
         from .incremental_java_dependency_guard import selectable_generated_call
         if member.get("implementation_status") == "authoring":
             return None
@@ -207,7 +208,8 @@ class ValueAuthor:
             builder.value_stack = previous
         contract = {"id": member["id"], "kind": "METHOD", "owner": member["owner"],
                     "name": member["name"], **member["metadata"]}
-        return contract if selectable_generated_call(builder, contract) else None
+        return contract if selectable_generated_call(
+            builder, contract, require_effect=require_effect) else None
 
     def _generated_owner(self, owner):
         from .incremental_java_values_catalog import generated_type
@@ -217,7 +219,9 @@ class ValueAuthor:
         return declared["name"]
 
     def _helper(self):
-        contract = self.helper_contract(nonvoid=not self.frame.get("statement_expression", False))
+        contract = self.helper_contract(
+            nonvoid=not self.frame.get("statement_expression", False),
+            require_effect=bool(self.frame.get("statement_expression", False)))
         return self._helper_value(contract) if contract is not None else None
 
     def _helper_value(self, contract):
