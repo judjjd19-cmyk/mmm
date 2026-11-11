@@ -1,0 +1,60 @@
+"""Source argument names are host-owned, not inferred form counts."""
+from __future__ import annotations
+
+import pytest
+
+from minecraft_mod_ai.typed_action_authoring import (
+    _call_style_action_arguments, _author_prose_action_inputs,
+)
+
+
+def test_explicit_action_operands_are_preserved_even_if_model_would_say_zero():
+    record = {"server_action": "perform_action(crop_id, plot_id)"}
+    requests = []
+
+    def ask(name, schema, **extra):
+        requests.append(name)
+        assert name != "input_count"
+        if name == "label":
+            return {"label": "Perform action"}
+        if name == "input_argument_type":
+            return {"type": "string"}
+        raise AssertionError(name)
+
+    _, inputs = _author_prose_action_inputs(ask, record=record, state_context={})
+    assert [row["name"] for row in inputs] == ["crop_id", "plot_id"]
+    assert [row["type"] for row in inputs] == ["string", "string"]
+    assert "input_count" not in requests
+
+
+def test_exact_state_ownership_is_explicitly_classified_not_invented():
+    record = {"server_action": "choose_item(selected_item, current_round)"}
+    contexts = {"variables": [{"name": "current_round", "type": "int"}]}
+
+    def ask(name, schema, **extra):
+        if name == "label":
+            return {"label": "Choose item"}
+        if name == "input_argument_type":
+            assert extra["argument_name"] == "selected_item"
+            return {"type": "string"}
+        if name == "input_origin":
+            assert extra["argument_name"] == "current_round"
+            assert schema["origin"]["enum"] == ["client_input", "server_state"]
+            return {"origin": "server_state"}
+        raise AssertionError(name)
+
+    _, inputs = _author_prose_action_inputs(ask, record=record, state_context=contexts)
+    assert [row["name"] for row in inputs] == ["selected_item"]
+
+
+@pytest.mark.parametrize("operation", [
+    "change state", "make(1 + 2)", "State setter(key) and then wait",
+    "execute(new Entity())",
+])
+def test_prose_and_expressions_are_not_misread_as_call_style_abi(operation):
+    assert _call_style_action_arguments({"server_action": operation}) is None
+
+
+def test_duplicate_explicit_argument_cannot_be_accepted_as_two_independent_fields():
+    with pytest.raises(ValueError, match="ACTION_SOURCE_SIGNATURE_INVALID"):
+        _call_style_action_arguments({"server_action": "perform(item_id, item_id)"})

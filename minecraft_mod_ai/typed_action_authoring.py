@@ -373,6 +373,17 @@ def _complete_action_input(ask, row, *, count):
 
 _ACTION_INPUT_DECISIONS = {
     "label": "Name the action or screen. This is not an input field.",
+    "input_origin": (
+        "Classify one explicitly named action operand. client_input is a "
+        "player-selected or player-entered value. server_state is permitted "
+        "only because an exact, verified named state variable exists. "
+        "Do not classify an unverified value as server-owned."
+    ),
+    "input_argument_type": (
+        "Choose the scalar type for the exact source action argument_name. "
+        "The argument identity is already fixed by the source; do not rename "
+        "the argument or invent an additional value."
+    ),
     "input_count": (
         "Count only distinct player-supplied values needed by this action. "
         "Opening a screen does not itself supply a value. Use zero when "
@@ -433,10 +444,68 @@ def _action_input_asker(router, record, budget, state_context, requested_prompt)
     return ask
 
 
-def _author_prose_action_inputs(ask):
+def _call_style_action_arguments(record):
+    """Read named operands only from an unambiguous source action signature.
+
+    This is an ABI hint, not an inference from gameplay words. Narrative
+    sentences and expressions are left for the existing design authoring.
+    """
+    action = record.get("server_action") if isinstance(record, Mapping) else ""
+    if isinstance(action, Mapping):
+        action = action.get("intent", "")
+    if not isinstance(action, str):
+        return None
+    matched = re.fullmatch(
+        r"\\s*[A-Za-z_][A-Za-z0-9_]*(?:\\.[A-Za-z_][A-Za-z0-9_]*)*"
+        r"\\s*\\(\\s*([A-Za-z_][A-Za-z0-9_]*(?:\\s*,\\s*[A-Za-z_][A-Za-z0-9_]*)*)?\\s*\\)\\s*",
+        action,
+    )
+    if matched is None:
+        return None
+    values = [value.strip() for value in (matched.group(1) or "").split(",") if value.strip()]
+    if len(values) > 16 or len(set(values)) != len(values) or any(len(v) > 64 for v in values):
+        raise ValueError("ACTION_SOURCE_SIGNATURE_INVALID")
+    return values
+
+
+def _author_named_action_inputs(ask, names, state_context):
+    """Bind every explicit action operand to client input or verified state.
+
+    A model never gets to reduce the number of required signature operands.
+    Unknown server values cannot be silently treated as available state.
+    """
+    types = {row["name"]: row["type"]
+             for row in (state_context or {}).get("variables", ())
+             if isinstance(row, Mapping) and row.get("name") and row.get("type")}
+    inputs = []
+    for index, name in enumerate(names):
+        if name in types:
+            origin = ask(
+                "input_origin", {"origin": {"type": "string",
+                    "enum": ["client_input", "server_state"]}},
+                argument_name=name, input_index=index,
+                verified_server_state_type=types[name],
+            )["origin"]
+            if origin == "server_state":
+                continue
+        typ = types.get(name)
+        if typ not in SCALARS:
+            typ = ask(
+                "input_argument_type", {"type": {"type": "string", "enum": list(SCALARS)}},
+                argument_name=name, input_index=index, accepted_inputs=inputs,
+            )["type"]
+        row = {"name": name, "type": typ, "label": name.replace("_", " ")[:160]}
+        inputs.append(_complete_action_input(ask, row, count=len(names)))
+    return inputs
+
+
+def _author_prose_action_inputs(ask, *, record=None, state_context=None):
     title = ask(
         "label", {"label": {"type": "string", "minLength": 1, "maxLength": 160}}
     )["label"]
+    operands = _call_style_action_arguments(record)
+    if operands is not None:
+        return title, _author_named_action_inputs(ask, operands, state_context)
     # Free-form prose has no authoritative form schema. Let the model propose
     # a small set of actually player-supplied controls, not sixteen fields
     # merely because the decoder allows that maximum. Structured action
@@ -507,7 +576,9 @@ def author_action_metadata(router, record, *, budget=None, source_sections=None,
                 "inputs": inputs,
             })
     ask = _action_input_asker(router, record, budget, state_context, requested_prompt)
-    title, inputs = _author_prose_action_inputs(ask)
+    title, inputs = _author_prose_action_inputs(
+        ask, record=record, state_context=state_context,
+    )
     # The screen title is not the server transaction.
     return validate_action_metadata({
         "intent": str(record.get("server_action") or "").strip() or title,
