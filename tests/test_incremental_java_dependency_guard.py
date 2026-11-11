@@ -108,7 +108,7 @@ def test_call_graph_helper_noop_never_certifies_observable_callback():
     import minecraft_mod_ai.incremental_java_history as history
     from minecraft_mod_ai.incremental_java_dependency_guard import _resolved_target
     module = ast.parse((Path(__file__).parents[1] / "minecraft_mod_ai/incremental_java_author.py").read_text())
-    names = {"_member_local_names", "_node_has_potential_effect",
+    names = {"_reachable_nodes", "_member_local_names", "_node_has_potential_effect",
              "_member_has_potential_effect", "_assert_live_behavior_entrypoints"}
     selected = [n for n in module.body if isinstance(n, ast.FunctionDef) and n.name in names]
     ctx = {"__package__": "minecraft_mod_ai", "__name__": "minecraft_mod_ai.incremental_java_author",
