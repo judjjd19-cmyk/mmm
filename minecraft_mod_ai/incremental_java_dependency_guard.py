@@ -82,7 +82,7 @@ def _reaches(members, start, destination):
     return False
 
 
-def selectable_generated_call(builder, row):
+def selectable_generated_call(builder, row, *, require_effect=False):
     """Do not delegate to active callbacks or create generated recursion cycles."""
     if row.get("kind") != "METHOD":
         return True
@@ -111,4 +111,13 @@ def selectable_generated_call(builder, row):
         return False
     if current.get("id") in by_id and _reaches(members, target["id"], current["id"]):
         return False
+    if require_effect:
+        # A statement call must contribute a reachable effect, not merely
+        # invoke a completed void stub or discard a calculated return value.
+        # Unfinished forward declarations have no effect proof either.
+        if target.get("implementation_status") != "complete":
+            return False
+        from .incremental_java_author import _member_has_potential_effect
+        if not _member_has_potential_effect(target, program=builder.program):
+            return False
     return True

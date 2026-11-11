@@ -48,7 +48,7 @@ def _generated_page(builder, receiver, kind, query, offset, options):
     if kind == "CONSTRUCTOR" and not rows:
         rows = _default_constructor(builder, receiver.java_type)
     rows = [row for row in rows if _eligible(row, receiver, kind, **options)
-            and selectable_generated_call(builder, row)
+            and selectable_generated_call(builder, row, require_effect=options.get("require_effect", False))
             and query.casefold() in (row["name"] + " " + row.get("purpose", "")).casefold()]
     return {row["id"]: row for row in rows[offset:offset + _PAGE]}, len(rows)
 
@@ -61,7 +61,7 @@ def _api_page(builder, receiver, kind, query, offset, options):
         return rows, {"query": query, "offset": 0, "total": len(rows), "next_offset": None}
     candidates = indexed_members(builder, receiver, kind)
     candidates = [row for row in candidates if _eligible(row, receiver, kind, **options)
-                  and selectable_generated_call(builder, row)
+                  and selectable_generated_call(builder, row, require_effect=options.get("require_effect", False))
                   and query.casefold() in row["name"].casefold()]
     rows = {"api:" + str(index): row for index, row in enumerate(candidates[offset:offset + _PAGE], offset)}
     total = len(candidates)
@@ -84,10 +84,11 @@ def _specialize(builder, receiver, selected):
     return deepcopy(selected)
 
 
-def select_member(builder, receiver, kind, suffix, *, nonvoid=False, writable=False, allow_helper=False):
+def select_member(builder, receiver, kind, suffix, *, nonvoid=False, writable=False, allow_helper=False,
+                  require_effect=False):
     query, location, history = "", ("generated", 0), []
     transitions = {}
-    filters = {"nonvoid": nonvoid, "writable": writable}
+    filters = {"nonvoid": nonvoid, "writable": writable, "require_effect": require_effect}
     while True:
         rows, page, following = _member_page(builder, receiver, kind, query, location, filters)
         options = [*rows, "search", "change_receiver"]
@@ -150,7 +151,8 @@ def _select_call_contract(author, node, *, nonvoid, reference):
         receiver = select_receiver(author, "call_receiver", reference=reference)
         node.update(receiver=receiver.source, receiver_type=receiver.java_type)
         selected = select_member(builder, receiver, "METHOD", "call_member", nonvoid=nonvoid,
-                                 allow_helper=allow_helper and _can_declare(builder, receiver))
+                                 allow_helper=allow_helper and _can_declare(builder, receiver),
+                                 require_effect=not nonvoid and not reference)
         if selected == "change_receiver":
             record_navigation_transition(
                 rejected_receivers, (receiver.source, receiver.java_type),

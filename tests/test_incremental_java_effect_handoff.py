@@ -1,0 +1,94 @@
+"""Generalized regression tests for effectful work, resume and source admission."""
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+from minecraft_mod_ai.incremental_java_author import IncrementalJavaBuilder
+from minecraft_mod_ai.incremental_java_dependency_guard import selectable_generated_call
+from minecraft_mod_ai.incremental_java_model import method_metadata
+from test_incremental_java_recovery import _builder
+
+
+def _method(identity, *, status="complete", body=(), return_type="void"):
+    return {"id": identity, "kind": "method", "name": "helper" + identity,
+            "owner": "Feature", "metadata": method_metadata(return_type),
+            "implementation_status": status, "body": list(body)}
+
+
+def test_inert_completed_helper_not_available_for_statement_effect():
+    caller = _method("m1", status="authoring")
+    inert = _method("m2", body=[{"id": "n1", "op": "return", "value": ""}])
+    b = SimpleNamespace(member=caller, program={"members": [caller, inert]})
+    selected = {"id": "m2", "kind": "METHOD", "name": inert["name"],
+                "owner": "Feature", **inert["metadata"]}
+    assert selectable_generated_call(b, selected)
+    assert not selectable_generated_call(b, selected, require_effect=True)
+    inert["body"] = [{"id": "n2", "op": "assign",
+                      "target": "this.progress", "value": "1"}]
+    assert selectable_generated_call(b, selected, require_effect=True)
+
+
+def test_pure_value_helper_remains_callable_but_not_a_world_effect():
+    caller = _method("m1", status="authoring")
+    pure = _method("m2", return_type="int",
+                   body=[{"id": "n1", "op": "return", "value": "42"}])
+    b = SimpleNamespace(member=caller, program={"members": [caller, pure]})
+    row = {"id": "m2", "kind": "METHOD", "owner": "Feature", "name": pure["name"],
+           **pure["metadata"]}
+    assert selectable_generated_call(b, row)
+    assert not selectable_generated_call(b, row, require_effect=True)
+
+
+def test_unimplemented_forward_declaration_cannot_count_as_effect():
+    caller = _method("m1", status="authoring")
+    pending = _method("m2", status="pending")
+    b = SimpleNamespace(member=caller, program={"members": [caller, pending]})
+    row = {"id": "m2", "kind": "METHOD", "owner": "Feature", "name": pending["name"],
+           **pending["metadata"]}
+    assert selectable_generated_call(b, row)
+    assert not selectable_generated_call(b, row, require_effect=True)
+
+
+def test_old_checkpoint_reopens_inert_void_method(monkeypatch):
+    from minecraft_mod_ai import source_ui_callback_authoring as callbacks
+    monkeypatch.setattr(callbacks, "seed_source_ui_callbacks", lambda *a, **k: None)
+    inert = _method("m2", status="complete")
+    effectful = _method("m3", status="complete",
+                        body=[{"id": "n1", "op": "assign", "target": "this.value",
+                               "value": "4"}])
+    program = {"schema": "mmm/incremental-java-v1", "package": "demo",
+               "class_name": "Feature", "members": [inert, effectful]}
+    b = IncrementalJavaBuilder(None, {}, [], {"incremental_state": {"api": object()}},
+                               [{"intent": "any"}], program=program)
+    assert [m["id"] for m in b.pending] == ["m2"]
+    assert next(m for m in b.program["members"] if m["id"] == "m3")["implementation_status"] == "complete"
+
+
+def test_stalled_statement_does_not_remove_effect_construction_operations():
+    from minecraft_mod_ai.incremental_java_schema import operation_options
+    options = operation_options(
+        {"id": "m1", "kind": "method"}, {"loop_depth": 0, "switch_depth": 0},
+        [], set())
+    assert {"field", "method", "if", "assign", "register"} <= set(options)
+
+
+def test_duplicate_effect_is_not_appended_to_accepted_program(monkeypatch):
+    import pytest
+    from minecraft_mod_ai import incremental_java_operations as operations
+
+    class Repeater:
+        def generate_structured_data(self, _role, _messages, *, data_name, parameters):
+            options = parameters["properties"]["op"]["enum"]
+            return {"op": "call" if "call" in options else options[0]}
+
+    b = _builder(Repeater())
+    member = b.member
+    def repeated(_builder, _operation):
+        return {"id": _builder.allocate("n"), "op": "call",
+                "receiver": "world", "method": "setBlock",
+                "arguments": ["position", "state"]}
+    monkeypatch.setattr(operations, "author_operation", repeated)
+    with pytest.raises(RuntimeError, match="INCREMENTAL_JAVA_NO_SEMANTIC_PROGRESS"):
+        b.author_block(member, b.scope, [], body=member.setdefault("body", []))
+    calls = [n for n in member["body"] if n.get("op") == "call"]
+    assert len(calls) == 1

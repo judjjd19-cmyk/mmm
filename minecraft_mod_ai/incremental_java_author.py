@@ -189,6 +189,15 @@ class IncrementalJavaBuilder:
         self.api = state.get("api") or IncrementalJavaContext(messages, spec, context, behaviors)
         state["api"] = self.api
         self.program = deepcopy(program) if program is not None else initial_program(spec, behaviors)
+        # Older partial checkpoints may contain helpers marked complete even
+        # though their bodies only declared more helpers or returned success
+        # codes. Reopen those obligations instead of trusting that flag.
+        for restored in self.program["members"]:
+            if (restored.get("implementation_status") == "complete"
+                    and restored.get("kind") == "method"
+                    and restored.get("metadata", {}).get("return_type", "void") == "void"
+                    and not _member_has_potential_effect(restored, program=self.program)):
+                restored["implementation_status"] = "pending"
         # Replay accepted host AST nodes, but finish only incomplete methods.
         self.pending = deque(member for member in self.program["members"]
             if member.get("kind") != "field" and member.get("implementation_status") != "complete")
@@ -201,7 +210,17 @@ class IncrementalJavaBuilder:
         self.last_declaration = {}
         self._progress_epoch = {}
         self._nonprogress_choices = {}
+        # Reconstruct the signatures of accepted operations on resume. A
+        # restarted model must not treat the same already-authored call as new.
         self._semantic_operation_keys = {}
+        for restored in self.program["members"]:
+            scope = initial_scope(restored) if restored.get("kind") == "method" else {"locals": []}
+            signatures = {
+                key for node in walk_nodes(restored.get("body") or ())
+                if (key := _semantic_operation_key(node, scope)) is not None
+            }
+            if signatures:
+                self._semantic_operation_keys[restored["id"]] = signatures
         self._stalled_declarations = {}
         self._lookup_pages = {}
         self._exhausted_lookup_epochs = set()
@@ -374,18 +393,24 @@ class IncrementalJavaBuilder:
                 if not any(_member_has_potential_effect(by_id[target],
                                 program=self.program) for target in targets):
                     self._record_nonprogress(member)
-                    return
+                    self.rejection = {"semantic_diagnostic":
+                        "Generated helper has no reachable effect. Implement an actual "
+                        "state/world/UI mutation or choose a different grounded API."}
+                    return False
         signature = _semantic_operation_key(node, scope)
         if signature is None:
             self._record_nonprogress(member)
-            return
+            return True  # Preparatory locals/control flow remain in the AST.
         accepted = self._semantic_operation_keys.setdefault(member["id"], set())
         if signature in accepted:
-            # Repeating an already accepted effect cannot keep a stalled member alive.
             self._record_nonprogress(member)
-            return
+            self.rejection = {"semantic_diagnostic":
+                "An identical operation and operand set is already accepted. "
+                "Implement the remaining distinct behavior instead of replaying it."}
+            return False
         accepted.add(signature)
         self._record_progress(member)
+        return True
 
     def author_block(self, member, scope, path, body=None):
         from .incremental_java_operations import author_operation
@@ -407,22 +432,28 @@ class IncrementalJavaBuilder:
                 )
                 if (member_id, epoch) in self._exhausted_lookup_epochs:
                     options = [option for option in options if option != "lookup"]
-                # A non-void implementation cannot be completed with an empty
-                # body. This also applies to source-UI listeners; a newly
-                # declared helper must author its return or gameplay action
-                # before the caller can use it. Nested empty control-flow
-                # branches remain legal and are checked by later verification.
-                if (not path and not body and member.get("kind") == "method"
-                        and not member.get("registrar")
-                        and member.get("metadata", {}).get("return_type", "void") != "void"):
-                    options = [option for option in options if option != "complete"]
+                # A top-level method may finish only once it has implemented
+                # something. In particular, a void helper that merely creates
+                # another (possibly empty) helper is not a completed behavior.
+                # Pure non-void methods can still finish with a real return.
+                if not path and member.get("kind") == "method":
+                    returns = member.get("metadata", {}).get("return_type", "void")
+                    if ((returns != "void" and not body)
+                            or (returns == "void"
+                                and not _member_has_potential_effect(
+                                    member, program=self.program))):
+                        options = [option for option in options if option != "complete"]
                 # A small model can otherwise repeatedly invent wrappers, helpers,
                 # or evidence reads without writing even one Java action. Restrict
                 # the choice schema itself, rather than re-prompting a forbidden
                 # answer or silently treating a placeholder as implementation.
                 idle = self._nonprogress_choices.get(member_id, 0)
                 if idle >= _DIRECT_PROGRESS_AFTER and member["kind"] not in {"class", "record", "enum"}:
-                    permitted = set(_EXECUTABLE_OPERATIONS)
+                    # Removing all state declaration and control-flow options
+                    # deadlocked real implementations: the model could only
+                    # re-call an inert helper. Keep a bounded route to a new
+                    # field, distinct helper, or checked condition.
+                    permitted = set(_EXECUTABLE_OPERATIONS) | {"field", "method", "if"}
                     if idle < _LOOKUP_EXHAUSTED_AFTER:
                         permitted.add("lookup")
                     if body:
@@ -468,7 +499,14 @@ class IncrementalJavaBuilder:
                 blocked_declarations.clear()
                 finish_new_members(self, pending_before)
                 if self._progress_epoch.get(member_id, 0) == progress_before:
-                    self._record_operation_progress(member, node, scope)
+                    if self._record_operation_progress(member, node, scope) is False:
+                        # Reject a repeated/dead call from the accepted AST;
+                        # otherwise the checkpoint grows without implementing
+                        # any additional behavior.
+                        body.pop()
+                        self.history.pop(node["id"], None)
+                        self._persist_partial_program()
+                        continue
                 self._persist_partial_program()
                 if operation in {"return", "throw", "break", "continue"}:
                     break
