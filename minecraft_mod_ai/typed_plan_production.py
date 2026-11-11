@@ -14,6 +14,7 @@ from .production_state_compiler import (
 )
 from .project_edit import (
     ensure_client_entrypoint,
+    remove_client_entrypoint,
     ensure_main_initializer_call,
     inspect_fabric_project,
     write_text_files,
@@ -89,6 +90,56 @@ def _retire_host_owned_legacy_network_client(
         if legacy.exists():
             legacy.unlink()
     return legacy_relative
+
+
+
+def _obsolete_network_artifacts(
+    package_name: str,
+    produced_files: Mapping[str, str],
+) -> dict[str, str]:
+    """Only host-owned network Java missing from the new render may be retired."""
+    package_path = package_name.replace(".", "/")
+    names = {
+        f"src/main/java/{package_path}/AuthoredNetworkClient.java":
+            "// MMM:TYPED_NETWORK_CLIENT_OWNER",
+        f"src/client/java/{package_path}/AuthoredNetworkClient.java":
+            "// MMM:TYPED_NETWORK_CLIENT_OWNER",
+        f"src/main/java/{package_path}/AuthoredStateSyncPayload.java":
+            "// MMM:TYPED_NETWORK_PAYLOAD_OWNER",
+    }
+    return {path: marker for path, marker in names.items()
+            if path not in produced_files}
+
+
+def _retire_obsolete_network_artifacts(
+    root: Path,
+    package_name: str,
+    produced_files: Mapping[str, str],
+) -> tuple[str, ...]:
+    """Remove no-longer-rendered generated Java after strict ownership checks.
+
+    Handles both legacy/modern source-set migration and clientbound-to-server-
+    only transitions; stale Java must not survive as an active Fabric initializer.
+    """
+    from .project_write_lock import project_path_write_locks
+    from .source_patch import TransactionalSourcePatcher, sha256_bytes
+
+    obsolete = _obsolete_network_artifacts(package_name, produced_files)
+    with project_path_write_locks(root, obsolete):
+        operations: list[dict[str, str]] = []
+        for relative, marker in obsolete.items():
+            _assert_host_owned_or_absent(root, relative, marker=marker)
+            file = root / relative
+            if not file.exists():
+                continue
+            operations.append({
+                "operation": "delete",
+                "path": relative,
+                "expected_sha256": sha256_bytes(file.read_bytes()),
+            })
+        if operations:
+            TransactionalSourcePatcher(root).apply(operations)
+    return tuple(operation["path"] for operation in operations)
 
 
 def _normalized_typed_host_configs(
@@ -1502,11 +1553,17 @@ def generate_typed_plan_module(
             _assert_host_owned_or_absent(root, path, marker="// MMM:TYPED_STATE_LIFECYCLE_OWNER")
         files.update(lifecycle)
 
+    # Validate stale host artifacts before modifying any generated files.
+    # A user-owned Java source with the same path must never be deleted.
+    for relative, marker in _obsolete_network_artifacts(package_name, files).items():
+        _assert_host_owned_or_absent(root, relative, marker=marker)
+
     patch_receipt = write_text_files(
         info,
         files,
         replace_existing=True,
     )
+    retired_network_paths = _retire_obsolete_network_artifacts(root, package_name, files)
     if action_bindings(raw_plan):
         ensure_client_entrypoint(info, entrypoint=f"{package_name}.AuthoredActionsClient")
     if _state_lifecycle_files(package_name).keys() <= files.keys():
@@ -1532,10 +1589,12 @@ def generate_typed_plan_module(
             package_name, str(config.get("minecraft_version") or ""),
         )
         if client_path in files:
-            _retire_host_owned_legacy_network_client(
-                root, package_name, str(config.get("minecraft_version") or ""),
-            )
             ensure_client_entrypoint(
+                info,
+                entrypoint=f"{package_name}.AuthoredNetworkClient",
+            )
+        else:
+            remove_client_entrypoint(
                 info,
                 entrypoint=f"{package_name}.AuthoredNetworkClient",
             )
@@ -1551,7 +1610,7 @@ def generate_typed_plan_module(
                 call_line="AuthoredAccessibility.register()",
                 marker="typed-accessibility",
             )
-    touched_paths = sorted(files)
+    touched_paths = sorted(set(files) | set(retired_network_paths))
     return {
         "schema_version": "mmm/custom-module-result-v3",
         "module_id": module.module_id,

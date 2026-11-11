@@ -511,6 +511,42 @@ def ensure_client_entrypoint(
         )
 
 
+
+def remove_client_entrypoint(
+    info: FabricProjectInfo,
+    *,
+    entrypoint: str,
+) -> dict[str, Any]:
+    """Retire only an exact generated client initializer, preserving other entries."""
+    relative = "src/main/resources/fabric.mod.json"
+    with project_path_write_locks(info.root, (relative,)):
+        source, expected_sha = _read_utf8_with_digest(info.fabric_mod_json)
+        metadata = _json_resource(source, "fabric.mod.json")
+        raw = metadata.value
+        declared = raw.get("entrypoints", {})
+        if not isinstance(declared, dict):
+            raise ProjectEditError("fabric.mod.json entrypoints must be an object.")
+        clients = declared.get("client", [])
+        if not isinstance(clients, list):
+            raise ProjectEditError("fabric.mod.json client entrypoints must be a list.")
+        def value_of(item):
+            if isinstance(item, str):
+                return item
+            if isinstance(item, dict) and isinstance(item.get("value"), str):
+                return item["value"]
+            raise ProjectEditError("Invalid fabric.mod.json client entrypoint.")
+        kept = [item for item in clients if value_of(item) != entrypoint]
+        if len(kept) == len(clients):
+            return {"status": "UNCHANGED", "path": str(info.fabric_mod_json)}
+        declared["client"] = kept
+        return TransactionalSourcePatcher(info.root).apply([{
+            "operation": "replace",
+            "path": relative,
+            "expected_sha256": expected_sha,
+            "content": _serialize_resource(metadata),
+        }])
+
+
 def ensure_dependency(
     info: FabricProjectInfo,
     *,

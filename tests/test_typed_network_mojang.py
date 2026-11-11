@@ -440,3 +440,80 @@ def test_network_sync_rejects_unverified_recipient_authority(recipient):
                 {"state": "token", "recipients": recipient, "trigger": "change"},
             ],
         )
+
+
+def test_stale_network_artifacts_are_reconciled_without_touching_user_files(tmp_path):
+    from minecraft_mod_ai.typed_plan_production import (
+        _retire_obsolete_network_artifacts,
+    )
+    base = tmp_path / "src/main/java/example/mod"
+    client = tmp_path / "src/client/java/example/mod"
+    base.mkdir(parents=True)
+    client.mkdir(parents=True)
+    obsolete = [
+        base / "AuthoredNetworkClient.java",
+        client / "AuthoredNetworkClient.java",
+        base / "AuthoredStateSyncPayload.java",
+    ]
+    for index, file in enumerate(obsolete):
+        marker = ("// MMM:TYPED_NETWORK_PAYLOAD_OWNER" if index == 2
+                  else "// MMM:TYPED_NETWORK_CLIENT_OWNER")
+        file.write_text(marker + "\\nclass Dummy {}\\n", encoding="utf-8")
+    surviving = base / "AuthoredNetworkSync.java"
+    surviving.write_text("// MMM:TYPED_NETWORK_SYNC_OWNER\\n", encoding="utf-8")
+    deleted = _retire_obsolete_network_artifacts(
+        tmp_path, "example.mod",
+        {"src/main/java/example/mod/AuthoredNetworkSync.java": ""},
+    )
+    assert len(deleted) == 3
+    assert all(not file.exists() for file in obsolete)
+    assert surviving.exists()
+    assert _retire_obsolete_network_artifacts(
+        tmp_path, "example.mod",
+        {"src/main/java/example/mod/AuthoredNetworkSync.java": ""},
+    ) == ()
+
+
+def test_stale_network_retirement_refuses_user_owned_source(tmp_path):
+    from minecraft_mod_ai.typed_plan_production import (
+        _retire_obsolete_network_artifacts,
+    )
+    path = tmp_path / "src/client/java/example/mod/AuthoredNetworkClient.java"
+    path.parent.mkdir(parents=True)
+    path.write_text("package example.mod; // user-authored", encoding="utf-8")
+    with pytest.raises(ValueError, match="TYPED_PLAN_OWNERSHIP_CONFLICT"):
+        _retire_obsolete_network_artifacts(tmp_path, "example.mod", {})
+    assert path.exists()
+
+
+def test_retire_exact_client_entrypoint_only(tmp_path):
+    import json
+    from minecraft_mod_ai.project_edit import (
+        FabricProjectInfo, remove_client_entrypoint,
+    )
+    metadata = tmp_path / "src/main/resources/fabric.mod.json"
+    metadata.parent.mkdir(parents=True)
+    metadata.write_text(json.dumps({
+        "schemaVersion": 1,
+        "id": "example", "version": "1.0.0",
+        "entrypoints": {
+            "main": ["example.mod.Mod"],
+            "client": [
+                "example.mod.AuthoredNetworkClient",
+                "example.mod.OtherClient",
+            ],
+        },
+    }), encoding="utf-8")
+    info = FabricProjectInfo(
+        root=tmp_path, mod_id="example",
+        main_entrypoint="example.mod.Mod",
+        package_name="example.mod", main_class="Mod",
+        main_java=tmp_path / "Mod.java", fabric_mod_json=metadata,
+    )
+    remove_client_entrypoint(
+        info, entrypoint="example.mod.AuthoredNetworkClient",
+    )
+    data = json.loads(metadata.read_text(encoding="utf-8"))
+    assert data["entrypoints"]["client"] == ["example.mod.OtherClient"]
+    remove_client_entrypoint(info, entrypoint="example.mod.AuthoredNetworkClient")
+    assert json.loads(metadata.read_text(encoding="utf-8")) == data
