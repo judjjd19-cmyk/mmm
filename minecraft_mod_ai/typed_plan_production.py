@@ -28,7 +28,7 @@ from .typed_host_generation_contract import (
 )
 from .typed_platform_ir import network_sync_requires_state
 from .typed_plan_java import render_typed_plan_java
-from .typed_state_context import bind_player_state_context
+from .typed_state_context import bind_player_state_context, validate_scoped_state_identity
 
 
 def _typed_program_path(package_name: str) -> str:
@@ -1152,6 +1152,7 @@ def validate_typed_plan_generation_contract(
         else {}
     )
     raw_plan, capabilities = bind_player_state_context(raw_plan, config.get("typed_plan_state_section"), capabilities)
+    validate_scoped_state_identity(raw_plan, config.get("typed_plan_state_section"))
     files: dict[str, str] = {
         expected_path: render_typed_plan_java(
             raw_plan,
@@ -1347,6 +1348,7 @@ def generate_typed_plan_module(
         else {}
     )
     raw_plan, capabilities = bind_player_state_context(raw_plan, config.get("typed_plan_state_section"), capabilities)
+    validate_scoped_state_identity(raw_plan, config.get("typed_plan_state_section"))
     source = render_typed_plan_java(
         raw_plan,
         package=package_name,

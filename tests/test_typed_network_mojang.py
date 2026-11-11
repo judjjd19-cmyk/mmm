@@ -535,3 +535,51 @@ def test_removed_network_module_uses_server_only_stub_for_stale_initializer(tmp_
     obsolete = _obsolete_network_artifacts(package, stub)
     assert "src/client/java/example/mod/AuthoredNetworkClient.java" in obsolete
     assert "src/main/java/example/mod/AuthoredStateSyncPayload.java" in obsolete
+
+
+def test_scoped_state_access_fails_before_java_when_identity_missing():
+    from minecraft_mod_ai.typed_state_context import validate_scoped_state_identity
+
+    plan = {
+        "functions": [{
+            "id": "place",
+            "body": [{
+                "op": "state_set",
+                "key": {"op": "literal", "type": "string", "value": "hull"},
+                "value": {"op": "literal", "type": "int", "value": 1},
+                "context": {"op": "map", "entries": []},
+            }],
+        }],
+        "initialize": [],
+    }
+    state = {
+        "specification": {
+            "variables": [{"name": "hull", "owner": "ship", "type": "int"}],
+        },
+    }
+    with pytest.raises(ValueError, match="TYPED_SCOPED_STATE_IDENTITY_REQUIRED"):
+        validate_scoped_state_identity(plan, state)
+    plan["functions"][0]["body"][0]["context"]["entries"].append({
+        "key": {"op": "literal", "type": "string", "value": "ship"},
+        "value": {"op": "ref", "name": "ship_id"},
+    })
+    validate_scoped_state_identity(plan, state)
+
+
+def test_global_state_access_does_not_require_scoped_identity():
+    from minecraft_mod_ai.typed_state_context import validate_scoped_state_identity
+
+    plan = {
+        "functions": [{
+            "id": "tick",
+            "body": [{
+                "op": "state_get",
+                "key": {"op": "literal", "type": "string", "value": "world_day"},
+                "context": {"op": "map", "entries": []},
+            }],
+        }],
+    }
+    state = {"specification": {"variables": [
+        {"name": "world_day", "owner": "server", "type": "int"},
+    ]}}
+    validate_scoped_state_identity(plan, state)

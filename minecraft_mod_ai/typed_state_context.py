@@ -239,3 +239,71 @@ def bind_player_state_context(plan, state_section, capabilities):
         )
         result = validate_typed_plan_ir(result, capabilities=contracts)
     return result, contracts
+
+
+def validate_scoped_state_identity(plan, state_section) -> None:
+    """Require a concrete owner key for literal state reads/writes.
+
+    The Java state runtime keys non-global variables by their declared owner
+    identity. An empty literal Map is proof that such a call would throw at
+    runtime, even though its PlanIR types and Java source may compile.
+    Computed contexts are left to their own provenance contracts rather than
+    invented actor identities or singleton/global fallbacks.
+    """
+    specification = (
+        state_section.get("specification", {})
+        if isinstance(state_section, Mapping) else {}
+    )
+    variables = (
+        specification.get("variables", ())
+        if isinstance(specification, Mapping) else ()
+    )
+    scoped = {
+        str(row.get("name") or "").strip(): str(row.get("owner") or "").strip()
+        for row in variables
+        if isinstance(row, Mapping)
+        and str(row.get("name") or "").strip()
+        and str(row.get("owner") or "").strip() not in {"server", "global", "system"}
+    }
+    if not scoped:
+        return
+    parts = [
+        (str(fn.get("id") or "<anonymous>"), fn.get("body", ()))
+        for fn in plan.get("functions", ())
+        if isinstance(fn, Mapping)
+    ]
+    parts.append(("<initialize>", plan.get("initialize", ())))
+    for function_id, body in parts:
+        for node in _nodes(body):
+            if node.get("op") not in {"state_get", "state_set"}:
+                continue
+            key = node.get("key")
+            if not isinstance(key, Mapping) or key.get("op") != "literal":
+                continue
+            name = str(key.get("value") or "").strip()
+            owner = scoped.get(name)
+            if not owner:
+                continue
+            context = node.get("context")
+            if not isinstance(context, Mapping) or context.get("op") != "map":
+                continue
+            entries = context.get("entries", ())
+            owned = any(
+                isinstance(entry, Mapping)
+                and isinstance(entry.get("key"), Mapping)
+                and entry["key"].get("op") == "literal"
+                and entry["key"].get("value") == owner
+                and not (
+                    isinstance(entry.get("value"), Mapping)
+                    and entry["value"].get("op") == "literal"
+                    and entry["value"].get("value") in (None, "")
+                )
+                for entry in entries
+            )
+            if not owned:
+                raise ValueError(
+                    "TYPED_SCOPED_STATE_IDENTITY_REQUIRED: "
+                    + function_id + " reads/writes " + name + " owned by "
+                    + owner + " without an owner identity in its context; "
+                    "do not invent a global value or borrow the recipient player."
+                )
