@@ -247,3 +247,109 @@ def test_authored_network_sync_does_not_disclose_unrequested_player_state(versio
     ]:
         with pytest.raises(ValueError, match=error):
             _network_policy_files(**kwargs, synchronization_records=bad)
+
+
+@pytest.mark.parametrize("version", ["1.21.1", "26.2"])
+def test_descriptive_server_synchronization_does_not_fabricate_player_packets(version):
+    from minecraft_mod_ai.typed_plan_production import _network_policy_files
+
+    section = {
+        "specification": {
+            "variables": [{
+                "name": "farm_season", "owner": "world", "type": "string",
+                "default": "spring", "unit": "season", "domain": "four_seasons",
+            }],
+            "invariants": [], "transitions": [], "updates": [],
+            "initialization": [], "cleanup": [], "concurrency": [],
+            "inapplicable_concerns": [],
+        },
+        "constraint_evidence_refs": [],
+    }
+    files = _network_policy_files(
+        package_name="proof", mod_id="proofmod",
+        state_section=section,
+        config={
+            "__covers": ["authority_and_network.synchronization"],
+            "sync_interval_ticks": 20, "max_payload_bytes": 4096,
+        },
+        minecraft_version=version,
+        synchronization_records=[{
+            "state": "server-authoritative",
+            "recipients": ["CookingScreen", "SeasonCalendarService"],
+            "trigger": "season_change",
+        }],
+    )
+    assert list(files) == ["src/main/java/proof/AuthoredNetworkSync.java"]
+    server = next(iter(files.values()))
+    assert "clientboundStateTransportEnabled()" in server
+    assert "return false;" in server
+    assert 'getState("farm_season"' not in server
+    assert "ServerPlayNetworking.send" not in server
+
+
+@pytest.mark.parametrize("version", ["1.21.1", "26.2"])
+def test_global_public_state_requires_exact_all_recipient_authorization(version):
+    from minecraft_mod_ai.typed_plan_production import _network_policy_files
+
+    section = {
+        "specification": {
+            "variables": [
+                {"name": "season", "owner": "global", "type": "string",
+                 "default": "spring", "unit": "season", "domain": "four_seasons"},
+                {"name": "secret", "owner": "server", "type": "string",
+                 "default": "hidden", "unit": "flag", "domain": "internal"},
+            ],
+            "invariants": [], "transitions": [], "updates": [],
+            "initialization": [], "cleanup": [], "concurrency": [],
+            "inapplicable_concerns": [],
+        },
+        "constraint_evidence_refs": [],
+    }
+    kwargs = dict(
+        package_name="proof", mod_id="proofmod",
+        state_section=section,
+        config={"__covers": ["authority_and_network.synchronization"],
+                "sync_interval_ticks": 20, "max_payload_bytes": 4096},
+        minecraft_version=version,
+    )
+    files = _network_policy_files(
+        **kwargs, synchronization_records=[
+            {"state": "season", "recipients": ["all"], "trigger": "change"},
+        ],
+    )
+    server = files["src/main/java/proof/AuthoredNetworkSync.java"]
+    assert 'getState("season", context)' in server
+    assert 'getState("secret", context)' not in server
+    with pytest.raises(ValueError, match="TYPED_NETWORK_SYNC_RECIPIENT_UNSUPPORTED"):
+        _network_policy_files(
+            **kwargs, synchronization_records=[
+                {"state": "season", "recipients": ["owner"]},
+            ],
+        )
+
+
+@pytest.mark.parametrize("version", ["1.21.1", "26.2"])
+def test_scoped_state_still_refuses_unauthorized_client_transport(version):
+    from minecraft_mod_ai.typed_plan_production import _network_policy_files
+
+    section = {
+        "specification": {
+            "variables": [{"name": "hull", "owner": "ship", "type": "int",
+                           "default": "100", "unit": "health", "domain": "0..100"}],
+            "invariants": [], "transitions": [], "updates": [],
+            "initialization": [], "cleanup": [], "concurrency": [],
+            "inapplicable_concerns": [],
+        },
+        "constraint_evidence_refs": [],
+    }
+    with pytest.raises(ValueError, match="TYPED_NETWORK_SYNC_OWNER_UNSUPPORTED"):
+        _network_policy_files(
+            package_name="proof", mod_id="proofmod",
+            state_section=section,
+            config={"__covers": ["authority_and_network.synchronization"],
+                    "sync_interval_ticks": 20, "max_payload_bytes": 4096},
+            minecraft_version=version,
+            synchronization_records=[
+                {"state": "hull", "recipients": ["owner"]},
+            ],
+        )

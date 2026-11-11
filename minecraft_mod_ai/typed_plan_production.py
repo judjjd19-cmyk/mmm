@@ -601,6 +601,38 @@ def _network_payload_guard(field: str, type_name: str) -> str:
     return f"            case {literal} -> {condition};"
 
 
+def _server_only_network_policy_files(package_name: str) -> dict[str, str]:
+    """No clientbound state transport was authorized by the canonical design.
+
+    Descriptive synchronization between server-side systems is not a packet
+    contract. In particular, never substitute the recipient player's UUID for
+    the owner identity of arbitrary ship/team/dimension state.
+    """
+    package_path = package_name.replace(".", "/")
+    source = f"""package {package_name};
+
+// MMM:TYPED_NETWORK_SYNC_OWNER
+public final class AuthoredNetworkSync {{
+    private AuthoredNetworkSync() {{}}
+
+    public static void register() {{
+        // No state payload is emitted without an exact authorized binding.
+    }}
+
+    public static boolean clientMutationAllowed() {{
+        return false;
+    }}
+
+    public static boolean clientboundStateTransportEnabled() {{
+        return false;
+    }}
+}}
+"""
+    return {
+        f"src/main/java/{package_path}/AuthoredNetworkSync.java": source,
+    }
+
+
 def _network_policy_files(
     *,
     package_name: str,
@@ -614,25 +646,7 @@ def _network_policy_files(
         tuple(config.get("__covers", ()))
     )
     if not stateful:
-        package_path = package_name.replace(".", "/")
-        source = f"""package {package_name};
-
-// MMM:TYPED_NETWORK_SYNC_OWNER
-public final class AuthoredNetworkSync {{
-    private AuthoredNetworkSync() {{}}
-
-    public static void register() {{
-        // Server-authoritative boundary: no client mutation channel is generated.
-    }}
-
-    public static boolean clientMutationAllowed() {{
-        return false;
-    }}
-}}
-"""
-        return {
-            f"src/main/java/{package_path}/AuthoredNetworkSync.java": source,
-        }
+        return _server_only_network_policy_files(package_name)
 
     state_contracts = _state_variable_contracts(state_section)
     if not state_contracts:
@@ -641,69 +655,96 @@ public final class AuthoredNetworkSync {{
             "at least one canonical state variable."
         )
 
-    # A server-to-player payload has only the receiving player's UUID.
-    # Reading ship/team/colony state from that context throws at runtime, and
-    # broadcasting server-owned data would disclose state without an explicit
-    # recipient policy. Never claim unsupported owner scopes were synchronized.
-    # The network transport currently supports the player's own state only.
+    # A worksheet's synchronization rows may describe internal server-side
+    # service/GUI coordination rather than a clientbound state packet. Only
+    # exact canonical state + recipient tuples authorize network serialization.
+    # A scoped owner other than the recipient player requires an independently
+    # verified owner identity and membership policy, which this transport does
+    # not have. Do not silently globalize or leak that state.
     canonical_variables = normalize_structured_state_section(
         state_section
     )["specification"]["variables"]
-    player_state = {
-        str(row["name"]).strip(): str(row["type"]).strip()
+    declared = {
+        str(row["name"]).strip(): row
         for row in canonical_variables
-        if str(row.get("owner") or "").strip() == "player"
     }
-    if not player_state:
-        raise ValueError(
-            "TYPED_NETWORK_PLAYER_STATE_REQUIRED: server-to-player synchronization "
-            "requires player-owned state. Ship/team/global state requires a "
-            "separately authorized recipient and owner-identity transport."
-        )
-    if synchronization_records is not None:
+    if synchronization_records is None:
+        # Historical direct renderer use: without authored policy, restrict the
+        # implicit snapshot to the receiving player's own state.
+        field_types = {
+            name: str(row["type"]).strip()
+            for name, row in declared.items()
+            if str(row.get("owner") or "").strip() == "player"
+        }
+        if not field_types:
+            raise ValueError(
+                "TYPED_NETWORK_PLAYER_STATE_REQUIRED: implicit clientbound "
+                "snapshot requires player-owned state; scoped owners need "
+                "an explicit authorized recipient and owner-identity transport."
+            )
+    else:
         if not synchronization_records:
             raise ValueError(
-                "TYPED_NETWORK_SYNC_AUTHORITY_REQUIRED: a stateful network module "
-                "must name its exact state and recipient in the authored "
-                "authority_and_network.synchronization records"
+                "TYPED_NETWORK_SYNC_AUTHORITY_REQUIRED: an empty synchronization "
+                "policy cannot authorize clientbound state transport."
             )
-        declared_names = {
-            str(row["name"]).strip(): str(row.get("owner") or "").strip()
-            for row in canonical_variables
-        }
-        requested_fields: set[str] = set()
+        requested: set[str] = set()
         for index, row in enumerate(synchronization_records):
             if not isinstance(row, Mapping):
                 raise ValueError(
                     f"TYPED_NETWORK_SYNC_RECORD_INVALID: synchronization[{index}]"
                 )
             state_key = str(row.get("state") or "").strip()
-            if state_key not in declared_names:
+            recipients = row.get("recipients")
+            recipient_tuple = (
+                tuple(recipients)
+                if isinstance(recipients, Sequence)
+                and not isinstance(recipients, (str, bytes, bytearray))
+                else ()
+            )
+            if recipient_tuple not in {("owner",), ("all",)}:
+                # A canonical field with unknown recipients is an invalid
+                # network authorization; a free-form service-to-service row
+                # is a logical synchronization description, not a packet.
+                if state_key in declared:
+                    raise ValueError(
+                        f"TYPED_NETWORK_SYNC_RECIPIENT_UNSUPPORTED: {state_key!r}"
+                    )
+                continue
+            if state_key not in declared:
                 raise ValueError(
                     f"TYPED_NETWORK_SYNC_UNDECLARED_STATE: {state_key!r}"
                 )
-            recipients = row.get("recipients")
-            if (not isinstance(recipients, Sequence)
-                    or isinstance(recipients, (str, bytes, bytearray))
-                    or tuple(recipients) != ("owner",)):
-                raise ValueError(
-                    f"TYPED_NETWORK_SYNC_RECIPIENT_UNSUPPORTED: {state_key!r}"
-                )
-            if declared_names[state_key] != "player":
+            owner = str(declared[state_key].get("owner") or "").strip()
+            if owner == "player":
+                if recipient_tuple != ("owner",):
+                    raise ValueError(
+                        f"TYPED_NETWORK_SYNC_RECIPIENT_UNSUPPORTED: {state_key!r}"
+                    )
+            elif owner in {"global", "server", "system"}:
+                if recipient_tuple != ("all",):
+                    raise ValueError(
+                        f"TYPED_NETWORK_SYNC_RECIPIENT_UNSUPPORTED: {state_key!r}"
+                    )
+            else:
                 raise ValueError(
                     "TYPED_NETWORK_SYNC_OWNER_UNSUPPORTED: "
-                    + state_key + " requires a verified owner identity/recipient "
-                    "transport, not a guessed player UUID"
+                    + state_key + " (" + owner + ") needs a verified scoped "
+                    "owner-identity/membership transport; a player UUID alone "
+                    "cannot authorize this state."
                 )
-            requested_fields.add(state_key)
-        # Do not publish unrelated player variables: the authored
-        # synchronization policy, not the variable catalog, grants visibility.
-        player_state = {
-            key: kind for key, kind in player_state.items()
-            if key in requested_fields
+            requested.add(state_key)
+        if not requested:
+            # All rows describe semantic synchronization rather than packet
+            # transport. Avoid fabricating player-owned state solely to satisfy
+            # a broad platform concern label.
+            return _server_only_network_policy_files(package_name)
+        field_types = {
+            name: str(row["type"]).strip()
+            for name, row in declared.items()
+            if name in requested
         }
-    fields = list(player_state)
-    field_types = player_state
+    fields = list(field_types)
 
     interval = int(config["sync_interval_ticks"])
     max_bytes = int(config["max_payload_bytes"])
