@@ -9,6 +9,21 @@ from __future__ import annotations
 from copy import deepcopy
 
 
+def _has_inspected_platform_inventory(symbols):
+    """Distinguish actual Minecraft/Fabric bytecode symbols from test stubs.
+
+    A model-created or isolated Java class name is not an authoritative API
+    inventory from which to infer original event/source ownership.
+    """
+    return any(
+        (str(key).startswith("net.minecraft.")
+         or str(key).startswith("net.fabricmc.fabric.api."))
+        and isinstance(value, dict)
+        and value.get("provenance") != "construction_plan"
+        for key, value in symbols.items()
+    )
+
+
 def build_incremental_work_graph(api, behaviors):
     """Derive per-behavior source duties without asking a coding model."""
     if not (callable(getattr(api, "callbacks", None))
@@ -17,6 +32,8 @@ def build_incremental_work_graph(api, behaviors):
     from .feature_execution_route import select_feature_execution_route
     from .feature_source_work_graph import build_source_work_graph
 
+    if not _has_inspected_platform_inventory(api.symbols):
+        return None
     callbacks = api.callbacks()
     route = select_feature_execution_route(
         behaviors, api.bindings, api.symbols, callbacks,
@@ -133,7 +150,7 @@ def host_member_route_for_missing_producers(behaviors, runtime_bindings, symbols
     an unrelated player-join/tick hook. This selects an *authoring* mechanism,
     not an implementation success status.
     """
-    if not symbols:
+    if not symbols or not _has_inspected_platform_inventory(symbols):
         return None
     from .feature_execution_route import select_feature_execution_route
     from .feature_source_work_graph import build_source_work_graph

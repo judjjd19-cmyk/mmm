@@ -6,7 +6,8 @@ from minecraft_mod_ai.incremental_java_pipeline import compose_source, load_cand
 
 
 def _symbols():
-    return {"sample.World": {"kind": "CLASS", "owner": "sample.World", "access": 1}}
+    return {"net.minecraft.server.MinecraftServer": {
+        "kind": "CLASS", "owner": "net.minecraft.server.MinecraftServer", "access": 1}}
 
 
 def test_missing_original_occurrence_routes_to_source_site_compiler():
