@@ -92,6 +92,52 @@ def _semantic_operation_key(node, scope):
     )
 
 
+def _reachable_nodes(nodes):
+    """Walk executable structure, excluding work after an unconditional exit.
+
+    A branch exit ends only that branch; parent execution may continue. This
+    conservative proof prevents a write after a top-level return from being
+    mistaken for observable behavior.
+    """
+    for node in nodes:
+        yield node
+        for key in ("body", "otherwise", "finally"):
+            yield from _reachable_nodes(node.get(key) or ())
+        for case in node.get("cases") or ():
+            yield from _reachable_nodes(case.get("body") or ())
+        for caught in node.get("catches") or ():
+            yield from _reachable_nodes(caught.get("body") or ())
+        if node.get("op") in {"return", "throw", "break", "continue"}:
+            break
+
+
+def _pending_dependencies_first(program, pending):
+    """Finish known incomplete callees before their resumed callers."""
+    from .incremental_java_dependency_guard import _targets
+    by_id = {member["id"]: member for member in pending}
+    members = program.get("members") or ()
+    ordered, resolved, active = [], set(), set()
+
+    def visit(member):
+        identifier = member["id"]
+        if identifier in resolved:
+            return
+        if identifier in active:
+            raise ValueError("JAVA_INCREMENTAL_CHECKPOINT_DEPENDENCY_CYCLE: " + identifier)
+        active.add(identifier)
+        for node in walk_nodes(member.get("body") or ()):
+            for child in _targets(node, members):
+                if child in by_id:
+                    visit(by_id[child])
+        active.remove(identifier)
+        resolved.add(identifier)
+        ordered.append(member)
+
+    for member in pending:
+        visit(member)
+    return deque(ordered)
+
+
 def _member_local_names(member, nodes):
     """Collect method-local declarations and parameters, including nested scopes."""
     names = {row.get("name") for row in member.get("metadata", {}).get("parameters", ())}
@@ -121,7 +167,7 @@ def _member_has_potential_effect(member, *, program=None, seen=None):
     Local writes and declarations alone cannot satisfy a runtime callback.
     Compiler and behavior acceptance remain separate requirements.
     """
-    nodes = tuple(walk_nodes(member.get("body") or ()))
+    nodes = tuple(_reachable_nodes(member.get("body") or ()))
     local_names = _member_local_names(member, nodes)
     if not program:
         return any(_node_has_potential_effect(node, local_names) for node in nodes)
@@ -198,9 +244,18 @@ class IncrementalJavaBuilder:
                     and restored.get("metadata", {}).get("return_type", "void") == "void"
                     and not _member_has_potential_effect(restored, program=self.program)):
                 restored["implementation_status"] = "pending"
+                # A void no-op return in an older checkpoint is not a valid
+                # implementation. Remove the unreachable terminal so resumed
+                # authoring can append real operations before completion.
+                body = restored.get("body") or []
+                if (body and body[-1].get("op") == "return"
+                        and not body[-1].get("value")):
+                    body.pop()
         # Replay accepted host AST nodes, but finish only incomplete methods.
         self.pending = deque(member for member in self.program["members"]
             if member.get("kind") != "field" and member.get("implementation_status") != "complete")
+        if program is not None:
+            self.pending = _pending_dependencies_first(self.program, self.pending)
         self.serial, self.latest_api, self.rejection = 0, {}, {}
         self.counters = allocation_counters(self.program)
         self.member, self.scope, self.path, self.block = None, {}, [], []

@@ -114,3 +114,32 @@ def test_generated_selection_filters_inert_statement_helpers(monkeypatch):
         {"nonvoid": False, "writable": False, "require_effect": True})
     assert total == 1
     assert list(chosen) == ["m3"]
+
+
+def test_resumed_call_graph_processes_dependencies_first():
+    from minecraft_mod_ai.incremental_java_author import _pending_dependencies_first
+    from collections import deque
+
+    caller = _method("m1", status="pending",
+                     body=[{"id": "n1", "op": "call", "target_member_id": "m2"}])
+    child = _method("m2", status="pending")
+    unrelated = _method("m3", status="pending")
+    arranged = _pending_dependencies_first(
+        {"members": [caller, child, unrelated]}, deque([caller, child, unrelated]))
+    assert [m["id"] for m in arranged] == ["m2", "m1", "m3"]
+
+
+def test_unreachable_state_write_after_return_is_not_effect():
+    from minecraft_mod_ai.incremental_java_author import _member_has_potential_effect
+
+    dead = _method("m2", body=[
+        {"id": "n1", "op": "return", "value": ""},
+        {"id": "n2", "op": "assign", "target": "this.progress", "value": "1"},
+    ])
+    assert not _member_has_potential_effect(dead, program={"members": [dead]})
+    dead["body"] = [
+        {"id": "n3", "op": "if", "condition": "conditional",
+         "body": [{"id": "n4", "op": "return", "value": ""}], "otherwise": []},
+        {"id": "n5", "op": "assign", "target": "this.progress", "value": "1"},
+    ]
+    assert _member_has_potential_effect(dead, program={"members": [dead]})
