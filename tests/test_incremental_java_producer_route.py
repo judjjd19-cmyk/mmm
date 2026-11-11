@@ -205,3 +205,20 @@ def test_structural_java_repair_can_trigger_new_implementation_strategy():
         "LLAMA_SERVER_DISCONNECTED"))
     assert not repair_requires_different_authoring_strategy(ValueError(
         "cannot find symbol: a normal javac diagnostic"))
+
+
+def test_source_owned_candidate_persists_strategy_choice_across_restart():
+    from minecraft_mod_ai.incremental_java_pipeline import candidate_data, load_candidate
+    from minecraft_mod_ai.incremental_java_work_order import build_host_member_source_graph
+
+    rows = [{"behavior_id": "b1", "trigger": "Custom arrival occurs",
+             "effects": "Record the arrival"}]
+    stored = candidate_data("class Source {}", "javac error", {
+        "engine": "host_members",
+    })
+    assert stored["engine"] == "host_members"
+    state = {}
+    assert load_candidate(stored, state, True)["source"] == "class Source {}"
+    assert state["engine"] == "host_members"
+    graph = build_host_member_source_graph(rows, {}, _symbols(), [])
+    assert graph and graph["tasks"]

@@ -73,7 +73,9 @@ def compose_source(router, spec, messages, *, source_context, construction_conte
 
 def candidate_data(source, diagnostic, state):
     result = {"source": source, "diagnostic": diagnostic}
-    if state.get("program"):
+    if state.get("engine") == "host_members":
+        result["engine"] = "host_members"
+    elif state.get("program"):
         result["program_json"] = json.dumps(state["program"], ensure_ascii=False, separators=(",", ":"))
     return result
 
@@ -81,8 +83,12 @@ def candidate_data(source, diagnostic, state):
 def load_candidate(pending, state, direct):
     if not pending:
         return pending
-    if set(pending) - {"source", "diagnostic", "program_json"} or not {"source", "diagnostic"} <= set(pending):
+    if set(pending) - {"source", "diagnostic", "program_json", "engine"} or not {"source", "diagnostic"} <= set(pending):
         raise ValueError("JAVA_HOST_CANDIDATE_INVALID")
+    if "engine" in pending:
+        if pending["engine"] != "host_members" or "program_json" in pending:
+            raise ValueError("JAVA_HOST_CANDIDATE_ENGINE_INVALID")
+        state["engine"] = "host_members"
     if direct and state.get("engine") == "host_members" and "program_json" in pending:
         # A candidate from the old incremental AST cannot be repaired through
         # the source-owned member compiler as if it had an existing work graph.

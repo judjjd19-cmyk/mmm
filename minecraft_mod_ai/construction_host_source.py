@@ -218,6 +218,21 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
         effective_spec["requirement"] = requirement
         try:
             pending = _read_checkpoint(candidate, identifier)
+            if direct_feature and pending and pending.get("engine") == "host_members":
+                # Recover the changed implementation representation and its
+                # API-backed work graph, rather than repeating the entire old
+                # model-generated AST after process restart.
+                from .incremental_java_work_order import build_host_member_source_graph
+                recovered_graph = build_host_member_source_graph(
+                    behavior_rows, prompt["runtime_state_bindings"],
+                    context.get("symbols") or {}, prompt["available_fabric_callbacks"],
+                )
+                if recovered_graph is None:
+                    raise HostJavaConstructionError(
+                        "JAVA_HOST_MEMBER_CHECKPOINT_SOURCE_GRAPH_UNAVAILABLE")
+                incremental_state["engine"] = "host_members"
+                context["host_source_owned"] = True
+                context["source_owned_work_graph"] = recovered_graph
             if (direct_feature and incremental_state.get("engine") != "host_members"
                     and not pending):
                 saved_partial = _read_checkpoint(partial_checkpoint, identifier)

@@ -188,3 +188,20 @@ def native_mutation_receipts_required(direct_feature, behaviors, symbols):
     return bool(has_writes and (
         not direct_feature or _has_inspected_platform_inventory(symbols or {})
     ))
+
+
+def build_host_member_source_graph(behaviors, runtime_bindings, symbols, callbacks):
+    """Recover host-owned member obligations on resume without model inference."""
+    if not symbols or not _has_inspected_platform_inventory(symbols):
+        return None
+    from .feature_execution_route import select_feature_execution_route
+    from .feature_source_work_graph import build_source_work_graph
+
+    route = select_feature_execution_route(
+        behaviors, runtime_bindings, symbols, callbacks,
+    )
+    return build_source_work_graph(
+        behaviors, producer_obligations=route["producer_obligations"],
+        inspected_hooks=callbacks,
+        verified_behavior_ids=route["verified_behavior_ids"],
+    )
