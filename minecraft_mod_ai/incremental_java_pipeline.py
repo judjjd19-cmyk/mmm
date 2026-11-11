@@ -10,9 +10,17 @@ def compose_source(router, spec, messages, *, source_context, construction_conte
             and (construction_context.get("incremental_state") or {}).get("engine") == "host_members"):
         # A source-site producer needs the existing multi-unit member compiler.
         # Do not attempt to represent independent source files in one AST.
+        # The existing first-pass source-owned implementation planner runs
+        # under non-direct *member mode*: it supplies separate callback,
+        # condition, observer and effect units from the dependency graph.
+        # Keeping host_direct_feature_source=True would bypass exactly those
+        # builders and fall back to another unconstrained member planner.
+        member_context = {
+            **construction_context, "host_direct_feature_source": False,
+        }
         return legacy_author(
             router, spec, messages, source_context=source_context,
-            construction_context=construction_context, behaviors=behaviors,
+            construction_context=member_context, behaviors=behaviors,
         )
     if construction_context.get("host_direct_feature_source"):
         from .incremental_java_author import compose_incremental_feature

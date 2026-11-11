@@ -37,7 +37,9 @@ def test_host_member_mode_bypasses_incremental_ast_ownership():
     called = []
 
     def legacy(router, spec, messages, **kwargs):
-        called.append(kwargs["construction_context"]["host_source_owned"])
+        context = kwargs["construction_context"]
+        assert context["host_direct_feature_source"] is False
+        called.append(context["host_source_owned"])
         return "class Generated {}"
 
     context = {
