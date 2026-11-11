@@ -166,13 +166,21 @@ def execute_checkpointed_job(job, *, context, router, registry, base_dir, execut
                 source_hashes[relative_source] = _current_sha256(path)
     approved_context = dict(context or {})
     approved_context.pop('_verified_prerequisite_source_hashes', None)
-    approved_binding = digest({'job': definition,
-                              'template': manifest if is_generator else load_template(job.template_id),
-                              'context': approved_context})
+    template = manifest if is_generator else load_template(job.template_id)
+    legacy_approved_binding = None
+    if "_artifact_java_source_ports" in approved_context:
+        source_ports = approved_context["_artifact_java_source_ports"]
+        owned_ports = {name: source_ports[name] for name in job.requires if name in source_ports}
+        if owned_ports != source_ports:
+            # A producer can be replayed as a prerequisite in another shard.
+            # Only the code ports consumed by this job are part of its approval.
+            legacy_approved_binding = digest({"job": definition, "template": template, "context": approved_context})
+            approved_context["_artifact_java_source_ports"] = owned_ports
+    approved_binding = digest({"job": definition, "template": template, "context": approved_context})
     binding = digest(
         {
             "job": definition,
-            "template": manifest if is_generator else load_template(job.template_id),
+            "template": template,
             "dependency_hashes": dependencies,
             "materialized_source_hashes": source_hashes,
             "context": approved_context,
@@ -191,7 +199,10 @@ def execute_checkpointed_job(job, *, context, router, registry, base_dir, execut
             if resolved is not None:
                 resolved.assert_context(prior["receipt"].get("context_id"), code="REUSE_VERSION_INCOMPATIBLE")
             if prior["input_hash"] != binding:
-                if prior.get('approved_input_hash') != approved_binding:
+                allowed_bindings = {approved_binding}
+                if legacy_approved_binding is not None:
+                    allowed_bindings.add(legacy_approved_binding)
+                if prior.get('approved_input_hash') not in allowed_bindings:
                     raise ValueError(f"ARTIFACT_ADAPT_REQUIRED: changed or unbound approved inputs for {job.job_id}")
                 for source, value in source_hashes.items():
                     if value == prior.get('materialized_source_hashes', {}).get(source):

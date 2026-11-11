@@ -15,7 +15,7 @@ from typing import Any
 from .host_item_registration import item_registration_epoch
 from .host_version_catalog import host_target
 from .minecraft_template_steps import steps_for_artifact
-from .registered_leaf_binding import require_registered_leaf_binding
+from .registered_leaf_binding import registered_template_ids, require_registered_leaf_binding
 from .structural_routing_contract import validate_artifact_kinds
 from .task_template_catalog import load_template
 
@@ -248,17 +248,10 @@ def build_generation_implementation_grounding(
         binding = require_registered_leaf_binding(context, step.template_id)
         implementation = binding["implementation"]
 
-        template_ids = tuple(
-            dict.fromkeys(
-                str(value).strip()
-                for value in (
-                    implementation.get("template"),
-                    *implementation.get("prerequisite_templates", ()),
-                    *implementation.get("extra_templates", ()),
-                )
-                if str(value or "").strip()
-            )
-        )
+        template_ids = tuple(dict.fromkeys(
+            template_id for template_id in (implementation.get("template"), *registered_template_ids(implementation))
+            if template_id
+        ))
         templates: list[dict[str, Any]] = []
         symbols: dict[str, Any] = {}
         for template_id in template_ids:

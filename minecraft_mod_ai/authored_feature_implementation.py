@@ -6,6 +6,7 @@ interaction/glue implementation; a zero-entity feature cannot vanish here.
 from __future__ import annotations
 
 import json
+from collections import defaultdict
 from collections.abc import Sequence
 from pathlib import PurePosixPath
 from typing import Any
@@ -13,11 +14,16 @@ from typing import Any
 from .artifact_expansion import _canonical_candidate_inputs
 from .artifact_job import ArtifactJob
 from .authored_plan import AuthoredPlan
+from .authored_structured_design import active_concern_records
 from .complete_spec import ProductionModule
 from .implementation_identity import ExecutorType
 from .registered_leaf_binding import require_registered_leaf_binding
 from .request_runtime_records import feature_module_id, owner_records
-from .task_template_catalog import canonical_specification_input
+from .source_platform_work import (
+    COMMON_LEAF, PRESENTATION_LEAF, bind_source_platform_records, source_platform_work,
+    validate_source_platform_jobs,
+)
+from .task_template_catalog import canonical_specification_input, load_template
 
 
 def _source_ui_records(plan, requirement_id):
@@ -81,12 +87,26 @@ def compile_request_feature_jobs(
     plan: AuthoredPlan, *, adapter: Any, mod_id: str, package_name: str,
     content_modules: Sequence[Any], content_jobs: Sequence[ArtifactJob],
     runtime_modules: Sequence[Any] = (),
+    platform_work=None,
 ):
     modules, jobs = [], []
+    if platform_work is None:
+        platform_work = source_platform_work(plan, adapter)
+    platform_by_owner = defaultdict(list)
+    for record in platform_work:
+        platform_by_owner[record.requirement_id, record.side].append(record)
+    needs_presentation = any(record.side == "CLIENT" for record in platform_work)
     # An existing Typed GUI implementation owns its interface requirement;
     # constructing an additional server callback would duplicate its effects.
     def _owned_interface(feature):
-        return _content_owns_interface(plan, feature, content_modules)
+        rid = feature["requirement_id"]
+        if platform_by_owner.get((rid, "COMMON")):
+            return False
+        return _content_owns_interface(plan, feature, content_modules) or (
+            feature.get("implementation_role") == "interface"
+            and bool(platform_by_owner.get((rid, "CLIENT")))
+            and not _source_ui_records(plan, rid)
+        )
 
     # A broad request heading is not itself an observable gameplay callback.
     # In the October production trace, an unresolved "space mod" heading was
@@ -120,8 +140,6 @@ def compile_request_feature_jobs(
         # A request consisting only of ungrounded headings is not a success.
         raise ValueError("REQUEST_FEATURE_EXECUTABLE_BEHAVIOR_REQUIRED")
     execution_features = concrete
-    if not execution_features:
-        return (), ()
     from .construction_planner import author_behavior_requirements, plan_construction_tasks
     ids = {feature["requirement_id"] for feature in execution_features}
     scoped = {**plan.request_scope, "requirements": execution_features}
@@ -140,7 +158,7 @@ def compile_request_feature_jobs(
     }
     construction_tasks = plan_construction_tasks(
         scoped, (), {}, router=None)
-    if not construction_tasks:
+    if execution_features and not construction_tasks:
         raise ValueError("CONSTRUCTION_TASK_GRAPH_EMPTY")
     for feature in execution_features:
         rid = feature["requirement_id"]
@@ -156,7 +174,7 @@ def compile_request_feature_jobs(
             item for item in content_modules
             if item.module_id != feature_module_id(rid)
         ]
-        leaf = "minecraft/event/callback"
+        leaf = COMMON_LEAF
         binding = require_registered_leaf_binding(adapter.version_context, leaf)
         implementation = binding["implementation"]
         if implementation["implementation_id"] != "python_generator:" + leaf:
@@ -180,6 +198,8 @@ def compile_request_feature_jobs(
         fqcn = bindings["package_name"] + "." + bindings["class_name"]
         bindings["request_feature_entrypoint"] = fqcn
         bindings["parent_requirement_id"] = rid
+        common_records = platform_by_owner.get((rid, "COMMON"), ())
+        bind_source_platform_records(bindings, common_records)
         behavior_rows = [
             admitted_behaviors[row["behavior_id"]]
             for row in plan.request_scope.get("behavior_requirements", ())
@@ -292,6 +312,12 @@ def compile_request_feature_jobs(
             "Preserve existing command/action identities and other implemented transactions. "
             "Use the existing content owner classes; do not duplicate their registrations."
         )
+        if common_records:
+            implementation_requirements += (
+                " Implement the assigned source_platform_records using the existing generated "
+                "registrations, real initialization, and feature-owned lookup or data-loading code. "
+                "Keep exact resource identifiers and link the data to the feature that consumes it."
+            )
         bindings["java_implementation_requirements"] = (
             bindings.get("java_implementation_requirements", "") + implementation_requirements
         )
@@ -308,9 +334,106 @@ def compile_request_feature_jobs(
             # output ports, so the callback author cannot race the GUI,
             # item or entity code that exposes its occurrence method.
             requires=tuple(dict.fromkeys(producer_ports)),
+            produces=tuple(f"{subject}.{port['name']}" for port in load_template(leaf)["outputs"])
+            if needs_presentation else (),
             deterministic_inputs={"_canonical_inputs": inputs},
             context_id=adapter.version_context.context_id, canonical_leaf=leaf,
             implementation_id=implementation["implementation_id"],
         ))
         modules.append(module)
+
+    # Presentation is a separate client compilation unit. Its dependency edges
+    # point to the real common sources it can read, never the reverse.
+    common_jobs = tuple(jobs)
+    presentation_groups = defaultdict(list)
+    for feature in plan.request_scope.get("requirements", ()):
+        span = feature.get("source_span") or {}
+        presentation_groups[span.get("start"), span.get("end")].append(feature)
+    for features in presentation_groups.values():
+        records = [row for feature in features
+                   for row in platform_by_owner.get((feature["requirement_id"], "CLIENT"), ())]
+        if not records:
+            continue
+        # Multiple mechanics can describe one interface in the same original
+        # source span. Author them together, retaining each record's own ID.
+        feature_ids = {feature["requirement_id"] for feature in features}
+        owned_content = {
+            module.module_id for module in content_modules
+            if feature_ids.intersection(module.config.get("requirement_refs", ()))
+        }
+        # A display feature may be a separate original requirement from the
+        # gameplay feature that writes its state. Offer already scoped common
+        # implementations as inspected dependencies, including their exact ports.
+        producers = (*common_jobs, *(job for job in content_jobs if job.owner_module in owned_content))
+        module, job = _compile_presentation_job(
+            plan, features, records, producers, runtime_modules, adapter=adapter,
+            mod_id=mod_id, package_name=package_name,
+        )
+        modules.append(module)
+        jobs.append(job)
+
+    validate_source_platform_jobs(platform_work, jobs)
     return tuple(modules), tuple(jobs)
+
+
+def _compile_presentation_job(plan, features, records, producers, runtime_modules, *, adapter,
+                              mod_id, package_name):
+    ids = tuple(dict.fromkeys(row.requirement_id for row in records))
+    feature = next(feature for feature in features if feature["requirement_id"] == ids[0])
+    rid = feature["requirement_id"]
+    leaf = PRESENTATION_LEAF
+    context = adapter.version_context
+    binding = require_registered_leaf_binding(context, leaf)["implementation"]
+    subject = feature_module_id(rid) + "_view"
+    module = ProductionModule(subject, "gui", {
+        "requirement_refs": list(ids),
+        "implementation_obligations": [row.record_ref for row in records],
+    }, depends_on=tuple(dict.fromkeys(
+        [job.owner_module for job in producers] + [unit.module_id for unit in runtime_modules]
+    )), required_gates=("target_compile",))
+    module.validate()
+    inputs = _canonical_candidate_inputs(
+        None, canonical_leaf=leaf, mod_id=mod_id, package_name=package_name,
+        package_path=package_name.replace(".", "/"), subject=subject,
+        minecraft_version=adapter.minecraft_version, context_id=context.context_id,
+        source_requirement=feature["statement"], parent_requirement=rid, source_presentation=True,
+    )
+    spec = canonical_specification_input(leaf, inputs)
+    bindings = spec["bindings"]
+    bindings["parent_requirement_id"] = rid
+    bindings["source_presentation_entrypoint"] = bindings["package_name"] + "." + bindings["class_name"]
+    bindings["source_presentation_requirements_json"] = json.dumps(list(ids), separators=(",", ":"))
+    bind_source_platform_records(bindings, records)
+    feature_ids = {row["requirement_id"] for row in features}
+    interactions = active_concern_records(plan.structured_sections, "resources_and_ui").get("interactions", ())
+    bindings["source_presentation_triggers_json"] = json.dumps({
+        "requirements": [{key: row[key] for key in ("requirement_id", "statement", "source_span")}
+                         for row in features],
+        "interactions": [row for row in interactions if row.get("source_requirement_id") in feature_ids],
+        "behaviors": [row for row in plan.request_scope.get("behavior_requirements", ())
+                      if row.get("requirement_id") in feature_ids],
+    }, ensure_ascii=False, separators=(",", ":"))
+    bindings["java_implementation_requirements"] = (
+        "Implement the assigned source_platform_records as live presentation. Read the "
+        "actual synchronized or client-observable values from inspected APIs and published "
+        "producers. Use source_presentation_triggers_json to wire the original opening "
+        "trigger and approved actions. Render the "
+        "current values as they change. Keep server writes on the authoritative owner. "
+        "A planned-text screen, hard-coded values or an unrelated command cannot implement this contract."
+    )
+    # This host source is materialized before artifact execution. Make the real
+    # client reader available if the approved network plan emitted one.
+    if runtime_modules:
+        from .typed_plan_production import _typed_network_client_source_path
+
+        bindings["content_dependency_paths_json"] = json.dumps([
+            _typed_network_client_source_path(package_name, adapter.minecraft_version),
+        ])
+    job = ArtifactJob(
+        job_id=subject + ".implementation", template_id="", owner_module=subject,
+        executor_type=ExecutorType.PYTHON_GENERATOR, operation="generate",
+        requires=tuple(dict.fromkeys(port for producer in producers for port in producer.produces)),
+        deterministic_inputs={"_canonical_inputs": inputs}, context_id=context.context_id,
+        canonical_leaf=leaf, implementation_id=binding["implementation_id"],
+    )
+    return module, job

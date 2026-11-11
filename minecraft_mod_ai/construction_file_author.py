@@ -373,6 +373,10 @@ def _verify_full_source(source: str, spec: dict, context: dict, *, package: str,
         source_context=source_context)
     _check_identity(source, package, name)
     _check_entrypoint(source, spec)
+    if spec.get("bindings", {}).get("source_presentation_entrypoint"):
+        from .canonical_java_target_contract import assert_canonical_java_target
+
+        assert_canonical_java_target(source, spec)
     if use_source_receipts:
         # An initializer that calls an invented registrar is NOT a gameplay
         # hook. The exact source and all project prerequisites have already

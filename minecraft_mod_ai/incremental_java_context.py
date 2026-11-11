@@ -381,6 +381,9 @@ class IncrementalJavaContext:
 
     def _load_semantics(self):
         self.owned_records = self._bound("owned_runtime_records", "owned_runtime_records_json", [])
+        from .source_platform_work import RECORD_BINDING
+
+        self.source_platform_records = self._bound("source_platform_records", RECORD_BINDING, [])
         self.retained = _retained(self._bound("retained_typed_behavior", "retained_typed_behavior_json", {}))
         self.bindings = self._bound("runtime_state_bindings", "runtime_state_bindings_json", {})
         self.state_access = self.payload.get("host_state_access", self.context.get("host_state_access", [])) or []
@@ -515,6 +518,8 @@ class IncrementalJavaContext:
         }
         if self.selected:
             answer["selected_target_api"] = [prompt_symbol_record(row) for row in self.selected[:self.page_size]]
+        if self.source_platform_records:
+            answer["source_platform_records"] = self.lookup("@source_platform")
         if "event" in member:
             answer["current_member"]["event"] = deepcopy(member["event"])
         return answer
@@ -590,6 +595,12 @@ class IncrementalJavaContext:
         query = str(query or "").strip()
         if type(offset) is not int or offset < 0:
             raise ValueError("JAVA_API_LOOKUP_OFFSET_INVALID")
+        if query == "@source_platform":
+            total = len(self.source_platform_records)
+            end = offset + self.page_size
+            return {"query": query, "offset": offset, "total": total,
+                    "next_offset": end if end < total else None,
+                    "records": deepcopy(self.source_platform_records[offset:end])}
         if query not in self._queries:
             self._queries[query] = self._search(query) if query else ([], [])
         owners, rows = self._queries[query]

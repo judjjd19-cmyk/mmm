@@ -11,9 +11,10 @@ model to invent an otherwise nonexistent Minecraft content entity.
 """
 
 import hashlib
-from copy import deepcopy
 import json
+from collections import defaultdict
 from collections.abc import Mapping
+from copy import deepcopy
 from typing import Any
 
 from .authored_structured_design import active_concern_records
@@ -202,6 +203,7 @@ def content_request_catalog(
     *,
     requested_prompt: str = "",
     request_scope: Mapping[str, Any] | None = None,
+    source_platform_refs: frozenset[str] = frozenset(),
 ) -> dict[str, Any]:
     """Bind resource/UI constraints to the gameplay requirement they implement."""
 
@@ -235,12 +237,6 @@ def content_request_catalog(
                 "scope_policy": "Implement this original feature; supporting worksheet rows cannot narrow it.",
             },
         } for row in request_scope["requirements"]] + transactions
-    if not any(records.get(concern) for concern in CONTENT_GRAPH_DRIVER_CONCERNS):
-        return {
-            "requirements": _unique_content_requirements(gameplay_requirements),
-            "host_constraints": host_constraints,
-        }
-
     # The completed structured_sections remain the canonical authority for
     # every prerequisite and resource constraint. Content discovery must receive
     # only its owned concern: the prior implementation embedded the entire
@@ -250,9 +246,9 @@ def content_request_catalog(
     requirements = []
     for concern in CONTENT_GRAPH_DRIVER_CONCERNS:
         rows = records.get(concern)
-        if not rows:
-            continue
         coverage_ref = f"resources_and_ui.{concern}"
+        if not rows or coverage_ref in source_platform_refs:
+            continue
         # A concern's checkpoint identity must not change because an unrelated
         # concern or upstream rendering detail changed.
         canonical_rows = json.dumps(
@@ -287,81 +283,88 @@ def content_request_catalog(
     }
 
 
-def _materialized_resource_rows_proven(
+def data_resource_source_json(row: Mapping[str, Any]) -> str:
+    return json.dumps(
+        dict(row), ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str,
+    )
+
+
+def materialized_data_resource_indices(
     source_rows: list[dict[str, Any]],
     design: Mapping[str, Any],
-) -> bool:
-    """Prove EVERY declared data-resource definition has an actual fact/module.
-
-    A tag or recipe authored by the host may already be implemented. Requiring
-    Typed PlanIR to regenerate the same data would duplicate registry entries.
-    Conversely, one existing recipe cannot waive several different source rows.
-    Unknown definition kinds remain open obligations rather than guessing.
-    """
-    from .content_design_contract import resource_definition_kind_for_data_resource
+) -> frozenset[int]:
+    """Match source row indices to distinct resource facts and their producers."""
+    from .content_design_contract import (
+        CONTENT_FACT_TO_PRODUCTION_KIND,
+        resource_definition_kind_for_data_resource,
+    )
+    from .implementation_fact import ImplementationFact
+    from .resource_fact_inputs import resource_inputs
 
     modules = {
-        row.get("module_id")
+        row.get("module_id"): row
         for row in design.get("modules", ())
         if isinstance(row, Mapping)
     }
     facts = {
-        (row.get("subject"), row.get("fact_type"))
+        (row.get("subject"), row.get("fact_type")): row
         for row in design.get("_implementation_facts", ())
         if isinstance(row, Mapping)
     }
-    ledger = [
-        item for item in design.get("_content_requirements", ())
-        if isinstance(item, Mapping)
-        and item.get("coverage_ref") == "resources_and_ui.data_resources"
-        and item.get("source_records") == source_rows
-    ]
-    if len(ledger) != 1 or not isinstance(ledger[0].get("requirement_id"), str):
-        return False
-    rid = ledger[0]["requirement_id"]
-    unmatched: list[tuple[int, str, str, str]] = []
-    for index, row in enumerate(source_rows):
-        if not isinstance(row, Mapping):
-            return False
-        kind = resource_definition_kind_for_data_resource(row.get("kind", ""))
-        purpose = str(row.get("purpose") or "").strip()[:128]
-        if kind is None or not purpose:
-            return False
-        digest = hashlib.sha256(json.dumps(
-            dict(row), ensure_ascii=False, sort_keys=True,
-            separators=(",", ":"), default=str,
-        ).encode("utf-8")).hexdigest()
-        unmatched.append((index, digest, kind, purpose))
-
-    candidates = []
+    candidates = defaultdict(list)
     for node in design.get("_content_entities", ()):
         if not isinstance(node, Mapping) or node.get("host_derived_resource_definition") is not True:
             continue
-        kind = node.get("kind")
-        entity_id = node.get("entity_id")
-        if (
-            kind in CONTENT_KIND_TO_FACT_TYPE
-            and entity_id in modules
-            and (entity_id, CONTENT_KIND_TO_FACT_TYPE[kind].value) in facts
-        ):
-            if rid not in node.get("requirement_refs", ()):
-                continue
-            index = node.get("source_resource_record_index")
-            digest = node.get("source_resource_record_sha256")
-            if type(index) is not int or not isinstance(digest, str):
-                continue
-            candidates.append((
-                index, digest, kind,
-                str(node.get("role") or "").strip(),
-            ))
+        index = node.get("source_resource_record_index")
+        digest = node.get("source_resource_record_sha256")
+        if type(index) is int and isinstance(digest, str):
+            candidates[index, digest].append(node)
 
-    for required in unmatched:
-        try:
-            index = candidates.index(required)
-        except ValueError:
-            return False
-        candidates.pop(index)
-    return bool(unmatched)
+    used_subjects: set[str] = set()
+    proven = set()
+    for index, row in enumerate(source_rows):
+        kind = resource_definition_kind_for_data_resource(row.get("kind", ""))
+        purpose = str(row.get("purpose") or "").strip()[:128]
+        if kind is None or not purpose:
+            continue
+        source_id = row.get("source_requirement_id")
+        fact_type = CONTENT_KIND_TO_FACT_TYPE[kind]
+        source_clause = data_resource_source_json(row)
+        digest = hashlib.sha256(source_clause.encode("utf-8")).hexdigest()
+        matches = []
+        for node in candidates[index, digest]:
+            entity_id = node.get("entity_id")
+            if (
+                not isinstance(entity_id, str)
+                or entity_id in used_subjects
+                or node.get("kind") != kind
+                or node.get("role") != purpose
+            ):
+                continue
+            module = modules.get(entity_id, {})
+            fact = facts.get((entity_id, fact_type.value), {})
+            config = module.get("config")
+            parent = fact.get("parent_requirement")
+            if (
+                module.get("kind") == CONTENT_FACT_TO_PRODUCTION_KIND[fact_type]
+                and isinstance(config, Mapping)
+                and parent
+                and (not source_id or parent == source_id)
+                and (not source_id or fact.get("source_clause") == source_clause)
+                and parent in node.get("requirement_refs", ())
+                and parent in config.get("requirement_refs", ())
+            ):
+                try:
+                    resource_inputs(
+                        ImplementationFact.from_dict(dict(fact)), str(design.get("_mod_id") or ""),
+                    )
+                except (KeyError, TypeError, ValueError):
+                    continue
+                matches.append(entity_id)
+        if len(matches) == 1:
+            used_subjects.add(matches[0])
+            proven.add(index)
+    return frozenset(proven)
 
 
 def content_owned_refs(
@@ -393,9 +396,8 @@ def content_owned_refs(
     design = content_design if isinstance(content_design, Mapping) else {}
     # Real host-derived resource definitions are valid implementation evidence.
     # Match all source rows to distinct proven facts, never a partial subset.
-    if records.get("data_resources") and _materialized_resource_rows_proven(
-        records["data_resources"], design,
-    ):
+    data_rows = records.get("data_resources", [])
+    if data_rows and len(materialized_data_resource_indices(data_rows, design)) == len(data_rows):
         owned.add("resources_and_ui.data_resources")
     if "_content_requirements" in design:
         requirements = design["_content_requirements"]
@@ -427,6 +429,10 @@ def content_owned_refs(
             ):
                 raise ValueError(f"CONTENT_REQUIREMENT_SOURCE_MISMATCH: {ref}")
             rid = requirement.get("requirement_id")
+            if concern in {"assets", "displayed_state"}:
+                # Entity existence cannot prove a texture/model producer or a
+                # live display. Those require their own artifact or source job.
+                continue
             for entity in design.get("_content_entities", ()):
                 if not isinstance(entity, Mapping):
                     continue
@@ -442,10 +448,6 @@ def content_owned_refs(
                 if concern == "interactions" and kind not in {
                     "custom_item_behavior", "custom_block_behavior",
                 }:
-                    continue
-                if concern == "displayed_state":
-                    # A bound dynamic display is proven by a concrete GUI
-                    # platform/runtime implementation, not GUI existence.
                     continue
                 if (
                     rid in entity.get("requirement_refs", ())
@@ -470,4 +472,6 @@ __all__ = [
     "RESOURCES_AND_UI_OWNED_CONCERNS",
     "content_owned_refs",
     "content_request_catalog",
+    "data_resource_source_json",
+    "materialized_data_resource_indices",
 ]

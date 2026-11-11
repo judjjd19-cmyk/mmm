@@ -129,6 +129,7 @@ def _compile_new_authored_modules(
     target: Mapping[str, Any],
     production_state_section: Mapping[str, Any] | None = None,
     deterministic_module_kinds: Iterable[str] | None = None,
+    source_platform_refs: Iterable[str] = (),
 ) -> tuple[tuple[ProductionModule, ...], dict[str, Any]]:
     """Lower the persisted Typed PlanIR through deterministic host backends only."""
     main_symbol = _main_class_name(mod_id)
@@ -175,7 +176,7 @@ def _compile_new_authored_modules(
         externally_covered_refs=content_owned_refs(
             plan.structured_sections,
             getattr(plan, "content_design", {}),
-        ),
+        ).union(source_platform_refs),
         runtime_owners=plan.content_design.get("_request_runtime_owners", ()),
     )
 
@@ -1082,6 +1083,7 @@ def compile_authored_design(
     adapter = adapter_for_lock_values(base.spec.platform)
     target = _bound_target(design)
     design = {**design, **target}
+    from .source_platform_work import fully_routed_source_platform_refs, source_platform_work
 
     # Older ledger-bearing checkpoints predate explicit runtime ownership.
     # Re-author their Typed projection before producing feature callbacks so
@@ -1096,10 +1098,12 @@ def compile_authored_design(
         content_design = deepcopy(dict(content_design))
         runtime_owners = author_runtime_ownership(router, plan.request_scope, plan.structured_sections)
         content_design["_request_runtime_owners"] = runtime_owners
-        plan = replace(plan, content_design=content_design, typed_plan_ir=author_typed_plan_ir(
+        plan = replace(plan, content_design=content_design, typed_plan_ir={})
+        source_refs = fully_routed_source_platform_refs(plan, source_platform_work(plan, adapter))
+        plan = replace(plan, typed_plan_ir=author_typed_plan_ir(
             router, plan.text, plan.structured_sections, _plan_capability_contracts(plan),
             deterministic_module_kinds=deterministic_backend_capabilities(adapter),
-            externally_covered_refs=content_owned_refs(plan.structured_sections, content_design),
+            externally_covered_refs=content_owned_refs(plan.structured_sections, content_design) | source_refs,
             runtime_owners=runtime_owners,
         ))
         design["authored_plan"] = plan.to_dict()
@@ -1148,6 +1152,7 @@ def compile_authored_design(
     # membership. The refreshed receipt must still match before compilation.
     _assert_compiled_transfer_source_bindings(plan)
     production_state_section = compile_production_state_section(plan)
+    platform_work = source_platform_work(plan, adapter)
     modules, manifest = _compile_new_authored_modules(
         plan,
         mod_id=base.spec.mod_id,
@@ -1155,6 +1160,7 @@ def compile_authored_design(
         target=target,
         production_state_section=production_state_section,
         deterministic_module_kinds=deterministic_backend_capabilities(adapter),
+        source_platform_refs=fully_routed_source_platform_refs(plan, platform_work),
     )
     content_modules, content_assets, artifact_jobs = _compile_content_artifact_graph(
         plan, adapter=adapter, mod_id=base.spec.mod_id,
@@ -1166,6 +1172,7 @@ def compile_authored_design(
         plan, adapter=adapter, mod_id=base.spec.mod_id,
         package_name=base.spec.package_name, content_modules=content_modules,
         content_jobs=artifact_jobs, runtime_modules=modules,
+        platform_work=platform_work,
     )
     feature_units = []
     feature_lookup = {module.module_id: module for module in feature_modules}
@@ -1176,10 +1183,11 @@ def compile_authored_design(
         specification = canonical_specification_input(job.canonical_leaf, inputs)
         if specification.get('language') != 'java':
             raise ValueError(f"REQUEST_FEATURE_JAVA_SPECIFICATION_REQUIRED: {job.job_id}")
+        bindings = specification['bindings']
         feature_units.append({
             'module_id': job.owner_module, 'job_id': job.job_id,
             'path': specification['target_path'],
-            'symbol': specification['bindings']['request_feature_entrypoint'],
+            'symbol': bindings.get('request_feature_entrypoint') or bindings['source_presentation_entrypoint'],
             'requirement_ids': list(feature_lookup[job.owner_module].config['requirement_refs']),
             'canonical_leaf': job.canonical_leaf,
             'implementation_id': job.implementation_id, 'context_id': job.context_id,

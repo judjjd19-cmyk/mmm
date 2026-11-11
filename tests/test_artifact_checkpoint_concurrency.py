@@ -178,7 +178,7 @@ def test_checkpoint_reuse_does_not_reexecute_target(tmp_path, monkeypatch):
     first = _job("stable", "out/stable.txt")
     original = execute_checkpointed_job(
         first,
-        context={},
+        context={"_artifact_java_source_ports": {}},
         router=None,
         registry=registry,
         base_dir=tmp_path,
@@ -187,7 +187,7 @@ def test_checkpoint_reuse_does_not_reexecute_target(tmp_path, monkeypatch):
     second = _job("stable", "out/stable.txt")
     reused = execute_checkpointed_job(
         second,
-        context={},
+        context={"_artifact_java_source_ports": {"other.source": "src/main/java/example/Other.java"}},
         router=None,
         registry=registry,
         base_dir=tmp_path,

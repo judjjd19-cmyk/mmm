@@ -20,7 +20,7 @@ from .execution_contract_policy import (
 from .implementation_identity import ExecutorType
 from .implementation_template_renderer import render_template
 from .prompt_fact_types import FactType, PromptFact
-from .registered_leaf_binding import require_registered_leaf_binding
+from .registered_leaf_binding import registered_template_ids, require_registered_leaf_binding
 from .task_template_catalog import load_template
 
 
@@ -114,18 +114,10 @@ CANONICAL_LEAF_DEFAULT_TEMPLATES: dict[str, tuple[str, ...]] = {
 }
 
 
-def _templates_for_canonical_leaf(leaf_id: str, version_context=None) -> tuple[str, ...]:
+def _templates_for_canonical_leaf(leaf_id: str, version_context=None, *, include_alternatives=False) -> tuple[str, ...]:
     if version_context is not None:
         binding = require_registered_leaf_binding(version_context, leaf_id)
-        impl = binding.get("implementation", {})
-        templates = []
-        if "prerequisite_templates" in impl:
-            templates.extend(impl["prerequisite_templates"])
-        if "template" in impl and impl["template"]:
-            templates.append(impl["template"])
-        if "extra_templates" in impl:
-            templates.extend(impl["extra_templates"])
-        return tuple(dict.fromkeys(templates))
+        return registered_template_ids(binding["implementation"], include_alternatives=include_alternatives)
     return CANONICAL_LEAF_DEFAULT_TEMPLATES.get(leaf_id, ())
 
 
@@ -202,6 +194,7 @@ def _canonical_candidate_inputs(
     context_id: str,
     source_requirement: str = "",
     parent_requirement: str = "",
+    source_presentation: bool = False,
 ) -> dict[str, Any]:
     """Build the persisted host-owned input contract for a generator candidate."""
 
@@ -314,7 +307,8 @@ def _canonical_candidate_inputs(
     # The semantic requirement stays in the model prompt, but only two
     # non-executable strings are requested from the small model.
     screen_contract = None
-    if canonical_leaf == "minecraft/screen/registration" and minecraft_version.startswith("26."):
+    if (canonical_leaf == "minecraft/screen/registration" and minecraft_version.startswith("26.")
+            and not source_presentation):
         from .host_screen_shell import basic_screen_candidate_contract
 
         screen_contract = basic_screen_candidate_contract(
@@ -583,9 +577,14 @@ def expand_facts_to_jobs(
         for leaf_id in canonical_leaf_ids:
             require_registered_leaf_binding(version_context, leaf_id)
 
+        uses_resource_template = fact.fact_type in {
+            FactType.CRAFTING_RECIPE, FactType.SMELTING_RECIPE, FactType.REGISTRY_TAG,
+        }
         leaf_template_pairs: list[tuple[str, str]] = []
         for leaf_id in canonical_leaf_ids:
-            templates = _templates_for_canonical_leaf(leaf_id, version_context)
+            templates = _templates_for_canonical_leaf(
+                leaf_id, version_context, include_alternatives=uses_resource_template,
+            )
             if templates:
                 leaf_template_pairs.extend((leaf_id, tid) for tid in templates)
                 continue
@@ -599,11 +598,7 @@ def expand_facts_to_jobs(
             leaf_template_pairs.append((leaf_id, ""))
 
         resource_values = {}
-        if fact.fact_type in {
-            FactType.CRAFTING_RECIPE,
-            FactType.SMELTING_RECIPE,
-            FactType.REGISTRY_TAG,
-        }:
+        if uses_resource_template:
             from .resource_fact_inputs import resource_inputs
 
             identifier, resource_values = resource_inputs(fact, mod_id)

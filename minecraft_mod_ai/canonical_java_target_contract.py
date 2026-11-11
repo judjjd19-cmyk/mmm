@@ -6,7 +6,9 @@ This deliberately validates only facts that the HOST can prove without guessing
 Minecraft method signatures. Semantic/JDT/Gradle validation still owns correctness.
 """
 
+import json
 import re
+from collections import defaultdict
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -27,6 +29,99 @@ _REGISTRATION_SCREEN_BASE = re.compile(
 )
 
 
+def _assert_source_presentation(source: str, bindings: Mapping[str, Any]) -> None:
+    from .java_region_parser import _name, _parse, _walk_named
+
+    records = json.loads(bindings["source_platform_records_json"])
+    if not records or "MMM:HOST_26_SCREEN_SHELL" in source:
+        raise ValueError("SOURCE_PRESENTATION_IMPLEMENTATION_REQUIRED")
+    raw, root = _parse(source)
+    nodes = tuple(_walk_named(root))
+    owner = bindings["source_presentation_entrypoint"].rsplit(".", 1)[-1]
+    classes = {_name(node, raw): node for node in nodes if node.type == "class_declaration"}
+    methods = defaultdict(list)
+    for node in nodes:
+        if node.type == "method_declaration":
+            methods[_name(node, raw)].append(node)
+    registrations = {"register", "registerKeyBinding", "addFirst", "addLast",
+                     "attachElementBefore", "attachElementAfter", "setScreen"}
+    owning_class = classes.get(owner)
+    startup = next((node for node in owning_class.child_by_field_name("body").named_children
+                    if node.type == "method_declaration" and _name(node, raw) == "onInitializeClient"),
+                   None) if owning_class is not None else None
+    reachable = []
+    pending = [startup] if startup is not None else []
+    visited = set()
+    while pending:
+        unit = pending.pop()
+        if unit.id in visited:
+            continue
+        visited.add(unit.id)
+        for node in _walk_named(unit):
+            if node.type == "method_invocation":
+                reachable.append(node)
+                pending.extend(methods.get(_name(node, raw), ()))
+            elif node.type == "object_creation_expression":
+                type_node = node.child_by_field_name("type")
+                name = type_node.text.decode().rsplit(".", 1)[-1]
+                if name in classes:
+                    pending.append(classes[name])
+            elif node.type == "method_reference":
+                names = [child.text.decode() for child in node.named_children]
+                if names:
+                    pending.extend(methods.get(names[-1], ()))
+                    if names[0] in classes:
+                        pending.append(classes[names[0]])
+    if not any(_name(node, raw) in registrations for node in reachable):
+        raise ValueError("SOURCE_PRESENTATION_CLIENT_HOOK_REQUIRED")
+    if not any(item["record_ref"].startswith("resources_and_ui.displayed_state[") for item in records):
+        return
+
+    definitions = defaultdict(list)
+    for node in nodes:
+        if node.type == "variable_declarator":
+            target, value = node.child_by_field_name("name"), node.child_by_field_name("value")
+        elif node.type == "assignment_expression":
+            target, value = node.child_by_field_name("left"), node.child_by_field_name("right")
+        else:
+            continue
+        if target is not None and value is not None:
+            definitions[target.text].append(value)
+
+    def reads_value(node, seen=frozenset()):
+        if node.type in {"identifier", "field_access"}:
+            field = node.child_by_field_name("field")
+            name = (field if field is not None else node).text
+            return name not in seen and any(
+                reads_value(value, seen | {name}) for value in definitions.get(name, ())
+            )
+        if node.type == "method_invocation":
+            method = _name(node, raw)
+            if method not in {"literal", "translatable", "of", "format", "valueOf", "toString"}:
+                receiver = node.child_by_field_name("object")
+                local = receiver is None or receiver.text.decode() in {"this", *classes}
+                if not local or method not in methods:
+                    return True
+                key = ("method", method)
+                return key not in seen and any(
+                    reads_value(result, seen | {key})
+                    for body in methods[method] for statement in _walk_named(body)
+                    if statement.type == "return_statement" for result in statement.named_children
+                )
+            node = node.child_by_field_name("arguments")
+        return node is not None and any(reads_value(child, seen) for child in node.named_children)
+
+    text_draws = {"text", "drawString", "drawText", "drawCenteredString", "centeredText", "drawTextWithShadow"}
+    for node in reachable:
+        name = _name(node, raw)
+        args = node.child_by_field_name("arguments").named_children
+        displayed = (args[1:2] if name in text_draws else args[:1] if name == "setMessage"
+                     else args if name in {"fill", "blit", "blitSprite"} else ())
+        if any(reads_value(value) for value in displayed):
+            return
+    raise ValueError("SOURCE_PRESENTATION_LIVE_VALUE_REQUIRED")
+
+
 def assert_canonical_java_target(source: str, spec: Mapping[str, Any]) -> None:
     """Reject known epoch/source-set violations *before* writing candidate files."""
     if not isinstance(source, str):
@@ -34,6 +129,8 @@ def assert_canonical_java_target(source: str, spec: Mapping[str, Any]) -> None:
     bindings = spec.get("bindings")
     if not isinstance(bindings, Mapping):
         raise ValueError("CANONICAL_SOURCE_TARGET_BINDINGS_REQUIRED")
+    if bindings.get("source_presentation_entrypoint"):
+        _assert_source_presentation(source, bindings)
     version = str(bindings.get("minecraft_version") or "")
     side = str(spec.get("side") or "").upper()
     leaf = str(spec.get("leaf_id") or "")

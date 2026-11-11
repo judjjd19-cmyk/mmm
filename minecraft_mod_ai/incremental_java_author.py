@@ -44,6 +44,8 @@ _INSTRUCTION = (
     "lookup @declarations with an offset reads all earlier generated signatures; "
     "@declarations:words searches their names, owners and purposes. Recent declarations "
     "are already visible; an older declaration on another page still exists and is callable. "
+    "When source_platform_records are present, implement the assigned registry or data bindings "
+    "in this unit and connect them to their consumers. lookup @source_platform reads later pages. "
     "Earlier work remains in the host AST; do not repeat it just because it is on another page."
 )
 

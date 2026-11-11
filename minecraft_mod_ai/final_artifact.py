@@ -1080,6 +1080,8 @@ def build_authored_design_coverage_receipt(
             findings.append(f'authored request feature {module_id or ordinal} has invalid specification bindings')
             continue
         requirements = unit.get('requirement_ids', [])
+        client = specification.get('side') == 'CLIENT'
+        entrypoint = ('source_presentation_entrypoint' if client else 'request_feature_entrypoint')
         if (not module_id or job.get('owner_module') != module_id
                 or job.get('canonical_leaf') != unit.get('canonical_leaf')
                 or job.get('implementation_id') != unit.get('implementation_id')
@@ -1092,7 +1094,7 @@ def build_authored_design_coverage_receipt(
                 or specification.get('language') != 'java'
                 or specification.get('context_id') != job.get('context_id')
                 or specification.get('target_path') != unit.get('path')
-                or bindings.get('request_feature_entrypoint') != unit.get('symbol')
+                or bindings.get(entrypoint) != unit.get('symbol')
                 or bindings.get('parent_requirement_id') not in requirements):
             findings.append(f'authored request feature {module_id or ordinal} has inconsistent approved authority')
             continue
@@ -1109,15 +1111,26 @@ def build_authored_design_coverage_receipt(
             from .construction_context import java_source_units
             from .construction_coverage import _authored_source_path, _coverage_path
             try:
-                declarations = java_source_units(source.read_text(encoding='utf-8'), path=relative)
+                source_text = source.read_text(encoding='utf-8')
+                declarations = java_source_units(source_text, path=relative)
+                lifecycle = 'onInitializeClient' if client else 'onInitialize'
+                if not any(row['owner'] == unit['symbol'] and row['kind'] == 'method'
+                           and row['name'] == lifecycle and row['public'] and not row['static']
+                           and not row['parameters'] and row['has_body'] for row in declarations):
+                    findings.append(f'authored request feature {module_id} has no exact source entrypoint')
+                    continue
+                if client:
+                    from .canonical_java_target_contract import assert_canonical_java_target
+
+                    assert_canonical_java_target(source_text, specification)
+                    continue
                 authorship = json.loads(_authored_source_path(project_root, relative).read_text(encoding='utf-8'))
                 coverage = json.loads(_coverage_path(project_root, requirements[0]).read_text(encoding='utf-8'))
                 source_sha = hashlib.sha256(source.read_bytes()).hexdigest()
-                if (not any(row['owner'] == unit['symbol'] and row['kind'] == 'method'
-                            and row['name'] == 'onInitialize' and row['public'] and not row['static']
-                            and not row['parameters'] and row['has_body'] for row in declarations)
-                        or authorship.get('target_path') != relative or authorship.get('source_sha256') != source_sha
-                        or authorship.get('schema_version') != 'mmm/construction-authorship-v1'
+                if (authorship.get('target_path') != relative or authorship.get('source_sha256') != source_sha
+                        or authorship.get('schema_version') not in {
+                            'mmm/construction-authorship-v1', 'mmm/construction-authorship-v2',
+                        }
                         or coverage.get('target_path') != relative or coverage.get('source_sha256') != source_sha
                         or coverage.get('requirement_id') not in requirements):
                     findings.append(f'authored request feature {module_id} has no exact constructed source/entrypoint evidence')

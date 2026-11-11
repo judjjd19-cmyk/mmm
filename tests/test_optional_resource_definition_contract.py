@@ -3,6 +3,7 @@ from __future__ import annotations
 from minecraft_mod_ai.authored_content_contract import (
     CONTENT_CONCERN_MINIMUM_ENTITY_COUNT,
 )
+from minecraft_mod_ai.complete_spec import ProductionModule
 from minecraft_mod_ai.content_design_contract import (
     CONTENT_CONCERN_KINDS,
     PRIMARY_CONTENT_KINDS,
@@ -13,9 +14,72 @@ from minecraft_mod_ai.content_design_graph import (
     _materialize_authored_resource_definitions,
     _native_resource_module_config,
 )
-from minecraft_mod_ai.extended_content_generator import validate_extended_module_contract
+from minecraft_mod_ai.extended_content_generator import (
+    validate_extended_module_contract,
+)
 from minecraft_mod_ai.implementation_fact import FactType
-from minecraft_mod_ai.complete_spec import ProductionModule
+
+
+def test_materialized_data_resource_reaches_typed_coverage_and_artifact_jobs(monkeypatch):
+    from minecraft_mod_ai import content_design_graph
+    from minecraft_mod_ai.authored_content_contract import (
+        content_owned_refs,
+        content_request_catalog,
+    )
+    from minecraft_mod_ai.authored_plan import AuthoredPlan
+    from minecraft_mod_ai.authored_production import _compile_content_artifact_graph
+    from minecraft_mod_ai.complete_planner import _serialize_content_design
+    from minecraft_mod_ai.host_version_catalog import host_target
+    from minecraft_mod_ai.planning_detail_slots import DETAIL_RECORDS
+
+    prompt = "Group the new climbing gloves under a gear tag."
+    specification = {key: [] for key in DETAIL_RECORDS["resources_and_ui"]}
+    specification["inapplicable_concerns"] = []
+    specification["data_resources"] = [{
+        "kind": "item tag", "purpose": "climbing gear", "owner": "climbing_gloves",
+        "source_requirement_id": "climbing_gear",
+    }]
+    sections = {"resources_and_ui": {"specification": specification, "constraint_evidence_refs": []}}
+    scope = {"requirements": [{"requirement_id": "climbing_gear", "statement": prompt}]}
+
+    def records(_router, identifier, *, context, **_kwargs):
+        if identifier == "design/content_entity":
+            rows = [{"entity_id": "climbing_gloves", "kind": "item", "role": "Climbing gloves"}]
+        elif identifier == "design/content_relation":
+            tag = next(node for node in context["entities"] if node["kind"] == "registry_tag")
+            rows = [{"relation_type": "contains", "source_id": tag["entity_id"],
+                     "target_id": "climbing_gloves"}]
+        elif identifier == "design/content_property" and context["entity"]["kind"] == "item":
+            rows = [{"property": key, "value": value} for key, value in (
+                ("display_name", "Climbing Gloves"), ("main_color", "#456ABC"),
+                ("shape", "gloves"),
+            )]
+        else:
+            rows = []
+        return {"records": rows}
+
+    monkeypatch.setattr(content_design_graph, "run_record_template", records)
+    design = _serialize_content_design(content_design_graph.compile_content_graph(
+        prompt, object(), request_catalog=content_request_catalog(sections, request_scope=scope),
+        mod_id="gear",
+    ))
+    assert content_owned_refs(sections, design) == {"resources_and_ui.data_resources"}
+    resource_fact = next(fact for fact in design["_implementation_facts"]
+                         if fact["fact_type"] == "REGISTRY_TAG")
+    resource_fact["parent_requirement"] = "unrelated_owner"
+    assert content_owned_refs(sections, design) == set()
+    resource_fact["parent_requirement"] = "climbing_gear"
+
+    adapter = host_target("26.2")
+    assert not adapter.deterministic_module_kinds
+    modules, _, jobs = _compile_content_artifact_graph(
+        AuthoredPlan(prompt, "Saved design", structured_sections=sections, content_design=design),
+        adapter=adapter, mod_id="gear", package_name="test.gear",
+    )
+    tag = next(module for module in modules if module.kind == "tag")
+    assert tag.config["values"] == ["gear:climbing_gloves"]
+    assert any(job.owner_module == tag.module_id and job.canonical_leaf == "minecraft/tag/entries"
+               for job in jobs)
 
 
 def _owned(requirement_id: str) -> dict[str, object]:

@@ -5,7 +5,7 @@ import json
 import uuid
 from collections.abc import Mapping, Sequence
 from copy import deepcopy
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from .platform_backend_contract import deterministic_backend_capabilities
 from pathlib import Path
 from typing import Any
@@ -183,6 +183,19 @@ class CompleteGameDesignPlanner:
             request_scope=request_scope,
         )
 
+    def _production_target_adapter(self):
+        adapter = self.adapter or getattr(self.router, "_mmm_target_adapter", None)
+        if adapter is not None:
+            return adapter
+        for mode in ("requested", "existing"):
+            version = getattr(self.router, f"_mmm_{mode}_minecraft_version", None)
+            loader = getattr(self.router, f"_mmm_{mode}_loader", None)
+            if version and loader:
+                from .platform_catalog import adapter_for_target
+
+                return adapter_for_target(str(version), str(loader))
+        return None
+
     def _author_for_production(self, plan: AuthoredPlan) -> AuthoredPlan:
         """Use the saved design to author executable code directly.
 
@@ -227,12 +240,10 @@ class CompleteGameDesignPlanner:
         for stale in ("_host_source_reuse", "_pre_design_source_handoff",
                       "_requested_curseforge_dependencies", "repository_candidates"):
             prior_content_design.pop(stale, None)
-        adapter = self.adapter
-        deterministic_module_kinds = self.deterministic_module_kinds
         budget = PlannerBudget()
         capability_contracts = typed_host_capability_contracts()
         validate_typed_host_capability_contracts(capability_contracts)
-        target_adapter = adapter or getattr(self.router, "_mmm_target_adapter", None)
+        target_adapter = self._production_target_adapter()
         before_actions = structured_sections
         structured_sections = prepare_production_actions(
             self.router, structured_sections, request_scope, budget=budget,
@@ -245,9 +256,6 @@ class CompleteGameDesignPlanner:
         capability_contracts = production_ui_capabilities(
             capability_contracts, structured_sections, request_scope)
         validate_typed_host_capability_contracts(capability_contracts)
-        target_adapter = adapter or getattr(
-            self.router, "_mmm_target_adapter", None,
-        )
         target_version = str(
             getattr(target_adapter, "minecraft_version", "") or ""
         ).strip()
@@ -278,10 +286,24 @@ class CompleteGameDesignPlanner:
         # commands, resources or gameplay mechanics into the user's design.
         text = request_scope_context(request_scope) + render_structured_sections(structured_sections)
 
+        kinds = self.deterministic_module_kinds
+        if kinds is None and self.adapter is not None:
+            kinds = deterministic_backend_capabilities(self.adapter)
+        if kinds is None:
+            kinds = getattr(self.router, "_mmm_deterministic_module_kinds", None)
+        if kinds is None and target_adapter is not None:
+            kinds = deterministic_backend_capabilities(target_adapter)
+        effective_kinds = tuple(sorted(kinds)) if kinds is not None else None
+
+        from .source_platform_work import fully_routed_source_platform_refs, source_platform_work
+
+        planning_plan = replace(plan, structured_sections=structured_sections, content_design={})
+        source_work = source_platform_work(planning_plan, target_adapter, deterministic_kinds=effective_kinds)
         content_catalog = content_request_catalog(
             structured_sections,
             requested_prompt=prompt,
             request_scope=request_scope,
+            source_platform_refs=fully_routed_source_platform_refs(planning_plan, source_work),
         )
         content_design: dict[str, Any] = {}
         if content_catalog["requirements"]:
@@ -353,50 +375,6 @@ class CompleteGameDesignPlanner:
             checkpoint.save_content_design(content_catalog, content_design)
         runtime_owners = content_design.get("_request_runtime_owners", ())
 
-        kinds = deterministic_module_kinds
-        if kinds is None and adapter is not None:
-            kinds = deterministic_backend_capabilities(adapter)
-        if kinds is None:
-            kinds = self.deterministic_module_kinds
-        if kinds is None and self.adapter is not None:
-            kinds = deterministic_backend_capabilities(self.adapter)
-        if kinds is None:
-            kinds = getattr(self.router, "_mmm_deterministic_module_kinds", None)
-        if kinds is None:
-            router_adapter = getattr(self.router, "_mmm_target_adapter", None)
-            if router_adapter is not None:
-                kinds = deterministic_backend_capabilities(router_adapter)
-        if kinds is None:
-            version = getattr(self.router, "_mmm_requested_minecraft_version", None)
-            loader = getattr(self.router, "_mmm_requested_loader", None)
-            if version and loader:
-                from .platform_catalog import adapter_for_target
-
-                resolved_adapter = adapter_for_target(
-                    str(version),
-                    str(loader),
-                )
-                kinds = deterministic_backend_capabilities(resolved_adapter)
-        if kinds is None:
-            existing_version = getattr(
-                self.router,
-                "_mmm_existing_minecraft_version",
-                None,
-            )
-            existing_loader = getattr(
-                self.router,
-                "_mmm_existing_loader",
-                None,
-            )
-            if existing_version and existing_loader:
-                from .platform_catalog import adapter_for_target
-
-                existing_adapter = adapter_for_target(
-                    str(existing_version),
-                    str(existing_loader),
-                )
-                kinds = deterministic_backend_capabilities(existing_adapter)
-
         # When no target is bound yet, do not pre-filter semantic platform kinds
         # using speculative provider discovery. The canonical target binder later
         # receives the authored module kinds and selects one immutable target via
@@ -404,7 +382,10 @@ class CompleteGameDesignPlanner:
         # here caused an empty/partial discovery frontier to collapse AUTO planning
         # to host-only kinds before the real target selection could run.
         auto_allowed_platform_kinds: frozenset[str] | None = None
-        effective_kinds = tuple(sorted(kinds)) if kinds is not None else None
+        planning_plan = replace(planning_plan, content_design=content_design)
+        # Source-owned records are routed to required ArtifactJobs at proposal
+        # compilation. This is planned work, not target backend admission.
+        external_content_refs |= fully_routed_source_platform_refs(planning_plan, source_work)
 
         with planner_operation("author_typed_plan_ir"):
             typed_plan_ir = author_typed_plan_ir(
@@ -459,24 +440,7 @@ class CompleteGameDesignPlanner:
         # compiling an AuthoredPlan directly must satisfy the same immutable
         # target feasibility gate before spending model tokens on typed
         # production. A missing/unbound target is handled at target binding.
-        bound_adapter = (
-            self.adapter or getattr(self.router, "_mmm_target_adapter", None)
-        )
-        if bound_adapter is None:
-            # Direct callers may only have the explicitly selected target key
-            # rather than the resolved adapter object. Resolve its pinned
-            # execution receipt now, before any production model work.
-            version = (
-                getattr(self.router, "_mmm_requested_minecraft_version", None)
-                or getattr(self.router, "_mmm_existing_minecraft_version", None)
-            )
-            loader = (
-                getattr(self.router, "_mmm_requested_loader", None)
-                or getattr(self.router, "_mmm_existing_loader", None)
-            )
-            if version and loader:
-                from .platform_catalog import adapter_for_target
-                bound_adapter = adapter_for_target(str(version), str(loader))
+        bound_adapter = self._production_target_adapter()
         if bound_adapter is not None:
             from .production_backend_preflight import (
                 assert_resource_content_target_viable,
@@ -494,7 +458,6 @@ class CompleteGameDesignPlanner:
                 resolve_transfer_obligations,
                 transfer_bindings_are_host_verified,
             )
-            from dataclasses import replace
             persistence = plan.structured_sections.get("persistence", {})
             transfer_rows = persistence.get("specification", {}).get(
                 "transfers", (),

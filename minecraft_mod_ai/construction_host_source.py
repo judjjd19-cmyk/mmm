@@ -241,7 +241,9 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                 rule_template_used = False
                 if source is None and direct_feature:
                     from .template_first_route import checked_rule_template_ready
-                    if checked_rule_template_ready(
+                    from .source_platform_work import RECORD_BINDING
+
+                    if not bindings.get(RECORD_BINDING) and checked_rule_template_ready(
                         effective_spec, behavior_rows,
                         callbacks=prompt["available_fabric_callbacks"],
                         retained=prompt["retained_typed_behavior"],
