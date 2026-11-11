@@ -379,3 +379,64 @@ def test_malformed_recipients_fail_closed_without_typeerror():
                 "state": "points", "recipients": [{"unexpected": "object"}],
             }],
         )
+
+@pytest.mark.parametrize("version", ["1.21.1", "26.2"])
+@pytest.mark.parametrize("recipient", ["owner", ["owner"]])
+def test_network_sync_accepts_exact_scalar_or_array_recipient_authority(
+    version, recipient,
+):
+    from minecraft_mod_ai.typed_plan_production import _network_policy_files
+
+    state = {
+        "specification": {
+            "variables": [
+                {"name": "energy", "owner": "player", "type": "int",
+                 "default": "0", "unit": "points", "domain": "nonnegative"},
+            ],
+            "invariants": [], "transitions": [], "updates": [],
+            "initialization": [], "cleanup": [], "concurrency": [],
+            "inapplicable_concerns": [],
+        },
+        "constraint_evidence_refs": [],
+    }
+    files = _network_policy_files(
+        package_name="example.mod", mod_id="example",
+        state_section=state,
+        config={"__covers": ["authority_and_network.synchronization"],
+                "sync_interval_ticks": 20, "max_payload_bytes": 4096},
+        minecraft_version=version,
+        synchronization_records=[
+            {"state": "energy", "recipients": recipient, "trigger": "change"},
+        ],
+    )
+    source = files["src/main/java/example/mod/AuthoredNetworkSync.java"]
+    assert 'getState("energy", context)' in source
+    assert "clientboundStateTransportEnabled" not in source
+
+
+@pytest.mark.parametrize("recipient", ["all players", ["all", "owner"], {}, None])
+def test_network_sync_rejects_unverified_recipient_authority(recipient):
+    from minecraft_mod_ai.typed_plan_production import _network_policy_files
+
+    state = {
+        "specification": {
+            "variables": [
+                {"name": "token", "owner": "player", "type": "string",
+                 "default": "private", "unit": "token", "domain": "internal"},
+            ],
+            "invariants": [], "transitions": [], "updates": [],
+            "initialization": [], "cleanup": [], "concurrency": [],
+            "inapplicable_concerns": [],
+        },
+        "constraint_evidence_refs": [],
+    }
+    with pytest.raises(ValueError, match="TYPED_NETWORK_SYNC_RECIPIENT_UNSUPPORTED"):
+        _network_policy_files(
+            package_name="example.mod", mod_id="example",
+            state_section=state,
+            config={"__covers": ["authority_and_network.synchronization"],
+                    "sync_interval_ticks": 20, "max_payload_bytes": 4096},
+            synchronization_records=[
+                {"state": "token", "recipients": recipient, "trigger": "change"},
+            ],
+        )

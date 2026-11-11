@@ -696,10 +696,15 @@ def _network_policy_files(
                 )
             state_key = str(row.get("state") or "").strip()
             recipients = row.get("recipients")
+            # Design worksheets have used both scalar recipient labels and
+            # homogeneous recipient lists. Accept only the exact transport
+            # authority labels; descriptive prose never grants permission.
             recipient_tuple = (
-                tuple(recipients)
+                (recipients.strip(),)
+                if isinstance(recipients, str)
+                else tuple(recipients)
                 if isinstance(recipients, Sequence)
-                and not isinstance(recipients, (str, bytes, bytearray))
+                and not isinstance(recipients, (bytes, bytearray))
                 else ()
             )
             if recipient_tuple not in (("owner",), ("all",)):
