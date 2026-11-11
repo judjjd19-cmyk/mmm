@@ -215,7 +215,7 @@ def test_completed_child_restores_parent_scope_and_draft_stack():
 
     @structured_values
     class Coder:
-        steps = {"m1": iter(["method", "local", "complete"]), "m2": iter(["complete"])}
+        steps = {"m1": iter(["method", "local", "complete"]), "m2": iter(["return"])}
 
         def generate_structured_data(self, role, messages, *, data_name, parameters):
             task = json.loads(messages[-1]["content"])
@@ -226,13 +226,16 @@ def test_completed_child_restores_parent_scope_and_draft_stack():
                     assert task["scope"]["locals"] == []
                 return {"op": next(self.steps[member])}
             if data_name.endswith("_method"):
-                return {"return_type": "void", "purpose": "Prepare state", "static": True}
+                return {"return_type": "int", "purpose": "Prepare state", "static": True}
             if data_name.endswith("_parameters_count"):
                 return {"count": 0}
             return {"type": "int"}
 
         def value_answer(self, role, messages, *, data_name, source_frame):
             task = json.loads(messages[-1]["content"])
+            if task["current_member"]["id"] == "m2":
+                # A pure value helper can complete with its real return.
+                return source_frame["prefix"] + "1" + source_frame["suffix"]
             assert task["current_member"]["id"] == "m1"
             assert task["scope"]["locals"] == [{"type": "int", "name": "parentValue"}]
             assert task["operation_stack"][0]["id"] == "parentGuard"
