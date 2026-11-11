@@ -952,6 +952,7 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
+import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.minecraft.util.Identifier;
 
 // MMM:TYPED_NETWORK_CLIENT_OWNER
@@ -969,11 +970,17 @@ public final class AuthoredNetworkClient implements ClientModInitializer {{
                 CHANNEL,
                 (client, handler, buffer, responseSender) -> {{
                     String encoded = buffer.readString(MAX_PAYLOAD_BYTES);
-                    JsonObject parsed = JsonParser.parseString(encoded)
-                            .getAsJsonObject();
+                    JsonObject parsed;
+                    try {{
+                        parsed = JsonParser.parseString(encoded).getAsJsonObject();
+                    }} catch (RuntimeException invalidPayload) {{
+                        return;
+                    }}
                     client.execute(() -> update(parsed));
                 }}
         );
+        ClientPlayConnectionEvents.DISCONNECT.register(
+                (handler, client) -> client.execute(() -> update(new JsonObject())));
     }}
 
     private static synchronized void update(JsonObject value) {{

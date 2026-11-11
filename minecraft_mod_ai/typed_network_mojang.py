@@ -135,6 +135,7 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
+import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import java.nio.charset.StandardCharsets;
 
 // MMM:TYPED_NETWORK_CLIENT_OWNER
@@ -152,9 +153,16 @@ public final class AuthoredNetworkClient implements ClientModInitializer {{
                     if (encoded.getBytes(StandardCharsets.UTF_8).length > MAX_PAYLOAD_BYTES) {{
                         return;
                     }}
-                    JsonObject parsed = JsonParser.parseString(encoded).getAsJsonObject();
+                    JsonObject parsed;
+                    try {{
+                        parsed = JsonParser.parseString(encoded).getAsJsonObject();
+                    }} catch (RuntimeException invalidPayload) {{
+                        return;
+                    }}
                     context.client().execute(() -> update(parsed));
                 }});
+        ClientPlayConnectionEvents.DISCONNECT.register(
+                (listener, client) -> client.execute(() -> update(new JsonObject())));
     }}
 
     private static synchronized void update(JsonObject value) {{

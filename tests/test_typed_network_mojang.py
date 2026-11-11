@@ -620,3 +620,36 @@ def test_network_project_consistency_catches_orphan_source_and_entrypoint(tmp_pa
         _assert_network_project_consistency(info, "example.mod", files)
     orphan.unlink()
     _assert_network_project_consistency(info, "example.mod", files)
+
+
+@pytest.mark.parametrize("version", ["1.21.1", "26.2"])
+def test_network_client_clears_old_session_data_and_rejects_bad_snapshot(version):
+    from minecraft_mod_ai.typed_plan_production import _network_policy_files
+
+    state = {
+        "specification": {
+            "variables": [
+                {"name": "energy", "owner": "player", "type": "int",
+                 "default": "0", "unit": "points", "domain": "nonnegative"},
+            ],
+            "invariants": [], "transitions": [], "updates": [],
+            "initialization": [], "cleanup": [], "concurrency": [],
+            "inapplicable_concerns": [],
+        }, "constraint_evidence_refs": [],
+    }
+    files = _network_policy_files(
+        package_name="proof", mod_id="proof", state_section=state,
+        config={"__covers": ["authority_and_network.synchronization"],
+                "sync_interval_ticks": 20, "max_payload_bytes": 4096},
+        synchronization_records=[
+            {"state": "energy", "recipients": ["owner"], "trigger": "change"},
+        ],
+        minecraft_version=version,
+    )
+    client_path = ("src/client/java/proof/AuthoredNetworkClient.java"
+                   if version.startswith("26.") else
+                   "src/main/java/proof/AuthoredNetworkClient.java")
+    source = files[client_path]
+    assert "ClientPlayConnectionEvents.DISCONNECT.register(" in source
+    assert "update(new JsonObject())" in source
+    assert "catch (RuntimeException invalidPayload)" in source
