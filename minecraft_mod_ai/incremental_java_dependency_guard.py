@@ -91,13 +91,24 @@ def selectable_generated_call(builder, row, *, require_effect=False):
     by_id = {member["id"]: member for member in members}
     target = by_id.get(row.get("id"))
     if target is None:
-        # Indexed API can alias the declaration currently being authored.
-        if (current.get("kind") == "method"
-                and current.get("name") == row.get("name")
-                and _owner_matches(current.get("owner"), row.get("owner"))
-                and _parameters(current) == _parameters(row)):
-            return False
-        return True
+        # A generated method may also appear via the indexed API without its
+        # host member_id. Resolve the exact signature before treating it as an
+        # unrelated platform call; otherwise inert helpers bypass effect checks.
+        aliases = [member for member in members
+                   if member.get("kind") == "method"
+                   and member.get("name") == row.get("name")
+                   and _owner_matches(member.get("owner"), row.get("owner"))
+                   and _parameters(member) == _parameters(row)]
+        if len(aliases) == 1:
+            target = aliases[0]
+        else:
+            # Indexed API can alias the declaration currently being authored.
+            if (current.get("kind") == "method"
+                    and current.get("name") == row.get("name")
+                    and _owner_matches(current.get("owner"), row.get("owner"))
+                    and _parameters(current) == _parameters(row)):
+                return False
+            return True
     if target.get("registrar") or target.get("event"):
         return False
     if target["id"] == current.get("id") or target.get("implementation_status") == "authoring":

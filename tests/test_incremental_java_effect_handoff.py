@@ -145,3 +145,38 @@ def test_unreachable_state_write_after_return_is_not_effect():
         {"id": "n5", "op": "assign", "target": "this.progress", "value": "1"},
     ]
     assert _member_has_potential_effect(dead, program={"members": [dead]})
+
+
+def test_indexed_alias_of_inert_generated_helper_cannot_bypass_effect_gate():
+    caller = _method("m1", status="authoring")
+    inert = _method("m2", status="complete")
+    b = SimpleNamespace(member=caller, program={"members": [caller, inert]})
+    # No host id: the symbol was discovered through the external API index.
+    alias = {"kind": "METHOD", "owner": "Feature", "name": inert["name"],
+             "parameters": [], "return_type": "void"}
+    assert not selectable_generated_call(b, alias, require_effect=True)
+    assert selectable_generated_call(b, alias, require_effect=False)
+    inert["body"] = [{"id": "n4", "op": "assign",
+                      "target": "this.progress", "value": "4"}]
+    assert selectable_generated_call(b, alias, require_effect=True)
+
+
+def test_end_to_end_effect_path_requires_reachable_leaf_action():
+    from minecraft_mod_ai.incremental_java_author import _assert_live_behavior_entrypoints
+
+    registration = _method("m1", body=[
+        {"id": "n1", "op": "register", "handler": "listener"}])
+    registration["registrar"] = True
+    listener = _method("m2", body=[
+        {"id": "n2", "op": "call", "target_member_id": "m3"}])
+    listener["event"] = {"event_id": "sample.Events#ACTION"}
+    leaf = _method("m3", body=[
+        {"id": "n3", "op": "return", "value": ""},
+        {"id": "n4", "op": "assign", "target": "this.progress", "value": "1"}])
+    program = {"members": [registration, listener, leaf]}
+    import pytest
+    with pytest.raises(RuntimeError, match="NO_OBSERVABLE_ACTION"):
+        _assert_live_behavior_entrypoints(program)
+    leaf["body"] = [{"id": "n5", "op": "assign",
+                     "target": "this.progress", "value": "1"}]
+    _assert_live_behavior_entrypoints(program)

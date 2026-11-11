@@ -269,9 +269,11 @@ class IncrementalJavaBuilder:
         # restarted model must not treat the same already-authored call as new.
         self._semantic_operation_keys = {}
         for restored in self.program["members"]:
-            scope = initial_scope(restored) if restored.get("kind") == "method" else {"locals": []}
+            nodes = tuple(walk_nodes(restored.get("body") or ()))
+            local_names = _member_local_names(restored, nodes)
+            scope = {"locals": [{"name": name} for name in local_names]}
             signatures = {
-                key for node in walk_nodes(restored.get("body") or ())
+                key for node in nodes
                 if (key := _semantic_operation_key(node, scope)) is not None
             }
             if signatures:
