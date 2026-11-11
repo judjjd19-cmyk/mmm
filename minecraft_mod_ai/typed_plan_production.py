@@ -1553,6 +1553,20 @@ def generate_typed_plan_module(
             _assert_host_owned_or_absent(root, path, marker="// MMM:TYPED_STATE_LIFECYCLE_OWNER")
         files.update(lifecycle)
 
+    # A resumed project can retain a previous state transport while the new
+    # authored design no longer asks for one. Replace that old server transport
+    # with a server-only stub before pruning its client and codec files; an old
+    # generated initializer may still invoke AuthoredNetworkSync.register().
+    if raw_network_sync is None:
+        stale_sync_path = (
+            f"src/main/java/{package_name.replace('.', '/')}/AuthoredNetworkSync.java"
+        )
+        if (root / stale_sync_path).exists():
+            _assert_host_owned_or_absent(
+                root, stale_sync_path, marker="// MMM:TYPED_NETWORK_SYNC_OWNER"
+            )
+            files.update(_server_only_network_policy_files(package_name))
+
     # Validate stale host artifacts before modifying any generated files.
     # A user-owned Java source with the same path must never be deleted.
     for relative, marker in _obsolete_network_artifacts(package_name, files).items():
@@ -1598,6 +1612,13 @@ def generate_typed_plan_module(
                 info,
                 entrypoint=f"{package_name}.AuthoredNetworkClient",
             )
+    else:
+        # Even a fully removed network platform module must not leave an
+        # earlier client entrypoint in Fabric metadata after Java retirement.
+        remove_client_entrypoint(
+            info,
+            entrypoint=f"{package_name}.AuthoredNetworkClient",
+        )
     if raw_resource_policy is not None:
         package_path = package_name.replace(".", "/")
         accessibility_path = (

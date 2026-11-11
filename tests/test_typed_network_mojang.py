@@ -517,3 +517,21 @@ def test_retire_exact_client_entrypoint_only(tmp_path):
     assert data["entrypoints"]["client"] == ["example.mod.OtherClient"]
     remove_client_entrypoint(info, entrypoint="example.mod.AuthoredNetworkClient")
     assert json.loads(metadata.read_text(encoding="utf-8")) == data
+
+
+def test_removed_network_module_uses_server_only_stub_for_stale_initializer(tmp_path):
+    # The stale server entrypoint cannot be allowed to continue publishing
+    # packets when a new plan does not authorize network synchronization.
+    from minecraft_mod_ai.typed_plan_production import (
+        _server_only_network_policy_files,
+        _obsolete_network_artifacts,
+    )
+    package = "example.mod"
+    stub = _server_only_network_policy_files(package)
+    server = stub["src/main/java/example/mod/AuthoredNetworkSync.java"]
+    assert "public static void register()" in server
+    assert "ServerPlayNetworking.send" not in server
+    assert "clientboundStateTransportEnabled()" in server
+    obsolete = _obsolete_network_artifacts(package, stub)
+    assert "src/client/java/example/mod/AuthoredNetworkClient.java" in obsolete
+    assert "src/main/java/example/mod/AuthoredStateSyncPayload.java" in obsolete
