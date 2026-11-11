@@ -293,6 +293,14 @@ class IncrementalJavaBuilder:
         self.identities = {m["id"] for m in self.program["members"]} | self.history.keys()
         from .source_ui_callback_authoring import seed_source_ui_callbacks
         seed_source_ui_callbacks(self, initial=program is None)
+        # The host owns the checked event ABI and source-task dependencies.
+        # Do not ask a small model to discover or recreate a known registration.
+        from .incremental_java_work_order import (
+            build_incremental_work_graph, seed_unambiguous_native_registrations,
+        )
+        self.source_work_graph = build_incremental_work_graph(self.api, behaviors)
+        if program is None and seed_unambiguous_native_registrations(self):
+            self._persist_partial_program()
 
     def _persist_partial_program(self):
         """Save only host-accepted AST as a recoverable work checkpoint.
@@ -341,6 +349,11 @@ class IncrementalJavaBuilder:
         from .incremental_java_progress import declaration_feedback
         task["last_declaration"] = declaration_feedback(self)
         task.update(self.rejection)
+        if self.source_work_graph and self.member is not None:
+            from .incremental_java_work_order import member_work_summary
+            summary = member_work_summary(self.source_work_graph, self.member)
+            if summary:
+                task["source_work_obligations"] = summary
         task.update(extra or {})
         return task
 
