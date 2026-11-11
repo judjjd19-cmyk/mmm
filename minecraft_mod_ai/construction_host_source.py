@@ -319,6 +319,22 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                         },
                         behaviors=behavior_rows, legacy_author=compose_first_pass_java,
                     )
+                if (incremental_state.get("engine") == "host_members"
+                        and not context.get("source_owned_work_graph")):
+                    # The AST author may have switched strategies during the
+                    # FIRST creation pass. Preserve that graph in the outer
+                    # compiler/repair context too; a temporary child dict
+                    # alone would lose its source ownership on return.
+                    from .incremental_java_work_order import build_host_member_source_graph
+                    recovered_graph = build_host_member_source_graph(
+                        behavior_rows, prompt["runtime_state_bindings"],
+                        context.get("symbols") or {}, prompt["available_fabric_callbacks"],
+                    )
+                    if recovered_graph is None:
+                        raise HostJavaConstructionError(
+                            "JAVA_HOST_MEMBER_FALLBACK_SOURCE_GRAPH_UNAVAILABLE")
+                    context["host_source_owned"] = True
+                    context["source_owned_work_graph"] = recovered_graph
             acceptance = (context.get("feature_work_order") or {}).get("acceptance") or {}
             budget = acceptance.get("max_compiler_repair_attempts", 2)
             if type(budget) is not int or budget < 0:
