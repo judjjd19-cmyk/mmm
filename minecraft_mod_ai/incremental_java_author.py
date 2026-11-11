@@ -228,7 +228,7 @@ def _reject_current_self_call(member, node):
 
 
 class IncrementalJavaBuilder:
-    def __init__(self, router, spec, messages, context, behaviors, program=None):
+    def __init__(self, router, spec, messages, context, behaviors, program=None, *, resume_partial=False):
         self.router, self.spec, self.context = router, spec, context
         state = context.setdefault("incremental_state", {})
         self._incremental_state = state
@@ -238,19 +238,20 @@ class IncrementalJavaBuilder:
         # Older partial checkpoints may contain helpers marked complete even
         # though their bodies only declared more helpers or returned success
         # codes. Reopen those obligations instead of trusting that flag.
-        for restored in self.program["members"]:
-            if (restored.get("implementation_status") == "complete"
-                    and restored.get("kind") == "method"
-                    and restored.get("metadata", {}).get("return_type", "void") == "void"
-                    and not _member_has_potential_effect(restored, program=self.program)):
-                restored["implementation_status"] = "pending"
-                # A void no-op return in an older checkpoint is not a valid
-                # implementation. Remove the unreachable terminal so resumed
-                # authoring can append real operations before completion.
-                body = restored.get("body") or []
-                if (body and body[-1].get("op") == "return"
-                        and not body[-1].get("value")):
-                    body.pop()
+        if resume_partial:
+            for restored in self.program["members"]:
+                if (restored.get("implementation_status") == "complete"
+                        and restored.get("kind") == "method"
+                        and restored.get("metadata", {}).get("return_type", "void") == "void"
+                        and not _member_has_potential_effect(restored, program=self.program)):
+                    restored["implementation_status"] = "pending"
+                    # A void no-op return in an older partial checkpoint is
+                    # not valid completion. Compilation repair must instead
+                    # preserve the original source byte for byte until mapped.
+                    body = restored.get("body") or []
+                    if (body and body[-1].get("op") == "return"
+                            and not body[-1].get("value")):
+                        body.pop()
         # Replay accepted host AST nodes, but finish only incomplete methods.
         self.pending = deque(member for member in self.program["members"]
             if member.get("kind") != "field" and member.get("implementation_status") != "complete")
@@ -603,4 +604,4 @@ def compose_incremental_feature(router, spec, messages, *, construction_context,
                 or not isinstance(saved.get("members"), list)):
             raise ValueError("JAVA_INCREMENTAL_PARTIAL_CHECKPOINT_INVALID")
     return IncrementalJavaBuilder(router, spec, messages, construction_context,
-                                  behaviors, program=saved).finish()
+                                  behaviors, program=saved, resume_partial=saved is not None).finish()

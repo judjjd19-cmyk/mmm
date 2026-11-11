@@ -61,7 +61,7 @@ def test_old_checkpoint_reopens_inert_void_method(monkeypatch):
     program = {"schema": "mmm/incremental-java-v1", "package": "demo",
                "class_name": "Feature", "members": [inert, effectful]}
     b = IncrementalJavaBuilder(None, {}, [], {"incremental_state": {"api": object()}},
-                               [{"intent": "any"}], program=program)
+                               [{"intent": "any"}], program=program, resume_partial=True)
     assert [m["id"] for m in b.pending] == ["m2"]
     assert next(m for m in b.program["members"] if m["id"] == "m3")["implementation_status"] == "complete"
 
@@ -180,3 +180,27 @@ def test_end_to_end_effect_path_requires_reachable_leaf_action():
     leaf["body"] = [{"id": "n5", "op": "assign",
                      "target": "this.progress", "value": "1"}]
     _assert_live_behavior_entrypoints(program)
+
+
+def test_compiler_repair_does_not_mutate_existing_candidate_source(monkeypatch):
+    from minecraft_mod_ai import source_ui_callback_authoring as callbacks
+    monkeypatch.setattr(callbacks, "seed_source_ui_callbacks", lambda *a, **k: None)
+
+    old = _method("m2", status="complete", body=[
+        {"id": "n1", "op": "return", "value": ""}])
+    program = {"schema": "mmm/incremental-java-v1", "package": "demo",
+               "class_name": "Feature", "members": [old]}
+    context = {"incremental_state": {"api": object()}}
+    b = IncrementalJavaBuilder(None, {}, [], context,
+                               [{"intent": "any"}], program=program)
+    retained = b.program["members"][0]
+    assert retained["body"] == old["body"]
+    assert retained["implementation_status"] == "complete"
+    assert not b.pending
+
+    resumed = IncrementalJavaBuilder(None, {}, [], context,
+                                     [{"intent": "any"}], program=program,
+                                     resume_partial=True)
+    assert [m["id"] for m in resumed.pending] == ["m2"]
+    assert resumed.program["members"][0]["body"] == []
+    assert program["members"][0]["body"] == old["body"]
