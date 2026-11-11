@@ -117,3 +117,35 @@ def test_planet_colonization_not_routed_through_damage_event_even_with_world_dat
     assert any(row["reason"] == "occurrence_hook_not_owned"
                for row in choice["producer_obligations"])
     assert not choice["verified_behavior_ids"]
+
+
+def test_no_callback_keeps_all_runtime_read_producer_dependencies():
+    result = select_feature_execution_route(
+        [{"behavior_id": "calendar", "trigger": "Custom calendar advances",
+          "runtime_state_reads": ["game_time", "crop_registry"],
+          "effects": "Update the available crops"}],
+        {
+            "game_time": {"binding": "world_state",
+                          "semantic_status": "host_classified_unbound_read"},
+            "crop_registry": {"binding": "world_state",
+                              "semantic_status": "host_classified_unbound_read"},
+        },
+        {"net.minecraft.server.MinecraftServer": {
+            "kind": "CLASS", "owner": "net.minecraft.server.MinecraftServer", "access": 1}},
+        [],
+    )
+    assert result["route"] == "source_owned_java"
+    assert {row.get("name") for row in result["producer_obligations"]} >= {
+        "game_time", "crop_registry",
+    }
+    from minecraft_mod_ai.feature_source_work_graph import build_source_work_graph
+    graph = build_source_work_graph(
+        [{"behavior_id": "calendar",
+          "runtime_state_reads": ["game_time", "crop_registry"]}],
+        producer_obligations=result["producer_obligations"],
+        inspected_hooks=[],
+    )
+    assert {row["name"] for row in graph["tasks"]
+            if row["kind"] == "runtime_producer"} == {
+        "game_time", "crop_registry",
+    }

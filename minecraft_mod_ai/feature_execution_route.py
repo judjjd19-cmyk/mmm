@@ -28,6 +28,24 @@ def select_feature_execution_route(
     from .host_rule_provenance import RuleMissingRuntimeProducer
     from .source_owned_hook import _event_candidates_for_occurrence
 
+    def missing_sources_without_callback(behavior_id, behavior):
+        # A missing source-site event must not erase the *different* duty to
+        # produce every runtime value the effect needs. Previously, 'continue'
+        # discarded those reads whenever no suitable event was indexed.
+        for state_name in dict.fromkeys(behavior.get("runtime_state_reads") or ()):
+            if not isinstance(state_name, str) or not state_name.strip():
+                raise ValueError("FEATURE_EXECUTION_RUNTIME_READ_NAME_INVALID")
+            obligations.append({
+                "behavior_id": behavior_id,
+                "name": state_name,
+                "reason": "no_inspected_semantic_source",
+                "required_action": (
+                    "After implementing an original-occurrence hook, derive "
+                    "this read from a real inspected callback/world/input "
+                    "producer; never invent a scalar or constant."
+                ),
+            })
+
     event_ids = {str(row.get("event_id") or "") for row in callbacks}
     planner = RuntimeSourcePlanner(symbols)
     obligations: list[dict[str, Any]] = []
@@ -61,6 +79,7 @@ def select_feature_execution_route(
             obligations.append({"behavior_id": behavior_id,
                                 "reason": "no_inspected_callback",
                                 "required_action": "implement and register an actual callback/mixin hook"})
+            missing_sources_without_callback(behavior_id, behavior)
             continue
         # A real callback that exposes a player or world is not automatically
         # the occurrence of the requested action. In the captured production
@@ -86,6 +105,7 @@ def select_feature_execution_route(
                     "semantically unrelated Fabric callback"
                 ),
             })
+            missing_sources_without_callback(behavior_id, behavior)
             continue
         try:
             eligible, _ = bind_runtime_sources(
