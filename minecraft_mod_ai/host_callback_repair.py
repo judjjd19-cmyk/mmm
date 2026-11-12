@@ -109,9 +109,10 @@ def repair_callback_body(router, *, raw, node, original, frame, diagnostic,
     plans = ((runtime_value_producer_plans or {}).get(
         str(selected["behavior_id"])) or {})
     for value in runtime_inputs:
-        original = plans.get(value["observation"]) or {}
-        if value["name"].startswith("__mmmRuntimeValue") and original.get("key_types"):
-            value["key_types"] = dict(original["key_types"])
+        producer_plan = plans.get(value["observation"]) or {}
+        if (value["name"].startswith("__mmmRuntimeValue")
+                and producer_plan.get("key_types")):
+            value["key_types"] = dict(producer_plan["key_types"])
     frame["host_runtime_value_inputs"] = runtime_inputs
     types = [kind for kind, _ in parameters]
     from .construction_file_api_evidence import FileAPIEvidence
