@@ -195,10 +195,99 @@ def validate_live_runtime_value(expression: str, source_name: str, callback_para
     return expression
 
 
+def inspected_live_value_type(expression: str, callback_params, symbols) -> str:
+    """Derive the return type from a reachable, inspected Java member only.
+
+    A free-text getter string cannot authorize an Object-typed producer: that
+    destroys the numeric/String/collection ABI required by downstream effects.
+    """
+    from .java_region_parser import _parse, _text
+
+    if not isinstance(symbols, Mapping) or not symbols:
+        raise ValueError("SOURCE_RUNTIME_LIVE_SYMBOLS_REQUIRED")
+    params = {
+        str(row["name"]): str(row["type"])
+        for row in callback_params
+        if isinstance(row, Mapping) and row.get("name") and row.get("type")
+    }
+    raw, root = _parse(
+        "class MmmRuntimeType { Object read() { return "
+        + expression + "; } }")
+    methods = []
+    todo = [root]
+    while todo:
+        node = todo.pop()
+        if node.type == "method_declaration":
+            methods.append(node)
+        todo.extend(node.named_children)
+    if len(methods) != 1:
+        raise ValueError("SOURCE_RUNTIME_LIVE_EXPRESSION_INVALID")
+    returns = [node for node in methods[0].child_by_field_name("body").named_children
+               if node.type == "return_statement"]
+    if len(returns) != 1 or len(returns[0].named_children) != 1:
+        raise ValueError("SOURCE_RUNTIME_LIVE_EXPRESSION_INVALID")
+    value_node = returns[0].named_children[0]
+
+    def owners(kind):
+        found, pending = set(), [kind]
+        while pending:
+            current = pending.pop()
+            if current in found:
+                continue
+            found.add(current)
+            row = symbols.get(current)
+            if isinstance(row, Mapping):
+                pending.extend(
+                    value for value in (
+                        row.get("superclass"), *(row.get("interfaces") or ()))
+                    if isinstance(value, str))
+        return found
+
+    def resolve(node):
+        if node.type == "identifier":
+            return params.get(_text(raw, node))
+        if node.type not in {"method_invocation", "field_access"}:
+            return None
+        receiver = node.child_by_field_name("object")
+        member = node.child_by_field_name(
+            "name" if node.type == "method_invocation" else "field")
+        if receiver is None or member is None:
+            return None
+        kind = resolve(receiver)
+        if kind is None:
+            return None
+        method_name = _text(raw, member)
+        desired_kind = ("METHOD" if node.type == "method_invocation"
+                        else "FIELD")
+        if desired_kind == "METHOD":
+            args = node.child_by_field_name("arguments")
+            if args is not None and args.named_children:
+                return None  # exact zero-argument producer, not guessed arg ABI
+        candidates = {
+            row.get("return_type")
+            for row in symbols.values()
+            if isinstance(row, Mapping)
+            and row.get("kind") == desired_kind
+            and row.get("owner") in owners(kind)
+            and row.get("name") == method_name
+            and bool(int(row.get("access") or 0) & 1)
+            and not row.get("static")
+            and not bool(int(row.get("access") or 0) & 8)
+            and (desired_kind == "FIELD" or not row.get("parameters"))
+            and row.get("return_type") not in {None, "void"}
+        }
+        return next(iter(candidates)) if len(candidates) == 1 else None
+
+    resolved = resolve(value_node)
+    if not isinstance(resolved, str) or not resolved:
+        raise ValueError("SOURCE_RUNTIME_LIVE_TYPE_NOT_INSPECTED")
+    return resolved
+
+
 def plan_runtime_value(
     router, *, behavior: Mapping, source_name: str, callback_params,
     binding=None, source_records=(), compiler_diagnostic="",
-    required_java_type=None,
+    required_java_type=None, symbols=None,
 ):
     """Materialize one real typed value expression with explicit provenance.
 
@@ -278,9 +367,6 @@ def plan_runtime_value(
         key_types = ({key: _java_type(child) for key, child in value.items()}
                      if isinstance(value, dict) else {})
     else:
-        result_type = "java.lang.Object"
-        if required_java_type:
-            result_type = required_java_type
         expression = _request(
             router, _LIVE_SCHEMA, evidence,
             name="runtime_value_live_" + hashlib.sha256(
@@ -296,7 +382,11 @@ def plan_runtime_value(
         )["expression"]
         expression = validate_live_runtime_value(
             expression, source_name, callback_params)
-        provenance = "callback_source_unverified"
+        result_type = inspected_live_value_type(
+            expression, callback_params, symbols)
+        if required_java_type and result_type != required_java_type:
+            raise ValueError("SOURCE_RUNTIME_LIVE_REPAIR_TYPE_MISMATCH")
+        provenance = "checked_callback_member_type_unverified"
         key_types = {}
     return {
         "key_types": key_types,
