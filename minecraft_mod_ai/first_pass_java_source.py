@@ -734,6 +734,18 @@ def compose_first_pass_java(
                         )
                         callback_values[behavior_id] = compiled
                         runtime_inputs = list(compiled[2])
+                if source_work_graph is not None:
+                    # The immutable source duty exists independently of the
+                    # Java methods. Preserve it through repair/restart so
+                    # deleting both a producer and its call cannot pass javac.
+                    state = (construction_context or {}).get("incremental_state")
+                    if not isinstance(state, dict):
+                        raise ValueError("SOURCE_RUNTIME_VALUE_WORK_MANIFEST_OWNER_REQUIRED")
+                    manifest = state.setdefault("required_runtime_value_producers", {})
+                    if behavior_id in manifest:
+                        raise ValueError("SOURCE_RUNTIME_VALUE_WORK_MANIFEST_DUPLICATE")
+                    manifest[behavior_id] = sorted(
+                        slot["source_name"] for slot in value_slots)
                 if value_slots:
                     value_producers[behavior_id] = tuple(value_slots)
                     for slot in value_slots:
