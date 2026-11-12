@@ -85,6 +85,20 @@ _INPUTS = ("settings.gradle", "settings.gradle.kts", "build.gradle", "build.grad
            "gradle/gradle-wrapper.properties", "gradle/gradle-daemon-jvm.properties")
 
 
+def java_job_requires_target_classpath(specification) -> bool:
+    """Require an inspected JVM for any Java feature authoring entrypoint.
+
+    An empty optional model slot list means the host owns declarations, not
+    that Java callback source can be built without the target's real Fabric
+    classpath. Keep this decision independent of prompt size and content.
+    """
+    if not isinstance(specification, dict) or specification.get("language") != "java":
+        return False
+    bindings = specification.get("bindings")
+    feature = isinstance(bindings, dict) and bool(bindings.get("request_feature_entrypoint"))
+    return bool(specification.get("slots")) or feature
+
+
 def _config_signature(root: Path) -> tuple[tuple[str, str], ...]:
     # Do not reuse an old classpath when this Fabric project's declared
     # dependencies or Gradle configuration have changed.
