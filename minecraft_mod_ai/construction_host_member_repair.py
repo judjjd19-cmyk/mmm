@@ -119,7 +119,8 @@ def repair_compiler_member(router, source: str, diagnostic: str, *,
                            owner: str, api_evidence: dict, attempt: int,
                            prerequisite_api=(), state_access=(), behaviors=(),
                            runtime_state_bindings=(), source_platform_records="[]",
-                           source_platform_side="COMMON") -> str:
+                           source_platform_side="COMMON",
+                           owned_runtime_records="[]") -> str:
     from .host_java_imports import host_add_verified_imports
 
     checked_constructor = _javac_constructor_repair(
@@ -144,6 +145,7 @@ def repair_compiler_member(router, source: str, diagnostic: str, *,
             source, selected_name=original.split("{", 1)[0].strip()),
         runtime_state_bindings=runtime_state_bindings,
         source_platform_records=source_platform_records,
+        owned_runtime_records=owned_runtime_records,
     )
     if callback_repair is not None:
         updated = (raw[:node.start_byte] + callback_repair.encode("utf-8")

@@ -34,7 +34,8 @@ def _publish_native_repair(revised, selected, receipts, bindings, predicate):
 def repair_callback_body(router, *, raw, node, original, frame, diagnostic,
                          target_path, symbols, behaviors, api_evidence,
                          prerequisite_api, neighbor_signatures, attempt,
-                         runtime_state_bindings=(), source_platform_records="[]"):
+                         runtime_state_bindings=(), source_platform_records="[]",
+                         owned_runtime_records="[]"):
     """Return an operation-compiled replacement or None for other members."""
     name = _text(raw, node.child_by_field_name("name"))
     selected = None
@@ -83,9 +84,14 @@ def repair_callback_body(router, *, raw, node, original, frame, diagnostic,
             router, behavior=selected, source_name=observed_source,
             callback_params=callback_params,
             binding=dict(runtime_state_bindings).get(observed_source),
-            source_records=(json.loads(source_platform_records)
-                            if isinstance(source_platform_records, str)
-                            else source_platform_records),
+            source_records=[
+                *(json.loads(source_platform_records)
+                  if isinstance(source_platform_records, str)
+                  else source_platform_records),
+                *(json.loads(owned_runtime_records)
+                  if isinstance(owned_runtime_records, str)
+                  else owned_runtime_records),
+            ],
             compiler_diagnostic=diagnostic,
             required_java_type=required_type,
         )

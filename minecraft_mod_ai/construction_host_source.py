@@ -536,5 +536,6 @@ def _repair_context(spec, context, name, owner, prompt, state_access, behaviors,
             "state_access": state_access, "behaviors": behaviors,
             "runtime_state_bindings": _repair_runtime_bindings(spec, receipts),
             "source_platform_records": spec.get("bindings", {}).get("source_platform_records_json") or "[]",
+            "owned_runtime_records": spec.get("bindings", {}).get("owned_runtime_records_json") or "[]",
             "source_platform_side": spec.get("side") or "COMMON",
             "attempt": attempt + 1}
