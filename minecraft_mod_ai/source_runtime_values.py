@@ -68,6 +68,15 @@ def _request(router, schema, task, *, name: str, instruction: str):
     return _validate_native_arguments(result, schema)
 
 
+def _reject_duplicate_map_keys(pairs):
+    value = {}
+    for key, item in pairs:
+        if key in value:
+            raise ValueError("SOURCE_RUNTIME_DATA_DUPLICATE_MAP_KEY: " + key)
+        value[key] = item
+    return value
+
+
 def _java_literal(value, *, depth=0, budget=None):
     if budget is None:
         budget = [0]
@@ -108,6 +117,28 @@ def _java_literal(value, *, depth=0, budget=None):
         ]
         return "java.util.Map.ofEntries(" + ", ".join(entries) + ")"
     raise ValueError("SOURCE_RUNTIME_DATA_TYPE_UNSUPPORTED")
+
+
+def render_runtime_value_dispatch(slots, callback_arguments: str):
+    """Host-only Java local declarations and the matching argument references."""
+    statements, names = [], []
+    seen = set()
+    for slot in slots:
+        plan = slot["plan"]
+        local_name = slot["local_name"]
+        if not local_name.startswith("__mmmRuntimeValue") or local_name in seen:
+            raise ValueError("SOURCE_RUNTIME_VALUE_LOCAL_IDENTITY_INVALID")
+        if plan["name"] != runtime_value_method(
+                slot["behavior_id"], slot["source_name"]):
+            raise ValueError("SOURCE_RUNTIME_VALUE_METHOD_IDENTITY_INVALID")
+        seen.add(local_name)
+        names.append(local_name)
+        statements.append(
+            "final " + plan["java_type"] + " " + local_name
+            + " = this." + plan["name"] + "("
+            + callback_arguments + ");"
+        )
+    return statements, names
 
 
 def _java_type(value):
@@ -221,8 +252,10 @@ def plan_runtime_value(
             ),
         )["json_value"]
         try:
-            value = json.loads(payload, parse_constant=lambda x: (
-                _ for _ in ()).throw(ValueError("nonfinite JSON")))
+            value = json.loads(
+                payload, object_pairs_hook=_reject_duplicate_map_keys,
+                parse_constant=lambda x: (
+                    _ for _ in ()).throw(ValueError("nonfinite JSON")))
         except (ValueError, TypeError) as exc:
             raise ValueError("SOURCE_RUNTIME_DATA_INVALID_JSON: " + source_name) from exc
         result_type = _java_type(value)
@@ -234,8 +267,8 @@ def plan_runtime_value(
         provenance = "model_authored_configuration_unverified"
     else:
         result_type = "java.lang.Object"
-        if required_java_type and result_type != required_java_type:
-            raise ValueError("SOURCE_RUNTIME_LIVE_REPAIR_TYPE_MISMATCH")
+        if required_java_type:
+            result_type = required_java_type
         expression = _request(
             router, _LIVE_SCHEMA, evidence,
             name="runtime_value_live_" + hashlib.sha256(
