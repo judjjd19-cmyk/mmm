@@ -977,18 +977,29 @@ def compose_first_pass_java(
                 inputs.extend(row["name"] for row in compiled[2])
             condition, effect = host_unit["host_condition_method"], host_unit["host_effect_method"]
             arguments = ", ".join(inputs)
+            callback_arguments = ", ".join(
+                inputs[:len(callback_parameter_metadata(unit_event))])
+            observers = observer_methods.get(host_unit["host_handler_behavior"], ())
             history = clock_histories.get(host_unit["host_handler_behavior"])
             if history:
                 field, _ = history
                 world = inputs[0]
+                active = " && ".join([
+                    f"this.{condition}({arguments})",
+                    *(f"this.{observer}({callback_arguments})"
+                      for observer in observers),
+                ])
                 statement = (
-                    f"if (!this.{condition}({arguments})) {{\n"
+                    f"if (!({active})) {{\n"
                     f"    this.{field}.remove({world});\n    return;\n}}\n"
                     f"if (!this.{field}.contains({world}) && this.{effect}({arguments})) {{\n"
                     f"    this.{field}.add({world});\n}}"
                 )
             else:
-                statement = render_callback_dispatch(condition, effect, arguments, results)
+                statement = render_callback_dispatch(
+                    condition, effect, arguments, results,
+                    observers=observers, observer_arguments=callback_arguments,
+                )
             parts["source"] = frame["prefix"] + setup + statement + frame["suffix"]
             return
         # Inference receives a projected view of this member's signatures and behavior.
@@ -1026,7 +1037,8 @@ def compose_first_pass_java(
             "implementation_requirements": task["implementation_requirements"],
             "member_role": (
                 "register_callback" if selected_host_unit.get("host_required_behavior")
-                else "test_callback_condition" if selected_host_unit.get("host_condition_behavior")
+                else "test_callback_condition" if (selected_host_unit.get("host_condition_behavior")
+                                                   or selected_host_unit.get("host_observer_behavior"))
                 else "implement_callback_effects" if (selected_host_unit.get("host_handler_behavior")
                                                       or selected_host_unit.get("host_effect_behavior"))
                 else "supporting_member"
@@ -1040,6 +1052,7 @@ def compose_first_pass_java(
             "current_unit_purpose": purpose,
             "bound_runtime_values": runtime_inputs,
             "assigned_behavior": owned_behavior,
+            "observed_source_name": selected_host_unit.get("observed_source_name") or "",
             "source_platform_record": selected_host_unit.get("source_platform_record"),
             "source_platform_record_ref": selected_host_unit.get("source_platform_record_ref"),
             "runtime_state_observations": {
@@ -1067,9 +1080,9 @@ def compose_first_pass_java(
         }
         if source_work_graph is not None and owned_behavior_id:
             from .feature_source_work_graph import member_source_work
-            body_task["source_owned_work"] = member_source_work(
-                source_work_graph, owned_behavior_id,
-                member_role=body_task["member_role"])
+            body_task["source_owned_work"] = _scoped_observer_work(
+                source_work_graph, owned_behavior_id, selected_host_unit,
+                body_task["member_role"])
         if host_mode and unit_event:
             # Free-text gameplay retrieval can have no target matches. The
             # selected real callback still provides exact receiver and return
@@ -1088,7 +1101,8 @@ def compose_first_pass_java(
             body_task["callback_input_api"] = callback_api_index.callback_member_records(
                 callback_types,
                 intent=purpose,
-                predicate=bool(selected_host_unit.get("host_condition_behavior")),
+                predicate=bool(selected_host_unit.get("host_condition_behavior")
+                               or selected_host_unit.get("host_observer_behavior")),
             )
         if not host_mode:
             # Without the host's initial evidence payload this is the only
@@ -1130,7 +1144,8 @@ def compose_first_pass_java(
             parts["source"] = author_indexed_callback_body(
                 router, body_messages, data_name=action, frame=frame,
                 api_index=callback_api_index, task=body_task,
-                predicate=bool(selected_host_unit.get("host_condition_behavior")),
+                predicate=bool(selected_host_unit.get("host_condition_behavior")
+                               or selected_host_unit.get("host_observer_behavior")),
                 effect_receipt=bool(selected_host_unit.get("host_effect_behavior")),
                 state_owners=state_owners(json.loads(bindings.get("shared_state_contract_json") or "{}")),
             )
