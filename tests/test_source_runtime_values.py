@@ -284,3 +284,36 @@ def test_compile_failure_resume_restores_original_value_obligations_and_graph():
     stale = dict(candidate)
     del stale["runtime_value_manifest_json"]
     assert load_candidate(stale, {}, True) == {}
+
+
+def test_authored_collection_predicates_use_real_keys_and_checked_numeric_inputs():
+    from minecraft_mod_ai.source_runtime_values import (
+        collection_predicate_options, lower_collection_predicate,
+    )
+    inputs = [{
+        "name": "__mmmRuntimeValueData", "type": "java.util.Map",
+        "key_types": {"boundary": "long", "enabled": "boolean"},
+    }]
+    numbers = {"world_time": ("long", "__mmmRuntime0")}
+    schemas = collection_predicate_options(inputs, numbers)
+    assert len(schemas) == 3
+    assert all("map_id" in schema["properties"] for schema in schemas)
+    present = lower_collection_predicate(
+        {"map_id": "__mmmRuntimeValueData",
+         "key": "boundary", "present": True}, inputs, numbers)
+    assert present == '__mmmRuntimeValueData.containsKey("boundary")'
+    predicate = lower_collection_predicate(
+        {"map_id": "__mmmRuntimeValueData", "key": "boundary",
+         "operator": "<=", "right_id": "world_time"}, inputs, numbers)
+    assert "instanceof java.lang.Number" in predicate
+    assert ".longValue()" in predicate
+    assert "__mmmRuntime0" in predicate
+    assert "get(\"boundary\")" in predicate
+    flag = lower_collection_predicate(
+        {"map_id": "__mmmRuntimeValueData", "key": "enabled",
+         "boolean_value": True}, inputs, numbers)
+    assert "java.lang.Boolean.TRUE.equals" in flag
+    with pytest.raises(ValueError, match="MAP_KEY_UNBOUND"):
+        lower_collection_predicate(
+            {"map_id": "__mmmRuntimeValueData", "key": "invented",
+             "present": True}, inputs, numbers)
