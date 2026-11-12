@@ -275,6 +275,8 @@ def plan_runtime_value(
             raise ValueError("SOURCE_RUNTIME_DATA_REPAIR_TYPE_MISMATCH")
         expression = _java_literal(value)
         provenance = "model_authored_configuration_unverified"
+        key_types = ({key: _java_type(child) for key, child in value.items()}
+                     if isinstance(value, dict) else {})
     else:
         result_type = "java.lang.Object"
         if required_java_type:
@@ -295,7 +297,9 @@ def plan_runtime_value(
         expression = validate_live_runtime_value(
             expression, source_name, callback_params)
         provenance = "callback_source_unverified"
+        key_types = {}
     return {
+        "key_types": key_types,
         "name": runtime_value_method(behavior_id, source_name),
         "source_name": source_name,
         "java_type": result_type, "expression": expression,
