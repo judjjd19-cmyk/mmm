@@ -720,6 +720,7 @@ def compose_first_pass_java(
                                     callback_params=callback_parameter_metadata(event),
                                     binding=runtime_bindings.get(name),
                                     source_records=[*source_records, *owned_records],
+                                    symbols=symbol_index,
                                 )
                                 value_slots.append({
                                     **slot, "plan": producer, "behavior_id": behavior_id,
