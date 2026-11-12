@@ -1,0 +1,52 @@
+# MMM source-ownership and semantic-effect audit (2026-11-13)
+
+## Scope and assurance
+
+Repository: `judjjd19/mmm`; baseline: `main` at `707e2211`.
+Checked the complete repository tree (2,394 tracked blobs). Retrieved **all 699 `minecraft_mod_ai/**/*.py` production Python files** and all 33 additional `tools/*.py`, `scripts/*.py`, integration `.mjs`, project-owner `.java`, and top-level entrypoint files for broad static checks. Deep call-path review covered state reconciliation, route selection, runtime source work graph, source planning and event binding, Java first-pass authoring, repair, effect receipt validation, checkpointing, release gates and runtime controls. Inspected relevant tests and created new regression tests.
+
+**Limitations:** This is full source enumeration plus pattern-based inspection, **not** semantic line-by-line proof for every file. Tests, notebooks, Gradle/YAML templates and generated artifacts were inventoried, not all exhaustively semantically reviewed. The targeted tests are not claimed to pass: GitLab pipeline `3060839973` reported `ci_quota_exceeded` before starting jobs. No Minecraft server/Mineflayer E2E or full Colab run executed. Main remains unchanged.
+
+## Confirmed and repaired in this draft MR
+
+1. **Selected-callback runtime reads were resolved before the required source existed.** `first_pass_java_source.py` called `compile_callback_values()` for `season_start_times` and `crop_season_map` even though the work graph only planned producer obligations. The selected-event partition now creates separate observer-method units and enforces their presence before the callback effect.
+2. **New observer methods were lost in compiler repair.** `observeRuntime<source-work-id>` was not recognized by the specialized `host_callback_repair.py` path, allowing an unscoped generic Java rewrite. Recovery now reconstructs exact behavior/read identity and rejects unknown reserved names.
+3. **Unrelated getter falsely discharged a source observer.** Before repair, any receiver method or field access passed `validate_runtime_observation_predicate()`. The validator now requires member words corresponding to the named observation; original occurrence predicates cannot substitute for data producers.
+4. **Compiler repair could drop source-platform registry/data ownership.** `linkSourceRecord<id>` entered free-form member repair without its record. Recovery now retains the exact original source record and uses atomic statement authoring; unrecognized records fail closed.
+5. **Passive operations counted as gameplay effects.** `_executable_effect()` accepted logging, getter calls, object construction and thrown exceptions as successful feature effects. These no longer satisfy the structural effect gate; pure Java object/collection queries are excluded from `_effect_operation()`.
+6. **Empty optional Java model slots skipped real classpath verification.** Host-owned Java entrypoints now require the inspected Fabric classpath regardless of whether an optional model slot was requested.
+7. **Targeted tests needed a JDK.** The draft CI job now installs the JDK used by the Java-compiling tests. This CI configuration change is unverified until runners execute.
+
+## Still unresolved—do not claim release success
+
+### P0: Data producer/type mismatch
+
+`construction_behavior_state._resolve_unbound_state()` maps any read-only reference with no canonical writer to `world_state`. `structured_state_runtime._STATE_SCALAR_TYPES` supports only boolean, int, long, double and string. Thus independently authored read-only maps/tables (e.g. `crop_season_map`, `season_start_times`) do not become typed configuration/data producers automatically. The newly introduced `observeRuntime...` boolean gating methods cannot substitute for actual maps or transmit values into effects. A general solution must plan typed producer modules, materialize their source/data, bind typed outputs to consumers, and verify exact use and persistence when required. Hardcoded season/crop classes or prompt-specific fallbacks are prohibited.
+
+### P0: Work graph plan versus implemented behavior
+
+`feature_source_work_graph.build_source_work_graph()` records `runtime_producer`, `runtime_mutation`, `gameplay_effect`, `event_registration` dependencies, but task creation alone does not establish producer source bytes, callable bindings or runtime success. `completion_verified` is deliberately false in that planner; release verification needs independently proven source evidence for every obligation. Never set it true merely because Java compiled or a condition evaluated true.
+
+### P1: Structural effect proof versus semantic effect proof
+
+A checked non-getter call or field assignment can still mutate an unrelated object or detached temporary. The amended `_executable_effect()` is a **necessary** structural filter, not a game-action certification. Accept only effects connected to the original owned state/participant; route native state writes through `runtime_mutation_author` receipts, and prove behavior in runtime/GameTest/Mineflayer scenarios. For source-platform records, require registry/resource reachability, not just an arbitrary executable call.
+
+### P1: Production verification unavailable
+
+All jobs on the attempted GitLab pipeline were marked `ci_quota_exceeded` with `started_at=null`. No test result or runtime coverage was obtained. The new tests and earlier existing suites may still expose further defects. Keep the MR draft/unmerged.
+
+## Additional examined suspicious patterns not treated as confirmed faults
+
+- `final_artifact._has_symlink_hop()` returns `True` on OS error to **reject** unsafe paths (fail closed).
+- `work_graph._verified_receipt_digest()` returns `None` for invalid receipts; stored succeeded entries undergo independent integrity validation.
+- `mineflayer_bridge.close()`, `java_lsp.close()` suppress cleanup/shutdown errors; original error handling and actual validation occur elsewhere.
+- `generation_verifier_resilience` suppresses failure of an abort attempt, but returns an unavailable verifier receipt rather than a success.
+- `artifact_dependency_graph.build_from_files()` discards model/blockstate JSON parse exceptions while extracting edges. It is currently not found in an active GitLab call path; determine execution reachability before treating this as an active production failure.
+
+## Evidence and regression
+
+Existing reproduction: production trace `generate-content-00000002` with `RULE_RUNTIME_PRODUCER_REQUIRED`, missing `season_start_times` and `crop_season_map`.
+
+New/updated targeted tests: `test_source_owned_runtime_producer_handoff.py`, `test_host_callback_repair.py`, `test_source_runtime_observation_grounding.py`, `test_construction_classpath_contract.py`, `test_host_java_statement_author.py`, `test_construction_host_member_repair.py`. CI job: `verify_source_owned_runtime_producer_handoff`.
+
+**Acceptance contract for closure**: target classpath and typed source producer materialized; no missing runtime producer obligations; original trigger/callback provenance preserved across repair and resume; exact native/host state mutations verified; all target sources compile; independent GameTest plus Minecraft/Mineflayer interactions demonstrate requested behavior; final quality/release receipts match those runs.
