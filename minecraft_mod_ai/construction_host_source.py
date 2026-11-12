@@ -162,17 +162,20 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                         saved["source"], behaviors,
                         json.loads(saved_proof.get("receipts_json") or "null"))
                 from .source_runtime_values import verify_materialized_runtime_values
-                proof_json = _read_checkpoint(
-                    data_proof_path, identifier).get("proof_json")
-                if not isinstance(proof_json, str):
+                saved_source_plan = _read_checkpoint(data_proof_path, identifier)
+                proof_json = saved_source_plan.get("proof_json")
+                plans_json = saved_source_plan.get("plans_json")
+                if not isinstance(proof_json, str) or not isinstance(plans_json, str):
                     raise ValueError("SOURCE_RUNTIME_VALUE_CHECKPOINT_PROOF_MISSING")
                 materialized_proof = json.loads(proof_json)
+                required_plans = json.loads(plans_json)
                 if not isinstance(materialized_proof, dict) or (
                         "required_manifest" not in materialized_proof):
                     raise ValueError("SOURCE_RUNTIME_VALUE_CHECKPOINT_PROOF_MISSING")
                 saved_data_proof = verify_materialized_runtime_values(
                     saved["source"], behaviors,
-                    required_manifest=materialized_proof["required_manifest"])
+                    required_manifest=materialized_proof["required_manifest"],
+                    required_plans=required_plans)
                 saved_data_proof["compilation_verified"] = True
                 if saved_data_proof != materialized_proof:
                     raise ValueError("SOURCE_RUNTIME_VALUE_CHECKPOINT_PROOF_INVALID")
@@ -467,10 +470,13 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                     if (incremental_state.get("engine") == "host_members"
                             and "required_runtime_value_producers" not in incremental_state):
                         raise ValueError("SOURCE_RUNTIME_VALUE_WORK_MANIFEST_MISSING")
+                    data_plans = incremental_state.get(
+                        "runtime_value_producer_plans", {})
                     data_proof = verify_materialized_runtime_values(
                         source, behavior_rows,
                         required_manifest=incremental_state.get(
-                            "required_runtime_value_producers"))
+                            "required_runtime_value_producers"),
+                        required_plans=data_plans)
                     data_proof["compilation_verified"] = True
                     work_graph = incremental_state.get(
                         "runtime_value_source_work_graph")
@@ -506,6 +512,9 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
         _save_checkpoint(data_proof_path, identifier, {
             "proof_json": json.dumps(
                 data_proof, ensure_ascii=False, sort_keys=True),
+            "plans_json": json.dumps(
+                data_plans if data_proof["required_manifest"] is not None
+                else {}, ensure_ascii=False, sort_keys=True),
         })
         if data_proof["required_manifest"] is not None:
             _save_checkpoint(work_proof_path, identifier, {
