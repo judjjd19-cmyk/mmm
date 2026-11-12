@@ -16,6 +16,7 @@ Checked the complete repository tree (2,394 tracked blobs). Retrieved **all 699 
 5. **Passive operations counted as gameplay effects.** `_executable_effect()` accepted logging, getter calls, object construction and thrown exceptions as successful feature effects. These no longer satisfy the structural effect gate; pure Java object/collection queries are excluded from `_effect_operation()`.
 6. **Empty optional Java model slots skipped real classpath verification.** Host-owned Java entrypoints now require the inspected Fabric classpath regardless of whether an optional model slot was requested.
 7. **Targeted tests needed a JDK.** The draft CI job now installs the JDK used by the Java-compiling tests. This CI configuration change is unverified until runners execute.
+8. **Runtime verification could be marked unnecessary by default.** Although `CompleteProposal.external_runtime_required` defaulted to `True`, `complete_proposal_from_parts()` defaulted to `False` and normal `authored_production` calls omitted it. Meanwhile `complete_runtime_evidence.runtime_verification_passed(required=False)` returns true with no game evidence. The factory default is now `True`; explicit source-only opt-outs are still distinct from verified gameplay. Added `test_default_runtime_attestation.py`.
 
 ## Still unresolved—do not claim release success
 
