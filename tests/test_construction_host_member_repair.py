@@ -206,3 +206,53 @@ def test_identical_second_compiler_repair_still_fails():
             symbols={}, owner="example.Demo", api_evidence={}, attempt=1,
         )
     assert router.calls == 2
+
+
+def test_source_platform_repair_recovers_exact_record_not_generic_java():
+    import json
+    from minecraft_mod_ai.source_platform_member_units import source_platform_units
+
+    records = [{"record_ref": "resources_and_ui.registries[0]",
+                "record": {"kind": "registry", "name": "example_item"}}]
+    unit = source_platform_units(records, side="COMMON")[0]
+    source = ("package example;\npublic class Bridge {\n"
+              "private void " + unit["name"] + "() {\n"
+              "missingOwner();\n}\n}\n")
+
+    class ScopedRouter:
+        def __init__(self):
+            self.calls = []
+
+        def generate_java_source(self, *args, **kwargs):
+            raise AssertionError("Reserved source record cannot use unscoped Java")
+
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            self.calls.append(messages)
+            return {"statement": "example.Registry.registerItem();"} if len(
+                self.calls) == 1 else {"statement": ""}
+
+    router = ScopedRouter()
+    fixed = repair_compiler_member(
+        router, source, "Bridge.java:4: error: cannot find symbol", filename="Bridge.java",
+        target_path="src/main/java/example/Bridge.java", symbols={},
+        owner="example.Bridge", api_evidence={}, attempt=1,
+        source_platform_records=json.dumps(records), source_platform_side="COMMON",
+    )
+    assert "example.Registry.registerItem();" in fixed
+    assert len(router.calls) == 2
+    payload = json.loads(router.calls[0][0]["content"])
+    assert payload["source_platform_record_ref"] == records[0]["record_ref"]
+
+
+def test_unknown_source_platform_link_owner_never_enters_freeform_repair():
+    name = "linkSourceRecord" + "b" * 20
+    source = ("package example;\npublic class Bridge {\n"
+              "private void " + name + "() {\n"
+              "missingOwner();\n}\n}\n")
+    with pytest.raises(ValueError, match="SOURCE_PLATFORM_REPAIR_RECORD_REQUIRED"):
+        repair_compiler_member(
+            Router(), source, "Bridge.java:4: error: cannot find symbol",
+            filename="Bridge.java", target_path="src/main/java/example/Bridge.java",
+            symbols={}, owner="example.Bridge", api_evidence={}, attempt=1,
+            source_platform_records="[]",
+        )
