@@ -584,6 +584,7 @@ def verify_materialized_runtime_values(
         suffix = hashlib.sha256(behavior_id.encode()).hexdigest()[:20]
         handler = methods.get("handleBehavior" + suffix)
         active = []
+        immutable_config_inputs = set()
         for source_name in dict.fromkeys(behavior.get("runtime_state_reads") or ()):
             producer_name = runtime_value_method(behavior_id, source_name)
             method = methods.get(producer_name)
@@ -621,6 +622,10 @@ def verify_materialized_runtime_values(
                         "SOURCE_RUNTIME_VALUE_ORIGINAL_CONTENT_CHANGED: "
                         + source_name)
             local_name = runtime_value_local(behavior_id, source_name)
+            if (required is not None
+                    and original_plan.get("provenance")
+                        == "model_authored_configuration_unverified"):
+                immutable_config_inputs.add(local_name)
             declarations = []
             callback_calls = {"matchesBehavior" + suffix: False,
                               "applyBehavior" + suffix: False}
@@ -674,6 +679,32 @@ def verify_materialized_runtime_values(
                 raise ValueError("SOURCE_RUNTIME_VALUE_CONSUMER_MISSING: " + behavior_id)
             verify_callback_value_uses(
                 behavior, active, [_text(raw, condition), _text(raw, effect)])
+            if immutable_config_inputs:
+                # java.util.Map.ofEntries and List.of produce immutable values.
+                # A model may emit a syntactically valid mutator on these
+                # values; that fails at runtime with UnsupportedOperationException.
+                # Detect this misuse without forbidding legitimate mutations
+                # to independent game-world receivers.
+                immutable_mutators = {
+                    "put", "putAll", "remove", "clear", "replace",
+                    "replaceAll", "compute", "computeIfAbsent",
+                    "computeIfPresent", "merge", "add", "addAll",
+                    "set", "sort", "removeIf", "retainAll",
+                    "removeAll", "replaceAll",
+                }
+                pending_effect = [effect.child_by_field_name("body")]
+                while pending_effect:
+                    operation = pending_effect.pop()
+                    if operation.type == "method_invocation":
+                        receiver = operation.child_by_field_name("object")
+                        member = operation.child_by_field_name("name")
+                        if (receiver is not None and member is not None
+                                and _text(raw, receiver) in immutable_config_inputs
+                                and _text(raw, member) in immutable_mutators):
+                            raise ValueError(
+                                "SOURCE_RUNTIME_IMMUTABLE_CONFIGURATION_MUTATED: "
+                                + behavior_id)
+                    pending_effect.extend(operation.named_children)
             from .host_callback_body import _effect_operation
             effect_body = _text(raw, effect.child_by_field_name("body"))
             if (not _effect_operation("call", effect_body)
