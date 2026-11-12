@@ -294,7 +294,35 @@ def plan_runtime_value(
     }
 
 
-def verify_materialized_runtime_values(source: str, behaviors) -> dict:
+def normalize_runtime_value_manifest(manifest, behaviors):
+    """Canonical immutable obligations stamped by source authoring, not Java AST.
+
+    A self-describing Java file cannot prove completeness: compiler repair may
+    delete both a producer and its consumer and still compile successfully.
+    """
+    if not isinstance(manifest, Mapping):
+        raise ValueError("SOURCE_RUNTIME_VALUE_MANIFEST_REQUIRED")
+    behavior_reads = {
+        str(row["behavior_id"]): tuple(dict.fromkeys(
+            row.get("runtime_state_reads") or ()))
+        for row in behaviors
+    }
+    if set(manifest) != set(behavior_reads):
+        raise ValueError("SOURCE_RUNTIME_VALUE_MANIFEST_BEHAVIOR_DRIFT")
+    normalized = {}
+    for behavior_id, names in sorted(manifest.items()):
+        if (not isinstance(names, (list, tuple))
+                or any(not isinstance(name, str) or not name.strip()
+                       for name in names)
+                or len(set(names)) != len(names)):
+            raise ValueError("SOURCE_RUNTIME_VALUE_MANIFEST_INVALID")
+        if set(names) - set(behavior_reads[behavior_id]):
+            raise ValueError("SOURCE_RUNTIME_VALUE_MANIFEST_UNOWNED")
+        normalized[behavior_id] = sorted(names)
+    return normalized
+
+
+def verify_materialized_runtime_values(source: str, behaviors, *, required_manifest=None) -> dict:
     """Verify actual Java producer-to-consumer wiring after compiler repair.
 
     This is a source/ABI receipt, not proof that data equals the user's
@@ -313,15 +341,21 @@ def verify_materialized_runtime_values(source: str, behaviors) -> dict:
             name = node.child_by_field_name("name")
             if name is not None:
                 key = _text(raw, name)
-                if key in methods:
+                if (key.startswith(("produceRuntime", "observeRuntime", 
+                                      "handleBehavior", "matchesBehavior", "applyBehavior"))
+                        and key in methods):
                     raise ValueError("SOURCE_RUNTIME_VALUE_DUPLICATE_JAVA_METHOD: " + key)
-                methods[key] = node
+                methods.setdefault(key, node)
         pending.extend(node.named_children)
 
     if any(name.startswith("observeRuntime") for name in methods):
         # The previous boolean-only observer route could allow an effect to
         # run without ever exposing the required map/list/value to the effect.
         raise ValueError("SOURCE_RUNTIME_LEGACY_BOOLEAN_OBSERVER_FORBIDDEN")
+    required = (
+        normalize_runtime_value_manifest(required_manifest, behaviors)
+        if required_manifest is not None else None
+    )
     obligations = []
     for behavior in behaviors:
         behavior_id = str(behavior.get("behavior_id") or "")
@@ -334,7 +368,15 @@ def verify_materialized_runtime_values(source: str, behaviors) -> dict:
             producer_name = runtime_value_method(behavior_id, source_name)
             method = methods.get(producer_name)
             if method is None:
+                if required is not None and source_name in required[behavior_id]:
+                    raise ValueError(
+                        "SOURCE_RUNTIME_VALUE_REQUIRED_PRODUCER_MISSING: "
+                        + behavior_id + "/" + source_name)
                 continue
+            if required is not None and source_name not in required[behavior_id]:
+                raise ValueError(
+                    "SOURCE_RUNTIME_VALUE_MANIFEST_PRODUCER_UNEXPECTED: "
+                    + behavior_id + "/" + source_name)
             if handler is None:
                 raise ValueError("SOURCE_RUNTIME_VALUE_HANDLER_MISSING: " + behavior_id)
             returned_type = method.child_by_field_name("type")
@@ -399,6 +441,7 @@ def verify_materialized_runtime_values(source: str, behaviors) -> dict:
         "schema": "mmm/source-runtime-value-materialization-v1",
         "source_sha256": hashlib.sha256(source.encode("utf-8")).hexdigest(),
         "producers": obligations,
+        "required_manifest": required,
         "compilation_verified": False,
         "runtime_verified": False,
     }
