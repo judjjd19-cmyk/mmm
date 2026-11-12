@@ -201,13 +201,14 @@ def can_compose_first_pass_java(spec: Mapping[str, Any]) -> bool:
 def _owned_behavior_id(unit):
     return next((unit.get(key) for key in (
         "host_required_behavior", "host_handler_behavior", "host_condition_behavior",
-        "host_effect_behavior", "host_observer_behavior") if unit.get(key)), None)
+        "host_effect_behavior", "host_observer_behavior",
+        "host_value_producer_behavior") if unit.get(key)), None)
 
 
 def _scoped_observer_work(graph, behavior_id, unit, role):
     from .feature_source_work_graph import member_source_work
     work = member_source_work(graph, behavior_id, member_role=role)
-    task_id = unit.get("host_observer_task_id")
+    task_id = unit.get("host_observer_task_id") or unit.get("host_value_producer_task_id")
     if task_id:
         # A source method must implement its own exact observation, not claim
         # every unresolved value was produced by one broad boolean predicate.
@@ -633,7 +634,7 @@ def compose_first_pass_java(
         bound_events.update({row["behavior_id"]: declared_ui[row["behavior_id"]] for row in additional_ui})
     units = []
     callback_values = {}
-    observer_methods = {}
+    value_producers = {}
     clock_histories = {}
     for index, item in enumerate(plan["units"], 1):
         unit = dict(item)
@@ -678,7 +679,7 @@ def compose_first_pass_java(
                     clock_histories[behavior_id] = ("activeClock" + condition.removeprefix("matchesBehavior"),
                                                     event["parameters"][0])
                 runtime_inputs = []
-                observer_slots = []
+                value_slots = []
                 if row.get("runtime_state_reads"):
                     from .host_rule_source_plan import RuntimeSourcePlanner
                     from .host_source_callback_values import (
@@ -697,14 +698,33 @@ def compose_first_pass_java(
                                 require_selected_callback_runtime_producers,
                                 runtime_observer_methods,
                             )
+                            from .source_runtime_values import (
+                                plan_runtime_value, runtime_value_local,
+                            )
                             source_work_graph = require_selected_callback_runtime_producers(
                                 source_work_graph, behavior_id, missing,
                             )
-                            observer_slots = [slot for slot in runtime_observer_methods(
+                            planned_slots = [slot for slot in runtime_observer_methods(
                                 source_work_graph, behavior_id,
                             ) if slot["source_name"] in missing]
-                            if {slot["source_name"] for slot in observer_slots} != set(missing):
+                            if {slot["source_name"] for slot in planned_slots} != set(missing):
                                 raise ValueError("FEATURE_WORK_RUNTIME_PRODUCER_SLOT_MISSING")
+                            source_records = json.loads(
+                                bindings.get("source_platform_records_json") or "[]")
+                            owned_records = json.loads(
+                                bindings.get("owned_runtime_records_json") or "[]")
+                            for slot in planned_slots:
+                                name = slot["source_name"]
+                                producer = plan_runtime_value(
+                                    router, behavior=row, source_name=name,
+                                    callback_params=callback_parameter_metadata(event),
+                                    binding=runtime_bindings.get(name),
+                                    source_records=[*source_records, *owned_records],
+                                )
+                                value_slots.append({
+                                    **slot, "plan": producer,
+                                    "local_name": runtime_value_local(behavior_id, name),
+                                })
                         observed_behavior = {**row, "runtime_state_reads": available}
                     if observed_behavior.get("runtime_state_reads"):
                         compiled = compile_callback_values(
@@ -713,25 +733,31 @@ def compose_first_pass_java(
                             owner=package_name + "." + class_name, path=task["target_path"],
                         )
                         callback_values[behavior_id] = compiled
-                        runtime_inputs = compiled[2]
-                if observer_slots:
-                    observer_methods[behavior_id] = tuple(
-                        slot["name"] for slot in observer_slots)
-                    units.extend({
-                        "kind": "method", "name": slot["name"],
-                        "purpose": (
-                            "Implement one real observation of "
-                            + repr(slot["source_name"])
-                            + " using the selected callback's runtime receivers "
-                            "and materialized source/data owner. Return true only "
-                            "when this actual observation permits the effect. "
-                            "Never substitute an unrelated boolean or constant."
-                        ),
-                        "host_observer_behavior": behavior_id,
-                        "host_observer_task_id": slot["task_id"],
-                        "observed_source_name": slot["source_name"],
-                        "verified_event_callback": event,
-                    } for slot in observer_slots)
+                        runtime_inputs = list(compiled[2])
+                if value_slots:
+                    value_producers[behavior_id] = tuple(value_slots)
+                    for slot in value_slots:
+                        producer = slot["plan"]
+                        runtime_inputs.append({
+                            "name": slot["local_name"],
+                            "type": producer["java_type"],
+                            "observation": slot["source_name"],
+                            "producer_value_ref": slot["task_id"],
+                        })
+                        units.append({
+                            "kind": "method", "name": producer["name"],
+                            "purpose": (
+                                "Produce the ACTUAL TYPED VALUE " + repr(slot["source_name"])
+                                + " for the selected callback's exact gameplay "
+                                "owner. This method returns data, never a boolean "
+                                "existence flag or an unrelated observation."
+                            ),
+                            "host_value_producer_behavior": behavior_id,
+                            "host_value_producer_task_id": slot["task_id"],
+                            "produced_source_name": slot["source_name"],
+                            "host_value_plan": producer,
+                            "verified_event_callback": event,
+                        })
                 units.extend([
                     {"kind": "method", "name": condition,
                      "purpose": "Test only the original trigger and preconditions: "
