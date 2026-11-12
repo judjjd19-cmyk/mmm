@@ -201,7 +201,24 @@ def can_compose_first_pass_java(spec: Mapping[str, Any]) -> bool:
 def _owned_behavior_id(unit):
     return next((unit.get(key) for key in (
         "host_required_behavior", "host_handler_behavior", "host_condition_behavior",
-        "host_effect_behavior") if unit.get(key)), None)
+        "host_effect_behavior", "host_observer_behavior") if unit.get(key)), None)
+
+
+def _scoped_observer_work(graph, behavior_id, unit, role):
+    from .feature_source_work_graph import member_source_work
+    work = member_source_work(graph, behavior_id, member_role=role)
+    task_id = unit.get("host_observer_task_id")
+    if task_id:
+        # A source method must implement its own exact observation, not claim
+        # every unresolved value was produced by one broad boolean predicate.
+        work["source_tasks"] = [
+            row for row in work["source_tasks"]
+            if row["kind"] in {"custom_event_source", "occurrence_hook"}
+            or row["task_id"] == task_id
+        ]
+        if not any(row["task_id"] == task_id for row in work["source_tasks"]):
+            raise ValueError("FEATURE_WORK_OBSERVER_TASK_NOT_OWNED")
+    return work
 
 
 def _scope_host_implementation_messages(
@@ -616,6 +633,7 @@ def compose_first_pass_java(
         bound_events.update({row["behavior_id"]: declared_ui[row["behavior_id"]] for row in additional_ui})
     units = []
     callback_values = {}
+    observer_methods = {}
     clock_histories = {}
     for index, item in enumerate(plan["units"], 1):
         unit = dict(item)
@@ -660,18 +678,60 @@ def compose_first_pass_java(
                     clock_histories[behavior_id] = ("activeClock" + condition.removeprefix("matchesBehavior"),
                                                     event["parameters"][0])
                 runtime_inputs = []
+                observer_slots = []
                 if row.get("runtime_state_reads"):
                     from .host_rule_source_plan import RuntimeSourcePlanner
-                    from .host_source_callback_values import compile_callback_values
+                    from .host_source_callback_values import (
+                        compile_callback_values, partition_callback_runtime_reads,
+                    )
                     if runtime_source_planner is None:
                         runtime_source_planner = RuntimeSourcePlanner(symbol_index)
-                    compiled = compile_callback_values(
-                        router, runtime_source_planner, event, row, callback_parameter_metadata(event),
-                        runtime_bindings,
-                        owner=package_name + "." + class_name, path=task["target_path"],
-                    )
-                    callback_values[behavior_id] = compiled
-                    runtime_inputs = compiled[2]
+                    observed_behavior = row
+                    if source_work_graph is not None:
+                        available, missing = partition_callback_runtime_reads(
+                            runtime_source_planner, event, row,
+                            callback_parameter_metadata(event), runtime_bindings,
+                        )
+                        if missing:
+                            from .feature_source_work_graph import (
+                                require_selected_callback_runtime_producers,
+                                runtime_observer_methods,
+                            )
+                            source_work_graph = require_selected_callback_runtime_producers(
+                                source_work_graph, behavior_id, missing,
+                            )
+                            observer_slots = [slot for slot in runtime_observer_methods(
+                                source_work_graph, behavior_id,
+                            ) if slot["source_name"] in missing]
+                            if {slot["source_name"] for slot in observer_slots} != set(missing):
+                                raise ValueError("FEATURE_WORK_RUNTIME_PRODUCER_SLOT_MISSING")
+                        observed_behavior = {**row, "runtime_state_reads": available}
+                    if observed_behavior.get("runtime_state_reads"):
+                        compiled = compile_callback_values(
+                            router, runtime_source_planner, event, observed_behavior,
+                            callback_parameter_metadata(event), runtime_bindings,
+                            owner=package_name + "." + class_name, path=task["target_path"],
+                        )
+                        callback_values[behavior_id] = compiled
+                        runtime_inputs = compiled[2]
+                if observer_slots:
+                    observer_methods[behavior_id] = tuple(
+                        slot["name"] for slot in observer_slots)
+                    units.extend({
+                        "kind": "method", "name": slot["name"],
+                        "purpose": (
+                            "Implement one real observation of "
+                            + repr(slot["source_name"])
+                            + " using the selected callback's runtime receivers "
+                            "and materialized source/data owner. Return true only "
+                            "when this actual observation permits the effect. "
+                            "Never substitute an unrelated boolean or constant."
+                        ),
+                        "host_observer_behavior": behavior_id,
+                        "host_observer_task_id": slot["task_id"],
+                        "observed_source_name": slot["source_name"],
+                        "verified_event_callback": event,
+                    } for slot in observer_slots)
                 units.extend([
                     {"kind": "method", "name": condition,
                      "purpose": "Test only the original trigger and preconditions: "
@@ -761,9 +821,10 @@ def compose_first_pass_java(
             )
             if source_work_graph is not None and behavior_id:
                 from .feature_source_work_graph import member_source_work
-                unit_task["source_owned_work"] = member_source_work(
-                    source_work_graph, behavior_id, member_role=(
+                unit_task["source_owned_work"] = _scoped_observer_work(
+                    source_work_graph, behavior_id, unit, (
                         "register_callback" if unit.get("host_required_behavior")
+                        else "test_callback_condition" if unit.get("host_observer_behavior")
                         else "implement_callback_effects"))
         else:
             unit_task = {
@@ -814,7 +875,8 @@ def compose_first_pass_java(
                      *({"type": row["type"], "name": row["name"]}
                        for row in unit.get("host_runtime_inputs", ()))]
             parts = {"visibility": "private", "static": False,
-                     "return_type": ("boolean" if unit.get("host_condition_behavior")
+                     "return_type": ("boolean" if (unit.get("host_condition_behavior")
+                                                     or unit.get("host_observer_behavior"))
                                      else "boolean" if unit.get("host_effect_behavior")
                                      else event_callback["return_type"]),
                      "type_parameters": ", ".join(event_callback.get("type_parameters") or []),
