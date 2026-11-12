@@ -15,7 +15,7 @@ from jsonschema import Draft202012Validator
 
 def bounded_object_pages(schema: Mapping[str, Any]) -> tuple[dict[str, Any], ...]:
     """Make deterministic schema-valid pages under the host atomic bound."""
-    from .model_output_atomicity_contract import structured_output_token_ceiling
+    from .model_output_atomicity_contract import effective_structured_output_token_ceiling
 
     if (
         schema.get("type") != "object"
@@ -44,7 +44,7 @@ def bounded_object_pages(schema: Mapping[str, Any]) -> tuple[dict[str, Any], ...
     for field in properties:
         proposal = [*pending, field]
         try:
-            structured_output_token_ceiling(make_page(proposal))
+            effective_structured_output_token_ceiling(make_page(proposal))
         except ValueError as exc:
             if "structured schema exceeds the global atomic output bound" not in str(exc):
                 raise
@@ -55,7 +55,7 @@ def bounded_object_pages(schema: Mapping[str, Any]) -> tuple[dict[str, Any], ...
             pages.append(make_page(pending))
             pending = [field]
             try:
-                structured_output_token_ceiling(make_page(pending))
+                effective_structured_output_token_ceiling(make_page(pending))
             except ValueError as single_exc:
                 raise ValueError(
                     "BOUNDED_OBJECT_ATOMIC_FIELD_EXCEEDS_LIMIT: " + field
@@ -83,7 +83,7 @@ def generate_bounded_fixed_object(
     user requirement. Each call is a JSON-schema-constrained atomic page.
     """
     from .fixed_template_generation import generate_fixed_template_value
-    from .model_output_atomicity_contract import structured_output_token_ceiling
+    from .model_output_atomicity_contract import effective_structured_output_token_ceiling
 
     pages = bounded_object_pages(response_schema)
     accepted: dict[str, Any] = {}
@@ -103,7 +103,7 @@ def generate_bounded_fixed_object(
             response_schema=page,
             enable_tools=False,
             description=f"{description} [fields {index + 1}/{len(pages)}]",
-            output_token_ceiling=structured_output_token_ceiling(page),
+            output_token_ceiling=effective_structured_output_token_ceiling(page),
         )
         if not isinstance(reply, Mapping):
             raise ValueError("BOUNDED_OBJECT_RESPONSE_MAPPING_REQUIRED")
