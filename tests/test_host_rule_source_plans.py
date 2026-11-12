@@ -420,3 +420,32 @@ def test_contradictory_explicit_runtime_binding_never_authorizes_a_producer():
             RuntimeSourcePlanner(production_index()),
             [{"event_id": "world", "parameters": [WORLD]}],
         )
+
+
+def test_runtime_source_guards_initial_and_nested_receivers():
+    """Every instance dereference has a guard, starting with the ABI input."""
+    from minecraft_mod_ai.host_rule_source_plan import (
+        RuntimeSourcePlanner, materialize_runtime_sources,
+    )
+
+    symbols = production_index()
+    symbols.update({
+        "example.Controls": {"kind": "CLASS", "owner": "example.Controls", "access": 1},
+        "controls": {"kind": "METHOD", "owner": WORLD, "name": "getControls",
+                     "access": 1, "parameters": [], "return_type": "example.Controls"},
+        "reactor_ready": {"kind": "METHOD", "owner": "example.Controls",
+                          "name": "isReactorReady", "access": 1,
+                          "parameters": [], "return_type": "boolean"},
+    })
+    p = program(symbols)
+    paths = RuntimeSourcePlanner(symbols).plans("reactor_ready", [WORLD])
+    values, selected = materialize_runtime_sources(
+        None, p, {"reactor_ready": paths},
+    )
+    assert values["reactor_ready"]
+    assert selected["reactor_ready"]["symbol_refs"] == ["controls", "reactor_ready"]
+    guards = p.behavior["runtime_source_guards"]
+    assert len(guards) == 2
+    first, second = (p.values[key]["initializer"] for key in guards)
+    assert "arg0" in first and "null" in first
+    assert "getControls" in second and "null" in second

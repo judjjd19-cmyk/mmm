@@ -237,12 +237,17 @@ def materialize_runtime_sources(router, program, source_plans):
         operands = [program.inputs[index] for index in choice.get("argument_indices", ())]
         prefix = ()
         for ref in choice["symbol_refs"]:
-            if prefix:
+            symbol = program.symbols[ref]
+            # Guard the initial callback receiver too. Guarding only after
+            # the first dereference still evaluates a nullable input before
+            # any of the later checks can run. Static producers have no
+            # instance receiver and are deliberately exempt.
+            if (value is not None
+                    and not (symbol.get("static") or int(symbol.get("access", 0)) & 8)):
                 require_receiver(value)
             prefix = (*prefix, ref)
             identity = (choice["input_index"], prefix)
             if identity not in shared:
-                symbol = program.symbols[ref]
                 shared[identity] = program.value(
                     "call" if symbol["kind"] == "METHOD" else "field",
                     [value] if value is not None else operands,
