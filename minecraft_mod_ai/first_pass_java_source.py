@@ -743,10 +743,12 @@ def compose_first_pass_java(
                     if not isinstance(state, dict):
                         raise ValueError("SOURCE_RUNTIME_VALUE_WORK_MANIFEST_OWNER_REQUIRED")
                     manifest = state.setdefault("required_runtime_value_producers", {})
-                    if behavior_id in manifest:
-                        raise ValueError("SOURCE_RUNTIME_VALUE_WORK_MANIFEST_DUPLICATE")
-                    manifest[behavior_id] = sorted(
+                    required_names = sorted(
                         slot["source_name"] for slot in value_slots)
+                    if (behavior_id in manifest
+                            and manifest[behavior_id] != required_names):
+                        raise ValueError("SOURCE_RUNTIME_VALUE_WORK_MANIFEST_DRIFT")
+                    manifest[behavior_id] = required_names
                 if value_slots:
                     state = (construction_context or {}).get("incremental_state")
                     if isinstance(state, dict):
