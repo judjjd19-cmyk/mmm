@@ -715,6 +715,23 @@ def structured_output_token_ceiling(
     return derived
 
 
+
+def effective_structured_output_token_ceiling(
+    schema: Mapping[str, Any],
+    *,
+    absolute_ceiling: int | None = PLANNER_RECORD_PAGE_OUTPUT_TOKEN_CEILING,
+) -> int:
+    """Prove one page against the exact llama decoder schema used for generation.
+
+    Keep logical-schema validation independent: transport projection can omit
+    host-only combinators, which must not inflate the decoder budget.
+    """
+    return structured_output_token_ceiling(
+        effective_model_transport_schema(schema),
+        absolute_ceiling=absolute_ceiling,
+    )
+
+
 def _tool_template_schema(
     response_schema: Mapping[str, Any],
 ) -> tuple[dict[str, Any], bool]:
@@ -965,6 +982,7 @@ __all__ = [
     "assert_installed",
     "assert_strict_atomicity_bounds",
     "effective_model_transport_schema",
+    "effective_structured_output_token_ceiling",
     "is_atomic_model_schema",
     "structured_output_token_ceiling",
     "install",

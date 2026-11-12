@@ -11,6 +11,7 @@ from minecraft_mod_ai import authored_structured_design as design
 from minecraft_mod_ai import fixed_template_generation
 from minecraft_mod_ai.model_output_atomicity_contract import (
     effective_model_transport_schema,
+    effective_structured_output_token_ceiling,
     structured_output_token_ceiling,
 )
 from minecraft_mod_ai.planning_detail_slots import DETAIL_RECORDS
@@ -66,9 +67,11 @@ def test_redundant_logical_schema_constraints_do_not_block_valid_transport(
     logical["allOf"] = [deepcopy(schema) for _ in range(16)]
     with pytest.raises(ValueError, match="global atomic output bound"):
         structured_output_token_ceiling(logical)
-    assert structured_output_token_ceiling(
+    effective_ceiling = structured_output_token_ceiling(
         effective_model_transport_schema(logical)
-    ) <= 4096
+    )
+    assert effective_structured_output_token_ceiling(logical) == effective_ceiling
+    assert effective_ceiling <= 4096
 
     observed = []
 
