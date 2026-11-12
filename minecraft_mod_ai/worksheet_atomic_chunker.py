@@ -18,11 +18,11 @@ from .execution_contract_policy import (
     PLANNER_RECORD_FIELD_MAX_CHARS,
     PLANNER_RECORD_NESTED_ARRAY_MAX_ITEMS,
     PLANNER_RECORD_PAGE_MAX_FIELDS,
+    PLANNER_RECORD_PAGE_OUTPUT_TOKEN_CEILING,
 )
 from .model_output_atomicity_contract import (
     assert_atomic_model_schema,
-    effective_model_transport_schema,
-    structured_output_token_ceiling,
+    effective_structured_output_token_ceiling,
 )
 from .planning_detail_slots import DETAIL_RECORDS, record_field_schema
 from .planning_detail_template import (
@@ -210,9 +210,7 @@ def pack_section_concerns(
         )
         if not per_record_transport:
             try:
-                structured_output_token_ceiling(
-                    effective_model_transport_schema(schema)
-                )
+                effective_structured_output_token_ceiling(schema)
             except ValueError as exc:
                 if len(fields) <= 1:
                     raise ValueError(
@@ -295,6 +293,29 @@ def pack_section_concerns(
                 add_page(concern, fields[start : start + page_width])
 
     return chunks
+
+
+def worksheet_concern_batch_capacity(
+    section: str,
+    concern: str,
+    projections: Sequence[Sequence[str]],
+    *,
+    max_count: int,
+) -> int:
+    """Find a common row count for every field projection in a continuation batch."""
+    for count in range(max_count, 0, -1):
+        if all(
+            effective_structured_output_token_ceiling(
+                worksheet_chunk_schema(section, page, record_counts={concern: count}),
+                absolute_ceiling=None,
+            ) <= PLANNER_RECORD_PAGE_OUTPUT_TOKEN_CEILING
+            for page in projections
+        ):
+            return count
+    raise ValueError(
+        f"WORKSHEET_ATOMIC_PAGE_UNSPLITTABLE: {section}.{concern} "
+        "cannot fit the planner atomic output ceiling with a single record"
+    )
 
 
 def worksheet_concern_cardinality_schema(
@@ -861,6 +882,7 @@ __all__ = [
     "validate_worksheet_chunk_signal",
     "worksheet_chunk_prompt",
     "worksheet_chunk_schema",
+    "worksheet_concern_batch_capacity",
     "worksheet_concern_cardinality_prompt",
     "worksheet_concern_cardinality_schema",
 ]

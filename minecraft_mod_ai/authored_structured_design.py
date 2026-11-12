@@ -1600,8 +1600,19 @@ def _generate_concern_pages(
                 - prior_transitions - len(accepted),
             )
         remaining = additional_total
+        batch_capacity = min(remaining, PLANNER_CONCERN_MAX_RECORDS)
+        # First-page projections were proven at the initial count. Prove them
+        # again at a common continuation count so all columns can merge by row.
+        # State pages already make a separate bounded model call for each row.
+        if batch_capacity and request.section != "state_model":
+            from .worksheet_atomic_chunker import worksheet_concern_batch_capacity
+
+            batch_capacity = worksheet_concern_batch_capacity(
+                request.section, concern, [projection for _, projection in pages],
+                max_count=batch_capacity,
+            )
         while remaining > 0:
-            next_count = min(remaining, PLANNER_CONCERN_MAX_RECORDS)
+            next_count = min(remaining, batch_capacity)
             recent = accepted[-PLANNER_CONCERN_MAX_RECORDS:]
             ledger_digest = ledger_hash.hexdigest()
             continuation = {
