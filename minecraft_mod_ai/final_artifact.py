@@ -1544,8 +1544,8 @@ def bundle_from_pipeline_result(
 
     runtime = result.get("runtime_receipt")
     if require_runtime:
-        if not isinstance(runtime, Mapping):
-            raise FinalArtifactError("Production integration requires runtime evidence.")
+        if not isinstance(runtime, Mapping) or runtime.get("status") != "PASS":
+            raise FinalArtifactError("Production integration requires passing runtime evidence.")
         verify_runtime_artifact_binding(runtime, artifact["sha256"])
     runtime_payload = (
         dict(runtime)
@@ -1556,10 +1556,6 @@ def bundle_from_pipeline_result(
             "artifact_sha256": artifact["sha256"],
         }
     )
-    if isinstance(runtime, Mapping):
-        runtime_payload.setdefault("status", "PASS")
-        runtime_payload.setdefault("artifact_sha256", artifact["sha256"])
-
     coverage = _read_optional_json(project_root / ".minecraft_ai/requirement-coverage.json")
     if coverage is None:
         coverage = _coverage_from_project(project_root, result, artifact["sha256"])
