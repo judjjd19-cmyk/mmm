@@ -308,6 +308,87 @@ def plan_runtime_value(
     }
 
 
+def collection_predicate_options(runtime_inputs, numeric_sources):
+    """Closed semantic options for already-produced immutable Map inputs.
+
+    Keys are not free-text LLM guesses; they must exist in the authoring data.
+    The host emits all Java collection reads and numeric type conversions.
+    """
+    options = []
+    numeric = [key for key, (kind, _) in numeric_sources.items()
+               if kind in {"int", "long", "double"}]
+    for source in runtime_inputs:
+        if source.get("type") != "java.util.Map":
+            continue
+        name = source["name"]
+        typed = source.get("key_types")
+        if not isinstance(typed, dict) or not typed:
+            continue
+        keys = sorted(typed)
+        def closed(fields):
+            return {"type": "object", "properties": fields,
+                    "required": list(fields), "additionalProperties": False}
+        options.append(closed({
+            "map_id": {"type": "string", "enum": [name]},
+            "key": {"type": "string", "enum": keys},
+            "present": {"type": "boolean"},
+        }))
+        numerical_keys = sorted(
+            key for key, kind in typed.items() if kind in {"long", "double"})
+        if numerical_keys and numeric:
+            options.append(closed({
+                "map_id": {"type": "string", "enum": [name]},
+                "key": {"type": "string", "enum": numerical_keys},
+                "operator": {"type": "string", "enum": [
+                    "==", "!=", "<", "<=", ">", ">="]},
+                "right_id": {"type": "string", "enum": numeric},
+            }))
+        boolean_keys = sorted(
+            key for key, kind in typed.items() if kind == "boolean")
+        if boolean_keys:
+            options.append(closed({
+                "map_id": {"type": "string", "enum": [name]},
+                "key": {"type": "string", "enum": boolean_keys},
+                "boolean_value": {"type": "boolean"},
+            }))
+    return options
+
+
+def lower_collection_predicate(row, runtime_inputs, numeric_sources):
+    if "map_id" not in row:
+        raise ValueError("SOURCE_RUNTIME_COLLECTION_PREDICATE_ID_REQUIRED")
+    source = next((r for r in runtime_inputs
+                   if r.get("name") == row["map_id"]
+                   and r.get("type") == "java.util.Map"), None)
+    if source is None:
+        raise ValueError("SOURCE_RUNTIME_COLLECTION_MAP_UNBOUND")
+    key = row["key"]
+    kinds = source.get("key_types") or {}
+    if key not in kinds:
+        raise ValueError("SOURCE_RUNTIME_COLLECTION_MAP_KEY_UNBOUND")
+    key_literal = json.dumps(key, ensure_ascii=True)
+    call = source["name"] + ".get(" + key_literal + ")"
+    if "present" in row:
+        return ("" if row["present"] else "!") + (
+            source["name"] + ".containsKey(" + key_literal + ")")
+    if "boolean_value" in row:
+        if kinds[key] != "boolean":
+            raise ValueError("SOURCE_RUNTIME_COLLECTION_MAP_BOOLEAN_MISMATCH")
+        predicate = "java.lang.Boolean.TRUE.equals(" + call + ")"
+        return predicate if row["boolean_value"] else "!" + predicate
+    if "right_id" in row:
+        if kinds[key] not in {"long", "double"}:
+            raise ValueError("SOURCE_RUNTIME_COLLECTION_MAP_NUMERIC_MISMATCH")
+        rhs = numeric_sources.get(row["right_id"])
+        if rhs is None or rhs[0] not in {"int", "long", "double"}:
+            raise ValueError("SOURCE_RUNTIME_COLLECTION_NUMERIC_INPUT_MISSING")
+        conversion = "longValue" if kinds[key] == "long" else "doubleValue"
+        compare = "((java.lang.Number)" + call + ")." + conversion + "()"
+        return ("(" + call + " instanceof java.lang.Number && "
+                + compare + " " + row["operator"] + " " + rhs[1] + ")")
+    raise ValueError("SOURCE_RUNTIME_COLLECTION_PREDICATE_SHAPE_INVALID")
+
+
 def normalize_runtime_value_manifest(manifest, behaviors):
     """Canonical immutable obligations stamped by source authoring, not Java AST.
 
