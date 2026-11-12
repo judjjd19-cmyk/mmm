@@ -312,3 +312,72 @@ def runtime_observer_methods(graph: Mapping[str, Any], behavior_id: str) -> list
             "required_action": str(row.get("evidence", {}).get("required_action") or ""),
         })
     return result
+
+
+def require_selected_callback_runtime_producers(
+    graph: Mapping[str, Any], behavior_id: str, missing_names: Sequence[str],
+) -> dict[str, Any]:
+    """Reconcile late source duties after selecting a concrete callback.
+
+    A graph planned against a family of possible events can miss producers
+    required by the event that was actually selected. Register them as new,
+    ordered source work instead of pretending a planned getter exists.
+    """
+    from copy import deepcopy
+
+    amended = deepcopy(dict(graph))
+    tasks = amended["tasks"]
+    hook = next((row for row in tasks
+                 if row["kind"] == "occurrence_hook"
+                 and row["behavior_id"] == behavior_id), None)
+    if hook is None:
+        raise ValueError("FEATURE_WORK_SELECTED_CALLBACK_HOOK_REQUIRED")
+    existing = {row.get("name"): row for row in tasks
+                if row["kind"] == "runtime_producer"
+                and row["behavior_id"] == behavior_id}
+    for name in dict.fromkeys(missing_names):
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("FEATURE_WORK_RUNTIME_PRODUCER_NAME_INVALID")
+        previous = existing.get(name)
+        if previous is not None:
+            if previous.get("status") == "verified":
+                raise ValueError("FEATURE_WORK_VERIFIED_PRODUCER_UNREACHABLE: " + name)
+            continue
+        identifier = _id("runtime_producer", behavior_id, name)
+        if any(row["task_id"] == identifier for row in tasks):
+            raise ValueError("FEATURE_WORK_RUNTIME_PRODUCER_ID_COLLISION")
+        insert_at = next((i for i, row in enumerate(tasks)
+                          if row["behavior_id"] == behavior_id
+                          and row["kind"] in {
+                              "runtime_mutation", "gameplay_effect", "event_registration",
+                          }), None)
+        if insert_at is None:
+            raise ValueError("FEATURE_WORK_RUNTIME_PRODUCER_EFFECT_REQUIRED")
+        tasks.insert(insert_at, {
+            "task_id": identifier, "kind": "runtime_producer",
+            "behavior_id": behavior_id, "name": name,
+            "depends_on": [hook["task_id"]], "status": "pending",
+            "evidence": {
+                "reason": "selected_callback_has_no_inspected_semantic_source",
+                "required_action": (
+                    "Implement an actual source on the selected callback receiver "
+                    "or materialize its independent data owner before effects"),
+                "source_order": "after_occurrence_hook_before_effect",
+                "runtime_verified": False,
+            },
+        })
+        existing[name] = tasks[insert_at]
+        for row in tasks:
+            if row["behavior_id"] == behavior_id and row["kind"] in {
+                    "runtime_mutation", "gameplay_effect"}:
+                row["depends_on"] = list(dict.fromkeys(
+                    [*row["depends_on"], identifier]))
+    indices = {row["task_id"]: i for i, row in enumerate(tasks)}
+    if any(any(indices.get(dep, -1) >= i or dep not in indices
+               for dep in row["depends_on"])
+           for i, row in enumerate(tasks)):
+        raise ValueError("FEATURE_WORK_DEPENDENCY_CYCLE_OR_UNBOUND")
+    amended["unverified_obligations"] = sum(
+        row.get("status") != "verified" for row in tasks)
+    amended["completion_verified"] = False
+    return amended

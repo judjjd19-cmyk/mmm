@@ -26,6 +26,24 @@ def _ui_input_paths(callback, name, parameters):
     ]
 
 
+def partition_callback_runtime_reads(planner, callback, behavior, parameters, bindings):
+    """Classify executable inputs against the SELECTED callback ABI.
+
+    Source-owned planning runs before event selection. A prior event's source
+    path cannot authorize a value on a different selected receiver. Missing
+    inputs remain explicit producer jobs, not fabricated scalar arguments.
+    """
+    resolved, missing = [], []
+    for name in dict.fromkeys(behavior.get("runtime_state_reads") or ()):
+        paths = _ui_input_paths(callback, name, parameters) or planner.plans(
+            name, callback["parameters"])
+        pin = (bindings.get(name) or {}).get("verified_symbol_ref")
+        if pin:
+            paths = [path for path in paths if path["symbol_refs"] == [pin]]
+        (resolved if paths else missing).append(name)
+    return resolved, missing
+
+
 def compile_callback_values(router, planner, callback, behavior, parameters, bindings, *, owner, path):
     sources, missing = {}, []
     for name in dict.fromkeys(behavior.get("runtime_state_reads") or ()):
