@@ -132,3 +132,63 @@ def test_real_planner_transport_uses_effective_schema_not_logical_allof():
     assert seen[0][2]["response_schema"] == transport
     assert seen[0][2]["output_token_ceiling"] == limit
     assert limit <= 4096
+
+
+def test_bounded_object_pager_retains_all_host_fields_with_combinator_constraints():
+    from minecraft_mod_ai.bounded_structured_object import bounded_object_pages
+
+    leaf = {"type": "string", "maxLength": 100}
+    host_leaf = deepcopy(leaf)
+    host_leaf["allOf"] = [deepcopy(leaf) for _ in range(16)]
+    schema = {
+        "type": "object",
+        "properties": {
+            "first": host_leaf,
+            "second": {"type": "string", "maxLength": 100},
+        },
+        "required": ["first", "second"],
+        "additionalProperties": False,
+    }
+    with pytest.raises(ValueError, match="global atomic output bound"):
+        structured_output_token_ceiling(schema)
+    pages = bounded_object_pages(schema)
+    assert [name for part in pages for name in part["properties"]] == [
+        "first", "second",
+    ]
+    assert all(effective_structured_output_token_ceiling(page) <= 4096 for page in pages)
+
+
+def test_advisory_planner_packs_using_effective_budget(monkeypatch):
+    from minecraft_mod_ai import central_intelligence_amplifier as research
+
+    leaf = {"type": "string", "maxLength": 100}
+    host_leaf = deepcopy(leaf)
+    host_leaf["allOf"] = [deepcopy(leaf) for _ in range(16)]
+    schema = {
+        "type": "object",
+        "properties": {
+            "analysis": {
+                "type": "object",
+                "properties": {"first": host_leaf, "second": leaf},
+                "required": ["first", "second"],
+                "additionalProperties": False,
+            }
+        },
+        "required": ["analysis"],
+        "additionalProperties": False,
+    }
+    seen = []
+
+    def fake(_router, role, _messages, *, response_schema, **kwargs):
+        assert role == "planner"
+        seen.append(response_schema)
+        return {name: f"value-for-{name}" for name in response_schema["properties"]}
+
+    monkeypatch.setattr(research, "generate_fixed_template_value", fake)
+    result = research._generate_atomic_research_object(
+        object(), "planner", ({"role": "user", "content": "Generic source"},),
+        schema=schema, wrapper="analysis",
+    )
+    assert result == {"first": "value-for-first", "second": "value-for-second"}
+    assert len(seen) == 1
+    assert list(seen[0]["properties"]) == ["first", "second"]
