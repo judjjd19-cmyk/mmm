@@ -85,6 +85,10 @@ def render_callback_dispatch(condition, effect, arguments, results, *, observers
     guards = [condition, *observers]
     if len(guards) != len(set(guards)):
         raise ValueError("CALLBACK_OBSERVER_METHOD_DUPLICATE")
+    # An observer/predicate is a read; invoking it again cannot count as
+    # applying the callback's effects, even when it returns a boolean.
+    if effect in guards:
+        raise ValueError("CALLBACK_EFFECT_METHOD_ALIASES_OBSERVER")
     if not all(isinstance(name, str) and name.isidentifier() for name in guards):
         raise ValueError("CALLBACK_OBSERVER_METHOD_INVALID")
     predicate = " && ".join(f"this.{name}({arguments})" for name in guards)

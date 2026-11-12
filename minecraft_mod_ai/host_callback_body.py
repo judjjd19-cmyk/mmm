@@ -257,12 +257,17 @@ def _required_state_write_slots(frame):
         if len({(owner, typ) for owner, _, typ, _, _ in matches}) != 1:
             raise ValueError("CALLBACK_REQUIRED_STATE_OWNER_AMBIGUOUS: " + name)
         global_matches = [item for item in matches if not item[3]]
-        if not global_matches and scope not in contexts:
+        # Context is an authority for the *specific* state scope, not a
+        # project-wide flag. A world context must not select a player-scoped
+        # writer (or vice versa) when that owner has not been resolved.
+        owner_context_available = scope in contexts
+        if not global_matches and not owner_context_available:
             raise ValueError(
                 "CALLBACK_REQUIRED_STATE_OWNER_INPUT_UNBOUND: " + name + " (" + str(scope) + ")")
         contextual_matches = [item for item in matches if item[3]]
+        preferred = contextual_matches if owner_context_available else global_matches
         owner, signature, value_type, contextual, transaction = (
-            (contextual_matches if contexts or not global_matches else global_matches) or matches)[0]
+            (preferred or global_matches or contextual_matches)[0])
         slots[name] = {"owner": owner, "signature": signature,
                        "value_type": value_type, "contextual": contextual, "transaction": transaction}
     return slots

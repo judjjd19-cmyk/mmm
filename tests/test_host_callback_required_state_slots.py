@@ -200,3 +200,53 @@ def test_real_prerequisite_header_without_method_body_is_accepted():
     slots = _required_state_write_slots(frame)
     assert slots["credits"]["value_type"] == "long"
     assert slots["credits"]["signature"].endswith("(long value);")
+
+
+def test_state_writer_uses_context_only_for_its_own_scope():
+    """Mixed owner inputs must not redirect a different state's write."""
+    from minecraft_mod_ai.host_callback_body import _required_state_write_slots
+
+    frame = effect_frame(declared=("world_count", "player_count"),
+                         required=("world_count", "player_count"))
+    frame["host_callback_state_owners"] = {
+        "world_count": "world", "player_count": "player",
+    }
+    frame["host_callback_state_contexts"] = {
+        "world": ("level", "dimension().location().toString()"),
+    }
+    frame["host_state_access"][0]["methods"] = [
+        method
+        for name in ("world_count", "player_count")
+        for method in (
+            {"name": "writeState_" + name,
+             "signature": "public static void writeState_" + name + "(long value);"},
+            {"name": "writeState_" + name,
+             "signature": "public static void writeState_" + name +
+                          "(long value, java.util.Map<String, Object> context);"},
+        )
+    ]
+    slots = _required_state_write_slots(frame)
+    assert slots["world_count"]["contextual"]
+    assert not slots["player_count"]["contextual"]
+
+    frame["host_callback_state_contexts"]["player"] = ("player", "getUUID()")
+    slots = _required_state_write_slots(frame)
+    assert slots["world_count"]["contextual"]
+    assert slots["player_count"]["contextual"]
+
+
+def test_unrelated_owner_context_cannot_authorize_context_only_write():
+    from minecraft_mod_ai.host_callback_body import _required_state_write_slots
+
+    frame = effect_frame()
+    frame["host_callback_state_owners"] = {"credits": "player"}
+    frame["host_callback_state_contexts"] = {
+        "world": ("level", "dimension().location().toString()"),
+    }
+    frame["host_state_access"][0]["methods"] = [{
+        "name": "writeState_credits",
+        "signature": "public static void writeState_credits("
+                     "long value, java.util.Map<String, Object> context);",
+    }]
+    with pytest.raises(ValueError, match="CALLBACK_REQUIRED_STATE_OWNER_INPUT_UNBOUND"):
+        _required_state_write_slots(frame)

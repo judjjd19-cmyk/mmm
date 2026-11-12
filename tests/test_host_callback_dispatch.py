@@ -84,3 +84,13 @@ def test_nonvoid_observer_failure_returns_unhandled_not_success():
     assert "if (!(this.matches(world) && this.observePrerequisites(world)))" in text
     assert text.index("return false;") < text.index("this.apply(world)")
     assert text.endswith("return true;")
+
+
+@pytest.mark.parametrize("effect", ["matches", "observePrerequisites"])
+def test_effect_must_not_alias_a_read_only_guard(effect):
+    with pytest.raises(ValueError, match="CALLBACK_EFFECT_METHOD_ALIASES_OBSERVER"):
+        render_callback_dispatch(
+            "matches", effect, "input",
+            {"unhandled": "false", "handled": "true"},
+            observers=["observePrerequisites"],
+        )
