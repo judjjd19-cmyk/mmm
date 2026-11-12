@@ -415,7 +415,16 @@ def _effect_operation(action, code):
             logger = bool(re.search(
                 r"(?:\bSystem\.(?:out|err)\.|\b(?:logger|log)\.)",
                 expression, re.IGNORECASE))
-            passive = name.startswith(("get", "is", "has", "can", "peek", "read"))
+            passive = (
+                name.startswith((
+                    "get", "is", "has", "can", "peek", "read", "find", "query",
+                    "lookup", "contains",
+                ))
+                or name in {
+                    "hashCode", "toString", "equals", "compareTo", "size",
+                    "length", "count", "iterator", "spliterator", "stream",
+                }
+            )
             if not logger and not passive and name not in {
                     "print", "println", "printf", "log", "debug", "info",
                     "warn", "warning", "error", "trace"}:
