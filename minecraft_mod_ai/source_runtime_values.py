@@ -164,23 +164,33 @@ def validate_live_runtime_value(expression: str, source_name: str, callback_para
         "class MmmRuntimeSource { Object read() { return " + expression + "; } }")
     params = {str(row.get("name") or "") for row in callback_params
               if isinstance(row, Mapping)}
-    invoked, identifiers, members = False, set(), set()
+    accessed_members = set()
+    touched_receiver = False
     nodes = [root]
     while nodes:
         node = nodes.pop()
-        if node.type == "identifier":
-            identifiers.add(_text(raw, node))
-        elif node.type in {"method_invocation", "field_access"}:
+        if node.type in {"method_invocation", "field_access"}:
+            receiver = node.child_by_field_name("object")
             member = node.child_by_field_name(
                 "name" if node.type == "method_invocation" else "field")
-            if member is not None:
-                members.update(observation_words(_text(raw, member)))
-                invoked = True
+            if receiver is not None:
+                receiver_identifiers = set()
+                visit = [receiver]
+                while visit:
+                    element = visit.pop()
+                    if element.type == "identifier":
+                        receiver_identifiers.add(_text(raw, element))
+                    visit.extend(element.named_children)
+                if params.intersection(receiver_identifiers):
+                    touched_receiver = True
+                    if member is not None:
+                        accessed_members.update(observation_words(
+                            _text(raw, member)))
         nodes.extend(node.named_children)
     required = observation_words(source_name)
-    if not params.intersection(identifiers) or not invoked:
+    if not touched_receiver:
         raise ValueError("SOURCE_RUNTIME_VALUE_NO_LIVE_RECEIVER: " + source_name)
-    if not required or not required <= members:
+    if not required or not required <= accessed_members:
         raise ValueError("SOURCE_RUNTIME_VALUE_SEMANTIC_UNVERIFIED: " + source_name)
     return expression
 
