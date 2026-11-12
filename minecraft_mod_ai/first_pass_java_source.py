@@ -834,6 +834,7 @@ def compose_first_pass_java(
         from .source_runtime_values import normalize_runtime_value_manifest
         state["required_runtime_value_producers"] = normalize_runtime_value_manifest(
             manifest, behaviors)
+        state["runtime_value_source_work_graph"] = deepcopy(source_work_graph)
     declarations: list[tuple[dict[str, Any], dict[str, Any]]] = []
     for index, unit in enumerate(units, 1):
         if host_mode:
