@@ -448,4 +448,8 @@ def test_runtime_source_guards_initial_and_nested_receivers():
     assert len(guards) == 2
     first, second = (p.values[key]["initializer"] for key in guards)
     assert "arg0" in first and "null" in first
-    assert "getControls" in second and "null" in second
+    # Computed receivers use lazy Supplier IDs; the dereference itself
+    # is grounded by the corresponding checked operation in the value DAG.
+    receiver_ref = p.checker.nodes[guards[1]]["input_refs"][0]
+    assert "getControls()" in p.values[receiver_ref]["initializer"]
+    assert p.source(receiver_ref) in second and "null" in second
