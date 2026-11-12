@@ -4,6 +4,19 @@ workflow:
     - when: never
 stages: [verify, bake]
 
+
+verify_source_owned_runtime_producer_handoff:
+  stage: verify
+  image: python:3.13-slim
+  timeout: 20m
+  before_script:
+    - python -m pip install --disable-pip-version-check -e ".[dev]"
+  script:
+    - python -m py_compile minecraft_mod_ai/host_source_callback_values.py minecraft_mod_ai/feature_source_work_graph.py minecraft_mod_ai/host_callback_dispatch.py minecraft_mod_ai/first_pass_java_source.py tests/test_source_owned_runtime_producer_handoff.py
+    - python -m pytest --noconftest -q tests/test_source_owned_runtime_producer_handoff.py tests/test_host_callback_dispatch.py tests/test_feature_source_work_graph.py tests/test_host_rule_source_plans.py tests/test_host_rule_provenance.py tests/test_first_pass_java_source.py
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "api" || $CI_PIPELINE_SOURCE == "web"'
+
 verify_java_toolchain_bootstrap:
   stage: verify
   image: python:3.13-slim
