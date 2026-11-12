@@ -1004,11 +1004,12 @@ def compose_first_pass_java(
                     compiled, unhandled=" " + results["unhandled"] if results else "") + "\n"
                 inputs.extend(row["name"] for row in compiled[2])
             condition, effect = host_unit["host_condition_method"], host_unit["host_effect_method"]
-            arguments = ", ".join(inputs)
             callback_arguments = ", ".join(
                 inputs[:len(callback_parameter_metadata(unit_event))])
             produced = value_producers.get(
                 host_unit["host_handler_behavior"], ())
+            inputs.extend(slot["local_name"] for slot in produced)
+            arguments = ", ".join(inputs)
             source_calls = [
                 "final " + slot["plan"]["java_type"] + " " + slot["local_name"]
                 + " = this." + slot["plan"]["name"] + "("
