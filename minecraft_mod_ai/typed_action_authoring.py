@@ -468,7 +468,22 @@ def _call_style_action_arguments(record):
     return values
 
 
-def _author_named_action_inputs(ask, names, state_context):
+def _selected_action_arguments(record):
+    """Preserve a selected row's exact ID when the transaction consumes it."""
+    trigger = str(record.get("trigger") or "")
+    action = record.get("server_action")
+    if isinstance(action, Mapping):
+        action = action.get("intent")
+    selection = re.compile(r"\b(?:taps?|clicks?|selects?|chooses?)\b[^.;]{0,80}"
+                           r"\bwhose\s+([a-z][a-z0-9]*(?:_[a-z0-9]+)+)\b")
+    return list(dict.fromkeys(
+        name for name in selection.findall(trigger)
+        if re.search(r"\b(?:tapped|clicked|selected|chosen)\s+" + re.escape(name) + r"\b",
+                     str(action or ""))
+    ))
+
+
+def _author_named_action_inputs(ask, names, state_context, *, client_input=False):
     """Bind every explicit action operand to client input or verified state.
 
     A model never gets to reduce the number of required signature operands.
@@ -479,7 +494,7 @@ def _author_named_action_inputs(ask, names, state_context):
              if isinstance(row, Mapping) and row.get("name") and row.get("type")}
     inputs = []
     for index, name in enumerate(names):
-        if name in types:
+        if name in types and not client_input:
             origin = ask(
                 "input_origin", {"origin": {"type": "string",
                     "enum": ["client_input", "server_state"]}},
@@ -506,6 +521,9 @@ def _author_prose_action_inputs(ask, *, record=None, state_context=None):
     operands = _call_style_action_arguments(record)
     if operands is not None:
         return title, _author_named_action_inputs(ask, operands, state_context)
+    selected = _selected_action_arguments(record or {})
+    if selected:
+        return title, _author_named_action_inputs(ask, selected, state_context, client_input=True)
     # Free-form prose has no authoritative form schema. Let the model propose
     # a small set of actually player-supplied controls, not sixteen fields
     # merely because the decoder allows that maximum. Structured action
@@ -559,8 +577,12 @@ def _author_prose_action_inputs(ask, *, record=None, state_context=None):
 
 def author_action_metadata(router, record, *, budget=None, source_sections=None,
                            requested_prompt=""):
-    if isinstance(record.get("server_action"), Mapping):
-        return validate_action_metadata(record["server_action"])
+    saved_action = record.get("server_action")
+    selected = _selected_action_arguments(record)
+    if isinstance(saved_action, Mapping):
+        saved_action = validate_action_metadata(saved_action)
+        if saved_action["inputs"] or not selected:
+            return saved_action
     state_context = {}
     if source_sections is not None:
         from .authored_structured_design import active_concern_records
@@ -572,10 +594,16 @@ def author_action_metadata(router, record, *, budget=None, source_sections=None,
                                       validate_expression=_expression)
         if inputs is not None:
             return validate_action_metadata({
-                "intent": str(record.get("server_action") or "").strip(),
+                "intent": (saved_action["intent"] if isinstance(saved_action, Mapping)
+                           else str(saved_action or "").strip()),
                 "inputs": inputs,
             })
     ask = _action_input_asker(router, record, budget, state_context, requested_prompt)
+    if isinstance(saved_action, Mapping):
+        return validate_action_metadata({
+            "intent": saved_action["intent"],
+            "inputs": _author_named_action_inputs(ask, selected, state_context, client_input=True),
+        })
     title, inputs = _author_prose_action_inputs(
         ask, record=record, state_context=state_context,
     )
@@ -883,6 +911,9 @@ def migrate_ui_action_plan(router, plan, *, minecraft_version=""):
         all(isinstance(row.get("server_action"), Mapping)
             or is_presentation_only_interaction(row, state) for row in rows)
         and expected == existing
+        and not any(isinstance(row.get("server_action"), Mapping)
+                    and not row["server_action"]["inputs"] and _selected_action_arguments(row)
+                    for row in rows)
     ):
         return plan
     sections = deepcopy(plan.structured_sections)
@@ -891,12 +922,12 @@ def migrate_ui_action_plan(router, plan, *, minecraft_version=""):
     for row in target_rows:
         if is_presentation_only_interaction(row, state):
             continue
-        old = row["server_action"]
+        old = action_record_identity(row)
         row["server_action"] = author_action_metadata(
             router, row, source_sections=plan.structured_sections,
             requested_prompt=plan.requested_prompt,
         )
-        identities[str(old)] = action_record_identity(row)
+        identities[old] = action_record_identity(row)
     content = deepcopy(plan.content_design)
     owners = content.get("_request_runtime_owners", ())
     for owner in owners:

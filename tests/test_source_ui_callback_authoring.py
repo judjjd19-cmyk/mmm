@@ -74,13 +74,15 @@ def test_independent_ui_event_does_not_inherit_unrelated_world_trigger():
                   "effects": "Increment season and replace crop roster",
                   "state_reads": ["current_season"], "state_writes": ["farmable_crops"]}]
     builder = builder_for(spec, behaviors=behaviors)
-    registrar, listener = builder.program["members"]
+    registrar, ui_registrar, listener = builder.program["members"]
     assert registrar["behavior"] == behaviors[0]
+    assert registrar["body"] == []
+    assert ui_registrar["body"][0]["event_field"] == callbacks[0]["event_field"]
     assert listener["behavior"]["trigger"] == "Player confirms operation"
     assert listener["behavior"]["intent"] == "Apply requested operation"
     assert listener["behavior"]["parent_behavior_id"] == "tick-season"
-    assert listener["behavior"]["state_reads"] == ["current_season"]
-    assert listener["behavior"]["state_writes"] == ["farmable_crops"]
+    assert listener["behavior"]["state_reads"] == []
+    assert listener["behavior"]["state_writes"] == []
     builder.member = listener
     builder.scope = {"locals": listener["metadata"]["parameters"]}
     assert builder.payload()["assigned_behavior"]["trigger"] == "Player confirms operation"
@@ -243,14 +245,13 @@ def test_real_structured_callbacks_execute_original_ui_input_with_two_actions(tm
     api = symbols("net.minecraft.commands.CommandSourceStack", {
         "kind": "FIELD", "owner": "net.minecraft.commands.CommandSourceStack",
         "name": "effect", "return_type": "int", "access": 1})
-    builder = builder_for(spec, [*effect_steps(1), *effect_steps(2), ("kind", {"op": "complete"}),
-                                ("kind", {"op": "complete"})], api=api, behaviors=[
+    builder = builder_for(spec, [*effect_steps(1), *effect_steps(2), ("kind", {"op": "complete"})],
+                          api=api, behaviors=[
         {"behavior_id": "first", "source_requirement_id": "feature_a",
-         "intent": "Original source effect"},
-        {"behavior_id": "other", "intent": "Retain separate non UI work"}])
+         "intent": "Original source effect"}])
     source, program = builder.finish()
     assert all(row["implementation_status"] == "complete" for row in program["members"] if row["kind"] == "method")
-    assert [len(row["body"]) for row in program["members"] if row.get("registrar")] == [2, 0]
+    assert [len(row["body"]) for row in program["members"] if row.get("registrar")] == [2]
     assert builder_for(spec, program=program).program == program
     assert not any(task["requested_page"] == "register" for task, _ in builder.router.requests)
     listener_requests = [task for task, _ in builder.router.requests if "event" in task["current_member"]]

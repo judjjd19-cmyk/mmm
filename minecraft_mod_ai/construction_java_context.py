@@ -87,7 +87,7 @@ def _callback_type_api(current: Mapping[str, Any]) -> tuple[list[dict], set[str]
             # pseudo-APIs. Metadata unrelated to Java calls is omitted.
             members.append({key: original[key] for key in (
                 "kind", "owner", "name", "static", "return_type",
-                "parameters", "generic_return_type", "generic_parameters",
+                "parameters", "generic_return_type", "generic_parameters", "throws",
             ) if key in original})
         projected.append({
             "verified_class": name,

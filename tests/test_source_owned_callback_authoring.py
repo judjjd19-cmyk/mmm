@@ -2,9 +2,53 @@
 from __future__ import annotations
 
 import pytest
+import json
 
 from minecraft_mod_ai.first_pass_java_source import compose_first_pass_java
 from minecraft_mod_ai.source_owned_hook import SourceHookUnavailable
+
+
+def test_member_author_registers_the_existing_action_with_its_exact_input_and_result():
+    from minecraft_mod_ai.construction_file_author import _check_entrypoint
+    from minecraft_mod_ai.source_ui_actions import source_ui_callback
+
+    record = {"source_requirement_id": "reward", "trigger": "Player confirms the selected amount",
+              "server_action": {"intent": "Store the amount", "inputs": [
+                  {"name": "amount", "label": "Amount", "type": "int", "minimum": 1, "maximum": 10},
+              ]}}
+    callback = {**source_ui_callback(record, package="example"), "source_ui_record": record}
+    behavior = {"behavior_id": "manual", "requirement_id": "reward", "trigger": record["trigger"],
+                "intent": "Store the amount", "state_writes": ["amount"]}
+    spec = {"target_path": "src/main/java/example/Feature.java", "language": "java", "side": "COMMON",
+            "bindings": {"package_name": "example", "class_name": "Feature",
+                         "request_feature_entrypoint": "example.Feature", "parent_requirement_id": "reward",
+                         "construction_behaviors_json": json.dumps([behavior]),
+                         "source_ui_callbacks_json": json.dumps([callback])}}
+
+    class Router:
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            task = json.loads(messages[-1]["content"])
+            if "_predicate" in data_name:
+                assert task["numeric_sources"]["int_v0"] == ["int", "input_0"]
+                return {"source_id": "int_v0", "operator": ">", "value": 0}
+            assert "_required_state_amount" in data_name
+            assert task["verified_value_sources"] == {"v0": "input_0"}
+            return {"source_id": "v0"}
+
+    source = compose_first_pass_java(
+        Router(), spec, [], behaviors=[behavior],
+        construction_context={"symbols": {}, "host_source_owned": True, "host_state_access": [{
+            "owner": "example.AuthoredStateModel", "methods": [
+                {"name": "writeState_amount", "signature": "public static void writeState_amount(int value);"},
+            ],
+        }]},
+    )
+    assert callback["event_field"] + ".register(this::" in source
+    assert "example.AuthoredStateModel.writeState_amount(input_0);" in source
+    assert "return 0;" in source and "return 1;" in source
+    _check_entrypoint(source, spec)
+    with pytest.raises(ValueError, match="UI_LISTENER_REGISTRATION"):
+        _check_entrypoint(source.replace(callback["event_field"] + ".register", "OTHER.register"), spec)
 
 
 def test_source_owned_feature_requires_inspected_runtime_occurrence(monkeypatch):

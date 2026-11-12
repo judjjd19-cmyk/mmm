@@ -7,6 +7,7 @@ actual hook and cancellation/ordering semantics; they never fall back to ticks.
 from __future__ import annotations
 
 import json
+import re
 
 from .fixed_template_generation import _validate_native_arguments
 
@@ -15,6 +16,14 @@ PAGE_SIZE = 12
 _TICKS = "net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents"
 _WORLD_INPUTS = {"net.minecraft.server.level.ServerLevel", "net.minecraft.server.world.ServerWorld"}
 _SERVER_INPUT = "net.minecraft.server.MinecraftServer"
+_WORLD_CLOCK_TRIGGER = re.compile(
+    r"^(?:(?:when|whenever|once|after)\s+)?(?:the\s+)?"
+    r"(?:game|in-game|world|minecraft)\s+(?:time|clock)\s+"
+    r"(?:reaches?|crosses?|equals?|passes?|advances?|changes?|hits?|is\s+at)\b"
+    r"|^(?:게임(?:\s*내)?|월드|마인크래프트)\s*(?:시간|시계)(?:이|가)?.{0,50}"
+    r"(?:도달|넘|지나|바뀌|변하)", re.I,
+)
+_ALTERNATIVE_TRIGGER = re.compile(r"\bor\b|또는|거나", re.I)
 
 
 def choose_rule_data(router, name, context, properties, instruction):
@@ -27,6 +36,26 @@ def choose_rule_data(router, name, context, properties, instruction):
     return _validate_native_arguments(response, schema)
 
 
+def is_world_clock_trigger(behavior):
+    trigger = str(behavior.get("trigger") or "").strip()
+    return bool(_WORLD_CLOCK_TRIGGER.search(trigger) and not _ALTERNATIVE_TRIGGER.search(trigger))
+
+
+def inspected_state_ticks(candidates):
+    # Require the inspected owner, field, input and void SAM.
+    ticks = {}
+    for row in candidates:
+        if row.get("event_owner") != _TICKS or row.get("return_type") != "void":
+            continue
+        params = tuple(row.get("parameters") or ())
+        field = row.get("event_field")
+        if field in {"END_LEVEL_TICK", "END_WORLD_TICK"} and len(params) == 1 and params[0] in _WORLD_INPUTS:
+            ticks["world_state"] = row
+        elif field == "END_SERVER_TICK" and params == (_SERVER_INPUT,):
+            ticks["server_state"] = row
+    return ticks
+
+
 def bind_rule_observation(router, behavior, candidates):
     by_id = {row["event_id"]: row for row in candidates}
     explicit = behavior.get("event_binding")
@@ -34,18 +63,9 @@ def bind_rule_observation(router, behavior, candidates):
         if explicit not in by_id:
             raise ValueError("RULE_UNINSPECTED_EVENT: " + str(explicit))
         return {"mode": "native_event", "event": by_id[explicit]}
-    # These are adapter operations, not prompt classifiers. Require the exact
-    # inspected owner, field, input and void SAM before emitting registration.
-    ticks = {}
-    for row in candidates:
-        if row.get("event_owner") != _TICKS or row.get("return_type") != "void":
-            continue
-        params = row.get("parameters", [])
-        field = row.get("event_field")
-        if field in {"END_LEVEL_TICK", "END_WORLD_TICK"} and len(params) == 1 and params[0] in _WORLD_INPUTS:
-            ticks["world_state"] = row
-        elif field == "END_SERVER_TICK" and params == [_SERVER_INPUT]:
-            ticks["server_state"] = row
+    ticks = inspected_state_ticks(candidates)
+    if is_world_clock_trigger(behavior) and "world_state" in ticks:
+        return {"mode": "world_state", "event": ticks["world_state"]}
     options = [name for name in ("world_state", "server_state") if name in ticks]
     options.append("native_event")
     context = {"behavior": {key: behavior[key] for key in (

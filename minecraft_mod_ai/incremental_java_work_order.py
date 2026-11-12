@@ -80,10 +80,11 @@ def _unique_grounded_native_event(behavior, callbacks):
     Unknown occurrences continue to the author/source-site path unchanged.
     """
     from .source_occurrence_integrity import occurrence_family
+    from .host_rule_observation import is_world_clock_trigger
     from .source_owned_hook import _event_candidates_for_occurrence
 
     explicit = str(behavior.get("event_binding") or "")
-    if not explicit and occurrence_family(behavior) is None:
+    if not explicit and occurrence_family(behavior) is None and not is_world_clock_trigger(behavior):
         return None
     if explicit:
         matched = [event for event in callbacks if event.get("event_id") == explicit]

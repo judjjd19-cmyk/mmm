@@ -196,6 +196,20 @@ def _check_entrypoint(source: str, spec: dict) -> None:
         raise ConstructionFileError('CONSTRUCTION_FILE_ENTRYPOINT_METHOD_MISSING')
     for behavior in behaviors:
         _check_behavior_registration(code, lifecycle, behavior)
+    bindings = spec["bindings"]
+    if bindings.get("source_ui_callbacks_json"):
+        from .source_ui_callback_authoring import validated_source_ui_callbacks
+
+        callbacks = validated_source_ui_callbacks(bindings, default_package=bindings["package_name"])
+        called = re.findall(r"\bthis\s*\.\s*(\w+)\s*\(\s*\)\s*;", lifecycle)
+        installed = "\n".join(_method_body(code, name) or "" for name in called)
+        for callback in callbacks:
+            field = re.escape(callback["event_owner"] + "." + callback["event_field"])
+            if len(re.findall(field + r"\s*\.\s*register\s*\(", installed)) != 1:
+                raise ConstructionFileError(
+                    "CONSTRUCTION_FILE_UI_LISTENER_REGISTRATION_MISSING_OR_DUPLICATE: "
+                    + callback["action_id"]
+                )
 
 
 def _check_behavior_registration(code: str, lifecycle: str, behavior: dict) -> None:

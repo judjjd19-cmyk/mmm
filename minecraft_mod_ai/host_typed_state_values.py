@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 
 
 _TYPES = {
@@ -16,6 +17,41 @@ _TYPES = {
     "float": "float", "double": "double",
     "String": "string", "java.lang.String": "string",
 }
+
+
+def callback_value_sources(messages, frame, java_type):
+    """Expose values the actual callback can supply to this exact typed slot."""
+    from .host_verified_callback_ops import _callback_parameters
+
+    kind = _TYPES.get(java_type.strip(), java_type.strip())
+    parameters = _callback_parameters(frame)
+    task = None
+    for message in messages:
+        if message.get("role") == "user":
+            try:
+                row = json.loads(message.get("content") or "{}")
+            except (TypeError, ValueError):
+                continue
+            if isinstance(row, dict) and isinstance(row.get("verified_event_callback"), dict):
+                task = row
+    if task is None or [typ for typ, _ in parameters] != task["verified_event_callback"].get("parameters"):
+        return {}
+    values = []
+    for typ, name in parameters:
+        if _TYPES.get(typ, typ) == kind:
+            values.append(name)
+        for api in task.get("callback_input_api") or ():
+            if api.get("verified_class") != typ:
+                continue
+            for member in api.get("members") or ():
+                method = member.get("name") or ""
+                output = member.get("return_type")
+                if (member.get("kind") == "METHOD" and not member.get("static")
+                        and not member.get("parameters") and not member.get("throws")
+                        and _TYPES.get(output, output) == kind
+                        and re.fullmatch(r"(?:get|is|has|read|peek)[A-Za-z0-9_$]+", method)):
+                    values.append(f"{name}.{method}()")
+    return {"v" + str(i): expression for i, expression in enumerate(dict.fromkeys(values))}
 
 
 def typed_value_schema(java_type: str) -> dict:

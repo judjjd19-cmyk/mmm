@@ -38,6 +38,26 @@ _FORBIDDEN = frozenset({"lambda_expression", "class_body", "class_declaration",
                         "switch_expression", "block", "return_statement", "yield_statement"})
 
 
+def _checked_value_messages(messages):
+    """Present the assigned work while the host supplies the complete choices."""
+    api_fields = {"api_evidence", "callback_input_api", "declared_member_api",
+                  "host_state_access", "inspected_target_api", "materialized_prerequisite_api"}
+    projected = []
+    for message in messages:
+        if message.get("role") == "user":
+            try:
+                payload = json.loads(message.get("content") or "{}")
+            except (TypeError, ValueError):
+                payload = None
+            if isinstance(payload, dict):
+                message = {**message, "content": json.dumps(
+                    {key: value for key, value in payload.items() if key not in api_fields},
+                    ensure_ascii=False, separators=(",", ":"),
+                )}
+        projected.append(message)
+    return projected
+
+
 def parse_expression(value: str, *, predicate=False) -> str:
     """Admit exactly one Java value and reject statement/declaration escapes."""
     if not isinstance(value, str) or not value.strip():
@@ -270,13 +290,23 @@ def _complete_required_state_effects(
     for name in missing:
         slot = slots[name]
         owner = slot["owner"]
+        sources = {}
         if typed_values:
             from .host_typed_state_values import (
-                lower_typed_java_value, typed_value_schema,
+                callback_value_sources, lower_typed_java_value, typed_value_schema,
             )
+            sources = callback_value_sources(scoped, frame, slot["value_type"])
+        schema = typed_value_schema(slot["value_type"]) if typed_values else _EXPRESSION_SCHEMA
+        if sources:
+            source_schema = _object({"source_id": {"type": "string", "enum": list(sources)}})
+            schema = {"oneOf": [schema, source_schema]}
+
         def lower(row, *, state_name=name, state_owner=owner):
-            expression = (lower_typed_java_value(row, slot["value_type"])
-                          if typed_values else parse_expression(row["expression"]))
+            if "source_id" in row:
+                expression = sources[row["source_id"]]
+            else:
+                expression = (lower_typed_java_value(row, slot["value_type"])
+                              if typed_values else parse_expression(row["expression"]))
             # Reading a variable and writing it back is a semantic no-op;
             # it cannot satisfy a requested gameplay state transition.
             if expression in {
@@ -290,16 +320,15 @@ def _complete_required_state_effects(
             _validate_state(trial, frame)
             return operation
         statement = _ask(
-            router, scoped, name=data_name + "_required_state_" + name,
-            schema=(typed_value_schema(slot["value_type"]) if typed_values
-                    else _EXPRESSION_SCHEMA),
+            router, _checked_value_messages(scoped) if typed_values else scoped,
+            name=data_name + "_required_state_" + name,
+            schema=schema,
             context={
                 "instruction": (
-                    "Choose the exact typed JSON value for this canonical state "
-                    "transition. Do not supply Java syntax, methods, getters, "
-                    "statements or quoted Java literals. The host renders Java "
-                    "from the JSON primitive. Never substitute an unrelated "
-                    "gameplay effect for the requested state change."
+                    "Choose the verified source_id when this state depends on a "
+                    "callback input or world observation. Use a JSON value only "
+                    "for a constant specified by the original behavior. The host "
+                    "renders all Java calls, arguments and literals."
                     if typed_values else
                     "Produce ONLY the value expression for this exact required "
                     "canonical state write. The host owns the call, state name "
@@ -309,6 +338,7 @@ def _complete_required_state_effects(
                 "state_name": name, "verified_writer": slot["signature"],
                 "verified_writer_owner": owner,
                 "required_java_value_type": slot["value_type"],
+                **({"verified_value_sources": sources} if sources else {}),
                 "assigned_behavior": frame.get("host_behavior_contract"),
                 "accepted_host_statements": semantic_statements,
             }, lower=lower,
@@ -384,27 +414,6 @@ def lower_operation_from_host_verified_call(expression, frame, statements, block
     validate_generated_java_source(source, frame, frame["prefix"], frame["suffix"])
     _validate_state(source, frame)
     return code
-
-
-def _choose_verified_expression(router, scoped, *, name, choices, context, frame,
-                                rejected_compiler_member=None):
-    by_id = {row["id"]: row["expression"] for row in choices}
-
-    def lower(row):
-        expression = by_id[row["verified_call_id"]]
-        if context.get("predicate"):
-            validate_runtime_observation_predicate(scoped, expression)
-            source = frame["prefix"] + "return " + expression + ";" + frame["suffix"]
-        else:
-            source = frame["prefix"] + expression + ";" + frame["suffix"]
-        if rejected_compiler_member is not None and _same_compiled_member(source, rejected_compiler_member):
-            raise ValueError("CALLBACK_COMPILER_REJECTED_MEMBER_REPEATED")
-        _validate_state(source, frame)
-        return validate_generated_java_source(source, frame, frame["prefix"], frame["suffix"])
-
-    return _ask(router, scoped, name=name, schema=_object({
-        "verified_call_id": {"type": "string", "enum": list(by_id)}}),
-        context={**context, "verified_candidates": choices}, lower=lower)
 
 
 def validate_runtime_observation_predicate(scoped, expression):
@@ -488,14 +497,35 @@ def _author_predicate(router, scoped, name, frame, correction, verified, rejecte
         _validate_state(source, frame)
         return validate_generated_java_source(
             source, frame, frame["prefix"], frame["suffix"])
-    if verified:
-        return _choose_verified_expression(
-            router, scoped, name=name + "_verified_predicate",
-            choices=verified, context={**correction, "predicate": True},
-            frame=frame, rejected_compiler_member=rejected)
+    from .host_typed_state_values import callback_value_sources, lower_typed_java_value, typed_value_schema
+
+    by_id = {row["id"]: row["expression"] for row in verified}
+    options = [_object({"verified_call_id": {"type": "string", "enum": list(by_id)}})] if by_id else [
+        _EXPRESSION_SCHEMA
+    ]
+    numbers = {}
+    for kind in ("int", "long", "double"):
+        sources = callback_value_sources(scoped, frame, kind)
+        if not sources:
+            continue
+        ids = {kind + "_" + key: (kind, value) for key, value in sources.items()}
+        numbers.update(ids)
+        options.append(_object({
+            "source_id": {"type": "string", "enum": list(ids)},
+            "operator": {"type": "string", "enum": ["==", "!=", "<", "<=", ">", ">="]},
+            "value": typed_value_schema(kind)["properties"]["value"],
+        }))
+    schema = options[0] if len(options) == 1 else {"oneOf": options}
 
     def lower(row):
-        expression = parse_expression(row["expression"], predicate=True)
+        if "verified_call_id" in row:
+            expression = by_id[row["verified_call_id"]]
+        elif "source_id" in row:
+            kind, source = numbers[row["source_id"]]
+            value = lower_typed_java_value({"value": row["value"]}, kind)
+            expression = f"{source} {row['operator']} {value}"
+        else:
+            expression = parse_expression(row["expression"], predicate=True)
         validate_runtime_observation_predicate(scoped, expression)
         source = frame["prefix"] + "return " + expression + ";" + frame["suffix"]
         if rejected is not None and _same_compiled_member(source, rejected):
@@ -503,9 +533,13 @@ def _author_predicate(router, scoped, name, frame, correction, verified, rejecte
         _validate_state(source, frame)
         return validate_generated_java_source(source, frame, frame["prefix"], frame["suffix"])
 
-    return _ask(router, scoped, name=name + "_predicate", schema=_EXPRESSION_SCHEMA,
+    return _ask(router, _checked_value_messages(scoped) if by_id else scoped,
+                name=name + ("_verified_predicate" if by_id else "_predicate"), schema=schema,
                 context={**correction, "instruction": (
-                    "One pure boolean expression for the original trigger and preconditions.")},
+                    "Choose a checked comparison or boolean observation that proves "
+                    "the whole condition. A source_id is a real numeric input or "
+                    "observation. The host renders the comparison and literal."),
+                    "verified_candidates": verified, "numeric_sources": numbers},
                 lower=lower)
 
 

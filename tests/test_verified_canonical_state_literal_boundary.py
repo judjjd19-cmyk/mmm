@@ -84,6 +84,21 @@ def test_bad_expression_cannot_become_boolean_state_value():
     assert all("_operation_" not in name for name, _ in router.calls)
 
 
+def test_verified_callback_can_supply_a_live_input_to_a_state_writer():
+    frame = _frame()
+    frame["prefix"] = "private boolean apply(example.Target target, String selected) {\n"
+    messages = _verified_source()
+    task = json.loads(messages[0]["content"])
+    task["verified_event_callback"]["parameters"].append("String")
+    messages[0]["content"] = json.dumps(task)
+    router = Router([{"value": True}, {"source_id": "v0"}])
+    source = author_callback_body(
+        router, messages, data_name="dynamic_value", frame=frame, effect_receipt=True,
+    )
+    assert "example.AuthoredStateModel.writeState_world_label(selected);" in source
+    assert router.calls[1][1]["oneOf"][1]["properties"]["source_id"]["enum"] == ["v0"]
+
+
 @pytest.mark.parametrize("row,java_type,expected", [
     ({"value": True}, "boolean", "true"),
     ({"value": False}, "boolean", "false"),

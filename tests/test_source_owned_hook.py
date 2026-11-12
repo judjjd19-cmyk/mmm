@@ -57,6 +57,17 @@ def test_explicit_inspected_event_does_not_ask_model_again():
     assert not picker.calls
 
 
+def test_world_clock_uses_the_inspected_world_tick_abi_without_model_selection():
+    picker = HookPicker("unrelated#AFTER")
+    behavior = {**_behavior(), "trigger": "Game time reaches the next round boundary"}
+    tick = {**_hook("real#END_LEVEL_TICK"), "event_field": "END_LEVEL_TICK",
+            "parameters": ["net.minecraft.server.level.ServerLevel"]}
+    assert choose_source_hook(picker, behavior, [_hook("other#END_SERVER_TICK"), tick]) == tick
+    assert not picker.calls
+    with pytest.raises(SourceHookUnavailable, match="no_matching_original_occurrence_callback"):
+        choose_source_hook(picker, behavior, [_hook("other#END_SERVER_TICK")])
+
+
 def test_missing_actual_hook_is_owned_work_not_random_fallback():
     picker = HookPicker("SOURCE_REQUIRED")
     with pytest.raises(SourceHookUnavailable, match="SOURCE_HOOK_PRODUCER_REQUIRED"):

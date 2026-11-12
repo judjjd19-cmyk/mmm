@@ -13,6 +13,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from .fixed_template_generation import _validate_native_arguments
+from .host_rule_observation import inspected_state_ticks, is_world_clock_trigger
 from .source_occurrence_error import SourceHookUnavailable
 
 
@@ -25,6 +26,9 @@ def _event_candidates_for_occurrence(behavior, candidates):
     not arbitrary feature or theme names. Unknown occurrences deliberately
     retain the complete inspected ABI rather than guessing.
     """
+    if is_world_clock_trigger(behavior):
+        tick = inspected_state_ticks(candidates).get("world_state")
+        return [tick] if tick is not None else []
     from .source_occurrence_integrity import (
         compatible_inspected_events, occurrence_family,
     )
@@ -84,6 +88,8 @@ def choose_source_hook(
             behavior_id, reason="no_matching_original_occurrence_callback",
             inspected=len(by_id),
         )
+    if is_world_clock_trigger(behavior):
+        return dict(relevant[0])
     by_id = {str(row["event_id"]): dict(row) for row in relevant}
     # A model can decline inspected hooks, but it cannot invent an event owner.
     # Keep the event index compact: no 872K-symbol classpath in the 9B prompt.

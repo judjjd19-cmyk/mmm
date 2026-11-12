@@ -207,7 +207,9 @@ def bind_selected_hooks(
         row["evidence"]["event_binding"] = selected_id
         if selected_id in materialized:
             row["evidence"]["source_kind"] = (
-                "host_typed_ui_action" if event.get("provenance") == "host_typed_ui_action"
+                event["provenance"] if event.get("provenance") in {
+                    "host_typed_ui_action", "host_source_ui_action"
+                }
                 else "materialized_custom_mixin")
         if row.get("status") != "verified":
             row["status"] = "source_selected"
@@ -238,7 +240,7 @@ def bind_planned_ui_occurrence(graph, behavior_id, produced):
         rows.insert(rows.index(hook), source)
         hook["depends_on"] = [identity, *hook["depends_on"]]
     source["status"] = "planned"
-    source["evidence"].update({"source_kind": "host_typed_ui_action",
+    source["evidence"].update({"source_kind": produced["callback"].get("provenance", "host_typed_ui_action"),
         "planned_paths": sorted(produced["files"]), "runtime_verified": False})
     hook["evidence"].setdefault("materialized_custom_event_ids", []).append(
         produced["callback"]["event_id"])

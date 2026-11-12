@@ -448,19 +448,33 @@ def compose_first_pass_java(
                          if source_owned else None)
     if host_mode and bindings.get("request_feature_entrypoint") and not direct_feature:
         from .host_fabric_callback_abi import callback_interfaces
+        from .host_rule_observation import is_world_clock_trigger
+        from .source_ui_callback_authoring import source_owned_ui_work
+
         symbol_index = (construction_context or {}).get("symbols") or {}
         event_candidates = callback_interfaces(symbol_index, side=str(spec.get("side") or "COMMON"))
+        declared_ui, additional_ui = source_owned_ui_work(bindings, behaviors, default_package=package_name)
         site_bindings = (construction_context or {}).get("source_site_bindings") or {}
         if not isinstance(site_bindings, Mapping):
             raise ValueError("JAVA_SOURCE_SITE_BINDINGS_INVALID")
-        if symbol_index and not event_candidates and not source_owned:
+        if (symbol_index and not event_candidates and not source_owned
+                and not all(row["behavior_id"] in declared_ui for row in behaviors)):
             # The rule-only route cannot invent a custom owner. Source-owned
             # mode below searches exact inspected source sites instead.
             raise ValueError("JAVA_HOST_FABRIC_EVENT_ABI_UNAVAILABLE")
-        if event_candidates or source_owned:
+        if event_candidates or source_owned or declared_ui:
             from .host_behavior_event_binding import select_behavior_callback
             for behavior in behaviors:
                 behavior_id = str(behavior["behavior_id"])
+                if behavior_id in declared_ui:
+                    bound_events[behavior_id] = declared_ui[behavior_id]
+                    if source_work_graph is not None:
+                        from .feature_source_work_graph import bind_planned_ui_occurrence
+                        owner_path = declared_ui[behavior_id]["event_owner"].replace(".", "/") + ".java"
+                        source_work_graph = bind_planned_ui_occurrence(source_work_graph, behavior_id, {
+                            "files": ("src/main/java/" + owner_path,), "callback": declared_ui[behavior_id],
+                        })
+                    continue
                 if not source_owned:
                     bound_events[behavior_id] = select_behavior_callback(
                         router, behavior, event_candidates)
@@ -483,7 +497,7 @@ def compose_first_pass_java(
                               or site_bindings.get(behavior_id))
                 from .source_occurrence_integrity import occurrence_family
                 if (not source_ref and not behavior.get("event_binding")
-                        and occurrence_family(behavior) is None):
+                        and occurrence_family(behavior) is None and not is_world_clock_trigger(behavior)):
                     from .host_action_occurrence import author_project_player_occurrence
                     target = (construction_context or {}).get("target") or {}
                     produced = author_project_player_occurrence(
@@ -579,6 +593,9 @@ def compose_first_pass_java(
     if source_work_graph is not None:
         from .feature_source_work_graph import bind_selected_hooks
         source_work_graph = bind_selected_hooks(source_work_graph, bound_events)
+    if host_mode and bindings.get("request_feature_entrypoint") and not direct_feature:
+        behaviors = [*behaviors, *additional_ui]
+        bound_events.update({row["behavior_id"]: declared_ui[row["behavior_id"]] for row in additional_ui})
     units = []
     for index, item in enumerate(plan["units"], 1):
         unit = dict(item)

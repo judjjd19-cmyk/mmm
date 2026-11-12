@@ -42,6 +42,8 @@ def select_callback_results(router, event, symbols):
     authority. Void callbacks do not need any result inference.
     """
     type_name = event["return_type"]
+    if event.get("provenance") == "host_source_ui_action":
+        return {"unhandled": "0", "handled": "1"}
     if event.get("provenance") == "host_typed_ui_action":
         # This event's result convention is host-authored: true means the
         # server effect applied; false rejects the submitted action. The

@@ -149,7 +149,7 @@ def callback_parameter_metadata(event_callback):
         proposed = simple[:1].lower() + simple[1:]
         name = (proposed if re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$]*", simple) and proposed not in KEYWORDS
                 else f"eventArg{index}")
-        if event_callback.get("provenance") == "host_typed_ui_action":
+        if event_callback.get("provenance") in {"host_typed_ui_action", "host_source_ui_action"}:
             name = event_callback["parameter_names"][index]
         while name in used:
             name += str(index)

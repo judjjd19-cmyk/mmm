@@ -2,9 +2,13 @@
 from __future__ import annotations
 
 import json
+import re
 from copy import deepcopy
+from collections import Counter
 
+from .host_rule_observation import is_world_clock_trigger
 from .incremental_java_model import method_metadata
+from .request_record_ownership import same_action_source, source_trigger_identity
 from .source_ui_actions import source_ui_callback
 from .source_occurrence_integrity import occurrence_family, ui_record_is_distinct
 
@@ -23,8 +27,7 @@ def _validated_callback(callback, *, package, parent):
     return deepcopy(callback)
 
 
-def _callbacks(builder):
-    bindings = builder.spec.get("bindings") or {}
+def validated_source_ui_callbacks(bindings, *, default_package):
     raw = bindings.get("source_ui_callbacks_json")
     if raw is None:
         return []
@@ -32,7 +35,7 @@ def _callbacks(builder):
         rows = json.loads(raw)
         if not isinstance(rows, list):
             raise ValueError("expected a callback list")
-        callbacks = [_validated_callback(row, package=bindings.get("source_ui_package_name", builder.program["package"]),
+        callbacks = [_validated_callback(row, package=bindings.get("source_ui_package_name", default_package),
                                         parent=bindings.get("parent_requirement_id")) for row in rows]
     except (KeyError, TypeError, ValueError) as exc:
         raise ValueError("SOURCE_UI_CALLBACK_INVALID: " + str(exc)) from exc
@@ -41,11 +44,22 @@ def _callbacks(builder):
     return callbacks
 
 
-def _seed_callback(builder, registrar, callback):
+def _independent_occurrence(original, callback):
+    return bool(occurrence_family(original) or is_world_clock_trigger(original)
+                or (original.get("event_binding") and original["event_binding"] != callback["event_id"]))
+
+
+def _independent_state_reads(bindings, callback):
+    # A UI predicate may read a canonical identifier explicitly named by the
+    # original interaction. It does not inherit a world handler's write grant.
+    shared = json.loads(bindings.get("shared_state_contract_json") or "{}")
+    variables = shared.get("specification", {}).get("variables", ())
+    trigger_tokens = set(re.findall(r"[A-Za-z_$][A-Za-z0-9_$]*", callback["trigger"]))
+    return sorted({row["name"] for row in variables if row.get("name") in trigger_tokens})
+
+
+def _ui_behavior(original, callback, bindings, *, independent):
     record = callback["source_ui_record"]
-    # A physical occurrence has an independent Fabric listener to implement.
-    # Do not certify that registrar merely by inserting a UI registration.
-    original = registrar["behavior"]
     # A source-UI callback is an independent interaction, even when it shares
     # its requirement with an automatic world/tick behavior. Its actual trigger
     # and action are authoritative; inheriting the registrar's trigger/effects
@@ -53,20 +67,54 @@ def _seed_callback(builder, registrar, callback):
     action = record["server_action"]
     ui_intent = str(action["intent"])
     ui_behavior = {
-        "behavior_id": str(original.get("behavior_id") or "") + "." + callback["action_id"],
+        "behavior_id": str(original.get("behavior_id") or "source_ui") + "." + callback["action_id"],
         "intent": ui_intent, "trigger": str(record["trigger"]),
         "effects": ui_intent, "source_requirement_id": record["source_requirement_id"],
         "source_quote": str(record["trigger"]),
         "original_ui_action_id": callback["action_id"],
         "parent_behavior_id": str(original.get("behavior_id") or ""),
     }
-    # Retain the original feature's *available state API*, not its unrelated
-    # trigger or state mutation instruction. This avoids losing the verified
-    # state lookup catalog merely because the UI action has its own trigger.
-    for key in ("state_reads", "state_writes", "runtime_state_reads", "runtime_state_writes"):
-        if key in original:
-            ui_behavior[key] = deepcopy(original[key])
-    if occurrence_family(original):
+    if independent:
+        ui_behavior["state_reads"] = _independent_state_reads(bindings, callback)
+        ui_behavior["state_writes"] = []
+    else:
+        for key in ("state_reads", "state_writes", "runtime_state_reads", "runtime_state_writes"):
+            if key in original:
+                ui_behavior[key] = deepcopy(original[key])
+    return ui_behavior
+
+
+def source_owned_ui_work(bindings, behaviors, *, default_package):
+    """Bind already-authored action ABI before considering an alternate hook."""
+    callbacks = validated_source_ui_callbacks(bindings, default_package=default_package)
+    by_trigger = Counter(source_trigger_identity(row) for row in callbacks)
+    events, additional = {}, []
+    for callback in callbacks:
+        record = callback["source_ui_record"]
+        matches = [
+            behavior for behavior in behaviors
+            if not _independent_occurrence(behavior, callback)
+            and same_action_source(
+                {**behavior, "source_requirement_id": behavior.get("source_requirement_id")
+                 or behavior.get("requirement_id")}, record)
+        ]
+        if len(matches) == 1 and by_trigger[source_trigger_identity(record)] == 1:
+            behavior_id = matches[0]["behavior_id"]
+        else:
+            row = _ui_behavior({}, callback, bindings, independent=True)
+            additional.append(row)
+            behavior_id = row["behavior_id"]
+        events[behavior_id] = {**callback, "provenance": "host_source_ui_action"}
+    return events, additional
+
+
+def _seed_callback(builder, registrar, callback):
+    record = callback["source_ui_record"]
+    original = registrar["behavior"]
+    independent = _independent_occurrence(original, callback)
+    bindings = getattr(builder, "spec", {}).get("bindings") or {}
+    ui_behavior = _ui_behavior(original, callback, bindings, independent=independent)
+    if independent:
         if not ui_record_is_distinct(original, record):
             raise ValueError("SOURCE_NATIVE_OCCURRENCE_UI_SUBSTITUTION: "
                              + str(original.get("behavior_id") or ""))
@@ -119,7 +167,9 @@ def seed_source_ui_callbacks(builder, *, initial=True) -> None:
     """Bind source-owned actions without asking the model to choose an event."""
     if not initial:
         return
-    callbacks = _callbacks(builder)
+    callbacks = validated_source_ui_callbacks(
+        builder.spec.get("bindings") or {}, default_package=builder.program["package"],
+    )
     if not callbacks:
         return
     registrars = [row for row in builder.program["members"] if row.get("registrar")]

@@ -47,6 +47,23 @@ def test_exact_state_ownership_is_explicitly_classified_not_invented():
     assert [row["name"] for row in inputs] == ["selected_item"]
 
 
+def test_source_selection_preserves_named_input_with_empty_saved_metadata():
+    from minecraft_mod_ai.typed_action_authoring import author_action_metadata
+
+    class Coder:
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            assert data_name == "ui_action_input_argument_type"
+            return {"type": "string"}
+
+    record = {
+        "trigger": "Player chooses a recipe row whose recipe_id matches their station.",
+        "server_action": {"intent": "Queue the chosen recipe_id for the station.", "inputs": []},
+    }
+    action = author_action_metadata(Coder(), record)
+    assert [row["name"] for row in action["inputs"]] == ["recipe_id"]
+    assert action["intent"] == record["server_action"]["intent"]
+
+
 @pytest.mark.parametrize("operation", [
     "change state", "make(1 + 2)", "State setter(key) and then wait",
     "execute(new Entity())",
