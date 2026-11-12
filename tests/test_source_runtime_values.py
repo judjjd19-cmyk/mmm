@@ -94,6 +94,14 @@ def test_live_source_requires_real_named_receiver_read():
                 bad, "world_time", [{"name": "world"}])
 
 
+def test_unrelated_getter_cannot_steal_provenance_from_callback_receiver():
+    with pytest.raises(ValueError, match="SOURCE_RUNTIME_VALUE_NO_LIVE_RECEIVER"):
+        validate_live_runtime_value(
+            "world != null ? unrelated.getWorldTime() : 0",
+            "world_time", [{"name": "world"}],
+        )
+
+
 def test_native_or_writable_world_state_must_not_be_author_config():
     for b, name in (
         (behavior(writes=["assigned_table"]), "assigned_table"),
