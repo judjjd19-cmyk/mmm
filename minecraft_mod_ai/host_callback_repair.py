@@ -35,7 +35,8 @@ def repair_callback_body(router, *, raw, node, original, frame, diagnostic,
                          target_path, symbols, behaviors, api_evidence,
                          prerequisite_api, neighbor_signatures, attempt,
                          runtime_state_bindings=(), source_platform_records="[]",
-                         owned_runtime_records="[]"):
+                         owned_runtime_records="[]",
+                         runtime_value_producer_plans=None):
     """Return an operation-compiled replacement or None for other members."""
     name = _text(raw, node.child_by_field_name("name"))
     selected = None
@@ -102,6 +103,15 @@ def repair_callback_body(router, *, raw, node, original, frame, diagnostic,
             revised, frame, frame["prefix"], frame["suffix"])
     from .host_source_callback_values import callback_repair_inputs, verify_repaired_callback_values
     runtime_inputs = callback_repair_inputs(selected, parameters, raw.decode("utf-8"))
+    # Preserve the original authored collection key/type catalogue after a
+    # compiler diagnostic. Reconstruct it from host-owned checkpoint state,
+    # never from model guessing or an unrelated map name.
+    plans = ((runtime_value_producer_plans or {}).get(
+        str(selected["behavior_id"])) or {})
+    for value in runtime_inputs:
+        original = plans.get(value["observation"]) or {}
+        if value["name"].startswith("__mmmRuntimeValue") and original.get("key_types"):
+            value["key_types"] = dict(original["key_types"])
     frame["host_runtime_value_inputs"] = runtime_inputs
     types = [kind for kind, _ in parameters]
     from .construction_file_api_evidence import FileAPIEvidence
