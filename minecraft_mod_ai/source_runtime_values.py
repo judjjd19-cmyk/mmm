@@ -292,3 +292,113 @@ def plan_runtime_value(
         "provenance": provenance,
         "runtime_verified": False,
     }
+
+
+def verify_materialized_runtime_values(source: str, behaviors) -> dict:
+    """Verify actual Java producer-to-consumer wiring after compiler repair.
+
+    This is a source/ABI receipt, not proof that data equals the user's
+    requested world behavior. The independent Minecraft playtest remains
+    mandatory for release certification.
+    """
+    from .host_source_callback_values import verify_callback_value_uses
+    from .java_region_parser import _parse, _text
+
+    raw, tree = _parse(source)
+    methods = {}
+    pending = [tree]
+    while pending:
+        node = pending.pop()
+        if node.type == "method_declaration":
+            name = node.child_by_field_name("name")
+            if name is not None:
+                key = _text(raw, name)
+                if key in methods:
+                    raise ValueError("SOURCE_RUNTIME_VALUE_DUPLICATE_JAVA_METHOD: " + key)
+                methods[key] = node
+        pending.extend(node.named_children)
+
+    if any(name.startswith("observeRuntime") for name in methods):
+        # The previous boolean-only observer route could allow an effect to
+        # run without ever exposing the required map/list/value to the effect.
+        raise ValueError("SOURCE_RUNTIME_LEGACY_BOOLEAN_OBSERVER_FORBIDDEN")
+    obligations = []
+    for behavior in behaviors:
+        behavior_id = str(behavior.get("behavior_id") or "")
+        if not behavior_id:
+            continue
+        suffix = hashlib.sha256(behavior_id.encode()).hexdigest()[:20]
+        handler = methods.get("handleBehavior" + suffix)
+        active = []
+        for source_name in dict.fromkeys(behavior.get("runtime_state_reads") or ()):
+            producer_name = runtime_value_method(behavior_id, source_name)
+            method = methods.get(producer_name)
+            if method is None:
+                continue
+            if handler is None:
+                raise ValueError("SOURCE_RUNTIME_VALUE_HANDLER_MISSING: " + behavior_id)
+            returned_type = method.child_by_field_name("type")
+            if returned_type is None or _text(raw, returned_type) == "void":
+                raise ValueError("SOURCE_RUNTIME_VALUE_TYPE_INVALID: " + source_name)
+            local_name = runtime_value_local(behavior_id, source_name)
+            declarations = []
+            callback_calls = {"matchesBehavior" + suffix: False,
+                              "applyBehavior" + suffix: False}
+            live = [handler.child_by_field_name("body")]
+            while live:
+                node = live.pop()
+                if node.type == "variable_declarator":
+                    name_node = node.child_by_field_name("name")
+                    value = node.child_by_field_name("value")
+                    if name_node is not None and _text(raw, name_node) == local_name:
+                        declarations.append(value)
+                elif node.type == "method_invocation":
+                    name_node = node.child_by_field_name("name")
+                    if name_node is not None:
+                        method_called = _text(raw, name_node)
+                        if method_called in callback_calls:
+                            args = node.child_by_field_name("arguments")
+                            if args is None:
+                                args = next((c for c in node.named_children
+                                             if c.type == "argument_list"), None)
+                            if args is not None and any(
+                                    c.type == "identifier" and _text(raw, c) == local_name
+                                    for c in args.named_children):
+                                callback_calls[method_called] = True
+                live.extend(node.named_children)
+            if len(declarations) != 1 or declarations[0] is None:
+                raise ValueError("SOURCE_RUNTIME_VALUE_LOCAL_MISSING: " + source_name)
+            call = declarations[0]
+            receiver = (call.child_by_field_name("object")
+                        if call.type == "method_invocation" else None)
+            name_node = (call.child_by_field_name("name")
+                         if call.type == "method_invocation" else None)
+            if (receiver is None or name_node is None
+                    or _text(raw, receiver) != "this"
+                    or _text(raw, name_node) != producer_name):
+                raise ValueError("SOURCE_RUNTIME_VALUE_PRODUCER_NOT_CALLED: " + source_name)
+            if not all(callback_calls.values()):
+                raise ValueError("SOURCE_RUNTIME_VALUE_CONSUMER_CALL_MISSING: " + source_name)
+            active.append({"name": local_name, "observation": source_name})
+            obligations.append({
+                "behavior_id": behavior_id, "source_name": source_name,
+                "method": producer_name,
+                "type": _text(raw, returned_type),
+                "status": "source_materialized",
+                "runtime_verified": False,
+            })
+        if active:
+            condition = methods.get("matchesBehavior" + suffix)
+            effect = methods.get("applyBehavior" + suffix)
+            if condition is None or effect is None:
+                raise ValueError("SOURCE_RUNTIME_VALUE_CONSUMER_MISSING: " + behavior_id)
+            verify_callback_value_uses(
+                behavior, active, [_text(raw, condition), _text(raw, effect)])
+
+    return {
+        "schema": "mmm/source-runtime-value-materialization-v1",
+        "source_sha256": hashlib.sha256(source.encode("utf-8")).hexdigest(),
+        "producers": obligations,
+        "compilation_verified": False,
+        "runtime_verified": False,
+    }
