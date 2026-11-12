@@ -9,7 +9,7 @@ from jsonschema import Draft202012Validator
 from .bounded_record_template import run_bounded_record_template
 from .content_design_contract import relation_type_supported_for_content_pair
 from .fixed_template_generation import generate_fixed_template_value
-from .model_output_atomicity_contract import structured_output_token_ceiling
+from .model_output_atomicity_contract import effective_structured_output_token_ceiling
 from .parallel_model_tasks import deterministic_model_map, serialized_callback
 from .single_record_template import run_single_record_template
 from .task_template_catalog import load_record_template
@@ -62,13 +62,13 @@ def _batched_decision_values(router, template, normalized, selected_slots, progr
                   "properties": {slot: dict(value_schema) for slot in page},
                   "required": list(page)}
         # Fail honestly if one field cannot be represented at all.
-        structured_output_token_ceiling(schema)
+        effective_structured_output_token_ceiling(schema)
         while size < min(8, len(selected_slots) - offset):
             candidate = tuple(selected_slots[offset:offset + size + 1])
             projected = {"type": "object", "additionalProperties": False,
                          "properties": {slot: dict(value_schema) for slot in candidate},
                          "required": list(candidate)}
-            if structured_output_token_ceiling(projected, absolute_ceiling=None) > PLANNER_RECORD_PAGE_OUTPUT_TOKEN_CEILING:
+            if effective_structured_output_token_ceiling(projected, absolute_ceiling=None) > PLANNER_RECORD_PAGE_OUTPUT_TOKEN_CEILING:
                 break
             size += 1
             page, schema = candidate, projected
@@ -94,7 +94,7 @@ def _batched_decision_values(router, template, normalized, selected_slots, progr
                 response_schema=schema,
                 enable_tools=False,
                 description="Author bounded independent design decision values.",
-                output_token_ceiling=structured_output_token_ceiling(schema),
+                output_token_ceiling=effective_structured_output_token_ceiling(schema),
             )
             Draft202012Validator(schema).validate(value)
             if checkpoint is not None:
@@ -181,7 +181,7 @@ def _run_decisions(router, identifier, context, progress, checkpoint):
             response_schema=applicability_schema,
             enable_tools=False,
             description="Decide applicability of host-owned design slots.",
-            output_token_ceiling=structured_output_token_ceiling(
+            output_token_ceiling=effective_structured_output_token_ceiling(
                 applicability_schema
             ),
         )
@@ -346,7 +346,7 @@ def _relation_selector(
         response_schema=response_schema,
         enable_tools=False,
         description="Resolve one host-bounded content resource relation plan.",
-        output_token_ceiling=structured_output_token_ceiling(response_schema),
+        output_token_ceiling=effective_structured_output_token_ceiling(response_schema),
     )
     validator.validate(value)
     if checkpoint is not None:
@@ -915,7 +915,7 @@ def _run_relations(router, identifier, context, progress, checkpoint):
             for row in candidates[offset:]:
                 proposed = [*page, row]
                 projected = schema_for(proposed)
-                too_large = structured_output_token_ceiling(
+                too_large = effective_structured_output_token_ceiling(
                     projected, absolute_ceiling=None,
                 ) > PLANNER_RECORD_PAGE_OUTPUT_TOKEN_CEILING
                 if input_capacity is not None:

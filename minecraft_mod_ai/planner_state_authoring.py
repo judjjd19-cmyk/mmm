@@ -10,7 +10,7 @@ from typing import Any
 from jsonschema import Draft202012Validator
 
 from .fixed_template_generation import generate_fixed_template_value
-from .model_output_atomicity_contract import structured_output_token_ceiling
+from .model_output_atomicity_contract import effective_structured_output_token_ceiling
 from .structured_state_runtime import (
     _state_variable_value_kind,
     StateSymbolTable,
@@ -327,7 +327,7 @@ def author_state_semantic_page(
                     f"Author state row projection {concern}[{index}]: "
                     + ", ".join(active_fields)
                 ),
-                output_token_ceiling=structured_output_token_ceiling(row_schema),
+                output_token_ceiling=effective_structured_output_token_ceiling(row_schema),
             )
             if not isinstance(raw, Mapping):
                 raise ValueError(
@@ -495,7 +495,7 @@ def _author_condition_object(
         response_schema=dict(schema),
         enable_tools=False,
         description=description,
-        output_token_ceiling=structured_output_token_ceiling(schema),
+        output_token_ceiling=effective_structured_output_token_ceiling(schema),
     )
     if not isinstance(raw, Mapping):
         raise ValueError(
@@ -1011,7 +1011,7 @@ def _author_mutation_object(
         response_schema=dict(schema),
         enable_tools=False,
         description=description,
-        output_token_ceiling=structured_output_token_ceiling(schema),
+        output_token_ceiling=effective_structured_output_token_ceiling(schema),
     )
     if not isinstance(raw, Mapping):
         raise ValueError(

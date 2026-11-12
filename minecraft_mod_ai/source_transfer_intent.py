@@ -105,7 +105,7 @@ def classify_source_transfer_intent(
         if original_excerpt else source
     )
     from .fixed_template_generation import generate_fixed_template_value
-    from .model_output_atomicity_contract import structured_output_token_ceiling
+    from .model_output_atomicity_contract import effective_structured_output_token_ceiling
 
     messages = (
         {"role": "system", "content": (
@@ -134,7 +134,7 @@ def classify_source_transfer_intent(
         response_schema=_CLASSIFICATION_SCHEMA,
         enable_tools=False,
         description="Classify source-owned state transfer intent.",
-        output_token_ceiling=structured_output_token_ceiling(_CLASSIFICATION_SCHEMA),
+        output_token_ceiling=effective_structured_output_token_ceiling(_CLASSIFICATION_SCHEMA),
     )
     if not isinstance(decision, dict):
         raise ValueError("PERSISTENCE_TRANSFER_CLASSIFICATION_OBJECT_REQUIRED")

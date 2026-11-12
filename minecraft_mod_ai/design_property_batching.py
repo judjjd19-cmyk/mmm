@@ -12,7 +12,7 @@ from jsonschema import Draft202012Validator
 
 from .design_generation_schema import context_bound_record_schema
 from .fixed_template_generation import generate_fixed_template_value
-from .model_output_atomicity_contract import structured_output_token_ceiling
+from .model_output_atomicity_contract import effective_structured_output_token_ceiling
 from .task_template_input import task_binding
 
 
@@ -36,11 +36,11 @@ def _pages(template: Mapping, context: Mapping, required: Sequence[str]):
         page = [required[offset]]
         schema = _page_schema(template, context, page)
         # Do not drop even a single field if its verified enum/pattern is large.
-        structured_output_token_ceiling(schema)
+        effective_structured_output_token_ceiling(schema)
         while offset + len(page) < len(required):
             candidate = [*page, required[offset + len(page)]]
             trial = _page_schema(template, context, candidate)
-            if (structured_output_token_ceiling(trial, absolute_ceiling=None)
+            if (effective_structured_output_token_ceiling(trial, absolute_ceiling=None)
                     > PLANNER_RECORD_PAGE_OUTPUT_TOKEN_CEILING):
                 break
             page, schema = candidate, trial
@@ -74,7 +74,7 @@ def batched_property_records(router, template: Mapping, context: Mapping,
                 ),
                 response_schema=schema, enable_tools=False,
                 description="Author independently required content properties.",
-                output_token_ceiling=structured_output_token_ceiling(schema),
+                output_token_ceiling=effective_structured_output_token_ceiling(schema),
             )
             Draft202012Validator(schema).validate(value)
             if checkpoint is not None:

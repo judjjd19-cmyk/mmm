@@ -12,7 +12,10 @@ from typing import Any
 from .deadline_executor import iter_completed_with_deadlines
 from .execution_contract_policy import DEFAULT_ATOMIC_SCHEMA_LIMITS
 from .fixed_template_generation import generate_fixed_template_value
-from .model_output_atomicity_contract import structured_output_token_ceiling
+from .model_output_atomicity_contract import (
+    effective_structured_output_token_ceiling,
+    structured_output_token_ceiling,
+)
 
 _MARKER = "_mmm_central_intelligence_amplifier_v1"
 _PARALLEL_CORE_MARKER = "_mmm_parallel_research_design_core_v1"
@@ -160,6 +163,13 @@ def _generate_atomic_research_object(
     merged: dict[str, Any] = {}
     pending: list[str] = []
 
+    # Model-facing planner pages use the exact projected decoder contract.
+    # Other roles can retain their conservative native-tool preflight.
+    page_ceiling = (
+        effective_structured_output_token_ceiling
+        if role == "planner" else structured_output_token_ceiling
+    )
+
     def page(names: Sequence[str]) -> dict[str, Any]:
         return {
             "type": "object",
@@ -170,7 +180,7 @@ def _generate_atomic_research_object(
 
     def submit(names: Sequence[str]) -> None:
         part_schema = page(names)
-        structured_output_token_ceiling(part_schema)
+        page_ceiling(part_schema)
         value = generate_fixed_template_value(
             router, role, messages,
             response_schema=part_schema, enable_tools=False,
@@ -183,7 +193,7 @@ def _generate_atomic_research_object(
         proposal = [*pending, name]
         if pending and (
             len(proposal) > DEFAULT_ATOMIC_SCHEMA_LIMITS.max_fields
-            or structured_output_token_ceiling(page(proposal), absolute_ceiling=None)
+            or page_ceiling(page(proposal), absolute_ceiling=None)
             > 4096
         ):
             submit(pending)

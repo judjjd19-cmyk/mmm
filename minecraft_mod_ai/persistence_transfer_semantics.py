@@ -240,7 +240,7 @@ def _choose_respawn_transfer_state_names(
     from .llama_finish_reason_contract import (
         CONTEXT_PRESSURE, completion_boundary_error,
     )
-    from .model_output_atomicity_contract import structured_output_token_ceiling
+    from .model_output_atomicity_contract import effective_structured_output_token_ceiling
 
     accepted: list[str] = []
 
@@ -255,7 +255,7 @@ def _choose_respawn_transfer_state_names(
             "additionalProperties": False,
         }
         try:
-            ceiling = structured_output_token_ceiling(schema)
+            ceiling = effective_structured_output_token_ceiling(schema)
         except (ValueError, RuntimeError):
             if len(indices) <= 1:
                 raise
@@ -379,7 +379,7 @@ def resolve_transfer_obligations(
             "original_source_excerpt": original_excerpts.get(owner, ""),
         })
     from .fixed_template_generation import generate_fixed_template_value
-    from .model_output_atomicity_contract import structured_output_token_ceiling
+    from .model_output_atomicity_contract import effective_structured_output_token_ceiling
     from .llama_finish_reason_contract import (
         CONTEXT_PRESSURE, completion_boundary_error,
     )
@@ -411,7 +411,7 @@ def resolve_transfer_obligations(
             return
         schema = _transfer_response_schema(page)
         try:
-            output_ceiling = structured_output_token_ceiling(schema)
+            output_ceiling = effective_structured_output_token_ceiling(schema)
         except (ValueError, RuntimeError):
             if len(page) == 1:
                 raise
