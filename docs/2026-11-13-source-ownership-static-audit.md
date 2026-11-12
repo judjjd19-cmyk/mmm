@@ -51,3 +51,18 @@ Existing reproduction: production trace `generate-content-00000002` with `RULE_R
 New/updated targeted tests: `test_source_owned_runtime_producer_handoff.py`, `test_host_callback_repair.py`, `test_source_runtime_observation_grounding.py`, `test_construction_classpath_contract.py`, `test_host_java_statement_author.py`, `test_construction_host_member_repair.py`. CI job: `verify_source_owned_runtime_producer_handoff`.
 
 **Acceptance contract for closure**: target classpath and typed source producer materialized; no missing runtime producer obligations; original trigger/callback provenance preserved across repair and resume; exact native/host state mutations verified; all target sources compile; independent GameTest plus Minecraft/Mineflayer interactions demonstrate requested behavior; final quality/release receipts match those runs.
+
+
+## 2026-11-13 follow-up: typed source materialization instead of boolean observation
+
+The source-owned Java route now authors one distinct `produceRuntime<id>(verified event parameters)` **value-returning** method for each previously missing data read, rather than a boolean `observeRuntime<id>` flag. `source_runtime_values.py` supports checked live callback expressions or immutable requirement-authored map/list/scalar source data, with bounded JSON decoding, duplicate-map-key rejection, nonfinite/empty-collection guards and deterministic Java literal rendering. No feature-specific crop, season or planet vocabulary is used in the source generation algorithm.
+
+The callback handler materializes each value once and passes the real typed local into both predicate and effect method ABIs. A repair cannot downgrade that source to a generic free-form Java rewrite; it retains the exact named state and declared return type.
+
+A separate **host-stamped pre-compilation manifest** lists every required source producer by original behavior. This remains independent of Java source: deleting a producer **and** its call no longer makes the proof trivially empty. The manifest and source graph survive failed-compile candidate checkpoints and restarts; successful compilation creates SHA-bound receipts. A parser checks the expected producer method, local assignment, invocation and actual use, while a source-graph projection records `source_materialized` and `source_compiled` distinctly from runtime success. Both `completion_verified` and `runtime_verified` remain false at source-projection time.
+
+Additional regression files: `tests/test_source_runtime_values.py`, `tests/test_source_work_materialization.py`.
+
+**Verification evidence and non-evidence:** The follow-up GitLab pipeline [3061196584](https://gitlab.com/judjjd19/mmm/-/pipelines/3061196584) again failed before executing any test (`ci_quota_exceeded` on every job). Separately, an isolated Java 21 smoke harness compiled and executed a nested `Map.ofEntries`/ `List.of` producer passed into condition and effect methods (javac exit 0, runtime exit 0). This shows the chosen literal/dispatch syntax can compile on Java 21; it is NOT a Python test run, Fabric 26.2/Java 25 build, complete source closure, or gameplay acceptance.
+
+**Still unverified:** The model-authored data must be semantically consistent with the actual request and materialized content IDs; a real target classpath and the user's original gameplay trigger must be exercised end-to-end on Minecraft. The source materialization receipt does not claim either. Keep this MR draft and main untouched until the complete Python/Java/Gradle/GameTest/Mineflayer acceptance suite executes.
