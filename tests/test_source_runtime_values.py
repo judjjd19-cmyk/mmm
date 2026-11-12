@@ -227,6 +227,29 @@ def test_legacy_boolean_observer_cannot_complete_typed_source_obligation():
             [b])
 
 
+def _fixture_producer_plans(source, source_name="assigned_table"):
+    from minecraft_mod_ai.java_region_parser import _parse, _text
+
+    raw, tree = _parse(source)
+    expected = runtime_value_method("b1", source_name)
+    nodes = [tree]
+    while nodes:
+        node = nodes.pop()
+        if node.type == "method_declaration":
+            name = node.child_by_field_name("name")
+            if name is not None and _text(raw, name) == expected:
+                ret = next(item for item in node.child_by_field_name(
+                    "body").named_children if item.type == "return_statement")
+                return {"b1": {source_name: {
+                    "name": expected, "source_name": source_name,
+                    "java_type": "java.util.Map",
+                    "expression": _text(raw, ret.named_children[0]),
+                    "provenance": "model_authored_configuration_unverified",
+                }}}
+        nodes.extend(node.named_children)
+    raise AssertionError("Fixture must contain required producer")
+
+
 def test_original_author_manifest_rejects_deleting_producer_and_call():
     from minecraft_mod_ai.source_runtime_values import (
         normalize_runtime_value_manifest,
@@ -235,8 +258,10 @@ def test_original_author_manifest_rejects_deleting_producer_and_call():
     manifest = normalize_runtime_value_manifest(
         {"b1": ["assigned_table"]}, [b])
     assert manifest == {"b1": ["assigned_table"]}
+    plans = _fixture_producer_plans(source)
     assert verify_materialized_runtime_values(
-        source, [b], required_manifest=manifest)["required_manifest"] == manifest
+        source, [b], required_manifest=manifest,
+        required_plans=plans)["required_manifest"] == manifest
     removed_method_start = source.index("private java.util.Map " + method)
     removed_method_end = source.index("private boolean matchesBehavior", removed_method_start)
     deleted = source[:removed_method_start] + source[removed_method_end:]
@@ -247,10 +272,12 @@ def test_original_author_manifest_rejects_deleting_producer_and_call():
     assert method not in deleted
     with pytest.raises(ValueError, match="REQUIRED_PRODUCER_MISSING"):
         verify_materialized_runtime_values(
-            deleted, [b], required_manifest=manifest)
+            deleted, [b], required_manifest=manifest,
+            required_plans=plans)
     with pytest.raises(ValueError, match="MANIFEST_PRODUCER_UNEXPECTED"):
         verify_materialized_runtime_values(
-            source, [b], required_manifest={"b1": []})
+            source, [b], required_manifest={"b1": []},
+            required_plans={"b1": {}})
 
 
 def test_manifest_refuses_cross_behavior_or_unowned_duties():
@@ -280,16 +307,20 @@ def test_source_proof_checkpoint_uses_existing_string_only_integrity_schema(tmp_
         _read_checkpoint, _save_checkpoint,
     )
     b, source, _, _ = _java_with_data_producer()
+    plans = _fixture_producer_plans(source)
     proof = verify_materialized_runtime_values(
-        source, [b], required_manifest={"b1": ["assigned_table"]})
+        source, [b], required_manifest={"b1": ["assigned_table"]},
+        required_plans=plans)
     proof["compilation_verified"] = True
     path = tmp_path / "source-receipt.json"
     _save_checkpoint(path, "source-job", {
         "proof_json": json.dumps(proof, sort_keys=True),
+        "plans_json": json.dumps(plans, sort_keys=True),
     })
     restored = _read_checkpoint(path, "source-job")
     assert json.loads(restored["proof_json"]) == proof
-    assert restored.keys() == {"proof_json"}
+    assert json.loads(restored["plans_json"]) == plans
+    assert restored.keys() == {"proof_json", "plans_json"}
 
 
 def test_compile_failure_resume_restores_original_value_obligations_and_graph():
