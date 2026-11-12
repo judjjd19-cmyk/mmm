@@ -143,6 +143,7 @@ def repair_compiler_member(router, source: str, diagnostic: str, *,
         neighbor_signatures=_host_declared_neighbor_signatures(
             source, selected_name=original.split("{", 1)[0].strip()),
         runtime_state_bindings=runtime_state_bindings,
+        source_platform_records=source_platform_records,
     )
     if callback_repair is not None:
         updated = (raw[:node.start_byte] + callback_repair.encode("utf-8")
