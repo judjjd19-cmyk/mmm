@@ -274,6 +274,7 @@ def inspected_live_value_type(expression: str, callback_params, symbols) -> str:
             and not row.get("static")
             and not bool(int(row.get("access") or 0) & 8)
             and (desired_kind == "FIELD" or not row.get("parameters"))
+            and not row.get("throws")
             and row.get("return_type") not in {None, "void"}
         }
         return next(iter(candidates)) if len(candidates) == 1 else None
