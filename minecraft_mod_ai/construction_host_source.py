@@ -133,6 +133,7 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
     partial_mirror = (Path(mirror_root).expanduser().resolve() / (identifier + ".json")) if mirror_root else None
     proof_path = root / ".mmm" / "construction_host_mutations" / (identifier + ".json")
     data_proof_path = root / ".mmm" / "construction_host_runtime_values" / (identifier + ".json")
+    work_proof_path = root / ".mmm" / "construction_host_source_work" / (identifier + ".json")
     from .runtime_mutation_author import verify_native_runtime_mutation_coverage
     from .incremental_java_work_order import native_mutation_receipts_required
     # The source-owned route for newly requested features now emits native
@@ -171,6 +172,17 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                 saved_data_proof["compilation_verified"] = True
                 if saved_data_proof != materialized_proof:
                     raise ValueError("SOURCE_RUNTIME_VALUE_CHECKPOINT_PROOF_INVALID")
+                if saved_data_proof["required_manifest"] is not None:
+                    from .feature_source_work_graph import materialize_source_work_evidence
+                    stored_work = _read_checkpoint(work_proof_path, identifier)
+                    if (not isinstance(stored_work, dict)
+                            or not isinstance(stored_work.get("source_graph"), dict)):
+                        raise ValueError("SOURCE_RUNTIME_VALUE_WORK_PROOF_MISSING")
+                    materialized = materialize_source_work_evidence(
+                        stored_work["source_graph"], saved_data_proof,
+                        source_sha256=saved_data_proof["source_sha256"])
+                    if stored_work.get("materialized_graph") != materialized:
+                        raise ValueError("SOURCE_RUNTIME_VALUE_WORK_PROOF_DRIFT")
             except (RuntimeError, ValueError, OSError):
                 # Do not certify an old source after a prerequisite change.
                 pass
@@ -452,6 +464,15 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                         required_manifest=incremental_state.get(
                             "required_runtime_value_producers"))
                     data_proof["compilation_verified"] = True
+                    work_graph = incremental_state.get(
+                        "runtime_value_source_work_graph")
+                    if data_proof["required_manifest"] is not None:
+                        if not isinstance(work_graph, dict):
+                            raise ValueError("SOURCE_RUNTIME_VALUE_WORK_GRAPH_MISSING")
+                        from .feature_source_work_graph import materialize_source_work_evidence
+                        materialized_graph = materialize_source_work_evidence(
+                            work_graph, data_proof,
+                            source_sha256=data_proof["source_sha256"])
                     break
         except (RuntimeError, ValueError, OSError) as exc:
             trace = root / ".mmm" / "construction_host_failures"
@@ -475,6 +496,11 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
         # is paired with a hash-bound evidence receipt. No source can inherit
         # a prior run's unrelated or deleted producer proof.
         _save_checkpoint(data_proof_path, identifier, data_proof)
+        if data_proof["required_manifest"] is not None:
+            _save_checkpoint(work_proof_path, identifier, {
+                "source_graph": work_graph,
+                "materialized_graph": materialized_graph,
+            })
         _save_checkpoint(checkpoint, identifier, {"source": source})
         candidate.unlink(missing_ok=True)
         partial_checkpoint.unlink(missing_ok=True)
