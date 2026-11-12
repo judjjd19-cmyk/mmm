@@ -17,7 +17,6 @@ from typing import Any
 from jsonschema import Draft202012Validator
 
 from .execution_contract_policy import PLANNER_CONCERN_MAX_RECORDS
-from .model_output_atomicity_contract import structured_output_token_ceiling
 from .planning_detail_slots import DETAIL_RECORDS
 from .planning_detail_template import WORKSHEET_SECTIONS, worksheet_section_schema
 from .worksheet_row_identity import compact_identical_completed_rows
@@ -425,7 +424,7 @@ def _generate_concern_record_count(
         media_paths=(),
         enable_tools=False,
         description=f"Choose bounded record cardinality for {section}.{concern}.",
-        output_token_ceiling=structured_output_token_ceiling(schema),
+        ,
     )
     if not isinstance(value, Mapping):
         raise ValueError(
@@ -536,7 +535,7 @@ def _generate_concern_additional_record_total(
         response_schema=schema,
         enable_tools=False,
         description=f"Freeze finite source-owned cardinality for {section}.{concern}.",
-        output_token_ceiling=structured_output_token_ceiling(schema),
+        ,
     )
     Draft202012Validator(schema).validate(answer)
     return int(answer["additional_records"])
@@ -631,7 +630,7 @@ def _reconcile_duplicate_concern_continuation(
         response_schema=schema,
         enable_tools=False,
         description=f"Constrain continuation scope for {section}.{concern}.",
-        output_token_ceiling=structured_output_token_ceiling(schema),
+        ,
     )
     Draft202012Validator(schema).validate(decision)
     status = decision["gap_status"]
@@ -721,7 +720,7 @@ def _generate_section_record_counts(
          + json.dumps(prerequisites, ensure_ascii=False, separators=(",", ":"))},
     ), response_schema=schema, enable_tools=False,
        description=f"Select relevant {section} concerns before field authoring.",
-       output_token_ceiling=structured_output_token_ceiling(schema))
+       )
     counts = {name: int(value[name]) for name in concerns}
     # Preserve the schema invariant even when a provider ignores its JSON enum:
     # the next page must author the missing record, not silently omit gameplay.
@@ -1119,7 +1118,7 @@ def _generate_authored_page_value(
         media_paths=page.media_paths,
         enable_tools=False,
         description=f"Author bounded canonical {page.section} field page.",
-        output_token_ceiling=structured_output_token_ceiling(schema),
+        ,
     )
 
 
@@ -1348,7 +1347,7 @@ def _generate_source_gap_targeted_page(
         description=(
             f"Source-specific canonical gap repair for {page.section}.{concern}."
         ),
-        output_token_ceiling=structured_output_token_ceiling(schema),
+        ,
     )
     value = _normalize_authored_nullable_absence(value, schema)
     Draft202012Validator(schema).validate(value)

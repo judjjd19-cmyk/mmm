@@ -1,0 +1,92 @@
+"""Planner model budget is owned by the effective decoder schema, not a logical estimate."""
+from __future__ import annotations
+
+import ast
+import inspect
+from copy import deepcopy
+
+import pytest
+
+from minecraft_mod_ai import authored_structured_design as design
+from minecraft_mod_ai import fixed_template_generation
+from minecraft_mod_ai.model_output_atomicity_contract import (
+    effective_model_transport_schema,
+    structured_output_token_ceiling,
+)
+from minecraft_mod_ai.planning_detail_slots import DETAIL_RECORDS
+from minecraft_mod_ai.worksheet_atomic_chunker import (
+    pack_section_concerns,
+    worksheet_chunk_schema,
+)
+
+
+def test_planner_pages_have_one_budget_authority():
+    """No planner call site should pre-derive a ceiling from a logical schema."""
+    tree = ast.parse(inspect.getsource(design))
+    calls = [
+        node for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "generate_fixed_template_value"
+    ]
+    assert len(calls) >= 6
+    assert all(
+        all(keyword.arg != "output_token_ceiling" for keyword in call.keywords)
+        for call in calls
+    )
+
+
+@pytest.mark.parametrize(
+    ("section", "concern"),
+    [
+        ("behavior_contract", "actors"),
+        ("integration", "entry_points"),
+        ("verification", "success_cases"),
+    ],
+)
+def test_redundant_logical_schema_constraints_do_not_block_valid_transport(
+    monkeypatch, section, concern,
+):
+    """A logical upper bound can exceed 4096 while llama's actual page fits.
+
+    Repeated allOf fragments are redundant logical constraints. The native
+    sampler projects them away; the model budget must use that projection too.
+    """
+    counts = {name: 1 for name in DETAIL_RECORDS[section]}
+    chunks = pack_section_concerns(section, record_counts=counts)
+    chunk = next(page for page in chunks if page[0] == concern)
+    schema = worksheet_chunk_schema(
+        section, chunk, record_counts={concern: 1},
+    )
+
+    # The same record constraint repeated does not require the model to emit
+    # repeated records. The logical conservative estimator intentionally
+    # over-counts allOf, while the effective decoder schema does not.
+    logical = deepcopy(schema)
+    logical["allOf"] = [deepcopy(schema) for _ in range(16)]
+    with pytest.raises(ValueError, match="global atomic output bound"):
+        structured_output_token_ceiling(logical)
+    assert structured_output_token_ceiling(
+        effective_model_transport_schema(logical)
+    ) <= 4096
+
+    observed = []
+
+    def fake_generate(router, role, messages, **kwargs):
+        observed.append(kwargs)
+        return {concern: [{}]}
+
+    monkeypatch.setattr(
+        fixed_template_generation, "generate_fixed_template_value", fake_generate,
+    )
+    page = design._PlannerPageRequest(
+        section, 1, len(chunks), chunk, {}, (),
+    )
+    result = design._generate_authored_page_value(
+        object(), "Arbitrary user-defined behavior", (), page,
+        logical, None,
+    )
+    assert result == {concern: [{}]}
+    assert len(observed) == 1
+    assert observed[0]["response_schema"] is logical
+    assert "output_token_ceiling" not in observed[0]
