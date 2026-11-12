@@ -187,6 +187,46 @@ def test_legacy_boolean_observer_cannot_complete_typed_source_obligation():
             [b])
 
 
+def test_original_author_manifest_rejects_deleting_producer_and_call():
+    from minecraft_mod_ai.source_runtime_values import (
+        normalize_runtime_value_manifest,
+    )
+    b, source, method, local = _java_with_data_producer()
+    manifest = normalize_runtime_value_manifest(
+        {"b1": ["assigned_table"]}, [b])
+    assert manifest == {"b1": ["assigned_table"]}
+    assert verify_materialized_runtime_values(
+        source, [b], required_manifest=manifest)["required_manifest"] == manifest
+    removed_method_start = source.index("private java.util.Map " + method)
+    removed_method_end = source.index("private boolean matchesBehavior", removed_method_start)
+    deleted = source[:removed_method_start] + source[removed_method_end:]
+    deleted = deleted.replace(
+        "final java.util.Map " + local + " = this." + method + "(world);",
+        "final java.util.Map " + local + " = java.util.Map.of();",
+    )
+    assert method not in deleted
+    with pytest.raises(ValueError, match="REQUIRED_PRODUCER_MISSING"):
+        verify_materialized_runtime_values(
+            deleted, [b], required_manifest=manifest)
+    with pytest.raises(ValueError, match="MANIFEST_PRODUCER_UNEXPECTED"):
+        verify_materialized_runtime_values(
+            source, [b], required_manifest={"b1": []})
+
+
+def test_manifest_refuses_cross_behavior_or_unowned_duties():
+    from minecraft_mod_ai.source_runtime_values import (
+        normalize_runtime_value_manifest,
+    )
+    b = behavior()
+    with pytest.raises(ValueError, match="BEHAVIOR_DRIFT"):
+        normalize_runtime_value_manifest({}, [b])
+    with pytest.raises(ValueError, match="UNOWNED"):
+        normalize_runtime_value_manifest({"b1": ["unrelated"]}, [b])
+    with pytest.raises(ValueError, match="INVALID"):
+        normalize_runtime_value_manifest(
+            {"b1": ["assigned_table", "assigned_table"]}, [b])
+
+
 def test_jdk_map_and_list_literals_dont_coerce_values_into_strings():
     assert _java_literal({"x": [False, 2]}) == (
         'java.util.Map.ofEntries(java.util.Map.entry("x", '
