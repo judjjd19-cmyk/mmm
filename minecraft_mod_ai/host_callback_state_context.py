@@ -3,12 +3,13 @@ from __future__ import annotations
 
 import json
 
+from .construction_type_contracts import inspected_subtype
 from .host_verified_callback_ops import _callback_parameters
 from .java_operation_ir import parameter_types
 
 
 def state_owners(section):
-    return {row["name"]: row["owner"]
+    return {row["name"].strip(): row["owner"].strip()
             for row in section.get("specification", {}).get("variables", ())}
 
 
@@ -18,6 +19,12 @@ _SOURCES = ("net.minecraft.commands.CommandSourceStack", "net.minecraft.server.c
 _KEYS = ("net.minecraft.resources.ResourceKey", "net.minecraft.registry.RegistryKey")
 _IDS = ("net.minecraft.resources.Identifier", "net.minecraft.resources.ResourceLocation",
         "net.minecraft.util.Identifier")
+_BASE_TYPES = {
+    _LEVELS[0]: "net.minecraft.world.level.Level",
+    _LEVELS[1]: "net.minecraft.world.World",
+    _PLAYERS[0]: "net.minecraft.world.entity.player.Player",
+    _PLAYERS[1]: "net.minecraft.entity.player.PlayerEntity",
+}
 
 
 def _getter(api, kind, names, returns):
@@ -31,15 +38,27 @@ def _getter(api, kind, names, returns):
     return None
 
 
+def _receivers(api, inputs, types):
+    receivers = [(kind, name) for kind, name in inputs if kind in types]
+    if receivers:
+        return receivers
+    return [
+        (target, f"({name} instanceof {target} ? ({target}) {name} : null)")
+        for parent, name in inputs for target in types
+        if parent == _BASE_TYPES[target] and api._accessible(target)
+        and inspected_subtype(api.type_symbols, target, parent)
+    ]
+
+
 def _identity(api, inputs, scope):
     types = _PLAYERS if scope == "player" else _LEVELS
-    direct = [(kind, name) for kind, name in inputs if kind in types]
+    direct = _receivers(api, inputs, types)
     sources = [(kind, name) for kind, name in inputs if kind in _SOURCES]
-    if len(direct) > 1 or not direct and len(sources) != 1:
+    if (scope == "player" and len(direct) > 1) or (not direct and len(sources) > 1):
         return None
-    if direct:
+    if len(direct) == 1:
         kind, receiver = direct[0]
-    else:
+    elif sources:
         kind, source = sources[0]
         methods = ("getPlayer",) if scope == "player" else ("getLevel", "getWorld")
         bridge = _getter(api, kind, methods, types)
@@ -47,6 +66,18 @@ def _identity(api, inputs, scope):
             return None
         method, kind = bridge
         receiver = f"{source}.{method}()"
+    elif scope != "player":
+        players = _receivers(api, inputs, _PLAYERS)
+        if len(players) != 1:
+            return None
+        player_type, player = players[0]
+        bridge = _getter(api, player_type, ("level", "serverLevel", "getServerWorld"), types)
+        if bridge is None:
+            return None
+        method, kind = bridge
+        receiver = f"({player} == null ? null : {player}.{method}())"
+    else:
+        return None
     if scope == "player":
         uuid = _getter(api, kind, ("getUUID", "getUuid"), ("java.util.UUID",))
         return (receiver, f"{uuid[0]}()") if uuid else None
@@ -63,7 +94,8 @@ def bind_callback_state_context(frame, api, *, owners=None):
         owners = {name: scope for contract in frame.get("host_state_access", ())
                   for name, scope in contract.get("state_owners", {}).items()}
     relevant = set(behavior.get("state_writes") or ()) | set(behavior.get("state_reads") or ())
-    inputs = _callback_parameters(frame)
+    runtime_values = {row["name"] for row in frame.get("host_runtime_value_inputs", ())}
+    inputs = [(kind, name) for kind, name in _callback_parameters(frame) if name not in runtime_values]
     contexts = {}
     for scope in sorted({owners[name] for name in relevant if name in owners}):
         if scope in {"world", "dimension", "player"}:
@@ -97,3 +129,31 @@ def render_callback_state_context(frame):
     context = local("__mmmStateContext")
     code.append(f"final var {context} = java.util.Map.<String, Object>ofEntries({', '.join(entries)});")
     return code, context
+
+
+def callback_state_reads(frame, *, java_types, context):
+    """Expose only materialized readers for the current behavior's state keys."""
+    from .host_typed_state_access import verified_state_accessor_symbols
+
+    declared = frame.get("host_behavior_contract") or {}
+    allowed = set(declared.get("state_reads") or ())
+    if not allowed:
+        return []
+    owners = frame.get("host_callback_state_owners") or {}
+    scopes = frame.get("host_callback_state_contexts") or {}
+    methods = verified_state_accessor_symbols(frame.get("host_state_access", ()))
+    values = {}
+    for row in methods.values():
+        name = row.get("name", "")
+        if not name.startswith("readState_") or row.get("return_type") not in java_types:
+            continue
+        state = name.removeprefix("readState_")
+        if state not in allowed:
+            continue
+        arguments = row["parameters"]
+        receiver = row["owner"] + "." + name
+        if arguments == ["java.util.Map"] and owners.get(state) in scopes:
+            values[state] = f"{receiver}({context})"
+        elif not arguments:
+            values.setdefault(state, f"{receiver}()")
+    return list(values.values())

@@ -41,6 +41,13 @@ def is_world_clock_trigger(behavior):
     return bool(_WORLD_CLOCK_TRIGGER.search(trigger) and not _ALTERNATIVE_TRIGGER.search(trigger))
 
 
+def is_world_clock_crossing(behavior):
+    if not is_world_clock_trigger(behavior):
+        return False
+    trigger = str(behavior.get("trigger") or "")
+    return bool(re.search(r"\b(?:reaches?|crosses?|passes?|hits?)\b|(?:도달|넘|지나)", trigger, re.I))
+
+
 def inspected_state_ticks(candidates):
     # Require the inspected owner, field, input and void SAM.
     ticks = {}

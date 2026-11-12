@@ -310,7 +310,10 @@ def _complete_required_state_effects(
             from .host_typed_state_values import (
                 callback_value_sources, lower_typed_java_value, typed_value_schema,
             )
-            sources = callback_value_sources(scoped, frame, slot["value_type"])
+            sources = callback_value_sources(scoped, frame, slot["value_type"],
+                                             state_context=state_context)
+            sources = {key: value for key, value in sources.items()
+                       if not value.startswith(owner + ".readState_" + name + "(")}
         schema = typed_value_schema(slot["value_type"]) if typed_values else _EXPRESSION_SCHEMA
         if sources:
             source_schema = _object({"source_id": {"type": "string", "enum": list(sources)}})
@@ -324,9 +327,7 @@ def _complete_required_state_effects(
                               if typed_values else parse_expression(row["expression"]))
             # Reading a variable and writing it back is a semantic no-op;
             # it cannot satisfy a requested gameplay state transition.
-            read_targets = (state_owner + ".readState_" + state_name + "(",
-                            state_owner.rsplit(".", 1)[-1] + ".readState_" + state_name + "(")
-            if expression.strip().startswith(read_targets):
+            if _direct_self_state_read(expression, state_owner, state_name):
                 raise ValueError("CALLBACK_CANONICAL_STATE_WRITE_NOOP: " + state_name)
             arguments = expression + (", " + state_context if slot["contextual"] else "")
             operation = state_owner + ".writeState_" + state_name + "(" + arguments + ");"
@@ -369,6 +370,19 @@ def _complete_required_state_effects(
         statements.extend(writes)
     if effect_receipt:
         statements.append(receipt_name + " = true;")
+
+
+def _direct_self_state_read(expression, owner, state_name):
+    raw, root = _parse("class MmmStateValue { Object value() { return " + expression + "; } }")
+    method = root.named_children[0].child_by_field_name("body").named_children[0]
+    node = method.child_by_field_name("body").named_children[0].named_children[0]
+    while node.type == "parenthesized_expression":
+        node = node.named_children[0]
+    if node.type != "method_invocation":
+        return False
+    receiver = node.child_by_field_name("object")
+    return (receiver is not None and _text(raw, receiver) in {owner, owner.rsplit(".", 1)[-1]}
+            and _text(raw, node.child_by_field_name("name")) == "readState_" + state_name)
 
 
 def _effect_operation(action, code):
@@ -520,36 +534,118 @@ def _author_predicate(router, scoped, name, frame, correction, verified, rejecte
         return validate_generated_java_source(
             source, frame, frame["prefix"], frame["suffix"])
     from .host_typed_state_values import callback_value_sources, lower_typed_java_value, typed_value_schema
+    from .host_callback_state_context import render_callback_state_context
+    from .host_rule_observation import is_world_clock_trigger
+    from .host_rule_provenance import observation_words
 
+    runtime_inputs = frame.get("host_runtime_value_inputs", ())
     by_id = {row["id"]: row["expression"] for row in verified}
-    options = [_object({"verified_call_id": {"type": "string", "enum": list(by_id)}})] if by_id else [
-        _EXPRESSION_SCHEMA
-    ]
+    options = ([_object({"verified_call_id": {"type": "string", "enum": list(by_id)}})]
+               if by_id else ([] if runtime_inputs else [_EXPRESSION_SCHEMA]))
     numbers = {}
+    relations = ["==", "!=", "<", "<=", ">", ">="]
+    context_code, state_context = render_callback_state_context(frame)
     for kind in ("int", "long", "double"):
-        sources = callback_value_sources(scoped, frame, kind)
+        sources = callback_value_sources(scoped, frame, kind, state_context=state_context)
         if not sources:
             continue
         ids = {kind + "_" + key: (kind, value) for key, value in sources.items()}
         numbers.update(ids)
         options.append(_object({
             "source_id": {"type": "string", "enum": list(ids)},
-            "operator": {"type": "string", "enum": ["==", "!=", "<", "<=", ">", ">="]},
+            "operator": {"type": "string", "enum": relations},
             "value": typed_value_schema(kind)["properties"]["value"],
         }))
+    observed = {row["name"] for row in runtime_inputs}
+    producer_by_input = {row["name"]: row.get("producer_value_ref", row["name"]) for row in runtime_inputs}
+    behavior = frame.get("host_behavior_contract") or {}
+    clock = bool(observed and is_world_clock_trigger(behavior))
+    trigger_words = observation_words(behavior.get("trigger"))
+    required_clock_sources = {
+        row["name"] for row in runtime_inputs
+        if clock and (words := observation_words(row["observation"])) and words <= trigger_words
+    }
+    observed_numbers = {key: value for key, value in numbers.items()
+                        if value[1] in observed or ".readState_" in value[1]}
+    if observed_numbers and len(numbers) > 1:
+        options.append(_object({
+            "left_id": {"type": "string", "enum": list(observed_numbers)},
+            "operator": {"type": "string", "enum": relations},
+            "right_id": {"type": "string", "enum": list(numbers)},
+        }))
+    observed_flags = {
+        key: value for key, value in callback_value_sources(
+            scoped, frame, "boolean", state_context=state_context).items()
+        if value in observed or ".readState_" in value
+    }
+    if observed_flags:
+        options.append(_object({
+            "flag_id": {"type": "string", "enum": list(observed_flags)},
+            "value": {"type": "boolean"},
+        }))
+    strings = {
+        key: value for key, value in callback_value_sources(
+            scoped, frame, "String", state_context=state_context).items()
+        if value in observed or ".readState_" in value
+    }
+    if strings:
+        options.append(_object({
+            "string_id": {"type": "string", "enum": list(strings)},
+            "operator": {"type": "string", "enum": ["==", "!="]},
+            "value": typed_value_schema("String")["properties"]["value"],
+        }))
+    if len(required_clock_sources) == 2:
+        clock_pair = {key: value for key, value in numbers.items() if value[1] in required_clock_sources}
+        if len(clock_pair) == 2:
+            left_id, right_id = clock_pair
+            numbers = clock_pair
+            # Both operands are in the original trigger. Let the model choose
+            # the relation without offering unrelated getters or constants.
+            options = [_object({
+                "left_id": {"type": "string", "enum": [left_id]},
+                "operator": {"type": "string", "enum": relations},
+                "right_id": {"type": "string", "enum": [right_id]},
+            })]
+    if frame.get("host_callback_api") and (len(runtime_inputs) > 2 or not options):
+        from .host_source_callback_values import author_callback_rule_predicate
+        body = author_callback_rule_predicate(router, frame)
+        source = frame["prefix"] + body + frame["suffix"]
+        if rejected is not None and _same_compiled_member(source, rejected):
+            raise ValueError("CALLBACK_COMPILER_REJECTED_MEMBER_REPEATED")
+        return validate_generated_java_source(source, frame, frame["prefix"], frame["suffix"])
+    if not options:
+        raise ValueError("CALLBACK_PREDICATE_VALUE_SOURCE_REQUIRED")
     schema = options[0] if len(options) == 1 else {"oneOf": options}
 
     def lower(row):
         if "verified_call_id" in row:
             expression = by_id[row["verified_call_id"]]
+        elif "left_id" in row:
+            left, right = numbers[row["left_id"]][1], numbers[row["right_id"]][1]
+            if producer_by_input.get(left, left) == producer_by_input.get(right, right):
+                raise ValueError("CALLBACK_RUNTIME_COMPARISON_SAME_SOURCE")
+            expression = f"{left} {row['operator']} {right}"
+        elif "flag_id" in row:
+            expression = ("" if row["value"] else "!") + observed_flags[row["flag_id"]]
+        elif "string_id" in row:
+            literal = lower_typed_java_value({"value": row["value"]}, "String")
+            equals = f"java.util.Objects.equals({strings[row['string_id']]}, {literal})"
+            expression = ("!" if row["operator"] == "!=" else "") + equals
         elif "source_id" in row:
             kind, source = numbers[row["source_id"]]
             value = lower_typed_java_value({"value": row["value"]}, kind)
             expression = f"{source} {row['operator']} {value}"
         else:
             expression = parse_expression(row["expression"], predicate=True)
-        validate_runtime_observation_predicate(scoped, expression)
-        source = frame["prefix"] + "return " + expression + ";" + frame["suffix"]
+        if clock:
+            import re
+            references = set(re.findall(r"[A-Za-z_$][A-Za-z0-9_$]*", expression))
+            if observed.isdisjoint(references) or not required_clock_sources <= references:
+                raise ValueError("CALLBACK_CLOCK_PREDICATE_REQUIRES_RUNTIME_VALUE")
+        if not runtime_inputs:
+            validate_runtime_observation_predicate(scoped, expression)
+        setup = "\n".join(context_code) + "\n" if context_code and state_context in expression else ""
+        source = frame["prefix"] + setup + "return " + expression + ";" + frame["suffix"]
         if rejected is not None and _same_compiled_member(source, rejected):
             raise ValueError("CALLBACK_COMPILER_REJECTED_MEMBER_REPEATED")
         _validate_state(source, frame)
@@ -561,7 +657,9 @@ def _author_predicate(router, scoped, name, frame, correction, verified, rejecte
                     "Choose a checked comparison or boolean observation that proves "
                     "the whole condition. A source_id is a real numeric input or "
                     "observation. The host renders the comparison and literal."),
-                    "verified_candidates": verified, "numeric_sources": numbers},
+                    "verified_candidates": verified, "numeric_sources": numbers,
+                    **({"runtime_flags": observed_flags} if observed_flags else {}),
+                    **({"runtime_strings": strings} if strings else {})},
                 lower=lower)
 
 
@@ -596,7 +694,10 @@ def _native_callback_choices(scoped, frame, runtime_targets, verified_calls):
 def author_indexed_callback_body(router, messages, *, data_name, frame, api_index,
                                  task, predicate=False, effect_receipt=False, state_owners=None):
     """Attach host authority after message serialization, then author one body."""
-    if effect_receipt and frame["host_behavior_contract"].get("state_writes"):
+    behavior = frame["host_behavior_contract"]
+    if predicate and frame.get("host_runtime_value_inputs"):
+        frame["host_callback_api"] = api_index
+    if behavior.get("state_reads") or effect_receipt and behavior.get("state_writes"):
         from .host_callback_state_context import bind_callback_state_context
         bind_callback_state_context(frame, api_index, owners=state_owners)
     if effect_receipt and frame["host_behavior_contract"].get("runtime_state_writes"):

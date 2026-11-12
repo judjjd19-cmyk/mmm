@@ -11,6 +11,7 @@ from collections import defaultdict, deque
 from .host_rule_observation import PAGE_SIZE, choose_rule_data
 from .host_rule_provenance import (
     RuleMissingRuntimeProducer,
+    materialized_type_evidence,
     observation_words,
     resolve_materialized_entity_presence,
 )
@@ -24,6 +25,7 @@ class RuntimeSourcePlanner:
     def __init__(self, symbols):
         self.symbols = symbols
         self.members = defaultdict(list)
+        self.materialized_producers = []
         self._ancestors = {}
         self._plans = {}
         self._entity_symbols = {}
@@ -33,15 +35,21 @@ class RuntimeSourcePlanner:
                 self._entity_symbols[ref] = row
             if kind not in {"METHOD", "FIELD"} or not int(row.get("access", 0)) & 1:
                 continue
-            if row.get("static") or int(row.get("access", 0)) & 8 or row.get("throws"):
+            if row.get("throws"):
                 continue
             if row.get("return_type") in {None, "void"}:
                 continue
-            if kind == "METHOD" and (parameter_types(row) or not (
+            if kind == "METHOD" and not (
                     str(row.get("name") or "").startswith(("get", "is", "has", "can", "read", "peek"))
-                    or row.get("name") in {"size", "length", "count"})):
+                    or row.get("name") in {"size", "length", "count"}):
                 continue
-            self.members[row["owner"]].append((ref, row))
+            if row.get("static") or int(row.get("access", 0)) & 8:
+                if (row.get("provenance") in {"materialized_source", "materialized_prerequisite_declaration"}
+                        and materialized_type_evidence(symbols.get(row["owner"], {}))
+                        and not row["owner"].endswith(".AuthoredStateModel")):
+                    self.materialized_producers.append((ref, row))
+            elif kind == "FIELD" or not parameter_types(row):
+                self.members[row["owner"]].append((ref, row))
 
     def ancestors(self, kind):
         if kind not in self._ancestors:
@@ -102,12 +110,29 @@ class RuntimeSourcePlanner:
                     found.append({"input_index": index,
                                   "symbol_refs": [entity["observer_ref"]],
                                   "entity_owner": entity["entity_owner"], "return_type": "boolean"})
+        # A data/registry producer can be a prerequisite rather than a method
+        # on Minecraft's event receiver. Only inspected materialized source
+        # with an exact producer name can supply this path.
+        for ref, row in self.materialized_producers:
+            if wanted != observation_words(row.get("name")):
+                continue
+            arguments = []
+            for parameter in parameter_types(row) if row["kind"] == "METHOD" else ():
+                compatible = [index for index, kind in enumerate(input_types)
+                              if parameter in self.ancestors(kind)]
+                if len(compatible) != 1:
+                    break
+                arguments.append(compatible[0])
+            else:
+                found.append({"input_index": None, "symbol_refs": [ref],
+                              "argument_indices": arguments, "return_type": row["return_type"]})
         unique = {}
         for path in found:
             key = (path["input_index"], tuple(path["symbol_refs"]), path.get("entity_owner"))
             unique[key] = path
         result = sorted(unique.values(), key=lambda p: (
-            len(p["symbol_refs"]), p["input_index"], p["symbol_refs"], p.get("entity_owner", "")))
+            len(p["symbol_refs"]), p["input_index"] if p["input_index"] is not None else len(input_types),
+            p["symbol_refs"], p.get("entity_owner", "")))
         self._plans[identity] = result
         return result
 
@@ -170,7 +195,23 @@ def materialize_runtime_sources(router, program, source_plans):
         guards.append(program.value("binary", [ref, null], operator="!=",
                                     purpose="Runtime source receiver exists"))
 
+    def accessible(path):
+        try:
+            for reference in path["symbol_refs"]:
+                program.checker.symbol(reference)
+        except ValueError:
+            return False
+        return True
+
     for name, paths in source_plans.items():
+        paths = [path for path in paths if accessible(path)]
+        exact_methods = [path for path in paths
+                         if len(path["symbol_refs"]) == 1
+                         and not path.get("entity_owner")
+                         and (symbol := program.symbols[path["symbol_refs"][0]])["kind"] == "METHOD"
+                         and observation_words(symbol["name"]) == observation_words(name)]
+        if exact_methods:
+            paths = exact_methods
         choice = paths[0] if len(paths) == 1 else None
         for offset in range(0, len(paths), PAGE_SIZE) if choice is None else ():
             page = {"p" + str(i): path for i, path in enumerate(paths[offset:offset + PAGE_SIZE])}
@@ -191,7 +232,9 @@ def materialize_runtime_sources(router, program, source_plans):
         if choice is None:
             raise RuleMissingRuntimeProducer(program.behavior.get("behavior_id", ""), [
                 {"name": name, "reason": "no_selected_complete_runtime_source"}])
-        value = program.inputs[choice["input_index"]]
+        input_index = choice["input_index"]
+        value = program.inputs[input_index] if input_index is not None else None
+        operands = [program.inputs[index] for index in choice.get("argument_indices", ())]
         prefix = ()
         for ref in choice["symbol_refs"]:
             if prefix:
@@ -201,7 +244,8 @@ def materialize_runtime_sources(router, program, source_plans):
             if identity not in shared:
                 symbol = program.symbols[ref]
                 shared[identity] = program.value(
-                    "call" if symbol["kind"] == "METHOD" else "field", [value],
+                    "call" if symbol["kind"] == "METHOD" else "field",
+                    [value] if value is not None else operands,
                     symbol_ref=ref, purpose="Runtime read: " + name)
             value = shared[identity]
         if choice.get("entity_owner"):

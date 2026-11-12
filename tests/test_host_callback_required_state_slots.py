@@ -154,6 +154,37 @@ def test_required_state_write_needs_an_owner_input_for_context_only_overload():
         _required_state_write_slots(frame)
 
 
+def test_fabric_level_input_can_resolve_world_state_only_on_a_server_level():
+    from minecraft_mod_ai.construction_file_api_evidence import FileAPIEvidence
+    from minecraft_mod_ai.host_callback_state_context import (
+        bind_callback_state_context, render_callback_state_context,
+    )
+    from minecraft_mod_ai.host_callback_body import _required_state_write_slots
+
+    world = "net.minecraft.server.level.ServerLevel"
+    base = "net.minecraft.world.level.Level"
+    key = "net.minecraft.resources.ResourceKey"
+    identifier = "net.minecraft.resources.Identifier"
+    symbols = {name: {"kind": "CLASS", "owner": name, "access": 1}
+               for name in (world, base, key, identifier)}
+    symbols[world]["superclass"] = base
+    for owner, name, result in ((base, "dimension", key), (key, "identifier", identifier)):
+        symbols[owner + "#" + name] = {"kind": "METHOD", "owner": owner, "name": name,
+                                       "access": 1, "parameters": [], "return_type": result}
+    frame = effect_frame()
+    frame["prefix"] = "private boolean apply(" + base + " level) {\n"
+    frame["host_state_access"][0]["methods"] = [{
+        "name": "writeState_credits",
+        "signature": "public static void writeState_credits(long value, java.util.Map<String, Object> context);",
+    }]
+    api = FileAPIEvidence(symbols, target_path="src/main/java/example/Feature.java", owner="example.Feature")
+    bind_callback_state_context(frame, api, owners={"credits": "world"})
+    assert _required_state_write_slots(frame)["credits"]["contextual"]
+    code, _ = render_callback_state_context(frame)
+    assert f"level instanceof {world} ? ({world}) level : null" in code[0]
+    assert "return false" in code[1]
+
+
 
 def test_real_prerequisite_header_without_method_body_is_accepted():
     # java_api_declarations strips bodies and persists a semicolon signature,

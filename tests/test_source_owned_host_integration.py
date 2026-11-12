@@ -4,13 +4,15 @@ This fixture is intentionally not a Minecraft playtest. It verifies the real
 Python call chain rather than testing the graph and registrar in isolation.
 """
 import json
+import pytest
 
 from minecraft_mod_ai.feature_source_work_graph import build_source_work_graph
 from minecraft_mod_ai.feature_registration_proof import validate_registered_event_sources
 from minecraft_mod_ai.first_pass_java_source import compose_first_pass_java
 
 
-def test_source_owned_runtime_producer_work_reaches_typed_handler(monkeypatch):
+@pytest.mark.parametrize(("materialized", "compound"), [(False, False), (True, False), (True, True)])
+def test_source_owned_runtime_producer_work_reaches_typed_handler(monkeypatch, materialized, compound):
     event = {
         "event_id": "net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents#END_SERVER_TICK",
         "event_owner": "net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents",
@@ -35,7 +37,8 @@ def test_source_owned_runtime_producer_work_reaches_typed_handler(monkeypatch):
         "trigger": "Vehicle construction condition is satisfied",
         "effects": "Change the vehicle's state",
         "source_quote": "Build a vehicle and use it to travel",
-        "runtime_state_reads": ["selected_section"],
+        "runtime_state_reads": ["selected_section", "required_limit", *(["maximum_section"] if compound else [])],
+        "state_writes": ["section"],
     }
     graph = build_source_work_graph(
         [behavior],
@@ -45,31 +48,50 @@ def test_source_owned_runtime_producer_work_reaches_typed_handler(monkeypatch):
         }],
         inspected_hooks=[event],
     )
-    work_seen = []
-    def author_body(router, messages, *, data_name, frame, predicate,
-                    effect_receipt=False):
-        current = json.loads(messages[-1]["content"])
-        scope = current["source_owned_work"]
-        work_seen.append(scope)
-        assert any(row["kind"] == "runtime_producer" for row in scope["source_tasks"])
-        assert all(row["behavior_id"] == behavior["behavior_id"]
-                   for row in scope["source_tasks"])
-        body = "return true;" if predicate else (
-            "java.lang.System.out.println(\"test only\");\nreturn true;"
-            if effect_receipt else "java.lang.System.out.println(\"test only\");")
-        return frame["prefix"] + body + frame["suffix"]
-
-    monkeypatch.setattr(
-        "minecraft_mod_ai.host_callback_body.author_callback_body",
-        author_body,
-    )
+    server, catalog = event["parameters"][0], "example.VehicleRules"
+    symbols = {name: {"kind": "CLASS", "owner": name, "access": 1} for name in (server, catalog)}
+    symbols[catalog].update(provenance="materialized_source",
+                            source_path="src/main/java/example/VehicleRules.java", source_hash="a" * 64)
+    sources = [(server, "getSelectedSection", 1), (catalog, "getRequiredLimit", 9)]
+    if compound:
+        sources.append((catalog, "getMaximumSection", 9))
+    for owner, name, access in sources:
+        if owner == catalog and not materialized:
+            continue
+        symbols[owner + "#" + name] = {"kind": "METHOD", "owner": owner, "name": name,
+                                        "access": access, "static": access == 9,
+                                        "parameters": [server] if name == "getRequiredLimit" else [],
+                                        "return_type": "int", "provenance": "materialized_source"}
+    symbols[server + "#canSleepThroughNights"] = {
+        "kind": "METHOD", "owner": server, "name": "canSleepThroughNights", "access": 1,
+        "parameters": [], "return_type": "boolean",
+    }
 
     class Router:
+        operations = iter(["binary", "binary", "binary", "use"])
+        operators = iter([">=", "<=", "&&"])
+        operands = iter(["v1", "v2", "v1", "v3", "v4", "v5", "v6"])
+
         def generate_structured_data(self, role, messages, *, data_name, parameters):
-            assert role == "planner"
-            assert data_name == "select_source_owned_observation_hook"
-            assert event["event_id"] in parameters["properties"]["event_id"]["enum"]
-            return {"event_id": event["event_id"]}
+            if data_name == "select_source_owned_observation_hook":
+                assert role == "planner"
+                return {"event_id": event["event_id"]}
+            assert materialized
+            if data_name == "rule_value_operation":
+                return {"operation": next(self.operations)}
+            if data_name == "rule_binary_operator":
+                return {"operator": next(self.operators)}
+            if data_name == "rule_operand":
+                return {"value_ref": next(self.operands)}
+            task = json.loads(messages[-1]["content"])
+            if "_predicate" in data_name:
+                keys = {value[1]: key for key, value in task["numeric_sources"].items()}
+                return {"left_id": keys["__mmmRuntime0"], "operator": ">=",
+                        "right_id": keys["__mmmRuntime1"]}
+            if "_required_state_section" in data_name:
+                return {"source_id": next(key for key, value in task["verified_value_sources"].items()
+                                          if value == "__mmmRuntime0")}
+            raise AssertionError(data_name)
 
         def generate_java_source(self, *args, **kwargs):
             raise AssertionError("host must own callbacks, not freeform Java")
@@ -81,25 +103,32 @@ def test_source_owned_runtime_producer_work_reaches_typed_handler(monkeypatch):
         "bindings": {"package_name": "example", "class_name": "Feature",
                      "request_feature_entrypoint": True},
     }
-    source = compose_first_pass_java(
-        Router(), spec, [{"role": "user", "content": json.dumps({
-            "assigned_behaviors": [behavior], "inspected_target_api": {},
-        })}],
-        construction_context={
-            "symbols": {}, "host_source_owned": True,
-            "source_owned_work_graph": graph, "authoring_contract": {},
-        }, behaviors=[behavior],
-    )
+    context = {
+        "symbols": symbols, "host_source_owned": True,
+        "source_owned_work_graph": graph, "authoring_contract": {},
+        "host_state_access": [{"owner": "example.AuthoredStateModel", "methods": [
+            {"name": "writeState_section", "signature": "public static void writeState_section(int value);"},
+        ]}],
+    }
+    if not materialized:
+        from minecraft_mod_ai.host_rule_provenance import RuleMissingRuntimeProducer
+        with pytest.raises(RuleMissingRuntimeProducer, match="required_limit"):
+            compose_first_pass_java(Router(), spec, [], construction_context=context, behaviors=[behavior])
+        return
+    source = compose_first_pass_java(Router(), spec, [], construction_context=context, behaviors=[behavior])
     validate_registered_event_sources(source, [behavior], [event])
     assert "implements net.fabricmc.api.ModInitializer" in source
     assert event["event_owner"] + "." + event["event_field"] + ".register(" in source
     assert "matchesBehavior" in source
     assert "applyBehavior" in source
-    # The host now authors a separate typed method for the missing runtime
-    # observation. Event registration alone cannot satisfy that obligation.
-    from minecraft_mod_ai.feature_source_work_graph import runtime_observer_methods
-    observer_name = runtime_observer_methods(graph, behavior["behavior_id"])[0]["name"]
-    assert observer_name in source
-    assert "this." + observer_name + "(minecraftServer)" in source
-    assert len(work_seen) == 3  # original predicate, observer, gameplay effect
+    assert source.count(".getSelectedSection()") == 1
+    assert source.count("example.VehicleRules.getRequiredLimit(((net.minecraft.server.MinecraftServer) minecraftServer))") == 1
+    if compound:
+        assert "example.VehicleRules.getMaximumSection()" in source
+        assert "__mmmRuntime0 >= __mmmRuntime1" in source
+        assert "__mmmRuntime0 <= __mmmRuntime2" in source
+        assert "__mmmValuev4.get() && __mmmValuev5.get()" in source
+    else:
+        assert "return __mmmRuntime0 >= __mmmRuntime1;" in source
+    assert "example.AuthoredStateModel.writeState_section(__mmmRuntime0);" in source
     assert graph["completion_verified"] is False

@@ -19,7 +19,7 @@ _TYPES = {
 }
 
 
-def callback_value_sources(messages, frame, java_type):
+def callback_value_sources(messages, frame, java_type, *, state_context=None):
     """Expose values the actual callback can supply to this exact typed slot."""
     from .host_verified_callback_ops import _callback_parameters
 
@@ -36,10 +36,20 @@ def callback_value_sources(messages, frame, java_type):
                 task = row
     if task is None or [typ for typ, _ in parameters] != task["verified_event_callback"].get("parameters"):
         return {}
-    values = []
+    observations = frame.get("host_runtime_value_inputs", ())
+    values = [row["name"] for row in observations
+              if _TYPES.get(row["type"], row["type"]) == kind]
+    has_observed_type = bool(values)
+    already_sampled = {row["direct_input"] for row in observations if "direct_input" in row}
+    if state_context is not None:
+        from .host_callback_state_context import callback_state_reads
+        types = {key for key, value in _TYPES.items() if value == kind}
+        values.extend(callback_state_reads(frame, java_types=types, context=state_context))
     for typ, name in parameters:
         if _TYPES.get(typ, typ) == kind:
             values.append(name)
+        if has_observed_type:
+            continue
         for api in task.get("callback_input_api") or ():
             if api.get("verified_class") != typ:
                 continue
@@ -51,7 +61,8 @@ def callback_value_sources(messages, frame, java_type):
                         and _TYPES.get(output, output) == kind
                         and re.fullmatch(r"(?:get|is|has|read|peek)[A-Za-z0-9_$]+", method)):
                     values.append(f"{name}.{method}()")
-    return {"v" + str(i): expression for i, expression in enumerate(dict.fromkeys(values))}
+    unique = [value for value in dict.fromkeys(values) if value not in already_sampled]
+    return {"v" + str(i): expression for i, expression in enumerate(unique)}
 
 
 def typed_value_schema(java_type: str) -> dict:

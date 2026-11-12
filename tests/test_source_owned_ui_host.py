@@ -30,7 +30,9 @@ def _fixture(tmp_path, monkeypatch, *, fail_body=False):
     def body(_router, messages, *, data_name, frame, predicate, effect_receipt=False):
         if fail_body:
             raise ValueError("deliberate external model failure")
-        return frame["prefix"] + "return true;" + frame["suffix"]
+        body = ("return __mmmRuntime0 != null;" if predicate and
+                frame.get("host_runtime_value_inputs") else "return true;")
+        return frame["prefix"] + body + frame["suffix"]
     monkeypatch.setattr("minecraft_mod_ai.host_callback_body.author_callback_body", body)
 
     class Router:
@@ -112,6 +114,7 @@ def test_eligibility_trigger_and_action_effect_use_the_same_production_source_br
     behavior.update({
         "trigger": "Player has enough resources and wants to expand the settlement",
         "effects": "Player commissions a new building for the settlement",
+        "runtime_state_reads": [],
     })
     spec["bindings"]["construction_behaviors_json"] = json.dumps([behavior])
     context["source_owned_work_graph"] = build_source_work_graph(
@@ -164,6 +167,22 @@ def test_production_trade_uses_host_action_before_mimo_source_site_or_callback(t
             "reason": "runtime_mutation_requires_verified_effect",
             "required_action": "invoke a verified mutating inventory API",
         }], inspected_hooks=[])
+    owner = "example.TradeCatalog"
+    context["symbols"][owner] = {
+        "kind": "CLASS", "owner": owner, "access": 1, "provenance": "materialized_source",
+        "source_path": "src/main/java/example/TradeCatalog.java", "source_hash": "b" * 64,
+    }
+    for name in ("getAvailableGoods", "getSpacecraftBuildRequirements", "getSpacecraftUpgradeRequirements"):
+        context["symbols"][owner + "#" + name] = {
+            "kind": "METHOD", "name": name, "owner": owner, "access": 9, "static": True,
+            "return_type": "int", "parameters": [], "provenance": "materialized_source",
+        }
+
+    def trade_body(_router, messages, *, data_name, frame, predicate, effect_receipt=False):
+        logic = ("return __mmmRuntime0 >= __mmmRuntime1 && __mmmRuntime0 >= __mmmRuntime2;"
+                 if predicate else "return true;")
+        return frame["prefix"] + logic + frame["suffix"]
+    monkeypatch.setattr("minecraft_mod_ai.host_callback_body.author_callback_body", trade_body)
 
     def wrong_source_site(*args, **kwargs):
         raise AssertionError("MiMo must not search for an already-existing custom trade hook")

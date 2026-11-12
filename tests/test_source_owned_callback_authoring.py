@@ -100,10 +100,11 @@ def test_source_ui_writes_into_the_callers_world_state():
     }
     callback = {**source_ui_callback(record, package="example"), "source_ui_record": record}
     behavior = {"behavior_id": "measure", "requirement_id": "survey", "trigger": record["trigger"],
-                "intent": record["server_action"]["intent"], "state_writes": ["measurement", "total"]}
+                "intent": record["server_action"]["intent"], "state_writes": ["measurement", "total"],
+                "runtime_state_reads": ["measurement"], "state_reads": ["limit"]}
     state = {"specification": {"variables": [
         {"name": name, "owner": "world", "type": "int", "default": "0"}
-        for name in ("measurement", "total")
+        for name in ("measurement", "total", "limit")
     ]}}
     state_source = render_production_state_java(state, package_name="example")
     access = state_access_contract([java_api_declarations(state_source, path="AuthoredStateModel.java")])
@@ -128,10 +129,13 @@ def test_source_ui_writes_into_the_callers_world_state():
         def generate_structured_data(self, role, messages, *, data_name, parameters):
             task = json.loads(messages[-1]["content"])
             if "_predicate" in data_name:
-                return {"source_id": "int_v0", "operator": ">", "value": 0}
+                keys = {value[1]: key for key, value in task["numeric_sources"].items()}
+                return {"left_id": keys["__mmmRuntime0"], "operator": ">",
+                        "right_id": keys["example.AuthoredStateModel.readState_limit(__mmmStateContext)"]}
             assert "_required_state_" in data_name
-            assert task["verified_value_sources"]["v0"] == "input_0"
-            return {"source_id": "v0"}
+            key = next(key for key, value in task["verified_value_sources"].items()
+                       if value == "__mmmRuntime0")
+            return {"source_id": key}
 
     source = compose_first_pass_java(
         Router(), spec, [], behaviors=[behavior],
@@ -139,6 +143,8 @@ def test_source_ui_writes_into_the_callers_world_state():
     )
     assert "source.getLevel()" in source
     assert '"world", __mmmStateOwner.dimension().identifier().toString()' in source
+    assert "final var __mmmRuntime0 = input_0;" in source
+    assert "return __mmmRuntime0 > example.AuthoredStateModel.readState_limit(__mmmStateContext);" in source
     transaction = source.partition(".applyCallbackState(")[2]
-    assert "writeState_measurement(input_0, __mmmStateContext);" in transaction
-    assert "writeState_total(input_0, __mmmStateContext);" in transaction
+    assert "writeState_measurement(__mmmRuntime0, __mmmStateContext);" in transaction
+    assert "writeState_total(__mmmRuntime0, __mmmStateContext);" in transaction

@@ -56,10 +56,17 @@ def repair_callback_body(router, *, raw, node, original, frame, diagnostic,
     parameters = []
     for parameter in node.child_by_field_name("parameters").named_children:
         if parameter.type == "formal_parameter":
-            parameters.append(_text(raw, parameter.child_by_field_name("type")))
+            parameters.append((
+                _text(raw, parameter.child_by_field_name("type")),
+                _text(raw, parameter.child_by_field_name("name")),
+            ))
+    from .host_source_callback_values import callback_repair_inputs, verify_repaired_callback_values
+    runtime_inputs = callback_repair_inputs(selected, parameters, raw.decode("utf-8"))
+    frame["host_runtime_value_inputs"] = runtime_inputs
+    types = [kind for kind, _ in parameters]
     from .construction_file_api_evidence import FileAPIEvidence
     api = FileAPIEvidence(symbols, target_path=target_path, owner="")
-    if not predicate and selected.get("state_writes"):
+    if selected.get("state_reads") or not predicate and selected.get("state_writes"):
         from .host_callback_state_context import bind_callback_state_context
         bind_callback_state_context(frame, api)
     intent = selected.get("trigger") if predicate else selected.get("effects")
@@ -73,11 +80,12 @@ def repair_callback_body(router, *, raw, node, original, frame, diagnostic,
         "verified_event_callback": {
             # These are the actual parsed helper inputs. No new listener or
             # external callback ABI is inferred during compiler repair.
-            "parameters": parameters,
+            "parameters": types,
             "return_type": _text(raw, node.child_by_field_name("type")),
         },
         "callback_input_api": api.callback_member_records(
-            parameters, intent=intent or "", predicate=predicate),
+            types, intent=intent or "", predicate=predicate),
+        "bound_runtime_values": runtime_inputs,
         "declared_member_api": [{"signature": s} for s in neighbor_signatures],
         "inspected_target_api": api_evidence,
         "materialized_prerequisite_api": list(prerequisite_api),
@@ -85,6 +93,8 @@ def repair_callback_body(router, *, raw, node, original, frame, diagnostic,
                                        if k in runtime_names},
     }
     messages = [{"role": "user", "content": json.dumps(task)}]
+    if predicate and runtime_inputs:
+        frame["host_callback_api"] = api
     revised_receipts = _prepare_native_repair(api, task, frame, predicate)
     revised = author_callback_body(router, messages,
                                    data_name=f"repair_callback_{attempt}_{name}",
@@ -93,5 +103,8 @@ def repair_callback_body(router, *, raw, node, original, frame, diagnostic,
                                    compiler_diagnostic=diagnostic)
     if revised == original:
         raise ValueError("JAVA_HOST_REPAIR_NO_MEMBER_PROGRESS")
+    if runtime_inputs:
+        updated = (raw[:node.start_byte] + revised.encode("utf-8") + raw[node.end_byte:]).decode("utf-8")
+        verify_repaired_callback_values(selected, runtime_inputs, updated)
     _publish_native_repair(revised, selected, revised_receipts, runtime_state_bindings, predicate)
     return revised

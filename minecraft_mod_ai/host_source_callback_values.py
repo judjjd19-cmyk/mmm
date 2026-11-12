@@ -1,0 +1,214 @@
+"""Pass inspected runtime values from the dispatcher to the gameplay logic."""
+from __future__ import annotations
+
+import hashlib
+import re
+
+from .host_rule_program import RuleProgram
+from .host_rule_provenance import RuleMissingRuntimeProducer, observation_words
+from .host_rule_source_plan import materialize_runtime_sources
+from .java_region_parser import _parse, _text
+
+
+def _ui_input_paths(callback, name, parameters):
+    provenance = callback.get("provenance")
+    if provenance == "host_source_ui_action":
+        inputs = callback["inputs"]
+    elif provenance == "host_typed_ui_action":
+        inputs = callback["action"]["inputs"]
+    else:
+        return []
+    wanted = observation_words(name)
+    return [
+        {"input_index": index, "symbol_refs": [], "return_type": parameter["type"]}
+        for index, (row, parameter) in enumerate(zip(inputs, parameters[1:], strict=True), 1)
+        if wanted and any(wanted == observation_words(row.get(key, "")) for key in ("label", "name"))
+    ]
+
+
+def compile_callback_values(router, planner, callback, behavior, parameters, bindings, *, owner, path):
+    sources, missing = {}, []
+    for name in dict.fromkeys(behavior.get("runtime_state_reads") or ()):
+        paths = _ui_input_paths(callback, name, parameters) or planner.plans(name, callback["parameters"])
+        pin = (bindings.get(name) or {}).get("verified_symbol_ref")
+        if pin:
+            paths = [path for path in paths if path["symbol_refs"] == [pin]]
+        if paths:
+            sources[name] = paths
+        else:
+            missing.append({"name": name, "reason": "no_inspected_semantic_source"})
+    if missing:
+        raise RuleMissingRuntimeProducer(behavior["behavior_id"], missing)
+    program = RuleProgram(planner.symbols, parameters, dict(behavior), owner=owner, target_path=path)
+    values, selected = materialize_runtime_sources(router, program, sources)
+    reserved = {row["name"] for row in parameters}
+    inputs = []
+    for index, (name, value) in enumerate(values.items()):
+        parameter = "__mmmRuntime" + str(index)
+        while parameter in reserved:
+            parameter += "_"
+        row = {"name": parameter, "type": program.kind(value), "observation": name,
+               "producer_value_ref": value}
+        selected_path = selected[name]
+        origin = selected_path["input_index"]
+        steps = selected_path["symbol_refs"]
+        if origin is not None and not selected_path.get("entity_owner"):
+            if not steps:
+                row["direct_input"] = parameters[origin]["name"]
+            elif len(steps) == 1:
+                method = planner.symbols[steps[0]]
+                if method["kind"] == "METHOD":
+                    row["direct_input"] = parameters[origin]["name"] + "." + method["name"] + "()"
+        inputs.append(row)
+    return program, values, inputs
+
+
+def render_callback_values(compiled, *, unhandled):
+    program, values, inputs = compiled
+    guards = program.behavior["runtime_source_guards"]
+    return "\n".join(filter(None, [
+        program.declarations(),
+        *(f"if (!({program.source(guard)})) return{unhandled};" for guard in guards),
+        *(f"final var {row['name']} = {program.source(value)};"
+          for row, value in zip(inputs, values.values(), strict=True)),
+    ]))
+
+
+def author_callback_rule_predicate(router, frame):
+    """Use the checked expression DAG for predicates over several data values."""
+    from .host_rule_author import RuleAuthor
+    from .host_verified_callback_ops import _callback_parameters
+    from .host_rule_provenance import expression_dependencies, observation_words
+
+    api = frame["host_callback_api"]
+    parameters = [{"name": name, "type": kind} for kind, name in _callback_parameters(frame)]
+    behavior = dict(frame["host_behavior_contract"])
+    program = RuleProgram(api.symbols, parameters, behavior,
+                          owner=api.owner or "MmmCallbackPredicate", target_path=api.target_path)
+    references = dict(zip((row["name"] for row in parameters), program.inputs, strict=True))
+    runtime = frame["host_runtime_value_inputs"]
+    behavior["runtime_source_values"] = {
+        row["observation"]: references[row["name"]] for row in runtime
+    }
+    trigger = observation_words(behavior.get("trigger"))
+    required = {ref for name, ref in behavior["runtime_source_values"].items()
+                if (words := observation_words(name)) and words <= trigger}
+    author = RuleAuthor(router, program)
+    result = author.value("Evaluate the original occurrence and preconditions using the named runtime values.",
+                          expected="boolean", require_grounded=True)
+    missing = required - expression_dependencies(program, result)
+    if missing:
+        raise RuleMissingRuntimeProducer(behavior["behavior_id"], [
+            {"name": name, "reason": "runtime_read_not_consumed_by_trigger"}
+            for name, ref in behavior["runtime_source_values"].items() if ref in missing
+        ])
+    return program.declarations() + "\nreturn " + program.source(result) + ";"
+
+
+def verify_callback_value_uses(behavior, inputs, source_members):
+    """Verify that each required observation reaches the compiled body."""
+    remaining = {row["name"]: row["observation"] for row in inputs}
+    for source in source_members:
+        raw, root = _parse("class MmmCallbackValues {\n" + source + "\n}")
+        wrapper = root.named_children[0]
+        method = next(child for child in wrapper.child_by_field_name("body").named_children
+                      if child.type == "method_declaration")
+        predicate = _text(raw, method.child_by_field_name("name")).startswith("matchesBehavior")
+        for name in _effect_dependencies(raw, method.child_by_field_name("body"), predicate=predicate):
+            remaining.pop(name, None)
+    if remaining:
+        raise RuleMissingRuntimeProducer(behavior["behavior_id"], [
+            {"name": name, "reason": "runtime_read_not_consumed"}
+            for name in remaining.values()
+        ])
+
+
+def _effect_dependencies(raw, body, *, predicate):
+    from .host_callback_body import _effect_operation
+
+    def expand(node, aliases):
+        return {source for name in _identifiers(raw, node) for source in aliases.get(name, (name,))}
+
+    def visit(node, aliases, guards):
+        if node.type == "variable_declarator":
+            name, value = node.child_by_field_name("name"), node.child_by_field_name("value")
+            if value is not None:
+                aliases[_text(raw, name)] = expand(value, aliases)
+            return
+        if node.type in {"if_statement", "while_statement"}:
+            condition = node.child_by_field_name("condition")
+            body = node.child_by_field_name("consequence") or node.child_by_field_name("body")
+            alternate = node.child_by_field_name("alternative")
+            value = _text(raw, condition).strip().removeprefix("(").removesuffix(")").strip()
+            controlled = guards | expand(condition, aliases)
+            if body is not None and value != "false":
+                yield from visit(body, dict(aliases), controlled)
+            if alternate is not None and value != "true":
+                yield from visit(alternate, dict(aliases), controlled)
+            return
+        if predicate and node.type == "return_statement":
+            yield from guards | expand(node, aliases)
+            return
+        if not predicate and node.type == "expression_statement":
+            expression = node.named_children[0]
+            action = {"method_invocation": "call", "assignment_expression": "assign"}.get(expression.type)
+            if action and _effect_operation(action, _text(raw, node)):
+                yield from guards | expand(expression, aliases)
+                return
+        for child in node.named_children:
+            yield from visit(child, aliases, guards)
+
+    return set(visit(body, {}, set()))
+
+
+def _identifiers(raw, node):
+    pending = [node]
+    while pending:
+        child = pending.pop()
+        if child.type == "identifier":
+            yield _text(raw, child)
+        pending.extend(child.named_children)
+
+
+def _callback_method(source, expected):
+    raw, root = _parse(source)
+    owner = next(node for node in root.named_children if node.type == "class_declaration")
+    return raw, [node for node in owner.child_by_field_name("body").named_children
+                 if node.type == "method_declaration" and _text(raw, node.child_by_field_name("name")) in expected]
+
+
+def callback_repair_inputs(behavior, parameters, source):
+    reads = tuple(dict.fromkeys(behavior.get("runtime_state_reads") or ()))
+    if not reads or len(parameters) < len(reads):
+        return []
+    inputs = []
+    for index, (observation, (kind, name)) in enumerate(zip(reads, parameters[-len(reads):], strict=True)):
+        if re.fullmatch("__mmmRuntime" + str(index) + "_*", name) is None:
+            return []
+        inputs.append({"name": name, "type": kind, "observation": observation})
+    suffix = hashlib.sha256(str(behavior["behavior_id"]).encode()).hexdigest()[:20]
+    raw, handlers = _callback_method(source, {"handleBehavior" + suffix})
+    if handlers:
+        declarations = {}
+        for statement in handlers[0].child_by_field_name("body").named_children:
+            if statement.type == "local_variable_declaration":
+                for variable in statement.named_children:
+                    if variable.type == "variable_declarator":
+                        declarations[_text(raw, variable.child_by_field_name("name"))] = (
+                            variable.child_by_field_name("value")
+                        )
+        for row in inputs:
+            value = declarations.get(row["name"])
+            if value is not None:
+                row["producer_value_ref"] = _text(raw, value)
+                if value.type == "identifier":
+                    row["direct_input"] = _text(raw, value)
+    return inputs
+
+
+def verify_repaired_callback_values(behavior, inputs, source):
+    suffix = hashlib.sha256(str(behavior["behavior_id"]).encode()).hexdigest()[:20]
+    helpers = {"matchesBehavior" + suffix, "applyBehavior" + suffix}
+    raw, members = _callback_method(source, helpers)
+    members = [_text(raw, node) for node in members]
+    verify_callback_value_uses(behavior, inputs, members)
