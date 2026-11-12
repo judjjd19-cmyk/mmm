@@ -649,6 +649,8 @@ def _author_predicate(router, scoped, name, frame, correction, verified, rejecte
                 "operator": {"type": "string", "enum": relations},
                 "right_id": {"type": "string", "enum": [right_id]},
             })]
+    from .source_runtime_values import collection_predicate_options
+    options.extend(collection_predicate_options(runtime_inputs, numbers))
     if frame.get("host_callback_api") and (len(runtime_inputs) > 2 or not options):
         from .host_source_callback_values import author_callback_rule_predicate
         body = author_callback_rule_predicate(router, frame)
@@ -661,7 +663,10 @@ def _author_predicate(router, scoped, name, frame, correction, verified, rejecte
     schema = options[0] if len(options) == 1 else {"oneOf": options}
 
     def lower(row):
-        if "verified_call_id" in row:
+        if "map_id" in row:
+            from .source_runtime_values import lower_collection_predicate
+            expression = lower_collection_predicate(row, runtime_inputs, numbers)
+        elif "verified_call_id" in row:
             expression = by_id[row["verified_call_id"]]
         elif "left_id" in row:
             left, right = numbers[row["left_id"]][1], numbers[row["right_id"]][1]
