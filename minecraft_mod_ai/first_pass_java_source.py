@@ -901,9 +901,11 @@ def compose_first_pass_java(
                      *({"type": row["type"], "name": row["name"]}
                        for row in unit.get("host_runtime_inputs", ()))]
             parts = {"visibility": "private", "static": False,
-                     "return_type": ("boolean" if (unit.get("host_condition_behavior")
-                                                     or unit.get("host_observer_behavior"))
-                                     else "boolean" if unit.get("host_effect_behavior")
+                     "return_type": (unit["host_value_plan"]["java_type"]
+                                     if unit.get("host_value_plan")
+                                     else "boolean" if (unit.get("host_condition_behavior")
+                                                     or unit.get("host_observer_behavior")
+                                                     or unit.get("host_effect_behavior"))
                                      else event_callback["return_type"]),
                      "type_parameters": ", ".join(event_callback.get("type_parameters") or []),
                      "parameters": names, "throws": list(event_callback.get("throws") or []),
@@ -1005,16 +1007,20 @@ def compose_first_pass_java(
             arguments = ", ".join(inputs)
             callback_arguments = ", ".join(
                 inputs[:len(callback_parameter_metadata(unit_event))])
-            observers = observer_methods.get(host_unit["host_handler_behavior"], ())
+            produced = value_producers.get(
+                host_unit["host_handler_behavior"], ())
+            source_calls = [
+                "final " + slot["plan"]["java_type"] + " " + slot["local_name"]
+                + " = this." + slot["plan"]["name"] + "("
+                + callback_arguments + ");"
+                for slot in produced
+            ]
+            setup = setup + "\n".join(source_calls) + ("\n" if source_calls else "")
             history = clock_histories.get(host_unit["host_handler_behavior"])
             if history:
                 field, _ = history
                 world = inputs[0]
-                active = " && ".join([
-                    f"this.{condition}({arguments})",
-                    *(f"this.{observer}({callback_arguments})"
-                      for observer in observers),
-                ])
+                active = f"this.{condition}({arguments})"
                 statement = (
                     f"if (!({active})) {{\n"
                     f"    this.{field}.remove({world});\n    return;\n}}\n"
@@ -1024,9 +1030,15 @@ def compose_first_pass_java(
             else:
                 statement = render_callback_dispatch(
                     condition, effect, arguments, results,
-                    observers=observers, observer_arguments=callback_arguments,
                 )
             parts["source"] = frame["prefix"] + setup + statement + frame["suffix"]
+            return
+        if host_mode and host_unit.get("host_value_plan"):
+            from .construction_source_repair import validate_generated_java_source
+            producer = host_unit["host_value_plan"]
+            source = frame["prefix"] + "return " + producer["expression"] + ";" + frame["suffix"]
+            parts["source"] = validate_generated_java_source(
+                source, frame, frame["prefix"], frame["suffix"])
             return
         # Inference receives a projected view of this member's signatures and behavior.
         selected_host_unit = next((
