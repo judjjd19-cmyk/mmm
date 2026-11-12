@@ -747,6 +747,13 @@ def compose_first_pass_java(
                     manifest[behavior_id] = sorted(
                         slot["source_name"] for slot in value_slots)
                 if value_slots:
+                    state = (construction_context or {}).get("incremental_state")
+                    if isinstance(state, dict):
+                        plans = state.setdefault("runtime_value_producer_plans", {})
+                        plans[behavior_id] = {
+                            slot["source_name"]: dict(slot["plan"])
+                            for slot in value_slots
+                        }
                     value_producers[behavior_id] = tuple(value_slots)
                     for slot in value_slots:
                         producer = slot["plan"]
