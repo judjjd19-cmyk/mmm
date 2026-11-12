@@ -55,7 +55,8 @@ text-continuation ::= jbackslash (newline | carriage newline?)
 text-non-quote ::= string-char | java-escape | short-escape | unicode-escape | text-continuation
 text-block ::= jquote jquote jquote (text-non-quote | jquote text-non-quote | jquote jquote text-non-quote)* jquote jquote jquote
 comment-escape ::= jquote | jbackslash (jbackslash | [^u"\\\x00-\x1f])
-line-comment ::= "//" ([^"\\\x00-\x1f] | comment-escape | tab)*
+trailing-line-comment ::= "//" ([^"\\\x00-\x1f] | comment-escape | tab)*
+line-comment ::= trailing-line-comment (newline | carriage newline?)
 block-char ::= [^*"\\\x00-\x1f] | comment-escape | newline | carriage | tab | backspace | formfeed
 block-non-end ::= [^*/"\\\x00-\x1f] | comment-escape | newline | carriage | tab | backspace | formfeed
 block-comment ::= "/*" (block-char | "*"+ block-non-end)* "*"+ "/"
@@ -103,14 +104,15 @@ def _fragment_structure(kind, optional, semicolon):
         # qualified identifier be followed by an outer class body. Require
         # expression operators/selectors; braces attach only to an array,
         # creation, lambda or switch. Nested Java remains AST/compiler checked.
-        return _FIELD_EXPRESSION + f'\nfragment ::= gap (array-value){optional} gap\n'
+        empty = ' | ""' if optional else ''
+        return _FIELD_EXPRESSION + f'\nfragment ::= gap array-value gap{empty}\n'
     return f'''
 first-sep ::= atom | round | square | curly
 top-sep ::= blank | first-sep{semicolon}
 top-value ::= identifier | number | java-string | java-char | text-block
 code ::= top-sep* (top-value top-sep+)* top-value?
 rest ::= top-sep+ code | ""
-fragment ::= blank* (top-value rest | first-sep code){optional}
+fragment ::= blank* (top-value rest | first-sep code){optional} trailing-line-comment?
 '''
 
 

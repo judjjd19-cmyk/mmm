@@ -596,6 +596,47 @@ def _defer_unbound_structured_content_assets(
     return tuple(rewritten), tuple(kept)
 
 
+def _route_saved_atomic_interactions(plan, modules, facts):
+    """Keep saved content identities and lower an owned transaction only once."""
+    from dataclasses import replace
+
+    from .authored_content_contract import _gameplay_content_requirements, runtime_owned_atomic_discovery
+    from .implementation_fact import FactProvenance
+    from .prompt_fact_types import FactType
+    from .request_record_ownership import SOURCE_REQUIREMENT
+
+    owners = plan.content_design.get("_request_runtime_owners", ())
+    material_kind = {FactType.CUSTOM_ITEM_BEHAVIOR: FactType.ITEM_EXISTS,
+                     FactType.CUSTOM_BLOCK_BEHAVIOR: FactType.BLOCK_EXISTS}
+    if not owners or not any(fact.fact_type in material_kind for fact in facts):
+        return modules, facts
+    owned = {(owner["feature_id"], ref) for owner in owners for ref in owner["worksheet_record_refs"]}
+    rows = _gameplay_content_requirements(plan.structured_sections, requested_prompt=plan.requested_prompt)
+    discoveries = runtime_owned_atomic_discovery(rows, plan.request_scope)
+    clauses = {}
+    for requirement, row in discoveries.items():
+        context = row["design_context"]
+        ref = f"algorithm.atomic_mutations[{context['source_index']}]"
+        if (context["gameplay_record"][SOURCE_REQUIREMENT], ref) in owned:
+            clauses[requirement] = row["statement"]
+
+    identities = {(fact.subject, fact.fact_type) for fact in facts}
+    retained, moved = [], set()
+    for fact in facts:
+        if (fact.fact_type in material_kind and fact.provenance == FactProvenance.DESIGN
+                and (fact.subject, material_kind[fact.fact_type]) in identities
+                and clauses.get(fact.parent_requirement) == fact.source_clause):
+            moved.add(fact.subject)
+        else:
+            retained.append(fact)
+    moved.difference_update(fact.subject for fact in retained if fact.fact_type in material_kind)
+    return tuple(
+        replace(module, config={key: value for key, value in module.config.items()
+                                if key not in {"trigger", "interaction"}})
+        if module.module_id in moved else module for module in modules
+    ), tuple(retained)
+
+
 def _compile_content_artifact_graph(
     plan: AuthoredPlan,
     *,
@@ -744,7 +785,7 @@ def _compile_content_artifact_graph(
                 f"CONTENT_DESIGN_INVALID: _implementation_facts[{index}] must be an object"
             )
         parsed_facts.append(ImplementationFact.from_dict(dict(item)))
-    facts = tuple(parsed_facts)
+    modules, facts = _route_saved_atomic_interactions(plan, modules, tuple(parsed_facts))
     if modules and not facts:
         raise ValueError("CONTENT_ARTIFACT_FACTS_REQUIRED")
 

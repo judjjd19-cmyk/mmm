@@ -12,6 +12,25 @@ from minecraft_mod_ai.content_design_graph import SlotFillError, compile_content
 from minecraft_mod_ai.planning_detail_slots import DETAIL_RECORDS
 
 
+def test_source_owned_atomic_mutation_stays_with_its_original_gameplay_feature():
+    algorithm = {name: [] for name in DETAIL_RECORDS["algorithm"]}
+    algorithm["atomic_mutations"] = [
+        {"mutations": "Advance the active round", "commit": "Set the new round",
+         "rollback": "Keep the previous round", "source_requirement_id": "round_clock"},
+        {"mutations": "Charge the player", "commit": "Deliver the item",
+         "rollback": "Restore the balance"},
+    ]
+    algorithm["inapplicable_concerns"] = []
+    sections = {"algorithm": {"specification": algorithm, "constraint_evidence_refs": []}}
+    scope = {"requirements": [{"requirement_id": "round_clock", "statement": "Run a round clock",
+                               "implementation_role": "gameplay"}]}
+    catalog = content_request_catalog(sections, requested_prompt="round clock", request_scope=scope)
+    assert catalog["requirements"][0]["requirement_id"] == "round_clock"
+    transaction, = catalog["requirements"][1:]
+    assert transaction["design_context"]["source_index"] == 1
+    assert len(sections["algorithm"]["specification"]["atomic_mutations"]) == 2
+
+
 def test_engineering_constraints_are_not_content_driver_requirements() -> None:
     assert CONTENT_GRAPH_DRIVER_CONCERNS == (
         "assets",

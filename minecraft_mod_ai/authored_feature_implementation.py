@@ -114,9 +114,16 @@ def compile_request_feature_jobs(
     # no occurrence, state read or executable effect. Retain this context in
     # the approved request scope, but never ask a 9B model to invent a hook.
     source_behaviors = plan.request_scope.get("behavior_requirements", ())
+    transaction_owners = {
+        owner["feature_id"] for owner in plan.content_design.get("_request_runtime_owners", ())
+        if any(ref.startswith("algorithm.atomic_mutations[")
+               for ref in owner.get("worksheet_record_refs", ()))
+    }
 
     def _context_only(feature):
         rid = feature["requirement_id"]
+        if rid in transaction_owners:
+            return False
         matches = [row for row in source_behaviors
                    if row.get("requirement_id") == rid]
         if not matches:

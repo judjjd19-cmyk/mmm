@@ -57,6 +57,8 @@ def _accepted(grammar, implementation):
     ("method", 'String 한국어 = "문자열";'),
     ("method", 'String text = """\nhello " quoted\n""";'),
     ("field", '"""\nhello " quoted\n"""'),
+    ("field", "getValue() // description\n"),
+    ("method", "work(); // the host adds a newline after the method body"),
     ("method", 'String text = """\nhello\\\nworld\n""";'),
     ("field", '"""\nhello\\\nworld\n"""'),
     ("field", r'"\u0041"'),
@@ -90,6 +92,9 @@ def test_member_grammar_preserves_java_expressions_and_nested_blocks(kind, imple
     ("field", "packageai.minecraft.generatedimportnet.fabricmc.api.ModInitializerpublicfinalclassFeatureimplementsModInitializer{}"),
     ("field", "packageai.minecraft.generatedimportnet.fabricmc.api.ModInitializerpublicfinalclassFeatureimplementsModInitializer{ privatevoidregisterBehavior(){} }"),
     ("field", "This callback unit is a registration only member"),
+    ("field", "getValue() // description: .\n unauthorizedCall()"),
+    ("field", "getValue() // unterminated before the host semicolon"),
+    ("field", "getValue() // +\r\n unauthorizedCall()"),
     ("method", "package example; public class Feature {}"),
     ("method", "import java.util.Map; work();"),
     ("method", "public final class Feature {}"),
@@ -115,6 +120,7 @@ def test_member_grammar_has_no_source_or_identifier_length_ceiling():
     assert _accepted(grammar, '"' + "large field literal " * 80 + '"')
     assert not _accepted(grammar, "")
     assert _accepted(native_java_implementation_grammar("field", True), "")
+    assert not _accepted(native_java_implementation_grammar("field", True), " \n ")
     assert _accepted(native_java_implementation_grammar("method"), "")
 
 

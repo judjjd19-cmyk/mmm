@@ -19,6 +19,7 @@ from typing import Any
 
 from .authored_structured_design import active_concern_records
 from .content_design_contract import CONTENT_CONCERN_KINDS, CONTENT_KIND_TO_FACT_TYPE
+from .request_record_ownership import SOURCE_REQUIREMENT
 
 
 # Gameplay records are also content discovery inputs. They must never be
@@ -82,6 +83,17 @@ def _gameplay_content_requirements(
                     },
                 })
     return requirements
+
+
+def runtime_owned_atomic_discovery(rows, request_scope):
+    """Find worksheet transactions whose explicit source already owns execution."""
+    gameplay_ids = {row["requirement_id"] for row in request_scope.get("requirements", ())
+                    if row.get("implementation_role", "gameplay") == "gameplay"}
+    return {
+        row["requirement_id"]: row for row in rows
+        if row["design_context"]["source_concern"] == "atomic_mutations"
+        and row["design_context"]["gameplay_record"].get(SOURCE_REQUIREMENT) in gameplay_ids
+    }
 
 
 def _unique_content_requirements(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -220,8 +232,10 @@ def content_request_catalog(
         structured_sections, requested_prompt=requested_prompt,
     )
     if request_scope and request_scope.get("requirements"):
+        owned = runtime_owned_atomic_discovery(gameplay_requirements, request_scope)
         transactions = [row for row in gameplay_requirements
-                        if row["design_context"].get("source_section") == "algorithm"
+                        if row["requirement_id"] not in owned
+                        and row["design_context"].get("source_section") == "algorithm"
                         and row["design_context"].get("source_concern") == "atomic_mutations"]
         gameplay_requirements = [{
             "requirement_id": row["requirement_id"], "statement": row["statement"],
