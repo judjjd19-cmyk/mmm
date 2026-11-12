@@ -121,10 +121,42 @@ def test_live_expression_uses_actual_receiver_and_preserves_nonboolean_data():
         behavior=behavior(reads=["world_time"]),
         source_name="world_time",
         callback_params=[{"name": "world", "type": "example.World"}],
+        symbols={
+            "example.World": {"kind": "CLASS", "owner": "example.World"},
+            "worldTime": {"kind": "METHOD", "owner": "example.World",
+                          "name": "getWorldTime", "parameters": [],
+                          "return_type": "long", "access": 1},
+        },
     )
-    assert result["java_type"] == "java.lang.Object"
+    assert result["java_type"] == "long"
     assert result["expression"] == "world.getWorldTime()"
-    assert result["provenance"] == "callback_source_unverified"
+    assert result["provenance"] == "checked_callback_member_type_unverified"
+
+
+def test_live_value_fails_closed_without_matching_inspected_signature():
+    import minecraft_mod_ai.source_runtime_values as runtime
+    params = [{"name": "world", "type": "example.World"}]
+    with pytest.raises(ValueError, match="LIVE_SYMBOLS_REQUIRED"):
+        runtime.inspected_live_value_type("world.getWorldTime()", params, {})
+    with pytest.raises(ValueError, match="LIVE_TYPE_NOT_INSPECTED"):
+        runtime.inspected_live_value_type(
+            "world.getWorldTime()", params,
+            {"example.World": {"kind": "CLASS", "owner": "example.World"}})
+    wrong = {"example.World": {"kind": "CLASS", "owner": "example.World"},
+             "unrelated": {"kind": "METHOD", "owner": "example.Unrelated",
+                           "name": "getWorldTime", "parameters": [],
+                           "return_type": "long", "access": 1}}
+    with pytest.raises(ValueError, match="LIVE_TYPE_NOT_INSPECTED"):
+        runtime.inspected_live_value_type("world.getWorldTime()", params, wrong)
+    correct = {**wrong,
+        "time": {"kind": "METHOD", "owner": "example.World",
+                 "name": "getWorldTime", "parameters": [],
+                 "return_type": "long", "access": 1}}
+    assert runtime.inspected_live_value_type(
+        "world.getWorldTime()", params, correct) == "long"
+    with pytest.raises(ValueError, match="LIVE_TYPE_NOT_INSPECTED"):
+        runtime.inspected_live_value_type(
+            "world.getWorldTime() + 1", params, correct)
 
 
 def _java_with_data_producer():
