@@ -824,6 +824,16 @@ def compose_first_pass_java(
         units.extend(source_platform_units(
             bindings["source_platform_records_json"], side=spec.get("side"),
         ))
+    if source_work_graph is not None:
+        state = (construction_context or {}).get("incremental_state")
+        if not isinstance(state, dict):
+            raise ValueError("SOURCE_RUNTIME_VALUE_WORK_MANIFEST_OWNER_REQUIRED")
+        manifest = state.setdefault("required_runtime_value_producers", {})
+        for behavior in behaviors:
+            manifest.setdefault(behavior["behavior_id"], [])
+        from .source_runtime_values import normalize_runtime_value_manifest
+        state["required_runtime_value_producers"] = normalize_runtime_value_manifest(
+            manifest, behaviors)
     declarations: list[tuple[dict[str, Any], dict[str, Any]]] = []
     for index, unit in enumerate(units, 1):
         if host_mode:
