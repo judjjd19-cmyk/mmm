@@ -162,7 +162,11 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                         saved["source"], behaviors,
                         json.loads(saved_proof.get("receipts_json") or "null"))
                 from .source_runtime_values import verify_materialized_runtime_values
-                materialized_proof = _read_checkpoint(data_proof_path, identifier)
+                proof_json = _read_checkpoint(
+                    data_proof_path, identifier).get("proof_json")
+                if not isinstance(proof_json, str):
+                    raise ValueError("SOURCE_RUNTIME_VALUE_CHECKPOINT_PROOF_MISSING")
+                materialized_proof = json.loads(proof_json)
                 if not isinstance(materialized_proof, dict) or (
                         "required_manifest" not in materialized_proof):
                     raise ValueError("SOURCE_RUNTIME_VALUE_CHECKPOINT_PROOF_MISSING")
@@ -174,7 +178,11 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                     raise ValueError("SOURCE_RUNTIME_VALUE_CHECKPOINT_PROOF_INVALID")
                 if saved_data_proof["required_manifest"] is not None:
                     from .feature_source_work_graph import materialize_source_work_evidence
-                    stored_work = _read_checkpoint(work_proof_path, identifier)
+                    work_json = _read_checkpoint(
+                        work_proof_path, identifier).get("work_json")
+                    if not isinstance(work_json, str):
+                        raise ValueError("SOURCE_RUNTIME_VALUE_WORK_PROOF_MISSING")
+                    stored_work = json.loads(work_json)
                     if (not isinstance(stored_work, dict)
                             or not isinstance(stored_work.get("source_graph"), dict)):
                         raise ValueError("SOURCE_RUNTIME_VALUE_WORK_PROOF_MISSING")
@@ -495,11 +503,16 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
         # Every compiler-valid source, even one with no missing producer,
         # is paired with a hash-bound evidence receipt. No source can inherit
         # a prior run's unrelated or deleted producer proof.
-        _save_checkpoint(data_proof_path, identifier, data_proof)
+        _save_checkpoint(data_proof_path, identifier, {
+            "proof_json": json.dumps(
+                data_proof, ensure_ascii=False, sort_keys=True),
+        })
         if data_proof["required_manifest"] is not None:
             _save_checkpoint(work_proof_path, identifier, {
-                "source_graph": work_graph,
-                "materialized_graph": materialized_graph,
+                "work_json": json.dumps({
+                    "source_graph": work_graph,
+                    "materialized_graph": materialized_graph,
+                }, ensure_ascii=False, sort_keys=True),
             })
         _save_checkpoint(checkpoint, identifier, {"source": source})
         candidate.unlink(missing_ok=True)
