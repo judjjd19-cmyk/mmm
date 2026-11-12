@@ -463,3 +463,17 @@ def test_unrelated_observe_runtime_helper_is_not_a_missing_data_producer():
     )
     assert len(receipt["producers"]) == 1
     assert not receipt["runtime_verified"]
+
+
+def test_compiler_repair_may_not_change_authored_data_while_keeping_method_name():
+    b, source, _method, _local = _java_with_data_producer()
+    changed = source.replace('Map.entry("alpha", 1L)',
+                             'Map.entry("alpha", 999L)')
+    assert changed != source
+    # Both classes compile and would have identical producer/consumer call
+    # structure. Only the preserved original plan detects the data rewrite.
+    with pytest.raises(ValueError, match="ORIGINAL_CONTENT_CHANGED"):
+        verify_materialized_runtime_values(
+            changed, [b], required_manifest={"b1": ["assigned_table"]},
+            required_plans=_fixture_producer_plans(source),
+        )
