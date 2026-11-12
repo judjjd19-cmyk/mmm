@@ -1,0 +1,194 @@
+"""Behavior-independent runtime data source and compiler-repair regressions."""
+import hashlib
+
+import pytest
+
+from minecraft_mod_ai.source_runtime_values import (
+    _java_literal,
+    plan_runtime_value,
+    render_runtime_value_dispatch,
+    runtime_value_local,
+    runtime_value_method,
+    validate_live_runtime_value,
+    verify_materialized_runtime_values,
+)
+from minecraft_mod_ai.host_source_callback_values import callback_repair_inputs
+
+
+class DataRouter:
+    def __init__(self, *, source_kind="authored_configuration",
+                 payload='{"alpha": [1, 2], "beta": {"flag": true}}',
+                 expression="world.getWorldTime()"):
+        self.source_kind = source_kind
+        self.payload = payload
+        self.expression = expression
+        self.calls = []
+
+    def generate_structured_data(self, role, messages, *, data_name, parameters):
+        self.calls.append((data_name, messages, parameters))
+        if data_name.startswith("runtime_value_kind_"):
+            return {"source_kind": self.source_kind}
+        if data_name.startswith("runtime_value_config_"):
+            return {"json_value": self.payload}
+        if data_name.startswith("runtime_value_live_"):
+            return {"expression": self.expression}
+        raise AssertionError(data_name)
+
+
+def behavior(*, writes=(), reads=("assigned_table",), behavior_id="b1"):
+    return {
+        "behavior_id": behavior_id,
+        "intent": "Use authored data as part of a real game effect",
+        "trigger": "When an inspected game event occurs",
+        "effects": "Update the game using the assigned table",
+        "source_quote": "Use the authored game data",
+        "runtime_state_reads": list(reads),
+        "runtime_state_writes": list(writes),
+    }
+
+
+def test_author_owned_map_list_nested_values_remain_java_data():
+    router = DataRouter()
+    b = behavior()
+    result = plan_runtime_value(
+        router, behavior=b, source_name="assigned_table",
+        callback_params=[{"name": "world", "type": "example.World"}],
+    )
+    assert result["java_type"] == "java.util.Map"
+    assert result["name"] == runtime_value_method("b1", "assigned_table")
+    assert result["expression"].startswith("java.util.Map.ofEntries(")
+    assert "java.util.List.of(1L, 2L)" in result["expression"]
+    assert "java.lang.Boolean.TRUE" in result["expression"]
+    assert result["runtime_verified"] is False
+    local = runtime_value_local("b1", "assigned_table")
+    statements, args = render_runtime_value_dispatch([
+        {"behavior_id": "b1", "source_name": "assigned_table",
+         "plan": result, "local_name": local}
+    ], "world")
+    assert args == [local]
+    assert statements == [
+        "final java.util.Map " + local + " = this." + result["name"] + "(world);"
+    ]
+
+
+@pytest.mark.parametrize("payload", [
+    "{}", "[]", '{"a": 1, "a": 2}', '{"item": null}',
+    '{"item": [null]}', '{"item": NaN}', '{"item": 1e999}',
+])
+def test_invalid_or_empty_authored_data_is_rejected(payload):
+    with pytest.raises(ValueError, match="SOURCE_RUNTIME_DATA"):
+        plan_runtime_value(
+            DataRouter(payload=payload), behavior=behavior(),
+            source_name="assigned_table",
+            callback_params=[{"name": "world", "type": "example.World"}],
+        )
+
+
+def test_live_source_requires_real_named_receiver_read():
+    assert validate_live_runtime_value(
+        "world.getWorldTime()", "world_time", [{"name": "world"}]) == (
+        "world.getWorldTime()")
+    for bad in ("true", "world != null", "world.getUnrelatedData()", "5"):
+        with pytest.raises(ValueError, match="SOURCE_RUNTIME_VALUE_"):
+            validate_live_runtime_value(
+                bad, "world_time", [{"name": "world"}])
+
+
+def test_native_or_writable_world_state_must_not_be_author_config():
+    for b, name in (
+        (behavior(writes=["assigned_table"]), "assigned_table"),
+        (behavior(reads=["player health"]), "player health"),
+    ):
+        with pytest.raises(Exception):
+            plan_runtime_value(
+                DataRouter(), behavior=b, source_name=name,
+                callback_params=[{"name": "world", "type": "example.World"}],
+            )
+
+
+def test_live_expression_uses_actual_receiver_and_preserves_nonboolean_data():
+    result = plan_runtime_value(
+        DataRouter(source_kind="live_runtime_read",
+                   expression="world.getWorldTime()"),
+        behavior=behavior(reads=["world_time"]),
+        source_name="world_time",
+        callback_params=[{"name": "world", "type": "example.World"}],
+    )
+    assert result["java_type"] == "java.lang.Object"
+    assert result["expression"] == "world.getWorldTime()"
+    assert result["provenance"] == "callback_source_unverified"
+
+
+def _java_with_data_producer():
+    b = behavior()
+    name = runtime_value_method("b1", "assigned_table")
+    local = runtime_value_local("b1", "assigned_table")
+    suffix = hashlib.sha256(b"b1").hexdigest()[:20]
+    class_text = f"""
+        package example;
+        public class Feature {{
+          private java.util.Map {name}(World world) {{
+            return java.util.Map.ofEntries(
+              java.util.Map.entry("alpha", 1L));
+          }}
+          private boolean matchesBehavior{suffix}(World world, java.util.Map {local}) {{
+            return {local}.containsKey("alpha");
+          }}
+          private boolean applyBehavior{suffix}(World world, java.util.Map {local}) {{
+            world.applyData({local});
+            return true;
+          }}
+          private void handleBehavior{suffix}(World world) {{
+            final java.util.Map {local} = this.{name}(world);
+            if (!this.matchesBehavior{suffix}(world, {local})) return;
+            this.applyBehavior{suffix}(world, {local});
+          }}
+        }}
+    """
+    return b, class_text, name, local
+
+
+def test_source_receipt_requires_producer_called_and_consumed_by_both_methods():
+    b, source, method, local = _java_with_data_producer()
+    receipt = verify_materialized_runtime_values(source, [b])
+    assert receipt["runtime_verified"] is False
+    assert receipt["compilation_verified"] is False
+    assert receipt["producers"][0]["method"] == method
+    params = [
+        ("example.World", "world"),
+        ("java.util.Map", local),
+    ]
+    restored = callback_repair_inputs(b, params, source)
+    assert [(row["name"], row["observation"]) for row in restored] == [
+        (local, "assigned_table")]
+
+
+@pytest.mark.parametrize("changed", [
+    lambda src, name, local: src.replace(
+        f"this.{name}(world)", "java.util.Map.of()"),
+    lambda src, name, local: src.replace(
+        f"this.matchesBehavior", "this.missingCondition"),
+    lambda src, name, local: src.replace(
+        f"this.applyBehavior", "this.missingEffect"),
+    lambda src, name, local: src.replace(
+        "world.applyData(" + local + ")", "world.hashCode()"),
+])
+def test_any_dropped_producer_or_consumer_fails_source_attestation(changed):
+    b, source, name, local = _java_with_data_producer()
+    with pytest.raises(Exception):
+        verify_materialized_runtime_values(changed(source, name, local), [b])
+
+
+def test_legacy_boolean_observer_cannot_complete_typed_source_obligation():
+    b, source, name, local = _java_with_data_producer()
+    with pytest.raises(ValueError, match="LEGACY_BOOLEAN_OBSERVER_FORBIDDEN"):
+        verify_materialized_runtime_values(
+            source.replace(name, name.replace("produceRuntime", "observeRuntime")),
+            [b])
+
+
+def test_jdk_map_and_list_literals_dont_coerce_values_into_strings():
+    assert _java_literal({"x": [False, 2]}) == (
+        'java.util.Map.ofEntries(java.util.Map.entry("x", '
+        'java.util.List.of(java.lang.Boolean.FALSE, 2L)))'
+    )
