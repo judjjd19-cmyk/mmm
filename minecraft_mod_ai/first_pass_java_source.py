@@ -722,7 +722,7 @@ def compose_first_pass_java(
                                     source_records=[*source_records, *owned_records],
                                 )
                                 value_slots.append({
-                                    **slot, "plan": producer,
+                                    **slot, "plan": producer, "behavior_id": behavior_id,
                                     "local_name": runtime_value_local(behavior_id, name),
                                 })
                         observed_behavior = {**row, "runtime_state_reads": available}
@@ -1008,14 +1008,11 @@ def compose_first_pass_java(
                 inputs[:len(callback_parameter_metadata(unit_event))])
             produced = value_producers.get(
                 host_unit["host_handler_behavior"], ())
-            inputs.extend(slot["local_name"] for slot in produced)
+            from .source_runtime_values import render_runtime_value_dispatch
+            source_calls, source_names = render_runtime_value_dispatch(
+                produced, callback_arguments)
+            inputs.extend(source_names)
             arguments = ", ".join(inputs)
-            source_calls = [
-                "final " + slot["plan"]["java_type"] + " " + slot["local_name"]
-                + " = this." + slot["plan"]["name"] + "("
-                + callback_arguments + ");"
-                for slot in produced
-            ]
             setup = setup + "\n".join(source_calls) + ("\n" if source_calls else "")
             history = clock_histories.get(host_unit["host_handler_behavior"])
             if history:
