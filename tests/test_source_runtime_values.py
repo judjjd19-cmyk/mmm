@@ -430,3 +430,22 @@ def test_compiler_valid_map_mutation_cannot_be_used_as_a_gameplay_effect():
             required_manifest={"b1": ["assigned_table"]},
             required_plans=_fixture_producer_plans(source),
         )
+
+
+def test_host_member_feature_without_missing_runtime_reads_has_no_fake_plans():
+    b = behavior(reads=())
+    source = (
+        'package example; public class Feature { '
+        'private boolean matchesBehavior' + hashlib.sha256(b"b1").hexdigest()[:20]
+        + '() { return true; } '
+        'private boolean applyBehavior' + hashlib.sha256(b"b1").hexdigest()[:20]
+        + '() { System.out.println("noop"); return true; } '
+        '}'
+    )
+    # The obligation validator must accept an empty planned source set without
+    # requiring a synthetic {"b1": {}} record. These are neither runtime
+    # source obligations nor proof of actual gameplay behavior.
+    receipt = verify_materialized_runtime_values(
+        source, [b], required_manifest={"b1": []}, required_plans={})
+    assert receipt["producers"] == []
+    assert receipt["runtime_verified"] is False
