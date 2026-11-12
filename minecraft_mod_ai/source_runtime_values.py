@@ -523,7 +523,8 @@ def normalize_runtime_value_manifest(manifest, behaviors):
     return normalized
 
 
-def verify_materialized_runtime_values(source: str, behaviors, *, required_manifest=None) -> dict:
+def verify_materialized_runtime_values(
+        source: str, behaviors, *, required_manifest=None, required_plans=None) -> dict:
     """Verify actual Java producer-to-consumer wiring after compiler repair.
 
     This is a source/ABI receipt, not proof that data equals the user's
@@ -566,6 +567,13 @@ def verify_materialized_runtime_values(source: str, behaviors, *, required_manif
         normalize_runtime_value_manifest(required_manifest, behaviors)
         if required_manifest is not None else None
     )
+    plans = required_plans
+    if required is not None:
+        if not isinstance(plans, Mapping) or any(
+                not isinstance(plans.get(owner), Mapping)
+                or set(plans[owner]) != set(names)
+                for owner, names in required.items()):
+            raise ValueError("SOURCE_RUNTIME_VALUE_ORIGINAL_PLANS_MISSING")
     obligations = []
     for behavior in behaviors:
         behavior_id = str(behavior.get("behavior_id") or "")
@@ -592,6 +600,24 @@ def verify_materialized_runtime_values(source: str, behaviors, *, required_manif
             returned_type = method.child_by_field_name("type")
             if returned_type is None or _text(raw, returned_type) == "void":
                 raise ValueError("SOURCE_RUNTIME_VALUE_TYPE_INVALID: " + source_name)
+            if required is not None:
+                original_plan = plans[behavior_id][source_name]
+                if (not isinstance(original_plan, Mapping)
+                        or original_plan.get("name") != producer_name
+                        or original_plan.get("source_name") != source_name
+                        or original_plan.get("java_type") != _text(raw, returned_type)):
+                    raise ValueError(
+                        "SOURCE_RUNTIME_VALUE_PRODUCER_PLAN_IDENTITY_DRIFT: "
+                        + source_name)
+                producer_body = method.child_by_field_name("body")
+                returns = [node for node in producer_body.named_children
+                           if node.type == "return_statement"]
+                if (len(returns) != 1 or len(returns[0].named_children) != 1
+                        or _text(raw, returns[0].named_children[0]).strip()
+                           != original_plan.get("expression", "").strip()):
+                    raise ValueError(
+                        "SOURCE_RUNTIME_VALUE_ORIGINAL_CONTENT_CHANGED: "
+                        + source_name)
             local_name = runtime_value_local(behavior_id, source_name)
             declarations = []
             callback_calls = {"matchesBehavior" + suffix: False,
@@ -660,6 +686,9 @@ def verify_materialized_runtime_values(source: str, behaviors, *, required_manif
         "source_sha256": hashlib.sha256(source.encode("utf-8")).hexdigest(),
         "producers": obligations,
         "required_manifest": required,
+        "original_plan_sha256": (hashlib.sha256(
+            json.dumps(plans, ensure_ascii=False, sort_keys=True).encode(
+                "utf-8")).hexdigest() if required is not None else None),
         "compilation_verified": False,
         "runtime_verified": False,
     }
