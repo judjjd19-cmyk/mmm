@@ -406,3 +406,62 @@ def source_observer_for_method(behaviors, method_name: str):
     if len(matches) > 1:
         raise ValueError("SOURCE_OBSERVER_AMBIGUOUS_OWNER")
     return matches[0] if matches else None
+
+
+def materialize_source_work_evidence(graph, proof, *, source_sha256):
+    """Promote a planned data producer only to SOURCE-MATERIALIZED, not verified.
+
+    A producer DAG is a work-order, not execution evidence. Registered Java
+    methods and successful javac may annotate the source layer, but completion
+    requires independent original-trigger/real-effect runtime evidence.
+    """
+    from copy import deepcopy
+    if (not isinstance(proof, Mapping)
+            or proof.get("schema") != "mmm/source-runtime-value-materialization-v1"
+            or proof.get("source_sha256") != source_sha256
+            or proof.get("compilation_verified") is not True
+            or proof.get("runtime_verified") is not False):
+        raise ValueError("FEATURE_WORK_SOURCE_RECEIPT_UNVERIFIED")
+    amended = deepcopy(dict(graph))
+    tasks = amended.get("tasks")
+    if not isinstance(tasks, list) or not tasks:
+        raise ValueError("FEATURE_WORK_GRAPH_TASKS_REQUIRED")
+    by_key = {}
+    for row in tasks:
+        key = (row.get("behavior_id"), row.get("name"))
+        if row.get("kind") == "runtime_producer":
+            if key in by_key:
+                raise ValueError("FEATURE_WORK_DUPLICATE_PRODUCER")
+            by_key[key] = row
+    seen = set()
+    for produced in proof.get("producers") or ():
+        if (not isinstance(produced, Mapping)
+                or produced.get("runtime_verified") is not False
+                or produced.get("status") != "source_materialized"):
+            raise ValueError("FEATURE_WORK_SOURCE_PRODUCER_RECEIPT_INVALID")
+        key = (produced.get("behavior_id"), produced.get("source_name"))
+        row = by_key.get(key)
+        if row is None or key in seen:
+            raise ValueError("FEATURE_WORK_SOURCE_PRODUCER_NOT_PLANNED")
+        seen.add(key)
+        from .source_runtime_values import runtime_value_method
+        if produced.get("method") != runtime_value_method(*key):
+            raise ValueError("FEATURE_WORK_SOURCE_PRODUCER_IDENTITY_MISMATCH")
+        row["status"] = "source_materialized"
+        row.setdefault("evidence", {})["source_sha256"] = source_sha256
+        row["evidence"]["runtime_verified"] = False
+    required = proof.get("required_manifest")
+    if required is not None:
+        named = {(behavior_id, name) for behavior_id, names in required.items()
+                 for name in names}
+        if seen != named:
+            raise ValueError("FEATURE_WORK_SOURCE_PRODUCER_COVERAGE_MISSING")
+    for row in tasks:
+        if row.get("kind") == "target_compile":
+            row["status"] = "source_compiled"
+            row.setdefault("evidence", {})["source_sha256"] = source_sha256
+    amended["unverified_obligations"] = sum(
+        row.get("status") != "verified" for row in tasks)
+    amended["completion_verified"] = False
+    amended["runtime_verified"] = False
+    return amended
