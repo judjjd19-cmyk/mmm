@@ -161,14 +161,16 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                         saved["source"], behaviors,
                         json.loads(saved_proof.get("receipts_json") or "null"))
                 from .source_runtime_values import verify_materialized_runtime_values
+                materialized_proof = _read_checkpoint(data_proof_path, identifier)
+                if not isinstance(materialized_proof, dict) or (
+                        "required_manifest" not in materialized_proof):
+                    raise ValueError("SOURCE_RUNTIME_VALUE_CHECKPOINT_PROOF_MISSING")
                 saved_data_proof = verify_materialized_runtime_values(
-                    saved["source"], behaviors)
-                if saved_data_proof["producers"]:
-                    materialized_proof = _read_checkpoint(data_proof_path, identifier)
-                    if (materialized_proof.get("source_sha256") != saved_data_proof["source_sha256"]
-                            or materialized_proof.get("producers") != saved_data_proof["producers"]
-                            or materialized_proof.get("compilation_verified") is not True):
-                        raise ValueError("SOURCE_RUNTIME_VALUE_CHECKPOINT_PROOF_INVALID")
+                    saved["source"], behaviors,
+                    required_manifest=materialized_proof["required_manifest"])
+                saved_data_proof["compilation_verified"] = True
+                if saved_data_proof != materialized_proof:
+                    raise ValueError("SOURCE_RUNTIME_VALUE_CHECKPOINT_PROOF_INVALID")
             except (RuntimeError, ValueError, OSError):
                 # Do not certify an old source after a prerequisite change.
                 pass
@@ -442,8 +444,13 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                         verify_native_runtime_mutation_coverage(
                             source, behavior_rows, mutation_receipts)
                     from .source_runtime_values import verify_materialized_runtime_values
+                    if (incremental_state.get("engine") == "host_members"
+                            and "required_runtime_value_producers" not in incremental_state):
+                        raise ValueError("SOURCE_RUNTIME_VALUE_WORK_MANIFEST_MISSING")
                     data_proof = verify_materialized_runtime_values(
-                        source, behavior_rows)
+                        source, behavior_rows,
+                        required_manifest=incremental_state.get(
+                            "required_runtime_value_producers"))
                     data_proof["compilation_verified"] = True
                     break
         except (RuntimeError, ValueError, OSError) as exc:
@@ -464,8 +471,10 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                 "receipts_json": json.dumps(
                     mutation_receipts, ensure_ascii=False, sort_keys=True),
             })
-        if data_proof["producers"]:
-            _save_checkpoint(data_proof_path, identifier, data_proof)
+        # Every compiler-valid source, even one with no missing producer,
+        # is paired with a hash-bound evidence receipt. No source can inherit
+        # a prior run's unrelated or deleted producer proof.
+        _save_checkpoint(data_proof_path, identifier, data_proof)
         _save_checkpoint(checkpoint, identifier, {"source": source})
         candidate.unlink(missing_ok=True)
         partial_checkpoint.unlink(missing_ok=True)
