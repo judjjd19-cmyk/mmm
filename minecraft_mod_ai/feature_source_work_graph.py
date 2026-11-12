@@ -398,7 +398,10 @@ def source_observer_for_method(behaviors, method_name: str):
             continue
         for source_name in dict.fromkeys(behavior.get("runtime_state_reads") or ()):
             task_id = _id("runtime_producer", behavior_id, source_name)
-            if method_name == "observeRuntime" + task_id.partition(":")[2]:
+            if method_name in {
+                "observeRuntime" + task_id.partition(":")[2],
+                "produceRuntime" + task_id.partition(":")[2],
+            }:
                 matches.append((behavior, source_name, task_id))
     if len(matches) > 1:
         raise ValueError("SOURCE_OBSERVER_AMBIGUOUS_OWNER")
