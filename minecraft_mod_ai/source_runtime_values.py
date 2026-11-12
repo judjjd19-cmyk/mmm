@@ -443,10 +443,19 @@ def verify_materialized_runtime_values(source: str, behaviors, *, required_manif
                 methods.setdefault(key, node)
         pending.extend(node.named_children)
 
-    if any(name.startswith("observeRuntime") for name in methods):
-        # The previous boolean-only observer route could allow an effect to
-        # run without ever exposing the required map/list/value to the effect.
-        raise ValueError("SOURCE_RUNTIME_LEGACY_BOOLEAN_OBSERVER_FORBIDDEN")
+    from .feature_source_work_graph import source_observer_for_method
+    legacy_observers = [
+        name for name in methods
+        if name.startswith("observeRuntime")
+        and source_observer_for_method(behaviors, name) is not None
+    ]
+    if legacy_observers:
+        # Only the reserved observer identity for one of this feature's
+        # ORIGINAL missing runtime reads is forbidden. Unrelated Java helper
+        # names are not evidence of a failed runtime-value producer.
+        raise ValueError(
+            "SOURCE_RUNTIME_LEGACY_BOOLEAN_OBSERVER_FORBIDDEN: "
+            + ", ".join(sorted(legacy_observers)))
     required = (
         normalize_runtime_value_manifest(required_manifest, behaviors)
         if required_manifest is not None else None
