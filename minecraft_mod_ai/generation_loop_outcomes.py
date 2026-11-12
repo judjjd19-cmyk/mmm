@@ -33,7 +33,6 @@ _VERIFIER_PASS_STATUSES = frozenset({
     "OK",
     "SUCCESS",
     "SUCCEEDED",
-    "AVAILABLE",
 })
 
 
@@ -46,7 +45,7 @@ def verification_outcome(tool_name: str, payload: Mapping[str, Any]) -> str:
 
     result = payload.get("result")
     if not isinstance(result, Mapping):
-        return "PASS"
+        return "UNAVAILABLE"
 
     status = str(
         result.get("status")
@@ -72,7 +71,9 @@ def verification_outcome(tool_name: str, payload: Mapping[str, Any]) -> str:
             return "UNAVAILABLE"
         if errors:
             return "FAIL"
-        return "FAIL" if status in _VERIFIER_FAIL_STATUSES else "PASS"
+        if status in _VERIFIER_FAIL_STATUSES:
+            return "FAIL"
+        return "PASS" if status in _VERIFIER_PASS_STATUSES else "UNAVAILABLE"
 
     if status in _VERIFIER_FAIL_STATUSES:
         return "FAIL"
@@ -88,7 +89,10 @@ def verification_outcome(tool_name: str, payload: Mapping[str, Any]) -> str:
             return "PASS" if int(result["exit_code"]) == 0 else "FAIL"
         except (TypeError, ValueError, OverflowError):
             return "UNAVAILABLE"
-    return "PASS"
+    # A successful tool transport is not proof that the verifier ran or
+    # returned any validated evidence. Unknown results must not terminate
+    # repair as successful verification.
+    return "UNAVAILABLE"
 
 
 def fixed_point_tool_results(

@@ -94,3 +94,21 @@ def test_starved_structural_decode_fails_before_payload_is_sent() -> None:
     }
     with pytest.raises(GenerationOutputBudgetError, match="STRUCTURAL_OUTPUT_BUDGET_UNVIABLE"):
         apply_payload_generation_budget(payload, config=config)
+
+
+@pytest.mark.parametrize("payload", [
+    {"ok": True},
+    {"ok": True, "result": None},
+    {"ok": True, "result": {}},
+    {"ok": True, "result": {"summary": "work completed"}},
+    {"ok": True, "result": {"status": "AVAILABLE", "diagnostics": {}}},
+])
+@pytest.mark.parametrize("tool", ["java_diagnostics", "jdt_diagnostics", "run_gametest"])
+def test_verifier_transport_without_positive_evidence_never_passes(tool, payload) -> None:
+    assert _verification_outcome(tool, payload) == "UNAVAILABLE"
+
+
+def test_verifier_explicit_failure_stays_failure_despite_successful_transport() -> None:
+    payload = {"ok": True, "result": {"status": "FAILED", "diagnostics": {}}}
+    assert _verification_outcome("java_diagnostics", payload) == "FAIL"
+    assert _verification_outcome("run_gametest", payload) == "FAIL"
