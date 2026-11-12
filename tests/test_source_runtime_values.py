@@ -358,3 +358,29 @@ def test_authored_collection_predicates_use_real_keys_and_checked_numeric_inputs
         lower_collection_predicate(
             {"map_id": "__mmmRuntimeValueData", "key": "invented",
              "present": True}, inputs, numbers)
+
+
+def test_compiler_diagnostic_cannot_rewrite_original_authored_configuration():
+    original = plan_runtime_value(
+        DataRouter(payload='{"allowed": [1, 2]}'),
+        behavior=behavior(), source_name="assigned_table",
+        callback_params=[{"name": "world", "type": "example.World"}],
+    )
+    router = DataRouter(
+        source_kind="authored_configuration",
+        payload='{"allowed": [9000]}')
+    replay = plan_runtime_value(
+        router, behavior=behavior(), source_name="assigned_table",
+        callback_params=[{"name": "world", "type": "example.World"}],
+        required_java_type="java.util.Map",
+        prior_plan=original,
+        compiler_diagnostic="javac: cannot find symbol",
+    )
+    assert replay == original
+    assert router.calls == []
+    with pytest.raises(ValueError, match="REPAIR_PLAN_IDENTITY_DRIFT"):
+        plan_runtime_value(
+            router, behavior=behavior(), source_name="assigned_table",
+            callback_params=[{"name": "world", "type": "example.World"}],
+            required_java_type="long", prior_plan=original,
+        )
