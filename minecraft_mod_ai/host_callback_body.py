@@ -366,10 +366,13 @@ def _complete_required_state_effects(
     if len(missing) > 1 and len(owners) == 1 and all(slots[name]["transaction"] for name in missing):
         owner, = owners
         statements.extend([f"{owner}.applyCallbackState({state_context}, () -> {{", *writes, "});"])
+        if effect_receipt:
+            statements.append(receipt_name + " = true;")
     else:
-        statements.extend(writes)
-    if effect_receipt:
-        statements.append(receipt_name + " = true;")
+        for statement in writes:
+            statements.append(statement)
+            if effect_receipt:
+                statements.append(receipt_name + " = true;")
 
 
 def _direct_self_state_read(expression, owner, state_name):
