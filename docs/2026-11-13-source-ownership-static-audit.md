@@ -75,3 +75,71 @@ Materialization alone does not help when a consumer has no legal operation on a 
 The checkpoint code was cross-checked against `construction_direct_writer._save_checkpoint/_read_checkpoint`: its ledger accepts **only nonempty string fields**. Both source data and source work evidence are stored as JSON string fields, with identity/digest checks on replay, instead of untyped nested checkpoint members which would have caused a fresh restart failure.
 
 The isolated Java 21 smoke test verified the nested Java Map/List literal, local producer, condition and effect dispatch pattern. The full GitLab Python suite still has **zero completed test jobs**, and Minecraft 26.2/Java 25 end-to-end verification remains unavailable until an executable runner is available.
+
+
+## Second independent review: confirmed defects and targeted repairs (2026-11-13)
+
+The prior source-owned producer changes were re-read against the actual construction,
+compiler-repair, journal, checkpoint, runtime receipt and immutable collection code.
+The following are **code-established defects** rather than hypothetical semantics:
+
+1. **Rejected method shadowed during repair:** `host_callback_repair.repair_callback_body`
+   reused `original` for a producer-plan dictionary; downstream rejected-member
+   comparison and repair diagnostics then received a dictionary in place of
+   the original Java source. Renamed the inner binding and added a targeted
+   regression around the original source string.
+2. **Data-type erasure:** live `produceRuntime` getters were unconditionally
+   declared `java.lang.Object`; typed numeric/String consumers consequently
+   could not use their actual primitive return types. A new indexed-symbol
+   resolution binds the declared return type to the selected callback receiver
+   and matching public zero-argument method/field. Uninspected signatures and
+   methods with checked exceptions fail closed.
+3. **Overbroad reserved-name rejection:** source verification rejected *any*
+   method starting with `observeRuntime`, including unrelated Java helpers.
+   It now rejects only exact immutable observer names for this feature's
+   original runtime-read obligations.
+4. **Retry/candidate drift:** rebuilding the same behavior with an already
+   present source manifest raised a spurious duplicate error. An unchanged
+   manifest is idempotent; a changed one fails explicitly. The first-pass
+   producer graph and its typed plan/keys are retained through candidate
+   replay.
+5. **Repair silently replacing user-design data:** typed producer repair
+   formerly made a fresh model data request even for immutable authored
+   configuration. The original plan/content are now mandatory; repair cannot
+   change a map's entries under the same method name. Final compilation
+   receipts re-check the exact return expression and plan hash against
+   original source-owner metadata; a live producer plan can change only to
+   another member verified against inspected target APIs and the same
+   immutable semantic source name.
+6. **No-source behavior false rejection:** the newly introduced integrity
+   checker demanded an empty per-behavior plan even where no missing runtime
+   value existed. It now accepts an empty obligation list while rejecting
+   unexplained producer identities.
+7. **Immutable collection runtime crash:** `Map.ofEntries()` and
+   `List.of()` create immutable collections, yet a model-authored
+   `put()`/`add()` call can compile and throw at runtime. A representative
+   Java 21 `Map.ofEntries().put()` reproducer throws
+   `UnsupportedOperationException`; a separate positive Java 21 smoke test
+   of nested map/list data passed to a predicate and effect returns PASS.
+   Source admission now rejects a direct mutator against an authored
+   immutable producer local before publishing compilation evidence.
+
+Regressions cover member shadowing, checked native return types, original
+content tampering, candidate/receipt replay, unowned observer prefixes,
+legitimate empty producer sets, and illegal immutable collection mutation.
+
+**Evidence tiers:** the variable shadow, Object return and manifest conditions
+are directly established by repository code; the immutable map crash was
+reproduced with Java 21 and is not a Minecraft 26.2 E2E test.
+The GitLab CI runner remains unavailable because the last invoked pipeline
+was rejected with `ci_quota_exceeded` before jobs started. Therefore new
+Python tests are **authored but not executed**, full Fabric 26.2/Java 25
+compilation is **not verified**, and release/runtime acceptance is **not
+verified**. Do not merge this draft MR to main on these static findings alone.
+
+**Remaining semantic risk:** an authored map value can still be inconsistent
+with requirement records or real content identifiers, and indirect mutation
+of nested immutable collections or aliasing may not be identified by the
+direct-local AST guard. Those require richer provenance tracking and actual
+runtime assertions; the current source receipt must not claim gameplay
+correctness.
