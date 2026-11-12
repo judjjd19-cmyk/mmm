@@ -72,7 +72,7 @@ def test_parser_admits_one_statement_and_rejects_sibling_java_declarations():
 
 def test_host_assembles_schema_constrained_statements_under_fixed_signature():
     router = FakeStatementRouter([
-        "System.out.println(entity);", "return 1;", "",
+        "example.VerifiedApi.apply(entity);", "return 1;", "",
     ])
     source = author_java_callback_statements(
         router, _messages(), data_name="handle_event",
@@ -80,7 +80,7 @@ def test_host_assembles_schema_constrained_statements_under_fixed_signature():
     )
     assert source == (
         _FRAME["prefix"] +
-        "System.out.println(entity);\nreturn 1;" + _FRAME["suffix"]
+        "example.VerifiedApi.apply(entity);\nreturn 1;" + _FRAME["suffix"]
     )
     assert len(router.calls) == 2
     assert all("statement_" in action for action, _ in router.calls)
@@ -95,7 +95,7 @@ def test_production_whole_method_output_can_never_escape_host_frame():
     )
     router = FakeStatementRouter([
         invalid,
-        "System.out.println(entity);",
+        "example.VerifiedApi.apply(entity);",
         "return 1;",
         "",
     ])
@@ -246,7 +246,7 @@ def test_host_finishes_predicate_on_single_top_level_return():
 def test_conditional_guard_return_does_not_terminate_effect_authoring():
     router = FakeStatementRouter([
         "if (entity == null) { return 0; }",
-        "System.out.println(entity);",
+        "example.VerifiedApi.apply(entity);",
         "return 1;",
     ])
     result = author_java_callback_statements(
@@ -261,14 +261,14 @@ def test_conditional_guard_return_does_not_terminate_effect_authoring():
 def test_host_defers_early_result_until_verified_action_exists():
     router = FakeStatementRouter([
         "return 1;", "return 1;",
-        "System.out.println(entity);", "",
+        "example.VerifiedApi.apply(entity);", "",
     ])
     actual = author_java_callback_statements(
         router, _messages(), data_name="defer_until_action",
         frame=_FRAME, require_effect=True,
     )
     assert actual == (_FRAME["prefix"]
-                      + "System.out.println(entity);\nreturn 1;"
+                      + "example.VerifiedApi.apply(entity);\nreturn 1;"
                       + _FRAME["suffix"])
     assert len(router.calls) == 4
     task = json.loads(router.calls[2][1][-1]["content"])
@@ -289,7 +289,7 @@ def test_deferred_terminal_never_qualifies_as_gameplay_effect():
 def test_deferred_result_uses_explicit_later_return_if_effect_authored():
     router = FakeStatementRouter([
         "return 0;",
-        "System.out.println(entity);",
+        "example.VerifiedApi.apply(entity);",
         "return 1;",
     ])
     actual = author_java_callback_statements(
@@ -298,3 +298,30 @@ def test_deferred_result_uses_explicit_later_return_if_effect_authored():
     )
     assert actual.count("return ") == 1
     assert "return 1;" in actual and "return 0;" not in actual
+
+
+@pytest.mark.parametrize("no_effect", [
+    "System.out.println(entity);",
+    "example.Logger.info(entity);",
+    "var entityCopy = new java.lang.Object();",
+    "var empty = entity.toString();",
+    "entity.hashCode();",
+])
+def test_source_platform_cannot_count_read_log_or_unused_constructor_as_effect(no_effect):
+    from minecraft_mod_ai.host_java_statement_author import _executable_effect
+
+    assert not _executable_effect(no_effect)
+    with pytest.raises(ValueError, match="JAVA_CALLBACK_EFFECT_REQUIRED"):
+        author_java_callback_statements(
+            FakeStatementRouter([no_effect, ""]),
+            _messages(), data_name="no_verified_effect",
+            frame=_FRAME, require_effect=True,
+        )
+
+
+def test_source_platform_effects_accept_external_mutation_candidates():
+    from minecraft_mod_ai.host_java_statement_author import _executable_effect
+
+    assert _executable_effect("example.VerifiedApi.apply(entity);")
+    assert _executable_effect("entity.someField = 3;")
+    assert _executable_effect("entity.effects++;")

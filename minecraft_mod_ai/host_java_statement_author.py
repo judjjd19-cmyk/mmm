@@ -83,16 +83,25 @@ def _top_level_terminates_method(fragment: str) -> bool:
 
 
 def _executable_effect(source: str) -> bool:
-    """Prevent an effects handler from being admitted as an empty return stub."""
-    _, root = _parse("class MmmEffectFrame { void f() {\n" + source + "\n} }")
+    """Require a possible external mutation, not merely executable syntax.
+
+    Construction of an unused object, logging, getters, local assignments,
+    and thrown exceptions used to qualify a method as a completed gameplay
+    effect. This check is still only structural; runtime semantics require
+    independent verification.
+    """
+    from .host_callback_body import _effect_operation
+
+    if _effect_operation("call", source) or _effect_operation("assign", source):
+        return True
+    raw, root = _parse("class MmmEffectFrame { void f() {\n" + source + "\n} }")
     pending = [root]
     while pending:
         node = pending.pop()
-        if node.type in {
-            "method_invocation", "assignment_expression", "update_expression",
-            "object_creation_expression", "throw_statement",
-        }:
-            return True
+        if node.type == "update_expression":
+            children = node.named_children
+            if children and children[0].type in {"field_access", "array_access"}:
+                return True
         pending.extend(node.named_children)
     return False
 
