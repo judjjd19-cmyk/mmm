@@ -34,7 +34,7 @@ def _publish_native_repair(revised, selected, receipts, bindings, predicate):
 def repair_callback_body(router, *, raw, node, original, frame, diagnostic,
                          target_path, symbols, behaviors, api_evidence,
                          prerequisite_api, neighbor_signatures, attempt,
-                         runtime_state_bindings=()):
+                         runtime_state_bindings=(), source_platform_records="[]"):
     """Return an operation-compiled replacement or None for other members."""
     name = _text(raw, node.child_by_field_name("name"))
     selected = None
@@ -51,11 +51,13 @@ def repair_callback_body(router, *, raw, node, original, frame, diagnostic,
             break
     from .feature_source_work_graph import source_observer_for_method
     observation = source_observer_for_method(behaviors, name) if selected is None else None
+    value_producer = observation is not None and name.startswith("produceRuntime")
     if observation is not None:
         selected, observed_source, observer_task_id = observation
-        frame["host_observed_source_name"] = observed_source
+        if not value_producer:
+            frame["host_observed_source_name"] = observed_source
     elif selected is None:
-        if name.startswith("observeRuntime"):
+        if name.startswith(("observeRuntime", "produceRuntime")):
             # These identities are exclusively host-generated. Missing provenance
             # is a broken recovery contract, not authorization for free-form
             # source rewriting into a false-success boolean.
@@ -70,6 +72,28 @@ def repair_callback_body(router, *, raw, node, original, frame, diagnostic,
                 _text(raw, parameter.child_by_field_name("type")),
                 _text(raw, parameter.child_by_field_name("name")),
             ))
+    if value_producer:
+        from .source_runtime_values import plan_runtime_value
+        from .construction_source_repair import validate_generated_java_source
+
+        callback_params = [{"type": kind, "name": param_name}
+                           for kind, param_name in parameters]
+        required_type = _text(raw, node.child_by_field_name("type"))
+        planned = plan_runtime_value(
+            router, behavior=selected, source_name=observed_source,
+            callback_params=callback_params,
+            binding=dict(runtime_state_bindings).get(observed_source),
+            source_records=(json.loads(source_platform_records)
+                            if isinstance(source_platform_records, str)
+                            else source_platform_records),
+            compiler_diagnostic=diagnostic,
+            required_java_type=required_type,
+        )
+        revised = frame["prefix"] + "return " + planned["expression"] + ";" + frame["suffix"]
+        if revised == original:
+            raise ValueError("SOURCE_RUNTIME_VALUE_REPAIR_NO_PROGRESS")
+        return validate_generated_java_source(
+            revised, frame, frame["prefix"], frame["suffix"])
     from .host_source_callback_values import callback_repair_inputs, verify_repaired_callback_values
     runtime_inputs = callback_repair_inputs(selected, parameters, raw.decode("utf-8"))
     frame["host_runtime_value_inputs"] = runtime_inputs
