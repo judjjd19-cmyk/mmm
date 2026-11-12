@@ -66,3 +66,12 @@ Additional regression files: `tests/test_source_runtime_values.py`, `tests/test_
 **Verification evidence and non-evidence:** The follow-up GitLab pipeline [3061196584](https://gitlab.com/judjjd19/mmm/-/pipelines/3061196584) again failed before executing any test (`ci_quota_exceeded` on every job). Separately, an isolated Java 21 smoke harness compiled and executed a nested `Map.ofEntries`/ `List.of` producer passed into condition and effect methods (javac exit 0, runtime exit 0). This shows the chosen literal/dispatch syntax can compile on Java 21; it is NOT a Python test run, Fabric 26.2/Java 25 build, complete source closure, or gameplay acceptance.
 
 **Still unverified:** The model-authored data must be semantically consistent with the actual request and materialized content IDs; a real target classpath and the user's original gameplay trigger must be exercised end-to-end on Minecraft. The source materialization receipt does not claim either. Keep this MR draft and main untouched until the complete Python/Java/Gradle/GameTest/Mineflayer acceptance suite executes.
+
+
+## Follow-up: checked collection consumption and repair provenance
+
+Materialization alone does not help when a consumer has no legal operation on a returned map. A generic typed predicate path now uses only **actual keys** in the authored data to construct Java `Map.containsKey`, Boolean flag checks, and numerical-boundary comparisons using a verified callback numeric value. The host emits the collection operation and `Number.longValue()/doubleValue()` conversion, not a model-authored Java statement. These are general Map operations, not prompt-specific crop or season cases. The same original Map key/type catalogue is retained for compiler repair and candidate replay, so late edits cannot silently change the predicate's source vocabulary.
+
+The checkpoint code was cross-checked against `construction_direct_writer._save_checkpoint/_read_checkpoint`: its ledger accepts **only nonempty string fields**. Both source data and source work evidence are stored as JSON string fields, with identity/digest checks on replay, instead of untyped nested checkpoint members which would have caused a fresh restart failure.
+
+The isolated Java 21 smoke test verified the nested Java Map/List literal, local producer, condition and effect dispatch pattern. The full GitLab Python suite still has **zero completed test jobs**, and Minecraft 26.2/Java 25 end-to-end verification remains unavailable until an executable runner is available.
