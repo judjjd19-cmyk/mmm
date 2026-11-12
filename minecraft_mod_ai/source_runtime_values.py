@@ -287,7 +287,7 @@ def inspected_live_value_type(expression: str, callback_params, symbols) -> str:
 def plan_runtime_value(
     router, *, behavior: Mapping, source_name: str, callback_params,
     binding=None, source_records=(), compiler_diagnostic="",
-    required_java_type=None, symbols=None,
+    required_java_type=None, symbols=None, prior_plan=None,
 ):
     """Materialize one real typed value expression with explicit provenance.
 
@@ -299,10 +299,26 @@ def plan_runtime_value(
     if not behavior_id or not source_name:
         raise ValueError("SOURCE_RUNTIME_VALUE_IDENTITY_REQUIRED")
     from .construction_behavior_state import _runtime_owned_state_reference
+    if prior_plan is not None:
+        if (not isinstance(prior_plan, Mapping)
+                or prior_plan.get("name") != runtime_value_method(
+                    behavior_id, source_name)
+                or prior_plan.get("source_name") != source_name
+                or prior_plan.get("java_type") != required_java_type
+                or prior_plan.get("provenance") not in {
+                    "model_authored_configuration_unverified",
+                    "checked_callback_member_type_unverified",
+                }):
+            raise ValueError("SOURCE_RUNTIME_VALUE_REPAIR_PLAN_IDENTITY_DRIFT")
+        if prior_plan["provenance"] == "model_authored_configuration_unverified":
+            # A javac diagnostic cannot authorize a new semantic table.
+            # Preserve the ORIGINAL authored bytes and let the real compiler
+            # report a structural error instead of silently changing data.
+            return dict(prior_plan)
     writable = source_name in (behavior.get("runtime_state_writes") or ())
     native = _runtime_owned_state_reference(source_name)
     allowed = ["live_runtime_read"]
-    if not writable and not native:
+    if not writable and not native and prior_plan is None:
         allowed.append("authored_configuration")
     evidence = {
         "behavior": {key: behavior.get(key) for key in (
