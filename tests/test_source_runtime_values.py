@@ -415,3 +415,18 @@ def test_compiler_diagnostic_cannot_rewrite_original_authored_configuration():
             callback_params=[{"name": "world", "type": "example.World"}],
             required_java_type="long", prior_plan=original,
         )
+
+
+def test_compiler_valid_map_mutation_cannot_be_used_as_a_gameplay_effect():
+    b, source, _method, local = _java_with_data_producer()
+    invalid = source.replace(
+        "world.applyData(" + local + ");",
+        local + '.put("unplanned", 5L);')
+    # The put() call is Java-valid and looks like a mutation, but the map came
+    # from Map.ofEntries() and cannot be written to at runtime.
+    with pytest.raises(ValueError, match="IMMUTABLE_CONFIGURATION_MUTATED"):
+        verify_materialized_runtime_values(
+            invalid, [b],
+            required_manifest={"b1": ["assigned_table"]},
+            required_plans=_fixture_producer_plans(source),
+        )
