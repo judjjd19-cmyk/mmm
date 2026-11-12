@@ -714,8 +714,6 @@ def structured_output_token_ceiling(
         )
     return derived
 
-
-
 def effective_structured_output_token_ceiling(
     schema: Mapping[str, Any],
     *,

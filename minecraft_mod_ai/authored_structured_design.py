@@ -424,7 +424,6 @@ def _generate_concern_record_count(
         media_paths=(),
         enable_tools=False,
         description=f"Choose bounded record cardinality for {section}.{concern}.",
-        ,
     )
     if not isinstance(value, Mapping):
         raise ValueError(
@@ -535,7 +534,6 @@ def _generate_concern_additional_record_total(
         response_schema=schema,
         enable_tools=False,
         description=f"Freeze finite source-owned cardinality for {section}.{concern}.",
-        ,
     )
     Draft202012Validator(schema).validate(answer)
     return int(answer["additional_records"])
@@ -630,7 +628,6 @@ def _reconcile_duplicate_concern_continuation(
         response_schema=schema,
         enable_tools=False,
         description=f"Constrain continuation scope for {section}.{concern}.",
-        ,
     )
     Draft202012Validator(schema).validate(decision)
     status = decision["gap_status"]
@@ -1118,7 +1115,6 @@ def _generate_authored_page_value(
         media_paths=page.media_paths,
         enable_tools=False,
         description=f"Author bounded canonical {page.section} field page.",
-        ,
     )
 
 
@@ -1347,7 +1343,6 @@ def _generate_source_gap_targeted_page(
         description=(
             f"Source-specific canonical gap repair for {page.section}.{concern}."
         ),
-        ,
     )
     value = _normalize_authored_nullable_absence(value, schema)
     Draft202012Validator(schema).validate(value)
