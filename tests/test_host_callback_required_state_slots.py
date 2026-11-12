@@ -143,14 +143,14 @@ def test_required_writer_ignores_context_overload_and_exposes_exact_value_type()
     assert request["required_java_value_type"] == "long"
 
 
-def test_required_state_write_rejects_context_only_overload():
+def test_required_state_write_needs_an_owner_input_for_context_only_overload():
     from minecraft_mod_ai.host_callback_body import _required_state_write_slots
     frame = effect_frame()
     frame["host_state_access"][0]["methods"] = [{
         "name": "writeState_credits",
         "signature": "public static void writeState_credits(long value, java.util.Map<String, Object> context) { }",
     }]
-    with pytest.raises(ValueError, match="CALLBACK_REQUIRED_STATE_ACCESSOR_UNDECLARED"):
+    with pytest.raises(ValueError, match="CALLBACK_REQUIRED_STATE_OWNER_INPUT_UNBOUND"):
         _required_state_write_slots(frame)
 
 

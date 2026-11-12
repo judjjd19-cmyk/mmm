@@ -212,9 +212,12 @@ def _required_state_write_slots(frame):
     if not required:
         return {}
     contracts = frame.get("host_state_access") or ()
+    state_owners = frame.get("host_callback_state_owners") or {}
+    contexts = frame.get("host_callback_state_contexts") or {}
     slots = {}
     for name in required:
         matches = []
+        scope = state_owners.get(name)
         for contract in contracts:
             owner = str(contract.get("owner") or "")
             if not owner:
@@ -223,9 +226,6 @@ def _required_state_write_slots(frame):
                 if method.get("name") != "writeState_" + name:
                     continue
                 signature = str(method.get("signature") or "")
-                # Canonical state has both (value) and (value, context)
-                # overloads. This lowering intentionally invokes (value)
-                # and must NOT infer the value type from the context overload.
                 try:
                     raw, parsed = _parse("class MmmStateSignature {\n" + signature + "\n}")
                 except ValueError:
@@ -240,19 +240,31 @@ def _required_state_write_slots(frame):
                     continue
                 parameters = [p for p in methods[0].child_by_field_name("parameters").named_children
                               if p.type == "formal_parameter"]
-                if len(parameters) != 1:
+                if len(parameters) not in (1, 2):
                     continue
                 param_type = parameters[0].child_by_field_name("type")
                 if param_type is None:
                     continue
-                matches.append((owner, signature, _text(raw, param_type)))
+                contextual = len(parameters) == 2
+                if contextual:
+                    context_type = _text(raw, parameters[1].child_by_field_name("type"))
+                    if context_type.partition("<")[0] != "java.util.Map":
+                        continue
+                matches.append((owner, signature, _text(raw, param_type), contextual,
+                                bool(contract.get("callback_transaction"))))
         if not matches:
             raise ValueError("CALLBACK_REQUIRED_STATE_ACCESSOR_UNDECLARED: " + name)
-        if len({(owner, typ) for owner, _, typ in matches}) != 1:
+        if len({(owner, typ) for owner, _, typ, _, _ in matches}) != 1:
             raise ValueError("CALLBACK_REQUIRED_STATE_OWNER_AMBIGUOUS: " + name)
-        owner, signature, value_type = matches[0]
+        global_matches = [item for item in matches if not item[3]]
+        if not global_matches and scope not in contexts:
+            raise ValueError(
+                "CALLBACK_REQUIRED_STATE_OWNER_INPUT_UNBOUND: " + name + " (" + str(scope) + ")")
+        contextual_matches = [item for item in matches if item[3]]
+        owner, signature, value_type, contextual, transaction = (
+            (contextual_matches if contexts or not global_matches else global_matches) or matches)[0]
         slots[name] = {"owner": owner, "signature": signature,
-                       "value_type": value_type}
+                       "value_type": value_type, "contextual": contextual, "transaction": transaction}
     return slots
 
 
@@ -287,6 +299,9 @@ def _complete_required_state_effects(
             "CALLBACK_REQUIRED_STATE_WRITE_CONTROL_FLOW_UNRESOLVED: "
             + ", ".join(sorted(missing))
         )
+    from .host_callback_state_context import render_callback_state_context
+    context_code, state_context = render_callback_state_context(frame)
+    writes = []
     for name in missing:
         slot = slots[name]
         owner = slot["owner"]
@@ -309,13 +324,13 @@ def _complete_required_state_effects(
                               if typed_values else parse_expression(row["expression"]))
             # Reading a variable and writing it back is a semantic no-op;
             # it cannot satisfy a requested gameplay state transition.
-            if expression in {
-                state_owner + ".readState_" + state_name + "()",
-                state_owner.rsplit(".", 1)[-1] + ".readState_" + state_name + "()",
-            }:
+            read_targets = (state_owner + ".readState_" + state_name + "(",
+                            state_owner.rsplit(".", 1)[-1] + ".readState_" + state_name + "(")
+            if expression.strip().startswith(read_targets):
                 raise ValueError("CALLBACK_CANONICAL_STATE_WRITE_NOOP: " + state_name)
-            operation = state_owner + ".writeState_" + state_name + "(" + expression + ");"
-            trial = frame["prefix"] + "\n".join([*statements, operation]) + frame["suffix"]
+            arguments = expression + (", " + state_context if slot["contextual"] else "")
+            operation = state_owner + ".writeState_" + state_name + "(" + arguments + ");"
+            trial = frame["prefix"] + "\n".join([*statements, *context_code, operation]) + frame["suffix"]
             validate_generated_java_source(trial, frame, frame["prefix"], frame["suffix"])
             _validate_state(trial, frame)
             return operation
@@ -343,10 +358,17 @@ def _complete_required_state_effects(
                 "accepted_host_statements": semantic_statements,
             }, lower=lower,
         )
-        statements.append(statement)
+        writes.append(statement)
         semantic_statements.append(statement)
-        if effect_receipt:
-            statements.append(receipt_name + " = true;")
+    statements.extend(context_code)
+    owners = {slots[name]["owner"] for name in missing}
+    if len(missing) > 1 and len(owners) == 1 and all(slots[name]["transaction"] for name in missing):
+        owner, = owners
+        statements.extend([f"{owner}.applyCallbackState({state_context}, () -> {{", *writes, "});"])
+    else:
+        statements.extend(writes)
+    if effect_receipt:
+        statements.append(receipt_name + " = true;")
 
 
 def _effect_operation(action, code):
@@ -572,8 +594,11 @@ def _native_callback_choices(scoped, frame, runtime_targets, verified_calls):
 
 
 def author_indexed_callback_body(router, messages, *, data_name, frame, api_index,
-                                 task, predicate=False, effect_receipt=False):
+                                 task, predicate=False, effect_receipt=False, state_owners=None):
     """Attach host authority after message serialization, then author one body."""
+    if effect_receipt and frame["host_behavior_contract"].get("state_writes"):
+        from .host_callback_state_context import bind_callback_state_context
+        bind_callback_state_context(frame, api_index, owners=state_owners)
     if effect_receipt and frame["host_behavior_contract"].get("runtime_state_writes"):
         from .host_runtime_mutation_catalog import cached_runtime_mutation_catalog
         frame["host_verified_runtime_mutation_candidates"] = cached_runtime_mutation_catalog(

@@ -59,6 +59,9 @@ def repair_callback_body(router, *, raw, node, original, frame, diagnostic,
             parameters.append(_text(raw, parameter.child_by_field_name("type")))
     from .construction_file_api_evidence import FileAPIEvidence
     api = FileAPIEvidence(symbols, target_path=target_path, owner="")
+    if not predicate and selected.get("state_writes"):
+        from .host_callback_state_context import bind_callback_state_context
+        bind_callback_state_context(frame, api)
     intent = selected.get("trigger") if predicate else selected.get("effects")
     runtime_names = {*selected.get("runtime_state_reads", ()), *selected.get("runtime_state_writes", ())}
     task = {

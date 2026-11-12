@@ -49,7 +49,7 @@ def render_typed_state_accessors(variables) -> str:
     return "\n\n".join(members)
 
 
-def state_access_contract(prerequisite_api) -> list[dict]:
+def state_access_contract(prerequisite_api, *, state_owners=None) -> list[dict]:
     """Take callable names from actual declarations, never fabricate accessors."""
     contracts = []
     for api in prerequisite_api:
@@ -59,6 +59,7 @@ def state_access_contract(prerequisite_api) -> list[dict]:
                 continue
             methods = []
             has_state_api = False
+            transaction = False
             for header in declared_type.get("members", ()):
                 raw, root = _parse("class MmmStateApi {\n" + header + "\n}")
                 body = root.named_children[0].child_by_field_name("body")
@@ -67,10 +68,16 @@ def state_access_contract(prerequisite_api) -> list[dict]:
                         continue
                     name = _text(raw, member.child_by_field_name("name"))
                     has_state_api |= name in {"getState", "setState"}
+                    transaction |= name == "applyCallbackState"
                     if name.startswith(("readState_", "writeState_")):
                         methods.append({"name": name, "signature": header})
             if has_state_api:
-                contracts.append({"owner": owner, "methods": methods})
+                contract = {"owner": owner, "methods": methods}
+                if state_owners:
+                    contract["state_owners"] = state_owners
+                if transaction:
+                    contract["callback_transaction"] = True
+                contracts.append(contract)
     return contracts
 
 

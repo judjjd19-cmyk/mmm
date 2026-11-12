@@ -1836,6 +1836,12 @@ public static synchronized Object getState(String name) {
     return $mmmState.get(name);
 }
 
+public static synchronized void applyCallbackState(
+        java.util.Map<String, Object> context, Runnable writes
+) {
+    $mmmAtomicStateAction("callback", context, writes);
+}
+
 public static synchronized void setState(String name, Object value) {
     if (name == null || name.isBlank()) {
         throw new IllegalArgumentException("State name is required");

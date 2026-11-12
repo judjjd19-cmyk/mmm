@@ -83,7 +83,10 @@ def _build_host_java_prompt(router, spec: dict, context: dict, *,
             context, target_path=spec["target_path"],
             source_context=source_context),
     }
-    state_access = state_access_contract(prompt["materialized_prerequisite_api"])
+    from .host_callback_state_context import state_owners
+    state_section = json.loads(spec.get("bindings", {}).get("shared_state_contract_json") or "{}")
+    state_access = state_access_contract(
+        prompt["materialized_prerequisite_api"], state_owners=state_owners(state_section))
     prompt["materialized_prerequisite_api"], prompt["inspected_target_api"] = state_prompt_api(
         prompt["materialized_prerequisite_api"], prompt["inspected_target_api"], state_access,
     )

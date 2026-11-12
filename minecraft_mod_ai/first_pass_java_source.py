@@ -1026,11 +1026,13 @@ def compose_first_pass_java(
             # values. The host compiles all statement/control-flow syntax;
             # effects can never emit a callback result or return statement.
             from .host_callback_body import author_indexed_callback_body
+            from .host_callback_state_context import state_owners
             parts["source"] = author_indexed_callback_body(
                 router, body_messages, data_name=action, frame=frame,
                 api_index=callback_api_index, task=body_task,
                 predicate=bool(selected_host_unit.get("host_condition_behavior")),
                 effect_receipt=bool(selected_host_unit.get("host_effect_behavior")),
+                state_owners=state_owners(json.loads(bindings.get("shared_state_contract_json") or "{}")),
             )
         else:
             parts["source"] = router.generate_java_source("coder", java_body_messages(body_messages, frame),
