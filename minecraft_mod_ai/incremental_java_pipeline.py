@@ -75,6 +75,10 @@ def candidate_data(source, diagnostic, state):
     result = {"source": source, "diagnostic": diagnostic}
     if state.get("engine") == "host_members":
         result["engine"] = "host_members"
+        manifest = state.get("required_runtime_value_producers")
+        if manifest is not None:
+            result["runtime_value_manifest_json"] = json.dumps(
+                manifest, ensure_ascii=False, sort_keys=True)
     elif state.get("program"):
         result["program_json"] = json.dumps(state["program"], ensure_ascii=False, separators=(",", ":"))
     return result
@@ -83,12 +87,23 @@ def candidate_data(source, diagnostic, state):
 def load_candidate(pending, state, direct):
     if not pending:
         return pending
-    if set(pending) - {"source", "diagnostic", "program_json", "engine"} or not {"source", "diagnostic"} <= set(pending):
+    if set(pending) - {"source", "diagnostic", "program_json", "engine", "runtime_value_manifest_json"} or not {"source", "diagnostic"} <= set(pending):
         raise ValueError("JAVA_HOST_CANDIDATE_INVALID")
     if "engine" in pending:
         if pending["engine"] != "host_members" or "program_json" in pending:
             raise ValueError("JAVA_HOST_CANDIDATE_ENGINE_INVALID")
         state["engine"] = "host_members"
+        if not isinstance(pending.get("runtime_value_manifest_json"), str):
+            # A source-owned candidate from before producer manifests must be
+            # authored again. It cannot prove a deleted or missing producer.
+            return {}
+        try:
+            manifest = json.loads(pending["runtime_value_manifest_json"])
+        except ValueError as exc:
+            raise ValueError("SOURCE_RUNTIME_VALUE_CANDIDATE_MANIFEST_INVALID") from exc
+        if not isinstance(manifest, dict):
+            raise ValueError("SOURCE_RUNTIME_VALUE_CANDIDATE_MANIFEST_INVALID")
+        state["required_runtime_value_producers"] = manifest
     if direct and state.get("engine") == "host_members" and "program_json" in pending:
         # A candidate from the old incremental AST cannot be repaired through
         # the source-owned member compiler as if it had an existing work graph.
