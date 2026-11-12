@@ -436,6 +436,14 @@ def verify_materialized_runtime_values(source: str, behaviors, *, required_manif
                 raise ValueError("SOURCE_RUNTIME_VALUE_CONSUMER_MISSING: " + behavior_id)
             verify_callback_value_uses(
                 behavior, active, [_text(raw, condition), _text(raw, effect)])
+            from .host_callback_body import _effect_operation
+            effect_body = _text(raw, effect.child_by_field_name("body"))
+            if (not _effect_operation("call", effect_body)
+                    and not _effect_operation("assign", effect_body)):
+                # A true return, a detached local and a pure getter can all
+                # compile; none is evidence that the game world was changed.
+                raise ValueError(
+                    "SOURCE_RUNTIME_VALUE_NO_GAMEPLAY_EFFECT: " + behavior_id)
 
     return {
         "schema": "mmm/source-runtime-value-materialization-v1",
