@@ -650,8 +650,10 @@ def _author_predicate(router, scoped, name, frame, correction, verified, rejecte
                 "right_id": {"type": "string", "enum": [right_id]},
             })]
     from .source_runtime_values import collection_predicate_options
-    options.extend(collection_predicate_options(runtime_inputs, numbers))
-    if frame.get("host_callback_api") and (len(runtime_inputs) > 2 or not options):
+    collection_options = collection_predicate_options(runtime_inputs, numbers)
+    options.extend(collection_options)
+    if frame.get("host_callback_api") and (
+            not options or (len(runtime_inputs) > 2 and not collection_options)):
         from .host_source_callback_values import author_callback_rule_predicate
         body = author_callback_rule_predicate(router, frame)
         source = frame["prefix"] + body + frame["suffix"]
