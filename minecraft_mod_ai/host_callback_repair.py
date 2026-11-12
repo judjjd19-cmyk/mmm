@@ -106,8 +106,16 @@ def repair_callback_body(router, *, raw, node, original, frame, diagnostic,
         revised = frame["prefix"] + "return " + planned["expression"] + ";" + frame["suffix"]
         if revised == original:
             raise ValueError("SOURCE_RUNTIME_VALUE_REPAIR_NO_PROGRESS")
-        return validate_generated_java_source(
+        validated = validate_generated_java_source(
             revised, frame, frame["prefix"], frame["suffix"])
+        # The compiler may require a different, still-inspected getter with
+        # the same exact source concept. Publish its new checked plan only
+        # after validating this host-owned member, so the final source proof
+        # checks the actual repaired expression rather than stale metadata.
+        if planned != prior:
+            runtime_value_producer_plans[
+                str(selected["behavior_id"])][observed_source] = planned
+        return validated
     from .host_source_callback_values import callback_repair_inputs, verify_repaired_callback_values
     runtime_inputs = callback_repair_inputs(selected, parameters, raw.decode("utf-8"))
     # Preserve the original authored collection key/type catalogue after a
