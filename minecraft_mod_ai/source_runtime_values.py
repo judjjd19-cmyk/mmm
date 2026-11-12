@@ -1,0 +1,261 @@
+"""Typed runtime value production for source-owned Fabric feature callbacks.
+
+Unbound runtime reads are values, not boolean predicates. A source may be
+a nonempty design-authored configuration or a live, callback-derived read.
+The host owns JSON decoding, Java literal rendering and the exact value ABI.
+All semantic content is still unverified until independent gameplay tests.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+from collections.abc import Mapping, Sequence
+
+from .fixed_template_generation import _validate_native_arguments
+
+
+_KIND_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "source_kind": {
+            "type": "string",
+            "enum": ["authored_configuration", "live_runtime_read"],
+        },
+    },
+    "required": ["source_kind"],
+    "additionalProperties": False,
+}
+_CONFIG_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "json_value": {"type": "string", "minLength": 1, "maxLength": 8192},
+    },
+    "required": ["json_value"],
+    "additionalProperties": False,
+}
+_LIVE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "expression": {"type": "string", "minLength": 1, "maxLength": 2048},
+    },
+    "required": ["expression"],
+    "additionalProperties": False,
+}
+
+
+def runtime_value_method(behavior_id: str, source_name: str) -> str:
+    from .feature_source_work_graph import _id
+    return "produceRuntime" + _id(
+        "runtime_producer", behavior_id, source_name).partition(":")[2]
+
+
+def runtime_value_local(behavior_id: str, source_name: str) -> str:
+    return "__mmmRuntimeValue" + hashlib.sha256(
+        (behavior_id + "\0" + source_name).encode("utf-8")
+    ).hexdigest()[:16]
+
+
+def _request(router, schema, task, *, name: str, instruction: str):
+    result = router.generate_structured_data(
+        "coder", [
+            {"role": "system", "content": instruction},
+            {"role": "user", "content": json.dumps(
+                task, ensure_ascii=False, default=str,
+            )},
+        ], data_name=name, parameters=schema,
+    )
+    return _validate_native_arguments(result, schema)
+
+
+def _java_literal(value, *, depth=0, budget=None):
+    if budget is None:
+        budget = [0]
+    budget[0] += 1
+    if budget[0] > 512 or depth > 10:
+        raise ValueError("SOURCE_RUNTIME_DATA_REQUIRES_DECOMPOSITION")
+    if value is None:
+        raise ValueError("SOURCE_RUNTIME_DATA_NULL_UNSUPPORTED")
+    if type(value) is bool:
+        return "java.lang.Boolean." + ("TRUE" if value else "FALSE")
+    if type(value) is int:
+        if not -(2**63) <= value <= 2**63 - 1:
+            raise ValueError("SOURCE_RUNTIME_DATA_INTEGER_RANGE")
+        return str(value) + "L"
+    if type(value) is float:
+        if not math.isfinite(value):
+            raise ValueError("SOURCE_RUNTIME_DATA_NONFINITE")
+        return "java.lang.Double.valueOf(" + json.dumps(repr(value)) + ")"
+    if isinstance(value, str):
+        if len(value) > 2048:
+            raise ValueError("SOURCE_RUNTIME_DATA_STRING_TOO_LARGE")
+        return json.dumps(value, ensure_ascii=True)
+    if isinstance(value, list):
+        if not value:
+            raise ValueError("SOURCE_RUNTIME_DATA_EMPTY_COLLECTION")
+        elements = [_java_literal(v, depth=depth+1, budget=budget) for v in value]
+        return "java.util.List.of(" + ", ".join(elements) + ")"
+    if isinstance(value, dict):
+        if not value:
+            raise ValueError("SOURCE_RUNTIME_DATA_EMPTY_COLLECTION")
+        if any(not isinstance(key, str) or not key.strip()
+               for key in value):
+            raise ValueError("SOURCE_RUNTIME_DATA_MAP_KEY_INVALID")
+        entries = [
+            "java.util.Map.entry(" + _java_literal(k, depth=depth+1, budget=budget)
+            + ", " + _java_literal(v, depth=depth+1, budget=budget) + ")"
+            for k, v in value.items()
+        ]
+        return "java.util.Map.ofEntries(" + ", ".join(entries) + ")"
+    raise ValueError("SOURCE_RUNTIME_DATA_TYPE_UNSUPPORTED")
+
+
+def _java_type(value):
+    return (
+        "java.util.Map" if isinstance(value, dict)
+        else "java.util.List" if isinstance(value, list)
+        else "java.lang.String" if isinstance(value, str)
+        else "boolean" if type(value) is bool
+        else "long" if type(value) is int
+        else "double" if type(value) is float
+        else None
+    )
+
+
+def validate_live_runtime_value(expression: str, source_name: str, callback_params):
+    """Reject disconnected constants and unrelated getters, before javac."""
+    from .host_callback_body import parse_expression
+    from .host_rule_provenance import observation_words
+    from .java_region_parser import _parse, _text
+
+    expression = parse_expression(expression, predicate=True)
+    raw, root = _parse(
+        "class MmmRuntimeSource { Object read() { return " + expression + "; } }")
+    params = {str(row.get("name") or "") for row in callback_params
+              if isinstance(row, Mapping)}
+    invoked, identifiers, members = False, set(), set()
+    nodes = [root]
+    while nodes:
+        node = nodes.pop()
+        if node.type == "identifier":
+            identifiers.add(_text(raw, node))
+        elif node.type in {"method_invocation", "field_access"}:
+            member = node.child_by_field_name(
+                "name" if node.type == "method_invocation" else "field")
+            if member is not None:
+                members.update(observation_words(_text(raw, member)))
+                invoked = True
+        nodes.extend(node.named_children)
+    required = observation_words(source_name)
+    if not params.intersection(identifiers) or not invoked:
+        raise ValueError("SOURCE_RUNTIME_VALUE_NO_LIVE_RECEIVER: " + source_name)
+    if not required or not required <= members:
+        raise ValueError("SOURCE_RUNTIME_VALUE_SEMANTIC_UNVERIFIED: " + source_name)
+    return expression
+
+
+def plan_runtime_value(
+    router, *, behavior: Mapping, source_name: str, callback_params,
+    binding=None, source_records=(), compiler_diagnostic="",
+    required_java_type=None,
+):
+    """Materialize one real typed value expression with explicit provenance.
+
+    World/entity/inventory writes can never be compiled into an unrelated
+    immutable table. Design-authored constants are allowed only for read-only
+    non-native values; correctness remains dependent on playtest evidence.
+    """
+    behavior_id = str(behavior.get("behavior_id") or "")
+    if not behavior_id or not source_name:
+        raise ValueError("SOURCE_RUNTIME_VALUE_IDENTITY_REQUIRED")
+    from .construction_behavior_state import _runtime_owned_state_reference
+    writable = source_name in (behavior.get("runtime_state_writes") or ())
+    native = _runtime_owned_state_reference(source_name)
+    allowed = ["live_runtime_read"]
+    if not writable and not native:
+        allowed.append("authored_configuration")
+    evidence = {
+        "behavior": {key: behavior.get(key) for key in (
+            "behavior_id", "intent", "trigger", "effects", "source_quote",
+            "runtime_state_reads", "runtime_state_writes")},
+        "missing_value": source_name,
+        "saved_semantic_binding": binding,
+        "verified_callback_parameters": list(callback_params),
+        "available_source_records": list(source_records),
+        "compiler_diagnostic": compiler_diagnostic,
+        "required_java_type": required_java_type,
+    }
+    kind_schema = {
+        **_KIND_SCHEMA,
+        "properties": {"source_kind": {
+            "type": "string", "enum": allowed}},
+    }
+    selected = _request(
+        router, kind_schema, evidence,
+        name="runtime_value_kind_" + hashlib.sha256(
+            (behavior_id + "\0" + source_name).encode()).hexdigest()[:16],
+        instruction=(
+            "This missing runtime value MUST become a typed value consumed by "
+            "the original behavior, not a boolean existence check. Choose "
+            "live_runtime_read only for an actual changing receiver value with "
+            "a compilable checked Java accessor. Choose authored_configuration "
+            "only for an immutable data table/list/constant grounded in the "
+            "original user requirement and materialized content. Never invent "
+            "a default for a live world/entity/inventory mutation. No Java code."
+        ),
+    )["source_kind"]
+    if selected == "authored_configuration":
+        payload = _request(
+            router, _CONFIG_SCHEMA, evidence,
+            name="runtime_value_config_" + hashlib.sha256(
+                (behavior_id + "\0" + source_name).encode()).hexdigest()[:16],
+            instruction=(
+                "Author the actual JSON VALUE for this one immutable "
+                "configuration requirement. Use the original requirement's "
+                "semantics and identifiers from materialized content. A map "
+                "is a JSON object with distinct string keys; a list is an array. "
+                "Return only json_value, no Java or extra fields. Never use "
+                "an empty map/list, invented sentinel, placeholder or a Boolean "
+                "standing in for a requested table. This is model-authored "
+                "content and still requires independent gameplay acceptance."
+            ),
+        )["json_value"]
+        try:
+            value = json.loads(payload, parse_constant=lambda x: (
+                _ for _ in ()).throw(ValueError("nonfinite JSON")))
+        except (ValueError, TypeError) as exc:
+            raise ValueError("SOURCE_RUNTIME_DATA_INVALID_JSON: " + source_name) from exc
+        result_type = _java_type(value)
+        if result_type is None:
+            raise ValueError("SOURCE_RUNTIME_DATA_TYPE_UNSUPPORTED")
+        if required_java_type and result_type != required_java_type:
+            raise ValueError("SOURCE_RUNTIME_DATA_REPAIR_TYPE_MISMATCH")
+        expression = _java_literal(value)
+        provenance = "model_authored_configuration_unverified"
+    else:
+        result_type = "java.lang.Object"
+        if required_java_type and result_type != required_java_type:
+            raise ValueError("SOURCE_RUNTIME_LIVE_REPAIR_TYPE_MISMATCH")
+        expression = _request(
+            router, _LIVE_SCHEMA, evidence,
+            name="runtime_value_live_" + hashlib.sha256(
+                (behavior_id + "\0" + source_name).encode()).hexdigest()[:16],
+            instruction=(
+                "Write exactly ONE Java value expression read from the actual "
+                "checked callback receiver. Its getter/field names must "
+                "demonstrably identify the requested source value. Do not use "
+                "constants, guesses, logging, event registration, mutations, "
+                "invented state accessors or a boolean condition as a stand-in "
+                "for a map/list/data value. The host supplies 'return'."
+            ),
+        )["expression"]
+        expression = validate_live_runtime_value(
+            expression, source_name, callback_params)
+        provenance = "callback_source_unverified"
+    return {
+        "name": runtime_value_method(behavior_id, source_name),
+        "source_name": source_name,
+        "java_type": result_type, "expression": expression,
+        "provenance": provenance,
+        "runtime_verified": False,
+    }
