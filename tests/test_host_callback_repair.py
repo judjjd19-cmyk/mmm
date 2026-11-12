@@ -110,3 +110,59 @@ def test_unknown_reserved_observer_cannot_fall_back_to_unscoped_java():
             owner="example.Bridge", symbols={}, api_evidence={}, attempt=1,
             behaviors=[BEHAVIOR],
         )
+
+
+def test_recovery_does_not_overwrite_rejected_member_with_producer_plan(monkeypatch):
+    """A failed predicate's original Java bytes must survive type recovery."""
+    import minecraft_mod_ai.host_callback_repair as repair
+    import minecraft_mod_ai.host_source_callback_values as values
+    from minecraft_mod_ai.java_region_parser import _parse, _text
+
+    behavior = {
+        **BEHAVIOR,
+        "runtime_state_reads": ["authored_table"],
+    }
+    method_name = "matchesBehavior" + HASH
+    local = "__mmmRuntimeValueData"
+    rejected = (
+        f"private boolean {method_name}(example.World world, "
+        f"java.util.Map {local}) {{\nreturn unknownSymbol;\n}}")
+    raw, root = _parse("class MmmTest {\n" + rejected + "\n}")
+    owner = next(n for n in root.named_children
+                 if n.type == "class_declaration")
+    method = next(n for n in owner.child_by_field_name("body").named_children
+                  if n.type == "method_declaration")
+    original = _text(raw, method)
+    frame = {
+        "kind": "method",
+        "prefix": f"private boolean {method_name}(example.World world, "
+                  f"java.util.Map {local}) {{\n",
+        "suffix": "\n}",
+    }
+    monkeypatch.setattr(values, "callback_repair_inputs",
+                        lambda *a, **k: [{
+                            "name": local, "type": "java.util.Map",
+                            "observation": "authored_table",
+                        }])
+    monkeypatch.setattr(values, "verify_repaired_callback_values",
+                        lambda *a, **k: None)
+    captured = {}
+
+    def author(_router, messages, **kwargs):
+        captured["original"] = kwargs["rejected_compiler_member"]
+        captured["inputs"] = kwargs["frame"]["host_runtime_value_inputs"]
+        return frame["prefix"] + "return true;" + frame["suffix"]
+
+    monkeypatch.setattr(repair, "author_callback_body", author)
+    updated = repair.repair_callback_body(
+        RepairRouter(), raw=raw, node=method, original=original, frame=frame,
+        diagnostic="unknown symbol", target_path="src/main/java/example/MmmTest.java",
+        symbols={}, behaviors=[behavior], api_evidence={},
+        prerequisite_api=[], neighbor_signatures=[], attempt=1,
+        runtime_value_producer_plans={"generic": {"authored_table": {
+            "key_types": {"known": "boolean"}}}},
+    )
+    assert "return true;" in updated
+    assert captured["original"] == original
+    assert isinstance(captured["original"], str)
+    assert captured["inputs"][0]["key_types"] == {"known": "boolean"}
