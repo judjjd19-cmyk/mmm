@@ -569,10 +569,12 @@ def verify_materialized_runtime_values(
     )
     plans = required_plans
     if required is not None:
-        if not isinstance(plans, Mapping) or any(
-                not isinstance(plans.get(owner), Mapping)
-                or set(plans[owner]) != set(names)
-                for owner, names in required.items()):
+        if (not isinstance(plans, Mapping)
+                or set(plans) - set(required)
+                or any(
+                    not isinstance(plans.get(owner, {}), Mapping)
+                    or set(plans.get(owner, {})) != set(names)
+                    for owner, names in required.items())):
             raise ValueError("SOURCE_RUNTIME_VALUE_ORIGINAL_PLANS_MISSING")
     obligations = []
     for behavior in behaviors:
