@@ -784,7 +784,7 @@ def complete_proposal_from_parts(
     assets: tuple[AssetRequest, ...] = (),
     acceptance_tests: tuple[str, ...],
     existing_input_sha256: str = "",
-    external_runtime_required: bool = False,
+    external_runtime_required: bool = True,
 ) -> CompleteProposal:
     modules = tuple(modules)
 
