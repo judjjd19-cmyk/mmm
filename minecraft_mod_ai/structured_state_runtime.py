@@ -560,6 +560,49 @@ def _state_expr_value_family(
     return "unknown"
 
 
+def finite_state_values(record):
+    """Read explicitly enumerated string IDs. Free-text domains stay open."""
+    if _state_variable_value_kind(record) != "string":
+        return ()
+    domain = str(record.get("domain") or "").strip()
+    tokens = r"[A-Za-z0-9_.:/-]+(?:\s*\|\s*[A-Za-z0-9_.:/-]+)+"
+    match = re.fullmatch(r"(?:[A-Za-z_][A-Za-z0-9_]*\s*)?\((" + tokens + r")\)", domain)
+    values = match[1] if match else domain
+    if not re.fullmatch(tokens, values):
+        return ()
+    result = tuple(dict.fromkeys(part.strip() for part in values.split("|")))
+    default = record.get("default")
+    if isinstance(default, str) and default.strip() not in result:
+        result += (default.strip(),)
+    return result
+
+
+def _finite_state_expression(expr, symbols):
+    if isinstance(expr, Mapping):
+        if expr.get("kind") == "state_ref":
+            return finite_state_values(symbols.variables.get(expr.get("name")))
+        if expr.get("kind") == "literal" and isinstance(expr.get("value"), str):
+            return (expr["value"],)
+    return ()
+
+
+def _validate_state_comparisons(expr, symbols):
+    if not isinstance(symbols, StateSymbolTable) or not isinstance(expr, Mapping):
+        return
+    if expr.get("kind") == "compare" and expr.get("op") == "==":
+        left, right = expr.get("left"), expr.get("right")
+        if any(isinstance(side, Mapping) and side.get("kind") == "state_ref" for side in (left, right)):
+            lhs, rhs = _finite_state_expression(left, symbols), _finite_state_expression(right, symbols)
+            if lhs and rhs and set(lhs).isdisjoint(rhs):
+                raise ValueError("STRUCTURED_STATE_DOMAIN_DISJOINT: " + repr(left) + " == " + repr(right))
+    for value in expr.values():
+        if isinstance(value, Mapping):
+            _validate_state_comparisons(value, symbols)
+        elif isinstance(value, list):
+            for child in value:
+                _validate_state_comparisons(child, symbols)
+
+
 def validate_mutation_ir(
     mutation: Any,
     *,
@@ -608,6 +651,7 @@ def validate_mutation_ir(
             if symbol_table is not None
             else "unknown"
         )
+        target_values = finite_state_values(symbol_table.variables.get(target)) if symbol_table else ()
         allowed_ops = (
             {"=", "+=", "-=", "*=", "/="}
             if target_kind == "number"
@@ -626,6 +670,9 @@ def validate_mutation_ir(
         val = item.get("value")
         if val is not None:
             validate_state_expr_ir(val, symbols=declared)
+            value_domain = _finite_state_expression(val, symbol_table) if symbol_table else ()
+            if normalized_op == "=" and target_values and value_domain and set(value_domain).isdisjoint(target_values):
+                raise ValueError("STRUCTURED_STATE_DOMAIN_ASSIGNMENT: " + target + " <- " + repr(val))
             value_kind = _state_expr_value_family(val, symbol_table)
             if (
                 target_kind not in {"unknown"}
@@ -1342,7 +1389,9 @@ class StateSymbolTable:
                 else ""
             )
             type_text = authored_type or kind
-            lines.append(f"- {name}: type={type_text}; value_family={kind}")
+            values = finite_state_values(record)
+            domain = f"; allowed_values={json.dumps(values, ensure_ascii=True)}" if values else ""
+            lines.append(f"- {name}: type={type_text}; value_family={kind}{domain}")
         return "\n".join(lines)
 
 
@@ -1441,6 +1490,7 @@ def validate_state_concern(
             guard_val = record.get("guard")
             if guard_val is not None:
                 validate_state_expr_ir(guard_val, symbols=declared)
+                _validate_state_comparisons(guard_val, symbols)
             mut_val = record.get("mutation")
             if mut_val is not None:
                 validate_mutation_ir(mut_val, symbols=symbols)
@@ -1451,6 +1501,7 @@ def validate_state_concern(
             cond_val = record.get("condition")
             if cond_val is not None:
                 validate_state_expr_ir(cond_val, symbols=declared)
+                _validate_state_comparisons(cond_val, symbols)
         return
 
     if concern in {"initialization", "updates", "cleanup"}:

@@ -14,6 +14,7 @@ from .model_output_atomicity_contract import structured_output_token_ceiling
 from .structured_state_runtime import (
     _state_variable_value_kind,
     StateSymbolTable,
+    finite_state_values,
     state_variable_default_schema,
     validate_mutation_ir,
     validate_state_expr_ir,
@@ -689,6 +690,7 @@ def _author_condition_right(
         _state_variable_value_kind(symbols.variables.get(left_name))
         if left_name else "unknown"
     )
+    left_values = finite_state_values(symbols.variables.get(left_name))
     eligible_states = [
         name for name in declared
         if name != left_name
@@ -696,6 +698,9 @@ def _author_condition_right(
              or _state_variable_value_kind(symbols.variables.get(name)) == "number")
         and (left_family == "unknown"
              or _state_variable_value_kind(symbols.variables.get(name)) == left_family)
+        and (operator != "==" or not left_values
+             or not (right_values := finite_state_values(symbols.variables.get(name)))
+             or not set(left_values).isdisjoint(right_values))
     ]
     sources = ["context", "number", "string", "true", "false", "null"]
     if operator in {"<", "<=", ">", ">="}:
@@ -785,6 +790,8 @@ def _author_condition_right(
             "required": ["value"],
             "additionalProperties": False,
         }
+        if left_values and operator == "==":
+            value_schema["properties"]["value"] = {"type": "string", "enum": list(left_values)}
     else:
         raise ValueError(
             f"STATE_CONDITION_DECISION: invalid right source {source!r}"
@@ -1023,11 +1030,15 @@ def _mutation_target_family(
 def _mutation_compatible_state_names(
     symbols: StateSymbolTable,
     target_family: str,
+    target_values=(),
 ) -> list[str]:
     result: list[str] = []
     for name in sorted(symbols.declared_names):
         family = _state_variable_value_kind(symbols.variables.get(name))
-        if target_family == "unknown" or family in {target_family, "unknown"}:
+        domain = finite_state_values(symbols.variables.get(name))
+        if (target_family == "unknown" or family in {target_family, "unknown"}) and (
+            not target_values or not domain or not set(domain).isdisjoint(target_values)
+        ):
             result.append(name)
     return result
 
@@ -1081,9 +1092,11 @@ def _author_mutation_value(
     operator: str,
 ) -> dict[str, Any]:
     target_family = _mutation_target_family(symbols, target)
+    target_values = finite_state_values(symbols.variables.get(target))
     compatible_states = _mutation_compatible_state_names(
         symbols,
         target_family,
+        target_values,
     )
     if operator == "=":
         compatible_states = [name for name in compatible_states if name != target]
@@ -1179,6 +1192,8 @@ def _author_mutation_value(
             "required": ["value"],
             "additionalProperties": False,
         }
+        if target_values:
+            value_schema["properties"]["value"] = {"type": "string", "enum": list(target_values)}
     else:
         raise ValueError(
             f"STATE_MUTATION_DECISION: invalid value source {source!r}"
@@ -1341,7 +1356,8 @@ def _author_state_mutation(
             "properties": {
                 "operator": {
                     "type": "string",
-                    "enum": _mutation_operator_choices(family),
+                    "enum": (["="] if finite_state_values(symbols.variables.get(target))
+                             else _mutation_operator_choices(family)),
                 }
             },
             "required": ["operator"],

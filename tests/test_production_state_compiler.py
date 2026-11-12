@@ -39,6 +39,37 @@ def _state_section(
     }
 
 
+def test_distinct_finite_string_state_domains_cannot_be_equated_or_copied():
+    section = _state_section(variables=[
+        {"name": "navigation_mode", "owner": "world", "type": "string",
+         "domain": "mode (manual|automatic)", "default": "manual"},
+        {"name": "engine_phase", "owner": "world", "type": "string",
+         "domain": "startup|cruise", "default": "startup"},
+    ])
+    specification = section["specification"]
+    left = {"kind": "state_ref", "name": "navigation_mode"}
+    right = {"kind": "state_ref", "name": "engine_phase"}
+    specification["invariants"] = [{"enforcement": "require equal IDs", "condition": {
+        "kind": "compare", "op": "==", "left": left, "right": right,
+    }}]
+    with pytest.raises(ValueError, match="STRUCTURED_STATE_DOMAIN_DISJOINT"):
+        normalize_structured_state_section(section)
+    specification["invariants"] = []
+    specification["updates"] = [{"trigger": "switch", "mutation": [
+        {"target": "navigation_mode", "operator": "=", "value": right},
+    ]}]
+    with pytest.raises(ValueError, match="STRUCTURED_STATE_DOMAIN_ASSIGNMENT"):
+        normalize_structured_state_section(section)
+    specification["updates"][0]["mutation"][0]["value"] = {"kind": "literal", "value": "automatic"}
+    assert normalize_structured_state_section(section)["specification"]["updates"] == specification["updates"]
+    specification["variables"][0]["default"] = "unselected"
+    specification["invariants"] = [{"enforcement": "allow unselected", "condition": {
+        "kind": "compare", "op": "==", "left": left,
+        "right": {"kind": "literal", "value": "unselected"},
+    }}]
+    assert normalize_structured_state_section(section)["specification"]["invariants"] == specification["invariants"]
+
+
 def _credits_section() -> dict:
     return _state_section(
         variables=[
