@@ -1078,7 +1078,8 @@ def compose_first_pass_java(
             "member_role": (
                 "register_callback" if selected_host_unit.get("host_required_behavior")
                 else "test_callback_condition" if (selected_host_unit.get("host_condition_behavior")
-                                                   or selected_host_unit.get("host_observer_behavior"))
+                                                   or selected_host_unit.get("host_observer_behavior")
+                                                   or selected_host_unit.get("host_value_producer_behavior"))
                 else "implement_callback_effects" if (selected_host_unit.get("host_handler_behavior")
                                                       or selected_host_unit.get("host_effect_behavior"))
                 else "supporting_member"
@@ -1093,6 +1094,7 @@ def compose_first_pass_java(
             "bound_runtime_values": runtime_inputs,
             "assigned_behavior": owned_behavior,
             "observed_source_name": selected_host_unit.get("observed_source_name") or "",
+            "produced_source_name": selected_host_unit.get("produced_source_name") or "",
             "source_platform_record": selected_host_unit.get("source_platform_record"),
             "source_platform_record_ref": selected_host_unit.get("source_platform_record_ref"),
             "runtime_state_observations": {
@@ -1200,12 +1202,20 @@ def compose_first_pass_java(
     for name, world_type in clock_histories.values():
         finished.append(f"private final java.util.Set<{world_type}> {name} = "
                         "java.util.Collections.newSetFromMap(new java.util.WeakHashMap<>());")
-    if callback_values:
+    if callback_values or value_producers:
         from .host_source_callback_values import verify_callback_value_uses
         for behavior in behaviors:
             identity = behavior["behavior_id"]
-            if identity in callback_values:
-                verify_callback_value_uses(behavior, callback_values[identity][2], [
+            inputs = [
+                *(callback_values[identity][2] if identity in callback_values else ()),
+                *({
+                    "name": slot["local_name"],
+                    "type": slot["plan"]["java_type"],
+                    "observation": slot["source_name"],
+                } for slot in value_producers.get(identity, ())),
+            ]
+            if inputs:
+                verify_callback_value_uses(behavior, inputs, [
                     parts["source"] for unit, parts in declarations
                     if identity in (unit.get("host_condition_behavior"), unit.get("host_effect_behavior"))
                 ])
