@@ -70,14 +70,13 @@ def test_compiler_repair_preserves_source_owned_observer_semantics():
     from minecraft_mod_ai.feature_source_work_graph import source_observer_for_method
     behavior = {**BEHAVIOR, "runtime_state_reads": [
         "configured_rules", "authored_catalog"]}
-    import hashlib as _hashlib
     import minecraft_mod_ai.feature_source_work_graph as graph
     task_id = graph._id("runtime_producer", behavior["behavior_id"], "configured_rules")
     method = "observeRuntime" + task_id.partition(":")[2]
     assert source_observer_for_method([behavior], method)[1] == "configured_rules"
-    source = ("package example;\\npublic class Bridge {\\n"
-              "private boolean " + method + "(Target target) {\\n"
-              "return target.missingField;\\n}\\n}\\n")
+    source = ("package example;\npublic class Bridge {\n"
+              "private boolean " + method + "(Target target) {\n"
+              "return target.missingField;\n}\n}\n")
     class ObservedRepairRouter(RepairRouter):
         def generate_structured_data(self, role, messages, *, data_name, parameters):
             self.calls.append((data_name, messages))
@@ -100,9 +99,9 @@ def test_compiler_repair_preserves_source_owned_observer_semantics():
 
 
 def test_unknown_reserved_observer_cannot_fall_back_to_unscoped_java():
-    source = ("package example;\\npublic class Bridge {\\n"
-              "private boolean observeRuntimedeadbeefdeadbeef(Target target) {\\n"
-              "return target.missingField;\\n}\\n}\\n")
+    source = ("package example;\npublic class Bridge {\n"
+              "private boolean observeRuntimedeadbeefdeadbeef(Target target) {\n"
+              "return target.missingField;\n}\n}\n")
     with pytest.raises(ValueError, match="SOURCE_OBSERVER_REPAIR_PROVENANCE_REQUIRED"):
         repair_compiler_member(
             RepairRouter(), source,
