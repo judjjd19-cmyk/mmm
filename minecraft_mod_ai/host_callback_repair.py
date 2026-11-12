@@ -81,6 +81,12 @@ def repair_callback_body(router, *, raw, node, original, frame, diagnostic,
         callback_params = [{"type": kind, "name": param_name}
                            for kind, param_name in parameters]
         required_type = _text(raw, node.child_by_field_name("type"))
+        prior = (runtime_value_producer_plans or {}).get(
+            str(selected["behavior_id"]), {}).get(observed_source)
+        if not isinstance(prior, dict):
+            raise ValueError(
+                "SOURCE_RUNTIME_VALUE_REPAIR_ORIGINAL_PLAN_REQUIRED: "
+                + observed_source)
         planned = plan_runtime_value(
             router, behavior=selected, source_name=observed_source,
             callback_params=callback_params,
@@ -95,7 +101,7 @@ def repair_callback_body(router, *, raw, node, original, frame, diagnostic,
             ],
             compiler_diagnostic=diagnostic,
             required_java_type=required_type,
-            symbols=symbols,
+            symbols=symbols, prior_plan=prior,
         )
         revised = frame["prefix"] + "return " + planned["expression"] + ";" + frame["suffix"]
         if revised == original:
