@@ -702,6 +702,20 @@ def test_log_only_gametest_rejects_tampered_host_source_without_bootstrap(
     ) is None
 
 
+def test_native_fabric_testcase_with_provider_namespace_is_preserved(tmp_path: Path) -> None:
+    project = _project(tmp_path, "native-provider-test", "8.10.2", "f" * 64)
+    _install_host_gametest_fixture(project, include_bootstrap=False)
+    native = project / "build/gametest-report.xml"
+    native.parent.mkdir(parents=True, exist_ok=True)
+    native.write_text(
+        '<testsuite tests="1" failures="0" errors="0">'
+        '<testcase name="mmm_debug_fixture_gametest:mmm_debug_fixture_mod_game_tests_generated_registries_are_live"/>'
+        '</testsuite>',
+        encoding="utf-8",
+    )
+    assert _structured_gametest_report(project, project / "unavailable.log", native) == native
+
+
 def test_native_passing_xml_with_noncanonical_testcase_is_canonicalized(
     tmp_path: Path,
 ) -> None:

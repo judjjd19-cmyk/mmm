@@ -1010,7 +1010,7 @@ def _merged_lang_text(
     root: Path,
     relative: str,
     additions: Mapping[str, str],
-) -> str:
+) -> str | None:
     target = root / relative
     existing: dict[str, Any] = {}
     if target.is_file() and not target.is_symlink():
@@ -1024,6 +1024,11 @@ def _merged_lang_text(
             raise ValueError(
                 f"TYPED_RESOURCE_LANGUAGE_INVALID: {relative}"
             )
+        if all(parsed.get(str(key)) == str(value) for key, value in additions.items()):
+            # Other artifact owners may already have contributed entries to
+            # this file. A host replay with identical feedback keys must keep
+            # the shared artifact's accepted bytes and checkpoint hash.
+            return None
         existing = {
             str(key): value
             for key, value in parsed.items()
@@ -1113,8 +1118,10 @@ def _resource_policy_files(
         ko_path = (
             f"src/main/resources/assets/{mod_id}/lang/ko_kr.json"
         )
-        files[en_path] = _merged_lang_text(root, en_path, en)
-        files[ko_path] = _merged_lang_text(root, ko_path, ko)
+        for relative, additions in ((en_path, en), (ko_path, ko)):
+            changed = _merged_lang_text(root, relative, additions)
+            if changed is not None:
+                files[relative] = changed
 
         if str(minecraft_version).strip().startswith("26."):
             # Changed 2026-10-08: Mojang Component replaces Yarn Text.

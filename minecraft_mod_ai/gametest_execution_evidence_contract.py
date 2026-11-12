@@ -316,16 +316,24 @@ def report_contains_contract_testcase(
     """Require native XML to identify the exact mandatory host testcase."""
 
     path = safe_regular_file(root, path_value)
-    expected = str(contract.get("testcase") or "").strip().casefold()
+    expected = str(contract.get("testcase") or "").strip()
     if path is None or not expected:
         return False
+    names = {expected.casefold()}
+    test_mod = str(contract.get("mod_id") or "").strip()
+    class_name, separator, method = expected.rpartition(".")
+    if test_mod and separator:
+        # Fabric 26.x uses the GameTest provider namespace and converts the
+        # declaring class and method to snake case in its native test ID.
+        native = re.sub(r"([a-z])([A-Z])", r"\1_\2", class_name + "_" + method)
+        names.add(test_mod.casefold() + ":" + native.casefold())
     try:
         for _event, element in ET.iterparse(path, events=("end",)):
             tag = element.tag.rsplit("}", 1)[-1]
             if (
                 tag == "testcase"
                 and str(element.attrib.get("name") or "").strip().casefold()
-                == expected
+                in names
             ):
                 return True
             element.clear()

@@ -23,6 +23,18 @@ from minecraft_mod_ai.work_graph import _is_typed_host_module, _module_shards, _
 
 
 
+def test_replayed_feedback_keeps_shared_language_artifact_bytes(tmp_path):
+    from minecraft_mod_ai.typed_plan_production import _merged_lang_text
+
+    path = tmp_path / "en_us.json"
+    original = '{\n  "typed.feedback": "Ready",\n  "block.fixture.gate": "Gate"\n}\n'
+    path.write_text(original, encoding="utf-8")
+    assert _merged_lang_text(tmp_path, path.name, {"typed.feedback": "Ready"}) is None
+    assert '"block.fixture.gate": "Gate"' in _merged_lang_text(
+        tmp_path, path.name, {"typed.feedback": "Started"},
+    )
+
+
 def _project(root: Path) -> Path:
     spec = ModSpec(
         mod_id="typedtest",
