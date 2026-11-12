@@ -49,9 +49,19 @@ def repair_callback_body(router, *, raw, node, original, frame, diagnostic,
         if name in {"matchesBehavior" + suffix, "applyBehavior" + suffix}:
             selected = behavior
             break
-    if selected is None:
+    from .feature_source_work_graph import source_observer_for_method
+    observation = source_observer_for_method(behaviors, name) if selected is None else None
+    if observation is not None:
+        selected, observed_source, observer_task_id = observation
+        frame["host_observed_source_name"] = observed_source
+    elif selected is None:
+        if name.startswith("observeRuntime"):
+            # These identities are exclusively host-generated. Missing provenance
+            # is a broken recovery contract, not authorization for free-form
+            # source rewriting into a false-success boolean.
+            raise ValueError("SOURCE_OBSERVER_REPAIR_PROVENANCE_REQUIRED: " + name)
         return None
-    predicate = name.startswith("matchesBehavior")
+    predicate = name.startswith(("matchesBehavior", "observeRuntime"))
     frame["host_behavior_contract"] = selected
     parameters = []
     for parameter in node.child_by_field_name("parameters").named_children:
@@ -92,6 +102,18 @@ def repair_callback_body(router, *, raw, node, original, frame, diagnostic,
         "runtime_state_observations": {k: v for k, v in dict(runtime_state_bindings).items()
                                        if k in runtime_names},
     }
+    if observation is not None:
+        task["observed_source_name"] = observed_source
+        task["current_unit_purpose"] = "Observe exactly " + observed_source
+        task["source_owned_work"] = {
+            "schema": "mmm/member-source-work-v1",
+            "behavior_id": selected["behavior_id"],
+            "source_tasks": [{
+                "task_id": observer_task_id, "kind": "runtime_producer",
+                "name": observed_source, "status": "pending",
+            }],
+            "require_real_observer_and_registration": True,
+        }
     messages = [{"role": "user", "content": json.dumps(task)}]
     if predicate and runtime_inputs:
         frame["host_callback_api"] = api

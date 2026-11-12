@@ -381,3 +381,25 @@ def require_selected_callback_runtime_producers(
         row.get("status") != "verified" for row in tasks)
     amended["completion_verified"] = False
     return amended
+
+
+def source_observer_for_method(behaviors, method_name: str):
+    """Recover a host-owned observer's exact immutable source obligation.
+
+    Compiler recovery has only the javac member and original behaviors, not
+    the transient selected-event work graph. Never guess semantic ownership
+    from a method prefix, and never fall back to arbitrary Java for a reserved
+    observer whose source obligation cannot be recovered.
+    """
+    matches = []
+    for behavior in behaviors:
+        behavior_id = str(behavior.get("behavior_id") or "")
+        if not behavior_id:
+            continue
+        for source_name in dict.fromkeys(behavior.get("runtime_state_reads") or ()):
+            task_id = _id("runtime_producer", behavior_id, source_name)
+            if method_name == "observeRuntime" + task_id.partition(":")[2]:
+                matches.append((behavior, source_name, task_id))
+    if len(matches) > 1:
+        raise ValueError("SOURCE_OBSERVER_AMBIGUOUS_OWNER")
+    return matches[0] if matches else None

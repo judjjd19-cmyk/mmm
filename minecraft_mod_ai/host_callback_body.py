@@ -525,6 +525,29 @@ def validate_runtime_observation_predicate(scoped, expression):
             raise ValueError(
                 "SOURCE_RUNTIME_PRODUCER_NOT_IMPLEMENTED: " + observed_source
             )
+        # An arbitrary checked getter is not proof of the *named* value.
+        # E.g. world.getDayTime() must not discharge crop_season_map just
+        # because both compile and reference the same event receiver.
+        from .host_rule_provenance import observation_words
+        requested = observation_words(observed_source)
+        observed_members = set()
+        visit = [root]
+        while visit:
+            node = visit.pop()
+            if node.type == "method_invocation":
+                member = node.child_by_field_name("name")
+            elif node.type == "field_access":
+                member = node.child_by_field_name("field")
+            else:
+                member = None
+            if member is not None:
+                observed_members.update(observation_words(_text(raw, member)))
+            visit.extend(node.named_children)
+        if not requested or not requested <= observed_members:
+            raise ValueError(
+                "SOURCE_RUNTIME_PRODUCER_SEMANTIC_UNVERIFIED: "
+                + observed_source
+            )
 
 
 def _author_predicate(router, scoped, name, frame, correction, verified, rejected):
