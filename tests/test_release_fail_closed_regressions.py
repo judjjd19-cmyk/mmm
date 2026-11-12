@@ -153,3 +153,51 @@ def test_download_bundle_rejects_stale_proposal_binding(tmp_path) -> None:
             runtime_receipt={"status": "NOT_REQUIRED"},
             proposal_hash="sha256:" + "b" * 64,
         )
+
+
+@pytest.mark.parametrize("failure", ["missing_status", "missing_hash", "runtime_required"])
+def test_partial_runtime_receipt_cannot_be_promoted_to_verified_release(
+    tmp_path, monkeypatch, failure,
+) -> None:
+    """Packaging must not invent proof status or target artifact identity."""
+    from types import SimpleNamespace
+
+    jar = tmp_path / "release.jar"
+    jar.write_bytes(b"release artifact")
+    digest = final_artifact.sha256_file(jar)
+    proposal = "sha256:" + "8" * 64
+    final_receipt = {"status": "PASS", "artifact_path": str(jar), "sha256": digest}
+    build = {"status": "PASS", "artifact_receipt": {"sha256": digest},
+             "artifact_sha256": digest}
+    coverage = {"status": "PASS", "proposal_hash": proposal,
+                "artifact_sha256": digest}
+    runtime = {
+        "status": "PASS", "artifact_sha256": digest,
+        "prepared": {"source_mod_sha256": digest, "installed_mod_sha256": digest},
+    }
+    if failure == "missing_status":
+        runtime.pop("status")
+    elif failure == "missing_hash":
+        runtime.pop("artifact_sha256")
+    else:
+        runtime["status"] = "NOT_REQUIRED"
+    monkeypatch.setattr(
+        final_artifact, "verify_final_mod_artifact",
+        lambda root: SimpleNamespace(to_dict=lambda: final_receipt),
+    )
+    monkeypatch.setattr(final_artifact, "_read_optional_json", lambda path: None)
+    monkeypatch.setattr(
+        final_artifact, "_coverage_from_project",
+        lambda root, result, digest: coverage,
+    )
+    result = {
+        "status": "VERIFIED", "release_ready": True,
+        "complete_proposal_hash": proposal, "project_root": str(tmp_path),
+        "jar_path": str(jar), "build_report": build, "runtime_receipt": runtime,
+    }
+    output = tmp_path / "bundle"
+    with pytest.raises(final_artifact.FinalArtifactError, match="[Rr]untime"):
+        final_artifact.bundle_from_pipeline_result(
+            result, output, require_runtime=failure == "runtime_required",
+        )
+    assert not output.exists()
