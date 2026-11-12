@@ -533,7 +533,10 @@ def _author_predicate(router, scoped, name, frame, correction, verified, rejecte
     # boolean getter is not a substitute. Additional conditions/data are
     # still authored and checked through independent observers.
     from .host_native_occurrence_predicate import predicate_from_scoped_messages
-    native = predicate_from_scoped_messages(scoped, frame)
+    # An event's occurrence is not proof that a separate required value
+    # exists. A source-owned observer must actually inspect the named data.
+    native = (None if frame.get("host_observed_source_name")
+              else predicate_from_scoped_messages(scoped, frame))
     if native is not None:
         source = frame["prefix"] + "return " + native + ";" + frame["suffix"]
         if rejected is not None and _same_compiled_member(source, rejected):

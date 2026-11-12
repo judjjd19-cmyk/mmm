@@ -1024,6 +1024,8 @@ def compose_first_pass_java(
                         raise ValueError("NATIVE_MUTATION_RECEIPT_COLLECTOR_INVALID")
                     frame["host_runtime_mutation_receipts"] = collector
         runtime_inputs = selected_host_unit.get("host_runtime_inputs", ())
+        if selected_host_unit.get("host_observer_behavior"):
+            frame["host_observed_source_name"] = selected_host_unit["observed_source_name"]
         callback_input_types = [row["type"] for row in parts.get("parameters", ())]
         frame["host_runtime_value_inputs"] = runtime_inputs
         body_task = {
