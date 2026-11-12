@@ -240,3 +240,47 @@ def test_jdk_map_and_list_literals_dont_coerce_values_into_strings():
         'java.util.Map.ofEntries(java.util.Map.entry("x", '
         'java.util.List.of(java.lang.Boolean.FALSE, 2L)))'
     )
+
+
+def test_source_proof_checkpoint_uses_existing_string_only_integrity_schema(tmp_path):
+    import json
+    from minecraft_mod_ai.construction_direct_writer import (
+        _read_checkpoint, _save_checkpoint,
+    )
+    b, source, _, _ = _java_with_data_producer()
+    proof = verify_materialized_runtime_values(
+        source, [b], required_manifest={"b1": ["assigned_table"]})
+    proof["compilation_verified"] = True
+    path = tmp_path / "source-receipt.json"
+    _save_checkpoint(path, "source-job", {
+        "proof_json": json.dumps(proof, sort_keys=True),
+    })
+    restored = _read_checkpoint(path, "source-job")
+    assert json.loads(restored["proof_json"]) == proof
+    assert restored.keys() == {"proof_json"}
+
+
+def test_compile_failure_resume_restores_original_value_obligations_and_graph():
+    from minecraft_mod_ai.incremental_java_pipeline import (
+        candidate_data, load_candidate,
+    )
+    previous_graph = {
+        "schema": "mmm/source-feature-work-v1",
+        "tasks": [{"kind": "runtime_producer", "name": "assigned_table",
+                   "task_id": "producer-b1", "behavior_id": "b1"}],
+    }
+    original = {
+        "engine": "host_members",
+        "required_runtime_value_producers": {"b1": ["assigned_table"]},
+        "runtime_value_source_work_graph": previous_graph,
+    }
+    candidate = candidate_data("public class A {}", "javac-error", original)
+    restored_state = {}
+    loaded = load_candidate(candidate, restored_state, True)
+    assert loaded["source"] == "public class A {}"
+    assert restored_state["required_runtime_value_producers"] == {
+        "b1": ["assigned_table"]}
+    assert restored_state["runtime_value_source_work_graph"] == previous_graph
+    stale = dict(candidate)
+    del stale["runtime_value_manifest_json"]
+    assert load_candidate(stale, {}, True) == {}
