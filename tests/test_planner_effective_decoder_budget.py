@@ -93,3 +93,42 @@ def test_redundant_logical_schema_constraints_do_not_block_valid_transport(
     assert len(observed) == 1
     assert observed[0]["response_schema"] is logical
     assert "output_token_ceiling" not in observed[0]
+
+
+def test_real_planner_transport_uses_effective_schema_not_logical_allof():
+    """Exercise the actual fixed-template boundary with a schema inflated only by allOf."""
+    import json
+
+    base = {
+        "type": "object",
+        "properties": {"value": {"type": "string", "minLength": 1, "maxLength": 100}},
+        "required": ["value"],
+        "additionalProperties": False,
+    }
+    logical = deepcopy(base)
+    logical["allOf"] = [deepcopy(base) for _ in range(16)]
+    with pytest.raises(ValueError, match="global atomic output bound"):
+        structured_output_token_ceiling(logical)
+
+    transport = effective_model_transport_schema(logical)
+    limit = effective_structured_output_token_ceiling(logical)
+    seen = []
+
+    class CapturingRouter:
+        def generate_text(self, role, messages, **kwargs):
+            seen.append((role, messages, kwargs))
+            return json.dumps({"value": "source-grounded"})
+
+    result = fixed_template_generation.generate_fixed_template_value(
+        CapturingRouter(),
+        "planner",
+        ({"role": "user", "content": "Any user requirement"},),
+        response_schema=logical,
+        enable_tools=False,
+    )
+    assert result == {"value": "source-grounded"}
+    assert len(seen) == 1
+    assert seen[0][0] == "planner"
+    assert seen[0][2]["response_schema"] == transport
+    assert seen[0][2]["output_token_ceiling"] == limit
+    assert limit <= 4096
