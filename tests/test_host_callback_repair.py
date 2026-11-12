@@ -64,3 +64,50 @@ def test_host_dispatch_cannot_be_rewritten_as_return_only_stub():
             RepairRouter(), source, "Bridge.java:4: error: cannot find symbol", filename="Bridge.java",
             target_path="src/main/java/example/Bridge.java", owner="example.Bridge",
             symbols={}, api_evidence={}, attempt=1, behaviors=[BEHAVIOR])
+
+
+def test_compiler_repair_preserves_source_owned_observer_semantics():
+    from minecraft_mod_ai.feature_source_work_graph import source_observer_for_method
+    behavior = {**BEHAVIOR, "runtime_state_reads": [
+        "configured_rules", "authored_catalog"]}
+    import hashlib as _hashlib
+    import minecraft_mod_ai.feature_source_work_graph as graph
+    task_id = graph._id("runtime_producer", behavior["behavior_id"], "configured_rules")
+    method = "observeRuntime" + task_id.partition(":")[2]
+    assert source_observer_for_method([behavior], method)[1] == "configured_rules"
+    source = ("package example;\\npublic class Bridge {\\n"
+              "private boolean " + method + "(Target target) {\\n"
+              "return target.missingField;\\n}\\n}\\n")
+    class ObservedRepairRouter(RepairRouter):
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            self.calls.append((data_name, messages))
+            if "_predicate" in data_name:
+                payload = json.loads(messages[-1]["content"])
+                return {"expression": "target.getConfiguredRules() != null"}
+            raise AssertionError(data_name)
+    router = ObservedRepairRouter()
+    fixed = repair_compiler_member(
+        router, source, "Bridge.java:4: error: cannot find symbol: missingField",
+        filename="Bridge.java", target_path="src/main/java/example/Bridge.java",
+        owner="example.Bridge", symbols={}, api_evidence={}, attempt=1,
+        behaviors=[behavior],
+    )
+    assert "return target.getConfiguredRules() != null;" in fixed
+    assert router.calls
+    payload = json.loads(router.calls[0][1][1]["content"])
+    assert payload["observed_source_name"] == "configured_rules"
+    assert len(payload["source_owned_work"]["source_tasks"]) == 1
+
+
+def test_unknown_reserved_observer_cannot_fall_back_to_unscoped_java():
+    source = ("package example;\\npublic class Bridge {\\n"
+              "private boolean observeRuntimedeadbeefdeadbeef(Target target) {\\n"
+              "return target.missingField;\\n}\\n}\\n")
+    with pytest.raises(ValueError, match="SOURCE_OBSERVER_REPAIR_PROVENANCE_REQUIRED"):
+        repair_compiler_member(
+            RepairRouter(), source,
+            "Bridge.java:4: error: cannot find symbol: missingField",
+            filename="Bridge.java", target_path="src/main/java/example/Bridge.java",
+            owner="example.Bridge", symbols={}, api_evidence={}, attempt=1,
+            behaviors=[BEHAVIOR],
+        )

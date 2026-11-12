@@ -37,3 +37,15 @@ def test_already_verified_observation_does_not_claim_a_new_receiver():
 def test_unrelated_variable_cannot_stand_in_for_real_world_receiver():
     with pytest.raises(ValueError, match="SOURCE_RUNTIME_OBSERVATION_NOT_GROUNDED"):
         validate_runtime_observation_predicate(_scope(), "inventedFlag")
+
+
+def test_named_observer_rejects_unrelated_callback_getter():
+    scoped = _scope()
+    payload = json.loads(scoped[0]["content"])
+    payload["observed_source_name"] = "configured_rules"
+    scoped[0]["content"] = json.dumps(payload)
+    with pytest.raises(ValueError, match="SEMANTIC_UNVERIFIED"):
+        validate_runtime_observation_predicate(
+            scoped, "world.getGameTime() > 0")
+    validate_runtime_observation_predicate(
+        scoped, "world.getConfiguredRules() != null")
