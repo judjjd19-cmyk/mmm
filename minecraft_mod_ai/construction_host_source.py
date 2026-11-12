@@ -132,6 +132,7 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
     mirror_root = os.environ.get("MMM_INCREMENTAL_CHECKPOINT_ROOT", "").strip()
     partial_mirror = (Path(mirror_root).expanduser().resolve() / (identifier + ".json")) if mirror_root else None
     proof_path = root / ".mmm" / "construction_host_mutations" / (identifier + ".json")
+    data_proof_path = root / ".mmm" / "construction_host_runtime_values" / (identifier + ".json")
     from .runtime_mutation_author import verify_native_runtime_mutation_coverage
     from .incremental_java_work_order import native_mutation_receipts_required
     # The source-owned route for newly requested features now emits native
@@ -159,6 +160,15 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                     verify_native_runtime_mutation_coverage(
                         saved["source"], behaviors,
                         json.loads(saved_proof.get("receipts_json") or "null"))
+                from .source_runtime_values import verify_materialized_runtime_values
+                saved_data_proof = verify_materialized_runtime_values(
+                    saved["source"], behaviors)
+                if saved_data_proof["producers"]:
+                    materialized_proof = _read_checkpoint(data_proof_path, identifier)
+                    if (materialized_proof.get("source_sha256") != saved_data_proof["source_sha256"]
+                            or materialized_proof.get("producers") != saved_data_proof["producers"]
+                            or materialized_proof.get("compilation_verified") is not True):
+                        raise ValueError("SOURCE_RUNTIME_VALUE_CHECKPOINT_PROOF_INVALID")
             except (RuntimeError, ValueError, OSError):
                 # Do not certify an old source after a prerequisite change.
                 pass
@@ -431,6 +441,10 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                     if required_native:
                         verify_native_runtime_mutation_coverage(
                             source, behavior_rows, mutation_receipts)
+                    from .source_runtime_values import verify_materialized_runtime_values
+                    data_proof = verify_materialized_runtime_values(
+                        source, behavior_rows)
+                    data_proof["compilation_verified"] = True
                     break
         except (RuntimeError, ValueError, OSError) as exc:
             trace = root / ".mmm" / "construction_host_failures"
@@ -450,6 +464,8 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                 "receipts_json": json.dumps(
                     mutation_receipts, ensure_ascii=False, sort_keys=True),
             })
+        if data_proof["producers"]:
+            _save_checkpoint(data_proof_path, identifier, data_proof)
         _save_checkpoint(checkpoint, identifier, {"source": source})
         candidate.unlink(missing_ok=True)
         partial_checkpoint.unlink(missing_ok=True)
