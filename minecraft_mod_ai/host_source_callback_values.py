@@ -196,31 +196,80 @@ def _callback_method(source, expected):
 
 
 def callback_repair_inputs(behavior, parameters, source):
+    """Recover the exact live and typed source values from the rendered handler.
+
+    Compiler repair must not assume that every original runtime read has a
+    matching __mmmRuntimeN parameter. Missing reads may have been materialized
+    into independently typed produceRuntime methods and appended after direct
+    values. Recover producer-to-parameter identities from actual Java AST.
+    """
     reads = tuple(dict.fromkeys(behavior.get("runtime_state_reads") or ()))
-    if not reads or len(parameters) < len(reads):
+    if not reads:
         return []
-    inputs = []
-    for index, (observation, (kind, name)) in enumerate(zip(reads, parameters[-len(reads):], strict=True)):
-        if re.fullmatch("__mmmRuntime" + str(index) + "_*", name) is None:
-            return []
-        inputs.append({"name": name, "type": kind, "observation": observation})
-    suffix = hashlib.sha256(str(behavior["behavior_id"]).encode()).hexdigest()[:20]
+    from .source_runtime_values import runtime_value_method, runtime_value_local
+
+    behavior_id = str(behavior["behavior_id"])
+    suffix = hashlib.sha256(behavior_id.encode("utf-8")).hexdigest()[:20]
     raw, handlers = _callback_method(source, {"handleBehavior" + suffix})
-    if handlers:
-        declarations = {}
-        for statement in handlers[0].child_by_field_name("body").named_children:
-            if statement.type == "local_variable_declaration":
-                for variable in statement.named_children:
-                    if variable.type == "variable_declarator":
-                        declarations[_text(raw, variable.child_by_field_name("name"))] = (
-                            variable.child_by_field_name("value")
-                        )
-        for row in inputs:
-            value = declarations.get(row["name"])
-            if value is not None:
-                row["producer_value_ref"] = _text(raw, value)
-                if value.type == "identifier":
-                    row["direct_input"] = _text(raw, value)
+    if not handlers:
+        return []
+    handler = handlers[0]
+    present_methods = set()
+    pending = [handler.child_by_field_name("body")]
+    declarations = {}
+    while pending:
+        node = pending.pop()
+        if node.type == "method_invocation":
+            name = node.child_by_field_name("name")
+            receiver = node.child_by_field_name("object")
+            if (name is not None and receiver is not None
+                    and _text(raw, receiver) == "this"):
+                present_methods.add(_text(raw, name))
+        elif node.type == "variable_declarator":
+            name = node.child_by_field_name("name")
+            value = node.child_by_field_name("value")
+            if name is not None and value is not None:
+                declarations[_text(raw, name)] = value
+        pending.extend(node.named_children)
+    produced = [
+        name for name in reads
+        if runtime_value_method(behavior_id, name) in present_methods
+    ]
+    available = [name for name in reads if name not in produced]
+    expected = [
+        *(("__mmmRuntime" + str(index), name)
+          for index, name in enumerate(available)),
+        *((runtime_value_local(behavior_id, name), name)
+          for name in produced),
+    ]
+    if len(parameters) < len(expected):
+        if produced:
+            raise ValueError("SOURCE_RUNTIME_VALUE_REPAIR_PARAMETER_MISSING")
+        return []
+    trailing = parameters[-len(expected):] if expected else []
+    inputs = []
+    for (kind, actual), (declared, source_name) in zip(
+            trailing, expected, strict=True):
+        if declared.startswith("__mmmRuntime") and not declared.startswith("__mmmRuntimeValue"):
+            if re.fullmatch(re.escape(declared) + "_*", actual) is None:
+                if produced:
+                    raise ValueError("SOURCE_RUNTIME_VALUE_REPAIR_PARAMETER_DRIFT")
+                return []
+        elif actual != declared:
+            raise ValueError("SOURCE_RUNTIME_VALUE_REPAIR_PARAMETER_DRIFT")
+        row = {"name": actual, "type": kind, "observation": source_name}
+        value = declarations.get(actual)
+        if value is not None:
+            row["producer_value_ref"] = _text(raw, value)
+            if value.type == "identifier":
+                row["direct_input"] = _text(raw, value)
+        if source_name in produced:
+            value_text = row.get("producer_value_ref", "")
+            expected_call = "this." + runtime_value_method(
+                behavior_id, source_name) + "("
+            if expected_call not in value_text.replace(" ", ""):
+                raise ValueError("SOURCE_RUNTIME_VALUE_REPAIR_PRODUCER_NOT_CONNECTED")
+        inputs.append(row)
     return inputs
 
 
