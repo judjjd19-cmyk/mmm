@@ -449,3 +449,17 @@ def test_host_member_feature_without_missing_runtime_reads_has_no_fake_plans():
         source, [b], required_manifest={"b1": []}, required_plans={})
     assert receipt["producers"] == []
     assert receipt["runtime_verified"] is False
+
+
+def test_unrelated_observe_runtime_helper_is_not_a_missing_data_producer():
+    b, source, _name, _local = _java_with_data_producer()
+    unrelated = "private boolean observeRuntimeForDiagnostics() { return true; }"
+    with_helper = source.replace(
+        "private java.util.Map", unrelated + "\nprivate java.util.Map", 1)
+    receipt = verify_materialized_runtime_values(
+        with_helper, [b],
+        required_manifest={"b1": ["assigned_table"]},
+        required_plans=_fixture_producer_plans(source),
+    )
+    assert len(receipt["producers"]) == 1
+    assert not receipt["runtime_verified"]
