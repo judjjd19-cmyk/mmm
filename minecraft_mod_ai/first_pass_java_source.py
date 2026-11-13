@@ -617,7 +617,6 @@ def compose_first_pass_java(
     units = []
     callback_values = {}
     runtime_inputs_by_behavior = {}
-    deferred_observers = {}
     clock_histories = {}
     for index, item in enumerate(plan["units"], 1):
         unit = dict(item)
@@ -709,7 +708,6 @@ def compose_first_pass_java(
                         # Each obligation gets a separate, typed Java producer
                         # method. Its value is passed to both predicate and
                         # effect, never replaced by a boolean guard or constant.
-                        deferred_observers[behavior_id] = slots
                         for slot in slots:
                             units.append({
                                 "kind": "method", "name": slot["name"],
