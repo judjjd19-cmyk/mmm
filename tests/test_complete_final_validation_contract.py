@@ -661,9 +661,13 @@ def test_required_runtime_needs_live_client_playtest_and_visual_evidence(tmp_pat
         "artifact_sha256": artifact_sha,
         "results": [
             {"action": "connect", "result": {"connected": True}},
-            {"action": "walk_to", "result": {"moved": True}},
-            {"action": "wait_for", "result": {"matched": True},
-             "precondition": {"matched": False}},
+            {"action": "walk_to", "result": {
+                "connected": True, "position": {"x": 1, "y": 64, "z": 1}}},
+            {"action": "wait_for",
+             "params": {"condition": {"type": "position_near",
+                                      "x": 1, "y": 64, "z": 1}},
+             "result": {"matched": True, "type": "position_near"},
+             "precondition": {"matched": False, "type": "position_near"}},
         ],
     }
     visual = {
