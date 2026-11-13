@@ -209,6 +209,9 @@ def _execute_one(
             registry=registry,
             base_dir=base_dir,
             execute=execute_artifact_template,
+            validate_output=lambda receipt: _validate_completed_job(
+                job, receipt, context=context, registry=registry, base_dir=base_dir,
+            ),
         )
 
 

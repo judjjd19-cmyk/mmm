@@ -201,3 +201,67 @@ def test_checkpoint_reuse_does_not_reexecute_target(tmp_path, monkeypatch):
     assert len(job_records) == 1
     assert len(path_records) == 1
     assert not (tmp_path / ".mmm/artifact_jobs.json").exists()
+
+
+@pytest.mark.parametrize("original", [None, "previous-valid-bytes"])
+def test_failed_generation_restores_target_and_allows_same_job_retry(
+        tmp_path, monkeypatch, original):
+    monkeypatch.setattr(
+        "minecraft_mod_ai.artifact_job_checkpoint.load_template",
+        lambda _template_id: {"schema": "test"},
+    )
+    target = tmp_path / "out/retry.txt"
+    target.parent.mkdir(parents=True)
+    if original is not None:
+        target.write_text(original, encoding="utf-8")
+    job = _job("retry", "out/retry.txt")
+    registry = PortRegistry()
+
+    def rejected(job, *, base_dir, **_kwargs):
+        (base_dir / job.target_path).write_text("uncommitted", encoding="utf-8")
+        raise ValueError("COVERAGE_MISSING_AFTER_MATERIALIZATION")
+
+    with pytest.raises(ValueError, match="COVERAGE_MISSING"):
+        execute_checkpointed_job(
+            job, context={}, router=None, registry=registry,
+            base_dir=tmp_path, execute=rejected,
+        )
+    assert target.read_text(encoding="utf-8") == original if original is not None else not target.exists()
+    assert _read_path_hash(tmp_path, "out/retry.txt") is None
+
+    def accepted(job, *, base_dir, **_kwargs):
+        (base_dir / job.target_path).write_text("verified", encoding="utf-8")
+        return _receipt(job)
+
+    receipt = execute_checkpointed_job(
+        _job("retry", "out/retry.txt"),
+        context={}, router=None, registry=registry,
+        base_dir=tmp_path, execute=accepted,
+    )
+    assert receipt["status"] == "PASS"
+    assert target.read_text(encoding="utf-8") == "verified"
+
+
+def test_precommit_validation_failure_uses_same_rollback_path(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        "minecraft_mod_ai.artifact_job_checkpoint.load_template",
+        lambda _template_id: {"schema": "test"},
+    )
+    job = _job("validate", "out/validate.txt")
+    target = tmp_path / job.target_path
+
+    def execute(job, *, base_dir, **_kwargs):
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("invalid", encoding="utf-8")
+        return _receipt(job)
+
+    def reject(_receipt):
+        raise ValueError("VALIDATION_FAILED")
+
+    with pytest.raises(ValueError, match="VALIDATION_FAILED"):
+        execute_checkpointed_job(
+            job, context={}, router=None, registry=PortRegistry(),
+            base_dir=tmp_path, execute=execute, validate_output=reject,
+        )
+    assert not target.exists()
+    assert not _checkpoint_files(tmp_path)[1]
