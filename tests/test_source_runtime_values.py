@@ -265,9 +265,9 @@ def test_unreachable_handler_wiring_cannot_pass_producer_source_proof(guard):
     suffix = hashlib.sha256(b"b1").hexdigest()[:20]
     original = (
         "final java.util.Map " + local + " = this." + producer + "(world);"
-        + "\n             if (!this.matchesBehavior" + suffix
+        + "\n            if (!this.matchesBehavior" + suffix
         + "(world, " + local + ")) return;"
-        + "\n             this.applyBehavior" + suffix + "(world, " + local + ");"
+        + "\n            this.applyBehavior" + suffix + "(world, " + local + ");"
     )
     assert original in source
     hidden = source.replace(original, guard + " { " + original + " }")

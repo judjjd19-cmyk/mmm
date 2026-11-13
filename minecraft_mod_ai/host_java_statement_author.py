@@ -143,6 +143,10 @@ def _executable_effect(source: str) -> bool:
             yes = visit(then, set(locally_allocated))
             no = visit(alternate, set(locally_allocated))
             return yes[0] or no[0], yes[1] or no[1]
+        if kind in {"else_clause", "labeled_statement"}:
+            for child in node.named_children:
+                return visit(child, locally_allocated)
+            return False, True
         if kind == "while_statement":
             condition = node.child_by_field_name("condition")
             literal = _text(raw, condition).strip("() \t\r\n") if condition else ""
