@@ -5,7 +5,7 @@
 Base: `judjjd19/mmm` feature branch `fix/source-owned-runtime-producers-20261113` at `fb6cd3f8`.
 Continuation branch: `fix/source-owned-runtime-downstream-20261114`.
 
-Enumerated the full tracked repository tree (2,404 blobs at current follow-up HEAD): 701 production Python modules under `minecraft_mod_ai/`, 849 Python test files, plus notebook, configuration, native Java, JavaScript, CI, tooling and docs. This is **repository-wide inventory and targeted cross-component code review**, not a claim that every line of every file received manual semantic verification.
+Enumerated the full tracked repository tree (2,404 blobs at the pre-report source snapshot (2,405 including this audit file)): 701 production Python modules under `minecraft_mod_ai/`, 849 Python test files, plus notebook, configuration, native Java, JavaScript, CI, tooling and docs. This is **repository-wide inventory and targeted cross-component code review**, not a claim that every line of every file received manual semantic verification.
 
 Investigated production chains:
 - Qwen/llama model structured output and typed action source ABI;
