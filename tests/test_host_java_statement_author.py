@@ -66,6 +66,13 @@ def test_effect_proof_rejects_unreachable_or_impossible_mutations():
     assert not _executable_effect("while (false) { world.applyData(); }")
     assert _executable_effect("if (flag) { world.applyData(); }")
     assert _executable_effect("world.applyData(); return;")
+    assert not _executable_effect(
+        'java.util.Map detached = new java.util.HashMap(); '
+        'detached.put("x", 1L);')
+    assert _executable_effect(
+        'java.util.Map detached = new java.util.HashMap(); '
+        'detached.put("x", 1L); world.applyData(detached);')
+
 
 
 

@@ -520,6 +520,22 @@ def test_explicit_mutable_copy_does_not_inherit_immutable_source_ownership():
     )
 
 
+def test_detached_local_collection_mutation_is_not_a_gameplay_effect():
+    b, source, _method, local = _java_with_data_producer()
+    invalid = source.replace(
+        "world.applyData(" + local + ");",
+        "java.util.Map detached = new java.util.HashMap(" + local + ");"
+        'detached.put("x", 3L);',
+    )
+    with pytest.raises(ValueError, match="NO_GAMEPLAY_EFFECT"):
+        verify_materialized_runtime_values(
+            invalid, [b], required_manifest={"b1": ["assigned_table"]},
+            required_plans=_fixture_producer_plans(source),
+        )
+
+
+
+
 def test_host_member_feature_without_missing_runtime_reads_has_no_fake_plans():
     b = behavior(reads=())
     source = (
