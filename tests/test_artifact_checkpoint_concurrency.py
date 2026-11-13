@@ -484,3 +484,58 @@ def test_disjoint_jobs_serialize_on_same_evidence_sidecar(tmp_path):
         first_future.result(timeout=3)
         second_future.result(timeout=3)
     assert second_entered.is_set()
+
+
+def test_commit_record_failure_after_atomic_replace_restores_target_and_proof(
+        tmp_path, monkeypatch):
+    import minecraft_mod_ai.artifact_job_checkpoint as checkpoint
+
+    monkeypatch.setattr(
+        checkpoint, "load_template", lambda _template_id: {"schema": "test"})
+    job = _job("proof-failure", "out/candidate.txt")
+    target = tmp_path / job.target_path
+    target.parent.mkdir(parents=True)
+    target.write_bytes(b"previous")
+
+    def execute(job, *, base_dir, **_kwargs):
+        (base_dir / job.target_path).write_bytes(b"uncommitted")
+        return _receipt(job)
+
+    original_write = checkpoint._write_record
+    def fail_after_publish(root, namespace, key, value):
+        original_write(root, namespace, key, value)
+        if namespace == "paths":
+            raise OSError("simulated interrupted checkpoint publish")
+
+    monkeypatch.setattr(checkpoint, "_write_record", fail_after_publish)
+    with pytest.raises(OSError, match="interrupted checkpoint"):
+        execute_checkpointed_job(
+            job, context={}, router=None, registry=PortRegistry(),
+            base_dir=tmp_path, execute=execute,
+        )
+    assert target.read_bytes() == b"previous"
+    assert _read_path_hash(tmp_path, job.target_path) is None
+
+
+def test_checkpoint_index_cannot_be_redirected_via_symlink(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        "minecraft_mod_ai.artifact_job_checkpoint.load_template",
+        lambda _template_id: {"schema": "test"})
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / ".mmm").symlink_to(outside, target_is_directory=True)
+    called = []
+
+    def execute(job, **_kwargs):
+        called.append(job.job_id)
+        return _receipt(job)
+
+    with pytest.raises(ValueError, match="ARTIFACT_CHECKPOINT_PATH_SYMLINK"):
+        execute_checkpointed_job(
+            _job("untrusted", "out/candidate.txt"),
+            context={}, router=None, registry=PortRegistry(),
+            base_dir=project, execute=execute,
+        )
+    assert called == []

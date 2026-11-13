@@ -30,7 +30,13 @@ def digest(value):
 
 def _record_path(root, namespace, key):
     filename = sha256(str(key).encode("utf-8")).hexdigest() + ".json"
-    return root / ".mmm/artifact_jobs" / namespace / filename
+    path = root / ".mmm/artifact_jobs" / namespace / filename
+    # No model-controlled symlink may redirect durable evidence storage away
+    # from the project, even when the generated artifact path is safe.
+    if any(node.is_symlink() for node in (path, *path.parents)
+           if node != root and node.is_relative_to(root)):
+        raise ValueError("ARTIFACT_CHECKPOINT_PATH_SYMLINK")
+    return path
 
 
 def _read_record(root, namespace, key):
@@ -569,7 +575,8 @@ def execute_checkpointed_job(job, *, context, router, registry, base_dir, execut
             }
 
         with _rollback_uncommitted_artifact(
-                target, job, registry, baseline_ports, sidecars) as mark_committed:
+                target, job, registry, baseline_ports,
+                (*sidecars, _record_path(root, "paths", relative))) as mark_committed:
             try:
                 receipt = execute(
                     job,
