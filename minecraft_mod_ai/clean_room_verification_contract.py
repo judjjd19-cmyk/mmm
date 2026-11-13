@@ -177,7 +177,7 @@ def clean_room_build(
     if report.get("status") == "PASS":
         raw = report.get("jar_path")
         if isinstance(raw, str):
-            jar = Path(raw).expanduser().resolve()
+            jar = Path(raw).expanduser()
             if jar.is_file() and not jar.is_symlink():
                 jar_validation = validate_jar(
                     jar,

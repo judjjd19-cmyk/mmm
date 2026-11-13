@@ -471,13 +471,22 @@ class MinecraftRuntimeManager:
 
     def _existing_file(self, value: str | Path) -> Path:
         candidate = Path(value).expanduser()
-        target = (
-            candidate.resolve()
-            if candidate.is_absolute()
-            else (self.workspace_root / candidate).resolve()
-        )
+        if not candidate.is_absolute():
+            candidate = self.workspace_root / candidate
+        candidate = candidate.absolute()
+        # Reject aliases BEFORE resolve(). An in-workspace symlink (including
+        # an ancestor directory) can otherwise pass the resolved-path test and
+        # silently substitute another mod JAR, launcher or screenshot.
+        self._assert_child(candidate)
+        if candidate.is_symlink() or any(
+                ancestor.is_symlink()
+                for ancestor in candidate.parents
+                if ancestor != self.workspace_root
+                and ancestor.is_relative_to(self.workspace_root)):
+            raise RuntimePolicyError("Runtime input must not traverse a symlink.")
+        target = candidate.resolve()
         self._assert_child(target)
-        if not target.is_file() or target.is_symlink():
+        if not target.is_file():
             raise FileNotFoundError(target)
         return target
 

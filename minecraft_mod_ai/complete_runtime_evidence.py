@@ -58,12 +58,21 @@ def collect_runtime_screenshot_receipts(
     client_root = (Path(instance_raw).expanduser().resolve() / "client").resolve()
     explicit = tuple(str(value) for value in explicit_paths if str(value).strip())
     if explicit:
-        candidates = [Path(value).expanduser().resolve() for value in explicit]
+        candidates = []
+        for raw in explicit:
+            path = Path(raw).expanduser()
+            if not path.is_absolute():
+                path = Path(runtime_manager.workspace_root) / path
+            candidates.append(path.absolute())
     else:
         screenshots_root = client_root / "screenshots"
+        if screenshots_root.is_symlink():
+            raise CompleteProductionError(
+                "Runtime screenshot directory cannot be a symlink."
+            )
         candidates = (
             [
-                path.resolve()
+                path
                 for path in sorted(screenshots_root.rglob("*"))
                 if path.is_file()
                 and not path.is_symlink()
@@ -85,6 +94,14 @@ def collect_runtime_screenshot_receipts(
             raise CompleteProductionError(
                 "Visual evidence must come from the current disposable client directory."
             ) from exc
+        if path.is_symlink() or any(
+                ancestor.is_symlink()
+                for ancestor in path.parents
+                if ancestor != client_root
+                and ancestor.is_relative_to(client_root)):
+            raise CompleteProductionError(
+                "Visual evidence must not follow screenshot symlinks."
+            )
 
         receipt = runtime_manager.register_screenshot(path)
         if (
