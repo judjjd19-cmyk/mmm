@@ -733,10 +733,9 @@ def verify_materialized_runtime_values(
                                 "SOURCE_RUNTIME_IMMUTABLE_CONFIGURATION_MUTATED: "
                                 + behavior_id)
                     pending_effect.extend(operation.named_children)
-            from .host_callback_body import _effect_operation
+            from .host_java_statement_author import _executable_effect
             effect_body = _text(raw, effect.child_by_field_name("body"))
-            if (not _effect_operation("call", effect_body)
-                    and not _effect_operation("assign", effect_body)):
+            if not _executable_effect(effect_body):
                 # A true return, a detached local and a pure getter can all
                 # compile; none is evidence that the game world was changed.
                 raise ValueError(

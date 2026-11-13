@@ -242,6 +242,23 @@ def test_any_dropped_producer_or_consumer_fails_source_attestation(changed):
         verify_materialized_runtime_values(changed(source, name, local), [b])
 
 
+@pytest.mark.parametrize("replacement", [
+    "if (false) { world.applyData(VALUE); }",
+    "return true; world.applyData(VALUE);",
+    "if (true) { return true; } world.applyData(VALUE);",
+])
+def test_source_receipt_rejects_effect_on_unreachable_path(replacement):
+    b, source, _name, local = _java_with_data_producer()
+    invalid = source.replace(
+        "world.applyData(" + local + ");",
+        replacement.replace("VALUE", local),
+    )
+    with pytest.raises(ValueError, match="NO_GAMEPLAY_EFFECT"):
+        verify_materialized_runtime_values(invalid, [b])
+
+
+
+
 def test_legacy_boolean_observer_cannot_complete_typed_source_obligation():
     b, source, name, _local = _java_with_data_producer()
     with pytest.raises(ValueError, match="LEGACY_BOOLEAN_OBSERVER_FORBIDDEN"):

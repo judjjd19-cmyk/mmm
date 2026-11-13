@@ -82,37 +82,80 @@ def _top_level_terminates_method(fragment: str) -> bool:
 
 
 def _executable_effect(source: str) -> bool:
-    """Require a possible external effect on a path reachable in this member."""
+    """Require an external mutation on a syntactically reachable path.
+
+    Traversal is in statement order: a direct return/throw makes subsequent
+    statements unreachable, and a literal-false branch cannot manufacture
+    effect coverage. This is still necessary structural proof, not a playtest.
+    """
     from .host_callback_body import _effect_operation
 
     raw, root = _parse("class MmmEffectFrame { void f() {\n" + source + "\n} }")
     method = root.named_children[0].child_by_field_name("body").named_children[0]
-    pending = [method.child_by_field_name("body")]
-    while pending:
-        node = pending.pop()
-        if node.type in {"class_body", "lambda_expression", "return_statement", "throw_statement"}:
-            continue
-        if node.type in {"if_statement", "while_statement"}:
+
+    def visit(node):
+        """Return (effect_possible, path_can_continue)."""
+        if node is None:
+            return False, True
+        kind = node.type
+        if kind in {"class_body", "lambda_expression",
+                    "method_declaration", "class_declaration"}:
+            return False, True
+        if kind in {"return_statement", "throw_statement",
+                    "break_statement", "continue_statement"}:
+            return False, False
+        if kind == "block":
+            possible = False
+            for child in node.named_children:
+                if child.type in _COMMENT_NODES:
+                    continue
+                effect, continues = visit(child)
+                possible = possible or effect
+                if not continues:
+                    return possible, False
+            return possible, True
+        if kind == "if_statement":
             condition = node.child_by_field_name("condition")
-            text = _text(raw, condition).strip("() \t\r\n")
-            body = node.child_by_field_name("consequence") or node.child_by_field_name("body")
+            literal = _text(raw, condition).strip("() \t\r\n") if condition else ""
+            then = node.child_by_field_name("consequence")
             alternate = node.child_by_field_name("alternative")
-            if body is not None and text != "false":
-                pending.append(body)
-            if alternate is not None and text != "true":
-                pending.append(alternate)
-            continue
-        if node.type == "expression_statement" and node.named_children:
+            if literal == "true":
+                return visit(then)
+            if literal == "false":
+                return visit(alternate)
+            yes = visit(then)
+            no = visit(alternate)
+            return yes[0] or no[0], yes[1] or no[1]
+        if kind == "while_statement":
+            condition = node.child_by_field_name("condition")
+            literal = _text(raw, condition).strip("() \t\r\n") if condition else ""
+            if literal == "false":
+                return False, True
+            effect, _continues = visit(node.child_by_field_name("body"))
+            # An unknown loop guard can exit; do not turn it into a proof
+            # that any subsequent statement is unconditionally unreachable.
+            return effect, True
+        if kind == "expression_statement" and node.named_children:
             expression = node.named_children[0]
-            operation = {"method_invocation": "call", "assignment_expression": "assign"}.get(expression.type)
+            operation = {"method_invocation": "call",
+                         "assignment_expression": "assign"}.get(expression.type)
             if operation and _effect_operation(operation, _text(raw, node)):
-                return True
-            if (expression.type == "update_expression" and expression.named_children
+                return True, True
+            if (expression.type == "update_expression"
+                    and expression.named_children
                     and expression.named_children[0].type in {"field_access", "array_access"}):
-                return True
-            continue
-        pending.extend(node.named_children)
-    return False
+                return True, True
+            return False, True
+
+        # Other statement containers (try/synchronized/labeled) are inspected
+        # conservatively. Do not descend into deferred lambdas or class bodies.
+        possible = False
+        for child in node.named_children:
+            effect, _continues = visit(child)
+            possible = possible or effect
+        return possible, True
+
+    return visit(method.child_by_field_name("body"))[0]
 
 
 def author_java_callback_statements(

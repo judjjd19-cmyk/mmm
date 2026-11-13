@@ -55,6 +55,21 @@ def _messages():
     ]
 
 
+def test_effect_proof_rejects_unreachable_or_impossible_mutations():
+    from minecraft_mod_ai.host_java_statement_author import _executable_effect
+
+    assert not _executable_effect("if (false) { world.applyData(); }")
+    assert not _executable_effect("return; world.applyData();")
+    assert not _executable_effect("if (true) { return; } world.applyData();")
+    assert not _executable_effect(
+        "if (flag) { return; } else { return; } world.applyData();")
+    assert not _executable_effect("while (false) { world.applyData(); }")
+    assert _executable_effect("if (flag) { world.applyData(); }")
+    assert _executable_effect("world.applyData(); return;")
+
+
+
+
 def test_parser_admits_one_statement_and_rejects_sibling_java_declarations():
     assert parse_one_java_statement("return 1;") == "return 1;"
     assert parse_one_java_statement("if (true) { System.out.println(1); }") == (
