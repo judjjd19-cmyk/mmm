@@ -265,3 +265,40 @@ def test_precommit_validation_failure_uses_same_rollback_path(tmp_path, monkeypa
         )
     assert not target.exists()
     assert not _checkpoint_files(tmp_path)[1]
+
+
+def test_precommit_rejection_retracts_only_new_port_values(tmp_path, monkeypatch):
+    from minecraft_mod_ai.artifact_ports import TypedPort, PortKind
+
+    monkeypatch.setattr(
+        "minecraft_mod_ai.artifact_job_checkpoint.load_template",
+        lambda _template_id: {"schema": "test"},
+    )
+    job = _job("port-test", "out/result.txt")
+    job.produces = ("new-value",)
+    registry = PortRegistry()
+    original = TypedPort(
+        "unrelated", PortKind.GENERIC, "String", "stable",
+    )
+    registry.publish(original)
+
+    def execute(job, *, base_dir, port_registry, **_kwargs):
+        target = base_dir / job.target_path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("bad", encoding="utf-8")
+        port_registry.publish(TypedPort(
+            "new-value", PortKind.GENERIC, "String", "uncommitted",
+        ))
+        return _receipt(job)
+
+    def rejected(_receipt):
+        raise ValueError("POST_PUBLICATION_VALIDATION_FAILED")
+
+    with pytest.raises(ValueError, match="POST_PUBLICATION_VALIDATION_FAILED"):
+        execute_checkpointed_job(
+            job, context={}, router=None, registry=registry,
+            base_dir=tmp_path, execute=execute, validate_output=rejected,
+        )
+    assert not registry.has("new-value")
+    assert registry.get("unrelated") == original
+    assert not (tmp_path / job.target_path).exists()

@@ -240,7 +240,7 @@ from contextlib import contextmanager
 
 
 @contextmanager
-def _rollback_uncommitted_artifact(target, job):
+def _rollback_uncommitted_artifact(target, job, registry, baseline_ports):
     """Restore target bytes if generation/validation fails before path proof commits.
 
     Publishing a file is not sufficient for a durable success checkpoint. A
@@ -260,6 +260,13 @@ def _rollback_uncommitted_artifact(target, job):
     except BaseException:
         job.status = "FAILED"
         if not committed:
+            # A generator may publish its outputs before the independent
+            # validator rejects it. Retain unrelated/previous graph ports.
+            for name in job.produces:
+                if baseline_ports.get(name) is None:
+                    candidate = registry.get(name)
+                    if candidate is not None:
+                        registry._retract_uncommitted(name, candidate)
             if original is None:
                 target.unlink(missing_ok=True)
             elif not target.is_file() or target.read_bytes() != original:
@@ -459,6 +466,7 @@ def execute_checkpointed_job(job, *, context, router, registry, base_dir, execut
         if recorded is not None and current != recorded:
             raise ValueError(f"ARTIFACT_CHECKPOINT_TARGET_DRIFT: {relative}")
         before = current
+        baseline_ports = {name: registry.get(name) for name in job.produces}
         execution_inputs = context
         if prior is not None and is_generator and spec.get('operation') in {'CREATE_FILE', 'REPLACE_FILE'}:
             execution_inputs = dict(context)
@@ -467,7 +475,8 @@ def execute_checkpointed_job(job, *, context, router, registry, base_dir, execut
                 'before_sha256': before, 'input_hash': prior['input_hash'],
             }
 
-        with _rollback_uncommitted_artifact(target, job) as mark_committed:
+        with _rollback_uncommitted_artifact(
+                target, job, registry, baseline_ports) as mark_committed:
             try:
                 receipt = execute(
                     job,
