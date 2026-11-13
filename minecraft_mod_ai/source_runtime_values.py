@@ -633,6 +633,61 @@ def _reject_immutable_runtime_mutation(raw, consumers, immutable_names, behavior
 
         inspect(consumer.child_by_field_name("body"))
 
+
+def _reachable_handler_nodes(raw, body):
+    """Inspect only Java handler code that can execute synchronously.
+
+    A producer call inside an if(false), while(false), deferred lambda, or
+    after an unconditional return cannot be used as source-to-consumer proof.
+    Unknown conditions conservatively keep both branches possible.
+    """
+    from .java_region_parser import _text
+
+    def walk(node):
+        if node is None:
+            return [], True
+        kind = node.type
+        if kind in {"class_declaration", "class_body", "lambda_expression"}:
+            return [], True
+        if kind == "block":
+            seen = [node]
+            for child in node.named_children:
+                rows, continues = walk(child)
+                seen.extend(rows)
+                if not continues:
+                    return seen, False
+            return seen, True
+        if kind == "if_statement":
+            condition = node.child_by_field_name("condition")
+            literal = _text(raw, condition).strip("() \t\r\n") if condition else ""
+            guard, _ = walk(condition)
+            then = node.child_by_field_name("consequence")
+            alternate = node.child_by_field_name("alternative")
+            if literal == "false":
+                rows, continues = walk(alternate)
+            elif literal == "true":
+                rows, continues = walk(then)
+            else:
+                left, yes = walk(then)
+                right, no = walk(alternate)
+                rows, continues = left + right, yes or no
+            return [node, *guard, *rows], continues
+        if kind == "while_statement":
+            condition = node.child_by_field_name("condition")
+            literal = _text(raw, condition).strip("() \t\r\n") if condition else ""
+            guard, _ = walk(condition)
+            if literal == "false":
+                return [node, *guard], True
+            rows, _ = walk(node.child_by_field_name("body"))
+            return [node, *guard, *rows], True
+        result = [node]
+        for child in node.named_children:
+            rows, _ = walk(child)
+            result.extend(rows)
+        return result, kind not in {"return_statement", "throw_statement"}
+
+    return walk(body)[0]
+
 def verify_materialized_runtime_values(
         source: str, behaviors, *, required_manifest=None, required_plans=None) -> dict:
     """Verify actual Java producer-to-consumer wiring after compiler repair.
@@ -738,9 +793,8 @@ def verify_materialized_runtime_values(
             declarations = []
             callback_calls = {"matchesBehavior" + suffix: False,
                               "applyBehavior" + suffix: False}
-            live = [handler.child_by_field_name("body")]
-            while live:
-                node = live.pop()
+            for node in _reachable_handler_nodes(
+                    raw, handler.child_by_field_name("body")):
                 if node.type == "variable_declarator":
                     name_node = node.child_by_field_name("name")
                     value = node.child_by_field_name("value")
@@ -759,7 +813,6 @@ def verify_materialized_runtime_values(
                                     c.type == "identifier" and _text(raw, c) == local_name
                                     for c in args.named_children):
                                 callback_calls[method_called] = True
-                live.extend(node.named_children)
             if len(declarations) != 1 or declarations[0] is None:
                 raise ValueError("SOURCE_RUNTIME_VALUE_LOCAL_MISSING: " + source_name)
             call = declarations[0]

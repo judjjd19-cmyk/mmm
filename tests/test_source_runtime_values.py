@@ -259,6 +259,28 @@ def test_source_receipt_rejects_effect_on_unreachable_path(replacement):
 
 
 
+@pytest.mark.parametrize("guard", ["if (false)", "while (false)"])
+def test_unreachable_handler_wiring_cannot_pass_producer_source_proof(guard):
+    b, source, producer, local = _java_with_data_producer()
+    suffix = hashlib.sha256(b"b1").hexdigest()[:20]
+    original = (
+        "final java.util.Map " + local + " = this." + producer + "(world);"
+        + "\n             if (!this.matchesBehavior" + suffix
+        + "(world, " + local + ")) return;"
+        + "\n             this.applyBehavior" + suffix + "(world, " + local + ");"
+    )
+    assert original in source
+    hidden = source.replace(original, guard + " { " + original + " }")
+    with pytest.raises(ValueError, match="LOCAL_MISSING|CONSUMER_CALL_MISSING"):
+        verify_materialized_runtime_values(
+            hidden, [b],
+            required_manifest={"b1": ["assigned_table"]},
+            required_plans=_fixture_producer_plans(source),
+        )
+
+
+
+
 def test_legacy_boolean_observer_cannot_complete_typed_source_obligation():
     b, source, name, _local = _java_with_data_producer()
     with pytest.raises(ValueError, match="LEGACY_BOOLEAN_OBSERVER_FORBIDDEN"):
