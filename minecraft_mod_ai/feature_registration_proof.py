@@ -67,6 +67,25 @@ def _listener_invokes_handler(compact_body: str, marker: str,
         start = position + len(marker)
 
 
+
+def _reachable_registration_calls(body: str) -> list[str]:
+    """Return only registrations on a possible synchronous initializer path."""
+    from .java_region_parser import _parse, _text
+    from .source_runtime_values import _reachable_handler_nodes
+
+    raw, root = _parse("class MmmRegistrationProof { void register() {"
+                       + body + "} }")
+    owner = next(node for node in root.named_children
+                 if node.type == "class_declaration")
+    member = next(node for node in owner.child_by_field_name("body").named_children
+                  if node.type == "method_declaration")
+    return [
+        re.sub(r"\s+", "", _text(raw, node))
+        for node in _reachable_handler_nodes(
+            raw, member.child_by_field_name("body"))
+        if node.type == "method_invocation"
+    ]
+
 def validate_registered_event_sources(
     source: str,
     behaviors: Sequence[Mapping],
@@ -108,7 +127,7 @@ def validate_registered_event_sources(
         eligible = ([available[explicit]] if explicit in available else
                     [] if explicit else list(available.values()))
         found = False
-        compact_body = re.sub(r"\s+", "", body)
+        registration_calls = _reachable_registration_calls(body)
         for event in eligible:
             if (event.get("provenance") in {"verified_source_site_mixin", "host_typed_ui_action"}
                     and event.get("behavior_id") != identity):
@@ -127,8 +146,12 @@ def validate_registered_event_sources(
                 markers.append(simple)
             if "importstatic" + owner + "." + field + ";" in compact:
                 markers.append(field + ".register(")
-            if any(_listener_invokes_handler(compact_body, current, handler)
-                   for current in markers):
+            if any(
+                call.startswith(current)
+                and _listener_invokes_handler(call, current, handler)
+                for call in registration_calls
+                for current in markers
+            ):
                 found = True
                 break
         if not found:

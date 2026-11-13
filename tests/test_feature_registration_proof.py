@@ -116,3 +116,19 @@ def test_reachable_conditional_lambda_can_forward_selected_event():
         f"register(s -> {{ if (s != null) this.handleBehavior{suffix}(s); }})",
     )
     validate_registered_event_sources(source, [{"behavior_id": "generic"}], _events())
+
+
+@pytest.mark.parametrize("wrapper", ["if (false) { CALL }", "while (false) { CALL }"])
+def test_unreachable_registrar_cannot_claim_event_listener(wrapper):
+    suffix = hashlib.sha256(b"generic").hexdigest()[:20]
+    call = f"ServerTickEvents.{FIELD}.register(this::handleBehavior{suffix});"
+    source = _source().replace(call, wrapper.replace("CALL", call))
+    with pytest.raises(ValueError, match="INSPECTED_HOOK_NOT_REGISTERED"):
+        validate_registered_event_sources(source, [{"behavior_id": "generic"}], _events())
+
+
+def test_reachable_registrar_still_proves_listener_connection():
+    suffix = hashlib.sha256(b"generic").hexdigest()[:20]
+    call = f"ServerTickEvents.{FIELD}.register(this::handleBehavior{suffix});"
+    source = _source().replace(call, "if (true) { " + call + " }")
+    validate_registered_event_sources(source, [{"behavior_id": "generic"}], _events())
