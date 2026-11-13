@@ -98,3 +98,25 @@ def test_saved_empty_metadata_never_erases_explicit_source_signature_operands():
     assert [field["name"] for field in metadata["inputs"]] == [
         "crop_id", "plot_id",
     ]
+
+
+def test_partial_saved_action_signature_is_completed_not_silently_shortened():
+    from minecraft_mod_ai.typed_action_authoring import author_action_metadata
+
+    class Coder:
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            assert data_name == "ui_action_input_argument_type"
+            return {"type": "int"}
+
+    metadata = author_action_metadata(Coder(), {
+        "server_action": {
+            "intent": "modify(crop_id, growth_delta)",
+            "inputs": [{"name": "crop_id", "type": "string", "label": "Crop",
+                        "max_length": 32, "choices": []}],
+        },
+    })
+    assert [field["name"] for field in metadata["inputs"]] == [
+        "crop_id", "growth_delta",
+    ]
+    assert metadata["inputs"][0]["max_length"] == 32
+    assert metadata["inputs"][1]["type"] == "int"
