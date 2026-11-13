@@ -333,10 +333,27 @@ def _validate_archive_members(
     label: str,
     allow_links: bool,
 ) -> None:
+    from pathlib import PurePosixPath
+
     destination_root = destination.resolve()
+    links = {
+        PurePosixPath(member.name)
+        for member in members
+        if member.issym() or member.islnk()
+    }
     for member in members:
-        if member.isdev():
-            raise JDTLSBootstrapError(f"Unsafe device entry in {label} archive: {member.name!r}.")
+        # A tar extractor follows previously extracted symlinks. Checking each
+        # name with resolve() BEFORE extracting misses later members written
+        # through that link. No member may live underneath an archive link.
+        archive_name = PurePosixPath(member.name)
+        if any(parent in links for parent in archive_name.parents):
+            raise JDTLSBootstrapError(
+                f"ARCHIVE_ENTRY_UNDER_LINK in {label}: {member.name!r}."
+            )
+        if not (member.isfile() or member.isdir() or member.issym() or member.islnk()):
+            raise JDTLSBootstrapError(
+                f"Unsupported special entry in {label} archive: {member.name!r}."
+            )
         candidate = (destination / member.name).resolve()
         try:
             candidate.relative_to(destination_root)
