@@ -142,9 +142,9 @@ def test_python_and_node_wait_condition_registries_match_exactly() -> None:
     assert "block_at requires an explicit expected block name" in _bridge_source()
 
 
-// The Node bridge is the final transport authority. JavaScript Number()
-// converts null, booleans and empty strings into plausible coordinates and
-// counts; the bridge must instead require actual JSON numeric scalars.
+# The Node bridge is the final transport authority. JavaScript Number()
+# converts null, booleans and empty strings into plausible coordinates and
+# counts; the bridge must instead require actual JSON numeric scalars.
 def test_mineflayer_bridge_refuses_coerced_numeric_and_text_arguments() -> None:
     source = _bridge_source()
     assert 'typeof value !== "number"' in source
