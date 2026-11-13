@@ -552,6 +552,87 @@ def normalize_runtime_value_manifest(manifest, behaviors):
     return normalized
 
 
+
+_IMMUTABLE_COLLECTION_MUTATORS = frozenset({
+    "put", "putAll", "remove", "clear", "replace", "replaceAll",
+    "compute", "computeIfAbsent", "computeIfPresent", "merge",
+    "add", "addAll", "set", "sort", "removeIf", "retainAll",
+    "removeAll", "setValue", "sort",
+})
+_IMMUTABLE_COLLECTION_VIEWS = frozenset({
+    "get", "values", "keySet", "entrySet", "iterator", "listIterator",
+    "next", "getValue", "getKey", "subList", "reversed",
+})
+
+
+def _reject_immutable_runtime_mutation(raw, consumers, immutable_names, behavior_id):
+    """Reject direct, aliased and nested mutators on host-authored immutable data.
+
+    Map.ofEntries/List.of and their nested collections cannot be mutated.
+    A model-generated consumer may alias them through a local or get()/view()
+    chain. A fresh mutable copy (new HashMap<>(data)) is independent and is
+    not tainted. This is independent of the gameplay-effect verifier.
+    """
+    from .java_region_parser import _text
+
+    def is_immutable(node, aliases):
+        if node is None:
+            return False
+        if node.type == "identifier":
+            return _text(raw, node) in aliases
+        if node.type == "method_invocation":
+            member = node.child_by_field_name("name")
+            return (
+                member is not None
+                and _text(raw, member) in _IMMUTABLE_COLLECTION_VIEWS
+                and is_immutable(node.child_by_field_name("object"), aliases)
+            )
+        if node.type == "field_access":
+            return is_immutable(node.child_by_field_name("object"), aliases)
+        if node.type in {"parenthesized_expression", "cast_expression",
+                         "array_access", "ternary_expression"}:
+            return any(is_immutable(child, aliases) for child in node.named_children)
+        # A constructor produces a new owner, not an alias of its argument.
+        return False
+
+    for consumer in consumers:
+        aliases = set(immutable_names)
+
+        def inspect(node):
+            if node is None or node.type in {
+                    "class_declaration", "lambda_expression", "method_declaration"}:
+                return
+            if node.type == "variable_declarator":
+                name = node.child_by_field_name("name")
+                value = node.child_by_field_name("value")
+                if name is not None:
+                    identifier = _text(raw, name)
+                    if is_immutable(value, aliases):
+                        aliases.add(identifier)
+                    else:
+                        aliases.discard(identifier)
+            if node.type == "assignment_expression":
+                left = node.child_by_field_name("left")
+                right = node.child_by_field_name("right")
+                if left is not None and left.type == "identifier":
+                    identifier = _text(raw, left)
+                    if is_immutable(right, aliases):
+                        aliases.add(identifier)
+                    else:
+                        aliases.discard(identifier)
+            if node.type == "method_invocation":
+                member = node.child_by_field_name("name")
+                if (member is not None
+                        and _text(raw, member) in _IMMUTABLE_COLLECTION_MUTATORS
+                        and is_immutable(node.child_by_field_name("object"), aliases)):
+                    raise ValueError(
+                        "SOURCE_RUNTIME_IMMUTABLE_CONFIGURATION_MUTATED: "
+                        + behavior_id)
+            for child in node.named_children:
+                inspect(child)
+
+        inspect(consumer.child_by_field_name("body"))
+
 def verify_materialized_runtime_values(
         source: str, behaviors, *, required_manifest=None, required_plans=None) -> dict:
     """Verify actual Java producer-to-consumer wiring after compiler repair.
@@ -708,31 +789,8 @@ def verify_materialized_runtime_values(
             verify_callback_value_uses(
                 behavior, active, [_text(raw, condition), _text(raw, effect)])
             if immutable_config_inputs:
-                # java.util.Map.ofEntries and List.of produce immutable values.
-                # A model may emit a syntactically valid mutator on these
-                # values; that fails at runtime with UnsupportedOperationException.
-                # Detect this misuse without forbidding legitimate mutations
-                # to independent game-world receivers.
-                immutable_mutators = {
-                    "put", "putAll", "remove", "clear", "replace",
-                    "replaceAll", "compute", "computeIfAbsent",
-                    "computeIfPresent", "merge", "add", "addAll",
-                    "set", "sort", "removeIf", "retainAll",
-                    "removeAll",
-                }
-                pending_effect = [effect.child_by_field_name("body")]
-                while pending_effect:
-                    operation = pending_effect.pop()
-                    if operation.type == "method_invocation":
-                        receiver = operation.child_by_field_name("object")
-                        member = operation.child_by_field_name("name")
-                        if (receiver is not None and member is not None
-                                and _text(raw, receiver) in immutable_config_inputs
-                                and _text(raw, member) in immutable_mutators):
-                            raise ValueError(
-                                "SOURCE_RUNTIME_IMMUTABLE_CONFIGURATION_MUTATED: "
-                                + behavior_id)
-                    pending_effect.extend(operation.named_children)
+                _reject_immutable_runtime_mutation(
+                    raw, (condition, effect), immutable_config_inputs, behavior_id)
             from .host_java_statement_author import _executable_effect
             effect_body = _text(raw, effect.child_by_field_name("body"))
             if not _executable_effect(effect_body):

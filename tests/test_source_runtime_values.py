@@ -476,6 +476,50 @@ def test_compiler_valid_map_mutation_cannot_be_used_as_a_gameplay_effect():
         )
 
 
+@pytest.mark.parametrize("which", ["alias", "nested", "predicate"])
+def test_immutable_authored_data_cannot_be_mutated_through_alias_or_predicate(which):
+    b, source, _method, local = _java_with_data_producer()
+    if which == "alias":
+        invalid = source.replace(
+            "world.applyData(" + local + ");",
+            "java.util.Map alias = " + local + "; alias.put(\"bad\", 3L);",
+        )
+    elif which == "nested":
+        source = source.replace(
+            'java.util.Map.entry("alpha", 1L)',
+            'java.util.Map.entry("alpha", java.util.List.of(1L))',
+        )
+        invalid = source.replace(
+            "world.applyData(" + local + ");",
+            '((java.util.List)' + local + '.get("alpha")).add(3L);',
+        )
+    else:
+        invalid = source.replace(
+            "return " + local + '.containsKey("alpha");',
+            "return " + local + '.put("alpha", 3L) != null;',
+        )
+    with pytest.raises(ValueError, match="IMMUTABLE_CONFIGURATION_MUTATED"):
+        verify_materialized_runtime_values(
+            invalid, [b],
+            required_manifest={"b1": ["assigned_table"]},
+            required_plans=_fixture_producer_plans(source),
+        )
+
+
+def test_explicit_mutable_copy_does_not_inherit_immutable_source_ownership():
+    b, source, _method, local = _java_with_data_producer()
+    copied = source.replace(
+        "world.applyData(" + local + ");",
+        "java.util.Map copy = new java.util.HashMap(" + local + ");"
+        'copy.put("new", 5L); world.applyData(copy);',
+    )
+    verify_materialized_runtime_values(
+        copied, [b],
+        required_manifest={"b1": ["assigned_table"]},
+        required_plans=_fixture_producer_plans(source),
+    )
+
+
 def test_host_member_feature_without_missing_runtime_reads_has_no_fake_plans():
     b = behavior(reads=())
     source = (
