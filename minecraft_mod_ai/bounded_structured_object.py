@@ -107,12 +107,13 @@ def generate_bounded_fixed_object(
         )
         if not isinstance(reply, Mapping):
             raise ValueError("BOUNDED_OBJECT_RESPONSE_MAPPING_REQUIRED")
-        # The structured transport itself rejects undeclared keys. Projecting
-        # here additionally supports direct fake-model testing of this adapter.
-        subset = {field: reply[field] for field in page["properties"] if field in reply}
-        Draft202012Validator(page).validate(subset)
-        if set(subset) & set(accepted):
+        # Never discard unexpected model fields. Even when required keys exist,
+        # an extra key may carry user-requested semantics that were incorrectly
+        # assigned to an unsupported location. Validate the WHOLE model reply
+        # before merging it into accepted immutable pages.
+        Draft202012Validator(page).validate(dict(reply))
+        if set(reply) & set(accepted):
             raise ValueError("BOUNDED_OBJECT_DUPLICATE_FIELD")
-        accepted.update(subset)
+        accepted.update(reply)
     Draft202012Validator(response_schema).validate(accepted)
     return accepted

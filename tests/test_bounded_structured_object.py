@@ -143,3 +143,24 @@ def test_large_field_count_does_not_impose_total_record_limit():
     assert len(pages) > 1
     assert sum(len(page["properties"]) for page in pages) == 120
     assert all(structured_output_token_ceiling(page) <= 4096 for page in pages)
+
+
+def test_fixed_object_pager_does_not_project_away_extra_model_fields(monkeypatch):
+    schema = _large_schema()
+    from minecraft_mod_ai import fixed_template_generation
+
+    def generate(_router, _role, messages, *, response_schema, **kwargs):
+        return {
+            **{key: "value" for key in response_schema["properties"]},
+            "unbound_original_requirement": "important",
+        }
+
+    monkeypatch.setattr(
+        fixed_template_generation, "generate_fixed_template_value", generate,
+    )
+    with pytest.raises(ValidationError, match="Additional properties"):
+        generate_bounded_fixed_object(
+            object(), "planner", (),
+            response_schema=schema,
+            description="No silent semantic projection",
+        )

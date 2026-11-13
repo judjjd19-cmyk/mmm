@@ -332,3 +332,18 @@ def test_bounded_numeric_transport_rejects_out_of_range_oneof_value() -> None:
             _request(schema=schema),
         )
 
+
+
+def test_closed_schema_rejects_extra_semantic_output_without_dropping_it():
+    output = '{"name":"ok","count":1,"unexpected_gameplay_effect":"damage + 3"}'
+    with pytest.raises(StructuredOutputValidationError) as raised:
+        _validate(output)
+    assert raised.value.output == output
+    assert any("Additional properties are not allowed" in error
+               for error in raised.value.errors)
+
+
+def test_schema_recovery_refuses_prose_wrapped_object_with_extra_fields():
+    output = 'prefix {"name":"ok","count":1,"left_out":"important"} suffix'
+    with pytest.raises(StructuredOutputValidationError):
+        _validate(output)
