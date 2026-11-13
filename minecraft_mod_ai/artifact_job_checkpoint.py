@@ -239,16 +239,48 @@ def _restore_checkpoint(job, receipt, registry):
 from contextlib import contextmanager
 
 
-@contextmanager
-def _rollback_uncommitted_artifact(target, job, registry, baseline_ports):
-    """Restore target bytes if generation/validation fails before path proof commits.
+def _sidecar_publications(root, spec):
+    """Files a generator can publish or delete before its target is committed.
 
-    Publishing a file is not sufficient for a durable success checkpoint. A
-    model error, coverage failure, or validator rejection after publishing
-    must not strand a changed target with the previous path hash.
+    Coverage and authorship sidecars are emitted from inside Java generation;
+    legacy client-source retirement removes an existing source. They must
+    participate in the SAME rollback decision as the output and its ports.
     """
-    original = target.read_bytes() if target.is_file() else None
-    original_mode = (target.stat().st_mode & 0o777) if original is not None else None
+    from .construction_coverage import _authored_source_path, _coverage_path
+
+    bindings = spec.get("bindings") or {}
+    paths = []
+    if bindings.get("construction_behaviors_json"):
+        requirement = str(bindings.get("parent_requirement_id") or "")
+        if requirement:
+            paths.append(_coverage_path(root, requirement))
+    if spec.get("language") == "java":
+        path = str(spec.get("target_path") or "").replace("\\", "/")
+        paths.append(_authored_source_path(root, path))
+        if (str(spec.get("side") or "").upper() == "CLIENT"
+                and path.startswith("src/client/java/")
+                and "/client/generated/" in path):
+            paths.append(root / path.replace(
+                "src/client/java/", "src/main/java/", 1))
+    return tuple(dict.fromkeys(paths))
+
+
+@contextmanager
+def _rollback_uncommitted_artifact(target, job, registry, baseline_ports, sidecars=()):
+    """Restore ALL known candidate outputs on a failed pre-commit operation.
+
+    A materialized Java source, ownership proof or retired prior source is
+    never durable until the matching path checkpoint is published.
+    """
+    tracked = tuple(dict.fromkeys((target, *sidecars)))
+    originals = {}
+    for path in tracked:
+        if path.is_symlink():
+            raise ValueError("ARTIFACT_TRANSACTION_SYMLINK: " + str(path))
+        originals[path] = (
+            (path.read_bytes(), path.stat().st_mode & 0o777)
+            if path.is_file() else None
+        )
     committed = False
 
     def mark_committed():
@@ -260,24 +292,30 @@ def _rollback_uncommitted_artifact(target, job, registry, baseline_ports):
     except BaseException:
         job.status = "FAILED"
         if not committed:
-            # A generator may publish its outputs before the independent
-            # validator rejects it. Retain unrelated/previous graph ports.
             for name in job.produces:
                 if baseline_ports.get(name) is None:
                     candidate = registry.get(name)
                     if candidate is not None:
                         registry._retract_uncommitted(name, candidate)
-            if original is None:
-                target.unlink(missing_ok=True)
-            elif not target.is_file() or target.read_bytes() != original:
-                temp = target.with_name(f".{target.name}.{uuid4().hex}.rollback")
-                try:
-                    temp.parent.mkdir(parents=True, exist_ok=True)
-                    temp.write_bytes(original)
-                    temp.chmod(original_mode)
-                    temp.replace(target)
-                finally:
-                    temp.unlink(missing_ok=True)
+            for path in reversed(tracked):
+                original = originals[path]
+                if original is None:
+                    if path.is_symlink() or path.is_file():
+                        path.unlink()
+                    elif path.exists():
+                        raise ValueError(
+                            "ARTIFACT_ROLLBACK_UNEXPECTED_DIRECTORY: " + str(path))
+                    continue
+                data, mode = original
+                if path.is_symlink() or not path.is_file() or path.read_bytes() != data:
+                    temporary = path.with_name(f".{path.name}.{uuid4().hex}.rollback")
+                    try:
+                        temporary.parent.mkdir(parents=True, exist_ok=True)
+                        temporary.write_bytes(data)
+                        temporary.chmod(mode)
+                        temporary.replace(path)
+                    finally:
+                        temporary.unlink(missing_ok=True)
         raise
 
 
@@ -475,8 +513,9 @@ def execute_checkpointed_job(job, *, context, router, registry, base_dir, execut
                 'before_sha256': before, 'input_hash': prior['input_hash'],
             }
 
+        sidecars = _sidecar_publications(root, spec) if is_generator else ()
         with _rollback_uncommitted_artifact(
-                target, job, registry, baseline_ports) as mark_committed:
+                target, job, registry, baseline_ports, sidecars) as mark_committed:
             try:
                 receipt = execute(
                     job,

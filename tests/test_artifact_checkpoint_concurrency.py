@@ -302,3 +302,64 @@ def test_precommit_rejection_retracts_only_new_port_values(tmp_path, monkeypatch
     assert not registry.has("new-value")
     assert registry.get("unrelated") == original
     assert not (tmp_path / job.target_path).exists()
+
+
+def test_generator_sidecar_and_retired_java_are_rolled_back_before_checkpoint(tmp_path):
+    from minecraft_mod_ai.artifact_job_checkpoint import (
+        _rollback_uncommitted_artifact,
+        _sidecar_publications,
+    )
+    from minecraft_mod_ai.construction_coverage import (
+        _authored_source_path,
+        _coverage_path,
+    )
+
+    output = tmp_path / "src/client/java/author/client/generated/Generated.java"
+    output.parent.mkdir(parents=True)
+    legacy = tmp_path / "src/main/java/author/client/generated/Generated.java"
+    legacy.parent.mkdir(parents=True)
+    legacy.write_bytes(b"old compilable client source")
+    spec = {
+        "language": "java", "side": "CLIENT",
+        "target_path": output.relative_to(tmp_path).as_posix(),
+        "bindings": {
+            "parent_requirement_id": "owned-feature",
+            "construction_behaviors_json": '[{"behavior_id":"b1"}]',
+        },
+    }
+    sidecars = _sidecar_publications(tmp_path, spec)
+    authorship = _authored_source_path(tmp_path, spec["target_path"])
+    coverage = _coverage_path(tmp_path, "owned-feature")
+    assert set(sidecars) == {legacy, authorship, coverage}
+    authorship.parent.mkdir(parents=True)
+    authorship.write_bytes(b"previous authorship")
+    job = _job("transaction", spec["target_path"])
+    with pytest.raises(ValueError, match="LATE_REJECTION"):
+        with _rollback_uncommitted_artifact(
+                output, job, PortRegistry(), {}, sidecars):
+            output.write_bytes(b"uncommitted source")
+            legacy.unlink()
+            authorship.write_bytes(b"uncommitted authorship")
+            coverage.parent.mkdir(parents=True, exist_ok=True)
+            coverage.write_bytes(b"uncommitted coverage")
+            raise ValueError("LATE_REJECTION")
+    assert not output.exists()
+    assert legacy.read_bytes() == b"old compilable client source"
+    assert authorship.read_bytes() == b"previous authorship"
+    assert not coverage.exists()
+    assert job.status == "FAILED"
+
+
+def test_generator_sidecars_stay_published_after_checkpoint_commit(tmp_path):
+    from minecraft_mod_ai.artifact_job_checkpoint import _rollback_uncommitted_artifact
+
+    job = _job("complete", "target.java")
+    target = tmp_path / "target.java"
+    receipt = tmp_path / "coverage.json"
+    with _rollback_uncommitted_artifact(
+            target, job, PortRegistry(), {}, (receipt,)) as commit:
+        target.write_bytes(b"verified")
+        receipt.write_bytes(b"verified coverage")
+        commit()
+    assert target.read_bytes() == b"verified"
+    assert receipt.read_bytes() == b"verified coverage"
