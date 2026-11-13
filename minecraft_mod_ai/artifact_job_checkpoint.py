@@ -225,10 +225,29 @@ def _verify_retained_contribution(root, relative, current, checkpoint, operation
     raise ValueError(f'ARTIFACT_CHECKPOINT_TARGET_DRIFT: {relative}')
 
 
-def _restore_checkpoint(job, receipt, registry):
+def _restore_checkpoint(job, receipt, registry, validate_output=None):
+    """Revalidate a reused output before exposing it to dependent work.
+
+    A replayed checkpoint can predate stronger validators. Its old success
+    receipt is not authority to bypass the current graph contract.
+    """
     restored = deepcopy(receipt)
-    for port in restored["ports_published"].values():
-        registry.publish(TypedPort.from_dict(port))
+    if not isinstance(restored, dict) or restored.get("status") != "PASS":
+        raise ValueError("ARTIFACT_REUSED_RECEIPT_NOT_PASS")
+    published_new = []
+    try:
+        for raw in restored["ports_published"].values():
+            port = TypedPort.from_dict(raw)
+            if registry.get(port.name) is None:
+                published_new.append(port)
+            registry.publish(port)
+        if validate_output is not None:
+            validate_output(restored)
+    except BaseException:
+        job.status = "FAILED"
+        for port in reversed(published_new):
+            registry._retract_uncommitted(port.name, port)
+        raise
     restored["reuse"] = "VERIFIED_CHECKPOINT"
     job.status = "SUCCESS"
     job.rendered_output = restored["rendered_output"]
@@ -433,9 +452,11 @@ def execute_checkpointed_job(job, *, context, router, registry, base_dir, execut
                     if reusable[key] != prepared[key]:
                         raise ValueError(f'ARTIFACT_ADAPT_REQUIRED: changed template contribution for {job.job_id}')
                 reusable = {**reusable, 'validations': prepared['validations']}
+                restored = _restore_checkpoint(
+                    job, reusable, registry, validate_output)
                 if prior['input_hash'] != binding:
                     _update_reused_record(root, job.job_id, relative, {**prior, **input_record, 'receipt': reusable})
-                return _restore_checkpoint(job, reusable, registry)
+                return restored
             sources_match = all(previous_sources.get(path) == source_hashes.get(path)
                                 for path in previous_sources.keys() | source_hashes.keys())
             legacy_input_matches = legacy_context is not None and sources_match and prior['input_hash'] == digest({
@@ -495,9 +516,11 @@ def execute_checkpointed_job(job, *, context, router, registry, base_dir, execut
                         row for row in reusable["validations"]
                         if row.get("validator") != "resource_references"
                     ] + [validation]
+                restored = _restore_checkpoint(
+                    job, reusable, registry, validate_output)
                 if target_changed:
                     _update_reused_record(root, job.job_id, relative, {**prior, **input_record, 'receipt': reusable})
-                return _restore_checkpoint(job, reusable, registry)
+                return restored
             # Same approved inputs and verified output, new implementation:
             # regenerate under the normal target lock. Preserve old evidence
             # until a complete new receipt and target hash are committed.
@@ -529,6 +552,8 @@ def execute_checkpointed_job(job, *, context, router, registry, base_dir, execut
                 raise
 
             raise_if_model_execution_cancelled()
+            if not isinstance(receipt, dict) or receipt.get("status") != "PASS":
+                raise ValueError("ARTIFACT_GENERATION_NOT_PASS")
             if validate_output is not None:
                 validate_output(receipt)
             after = _current_sha256(target)

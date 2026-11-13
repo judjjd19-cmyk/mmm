@@ -363,3 +363,68 @@ def test_generator_sidecars_stay_published_after_checkpoint_commit(tmp_path):
         commit()
     assert target.read_bytes() == b"verified"
     assert receipt.read_bytes() == b"verified coverage"
+
+
+def test_checkpoint_cannot_record_success_from_a_failed_generator_receipt(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        "minecraft_mod_ai.artifact_job_checkpoint.load_template",
+        lambda _template_id: {"schema": "test"},
+    )
+    job = _job("failed", "out/failure.txt")
+    target = tmp_path / job.target_path
+
+    def execute(job, *, base_dir, **_kwargs):
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"failed candidate")
+        return {**_receipt(job), "status": "FAIL"}
+
+    with pytest.raises(ValueError, match="ARTIFACT_GENERATION_NOT_PASS"):
+        execute_checkpointed_job(
+            job, context={}, router=None, registry=PortRegistry(),
+            base_dir=tmp_path, execute=execute,
+        )
+    assert not target.exists()
+    assert _read_path_hash(tmp_path, job.target_path) is None
+
+
+def test_checkpoint_replay_rejects_current_validator_and_retracts_ports(
+        tmp_path, monkeypatch):
+    from minecraft_mod_ai.artifact_ports import TypedPort, PortKind
+
+    monkeypatch.setattr(
+        "minecraft_mod_ai.artifact_job_checkpoint.load_template",
+        lambda _template_id: {"schema": "test"},
+    )
+    created = _job("replay", "out/replay.txt")
+    created.produces = ("verified-port",)
+    port = TypedPort("verified-port", PortKind.GENERIC, "String", "old-output")
+
+    def execute(job, *, base_dir, port_registry, **_kwargs):
+        target = base_dir / job.target_path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"output")
+        port_registry.publish(port)
+        return {
+            **_receipt(job),
+            "ports_published": {port.name: port.to_dict()},
+        }
+
+    execute_checkpointed_job(
+        created, context={}, router=None, registry=PortRegistry(),
+        base_dir=tmp_path, execute=execute,
+    )
+    reused = _job("replay", "out/replay.txt")
+    reused.produces = ("verified-port",)
+    replay_registry = PortRegistry()
+
+    def reject(_receipt):
+        raise ValueError("CURRENT_VALIDATOR_REJECTED_OLD_OUTPUT")
+
+    with pytest.raises(ValueError, match="CURRENT_VALIDATOR_REJECTED"):
+        execute_checkpointed_job(
+            reused, context={}, router=None, registry=replay_registry,
+            base_dir=tmp_path, execute=execute, validate_output=reject,
+        )
+    assert reused.status == "FAILED"
+    assert not replay_registry.has(port.name)
+    assert _read_path_hash(tmp_path, "out/replay.txt") is not None
