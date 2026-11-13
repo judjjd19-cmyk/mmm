@@ -28,11 +28,42 @@ def _listener_invokes_handler(compact_body: str, marker: str,
             cursor += 1
         if depth == 0:
             listener = compact_body[begin:cursor - 1]
-            if (listener == "this::" + handler or (
-                "->" in listener and
-                re.search(r"\bthis\." + re.escape(handler) + r"\(", listener)
-            )):
+            if listener == "this::" + handler:
                 return True
+            if ("->" in listener and re.search(
+                    r"\bthis\." + re.escape(handler) + r"\(", listener)):
+                # A textual reference in an unreachable if(false) branch or
+                # inside a deferred nested lambda is not an event callback.
+                from .java_region_parser import _parse, _text
+                from .source_runtime_values import _reachable_handler_nodes
+
+                expression = listener.split("->", 1)[1]
+                body = (expression[1:-1]
+                        if expression.startswith("{") and expression.endswith("}")
+                        else expression + ";")
+                try:
+                    raw, tree = _parse(
+                        "class MmmListenerProof { void run() {" + body + "} }")
+                except ValueError:
+                    continue
+                owner = next(
+                    (node for node in tree.named_children
+                     if node.type == "class_declaration"), None)
+                method = next(
+                    (node for node in owner.child_by_field_name("body").named_children
+                     if node.type == "method_declaration"), None) if owner else None
+                if method is None:
+                    continue
+                for statement in _reachable_handler_nodes(
+                        raw, method.child_by_field_name("body")):
+                    if statement.type != "method_invocation":
+                        continue
+                    receiver = statement.child_by_field_name("object")
+                    member = statement.child_by_field_name("name")
+                    if (receiver is not None and member is not None
+                            and _text(raw, receiver) == "this"
+                            and _text(raw, member) == handler):
+                        return True
         start = position + len(marker)
 
 

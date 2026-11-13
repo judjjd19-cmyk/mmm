@@ -87,3 +87,32 @@ def test_verified_lambda_forwarding_to_exact_handler_is_supported():
         f"register(s -> this.handleBehavior{suffix}(s))",
     )
     validate_registered_event_sources(src, [{"behavior_id": "generic"}], _events())
+
+
+def test_literal_false_event_listener_does_not_prove_callback_activation():
+    suffix = hashlib.sha256(b"generic").hexdigest()[:20]
+    source = _source().replace(
+        f"register(this::handleBehavior{suffix})",
+        f"register(s -> {{ if (false) this.handleBehavior{suffix}(s); }})",
+    )
+    with pytest.raises(ValueError, match="INSPECTED_HOOK_NOT_REGISTERED"):
+        validate_registered_event_sources(source, [{"behavior_id": "generic"}], _events())
+
+
+def test_nested_uninvoked_lambda_does_not_prove_callback_activation():
+    suffix = hashlib.sha256(b"generic").hexdigest()[:20]
+    source = _source().replace(
+        f"register(this::handleBehavior{suffix})",
+        f"register(s -> {{ Runnable later = () -> this.handleBehavior{suffix}(s); }})",
+    )
+    with pytest.raises(ValueError, match="INSPECTED_HOOK_NOT_REGISTERED"):
+        validate_registered_event_sources(source, [{"behavior_id": "generic"}], _events())
+
+
+def test_reachable_conditional_lambda_can_forward_selected_event():
+    suffix = hashlib.sha256(b"generic").hexdigest()[:20]
+    source = _source().replace(
+        f"register(this::handleBehavior{suffix})",
+        f"register(s -> {{ if (s != null) this.handleBehavior{suffix}(s); }})",
+    )
+    validate_registered_event_sources(source, [{"behavior_id": "generic"}], _events())
