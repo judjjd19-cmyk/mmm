@@ -452,3 +452,35 @@ def test_checkpoint_rejects_in_project_symlink_target_before_generation(tmp_path
         )
     assert attempted == []
     assert owner.read_bytes() == b"owner bytes"
+
+
+def test_disjoint_jobs_serialize_on_same_evidence_sidecar(tmp_path):
+    from threading import Event
+    from minecraft_mod_ai.artifact_job_checkpoint import _locked_artifact_targets
+
+    shared = tmp_path / ".mmm" / "construction_coverage" / "same.json"
+    entered = Event()
+    release = Event()
+    second_entered = Event()
+
+    def first():
+        with _locked_artifact_targets(
+                tmp_path, "producer-a", "src/A.java", (shared,)):
+            entered.set()
+            assert release.wait(timeout=3)
+
+    def second():
+        assert entered.wait(timeout=3)
+        with _locked_artifact_targets(
+                tmp_path, "producer-b", "src/B.java", (shared,)):
+            second_entered.set()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first_future = pool.submit(first)
+        second_future = pool.submit(second)
+        assert entered.wait(timeout=3)
+        assert not second_entered.wait(timeout=0.05)
+        release.set()
+        first_future.result(timeout=3)
+        second_future.result(timeout=3)
+    assert second_entered.is_set()

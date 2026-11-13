@@ -255,7 +255,7 @@ def _restore_checkpoint(job, receipt, registry, validate_output=None):
     return restored
 
 
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 
 
 def _sidecar_publications(root, spec):
@@ -282,6 +282,27 @@ def _sidecar_publications(root, spec):
             paths.append(root / path.replace(
                 "src/client/java/", "src/main/java/", 1))
     return tuple(dict.fromkeys(paths))
+
+
+@contextmanager
+def _locked_artifact_targets(root, job_id, relative, sidecars=()):
+    """Serialize writers across ALL owned paths, including shared evidence.
+
+    Two jobs can own disjoint Java files while publishing the same requirement
+    sidecar. Locking only the Java targets permits a late rollback to erase
+    another job's committed proof. Acquire path locks in sorted lexical order
+    to avoid lock inversion between independent parallel jobs.
+    """
+    job_lock, _target_lock = _locks_for(root, job_id, relative)
+    owned = {relative}
+    for path in sidecars:
+        if not path.is_relative_to(root):
+            raise ValueError("ARTIFACT_TRANSACTION_SIDECAR_ESCAPE")
+        owned.add(path.relative_to(root).as_posix())
+    with job_lock, ExitStack() as locks:
+        for name in sorted(owned):
+            locks.enter_context(_locks_for(root, job_id, name)[1])
+        yield
 
 
 @contextmanager
@@ -410,12 +431,12 @@ def execute_checkpointed_job(job, *, context, router, registry, base_dir, execut
         'template_inputs': template_inputs,
     })
     target_inputs = _generator_target_inputs(template, spec, context) if is_generator else {}
-    job_lock, target_lock = _locks_for(root, job.job_id, relative)
+    sidecars = _sidecar_publications(root, spec) if is_generator else ()
 
-    # Job identity and target identity are the only checkpoint collision domains.
-    # Different jobs writing different targets do not share a project-wide lock, so
-    # expensive model/render/template execution and checkpoint commits can overlap.
-    with job_lock, target_lock:
+    # Lock all exact publication identities rather than using one project-wide
+    # mutex. Jobs with distinct sources remain parallel unless they share a
+    # requirement coverage file, authorship receipt or retiring client source.
+    with _locked_artifact_targets(root, job.job_id, relative, sidecars):
         current = _current_sha256(target)
         prior = _read_job_record(root, job.job_id, relative)
         recorded = _read_path_hash(root, relative)
@@ -547,7 +568,6 @@ def execute_checkpointed_job(job, *, context, router, registry, base_dir, execut
                 'before_sha256': before, 'input_hash': prior['input_hash'],
             }
 
-        sidecars = _sidecar_publications(root, spec) if is_generator else ()
         with _rollback_uncommitted_artifact(
                 target, job, registry, baseline_ports, sidecars) as mark_committed:
             try:
