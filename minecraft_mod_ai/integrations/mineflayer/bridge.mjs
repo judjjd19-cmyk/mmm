@@ -40,21 +40,22 @@ function requireBot() {
 }
 
 function finiteNumber(value, label) {
-  const number = Number(value);
-  if (!Number.isFinite(number)) throw new Error(`Invalid ${label}`);
-  return number;
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    throw new Error(`Invalid ${label}: JSON number required`);
+  }
+  return value;
 }
 
 function boundedInteger(value, label, min, max) {
-  const number = Number(value);
-  if (!Number.isInteger(number) || number < min || number > max) {
-    throw new Error(`Invalid ${label}`);
+  if (typeof value !== "number" || !Number.isSafeInteger(value) ||
+      value < min || value > max) {
+    throw new Error(`Invalid ${label}: bounded JSON integer required`);
   }
-  return number;
+  return value;
 }
 
 function safeRegistryName(value, label = "registry name") {
-  const name = String(value || "").toLowerCase();
+  const name = typeof value === "string" ? value.toLowerCase() : "";
   if (!/^[a-z0-9_.-]+(?::[a-z0-9_./-]+)?$/.test(name) || name.length > 120) {
     throw new Error(`Invalid ${label}`);
   }
@@ -100,17 +101,17 @@ function abortBot(current, reason) {
 
 async function connect(params) {
   if (bot) throw new Error("Mineflayer bot is already connected");
-  const host = String(params.host || "127.0.0.1");
-  const port = Number(params.port || 25565);
-  const username = String(params.username || "MMMTestBot");
+  const host = params.host ?? "127.0.0.1";
+  const port = params.port ?? 25565;
+  const username = params.username ?? "MMMTestBot";
   const resolvedTarget = resolveTargetVersion(params);
-  if (!["127.0.0.1", "localhost"].includes(host)) {
+  if (typeof host !== "string" || !["127.0.0.1", "localhost"].includes(host)) {
     throw new Error("The local MMM profile permits Mineflayer only on localhost");
   }
-  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+  if (typeof port !== "number" || !Number.isSafeInteger(port) || port < 1 || port > 65535) {
     throw new Error("Invalid Minecraft server port");
   }
-  if (!/^[A-Za-z0-9_]{1,16}$/.test(username)) {
+  if (typeof username !== "string" || !/^[A-Za-z0-9_]{1,16}$/.test(username)) {
     throw new Error("Invalid Minecraft bot username");
   }
 
@@ -204,7 +205,7 @@ async function walkTo(params) {
   const x = finiteNumber(params.x, "walk target x");
   const y = finiteNumber(params.y, "walk target y");
   const z = finiteNumber(params.z, "walk target z");
-  const range = Math.max(1, Math.min(4, finiteNumber(params.range || 1, "walk range")));
+  const range = Math.max(1, Math.min(4, finiteNumber(params.range ?? 1, "walk range")));
   await current.pathfinder.goto(new goals.GoalNear(x, y, z, range));
   return status();
 }
@@ -227,7 +228,7 @@ async function useItem() {
 async function attackEntity(params) {
   const current = requireBot();
   const allowedName = safeRegistryName(params.name, "entity name");
-  const maxDistance = Math.max(1, Math.min(32, finiteNumber(params.max_distance || 8, "entity distance")));
+  const maxDistance = Math.max(1, Math.min(32, finiteNumber(params.max_distance ?? 8, "entity distance")));
   const entity = current.nearestEntity(candidate => {
     const name = String(candidate.name || candidate.mobType || "").toLowerCase();
     return name === allowedName.toLowerCase() && candidate.position.distanceTo(current.entity.position) <= maxDistance;
@@ -250,8 +251,8 @@ function inventory() {
 
 function chat(params) {
   const current = requireBot();
-  const message = String(params.message || "");
-  if (!message || message.length > 120 || /[\r\n\u0000-\u001f]/.test(message)) {
+  const message = params.message;
+  if (typeof message !== "string" || !message || message.length > 120 || /[\r\n\u0000-\u001f]/.test(message)) {
     throw new Error("Invalid chat message");
   }
   if (message.trimStart().startsWith("/")) {
