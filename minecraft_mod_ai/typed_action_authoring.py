@@ -579,9 +579,13 @@ def author_action_metadata(router, record, *, budget=None, source_sections=None,
                            requested_prompt=""):
     saved_action = record.get("server_action")
     selected = _selected_action_arguments(record)
+    signature_operands = _call_style_action_arguments(record)
     if isinstance(saved_action, Mapping):
         saved_action = validate_action_metadata(saved_action)
-        if saved_action["inputs"] or not selected:
+        # The small model may have saved an empty form while keeping the
+        # actual source ABI as do_action(arg_one, arg_two) in its intent.
+        # An empty inputs array does not waive those explicit operands.
+        if saved_action["inputs"] or not (selected or signature_operands):
             return saved_action
     state_context = {}
     if source_sections is not None:
@@ -600,9 +604,12 @@ def author_action_metadata(router, record, *, budget=None, source_sections=None,
             })
     ask = _action_input_asker(router, record, budget, state_context, requested_prompt)
     if isinstance(saved_action, Mapping):
+        operands = list(dict.fromkeys([*(signature_operands or ()), *selected]))
         return validate_action_metadata({
             "intent": saved_action["intent"],
-            "inputs": _author_named_action_inputs(ask, selected, state_context, client_input=True),
+            "inputs": _author_named_action_inputs(
+                ask, operands, state_context, client_input=bool(selected),
+            ),
         })
     title, inputs = _author_prose_action_inputs(
         ask, record=record, state_context=state_context,
@@ -912,7 +919,8 @@ def migrate_ui_action_plan(router, plan, *, minecraft_version=""):
             or is_presentation_only_interaction(row, state) for row in rows)
         and expected == existing
         and not any(isinstance(row.get("server_action"), Mapping)
-                    and not row["server_action"]["inputs"] and _selected_action_arguments(row)
+                    and not row["server_action"]["inputs"]
+                    and (_selected_action_arguments(row) or _call_style_action_arguments(row))
                     for row in rows)
     ):
         return plan
