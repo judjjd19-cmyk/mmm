@@ -9,7 +9,8 @@ import pytest
 
 from minecraft_mod_ai.host_callback_body import author_callback_body
 from minecraft_mod_ai.host_typed_state_values import (
-    lower_typed_java_value, typed_value_schema,
+    lower_typed_java_value,
+    typed_value_schema,
 )
 
 
@@ -97,6 +98,25 @@ def test_verified_callback_can_supply_a_live_input_to_a_state_writer():
     )
     assert "example.AuthoredStateModel.writeState_world_label(selected);" in source
     assert router.calls[1][1]["oneOf"][1]["properties"]["source_id"]["enum"] == ["v0"]
+
+
+def test_canonical_writes_can_consume_typed_values_from_source_owned_maps():
+    frame = _frame()
+    frame["prefix"] = "private boolean apply(example.Target target, java.util.Map policy) {\n"
+    frame["host_runtime_value_inputs"] = [{
+        "name": "policy", "type": "java.util.Map", "observation": "policy_table",
+        "key_types": {"enabled": "boolean", "label": "java.lang.String", "weight": "long"},
+    }]
+    messages = _verified_source()
+    task = json.loads(messages[0]["content"])
+    task["verified_event_callback"]["parameters"].append("java.util.Map")
+    messages[0]["content"] = json.dumps(task)
+    router = Router([{"source_id": "v0"}, {"source_id": "v0"}])
+    source = author_callback_body(router, messages, data_name="configuration_values",
+                                  frame=frame, effect_receipt=True)
+    assert 'writeState_unlock((java.lang.Boolean) policy.get("enabled"));' in source
+    assert 'writeState_world_label((java.lang.String) policy.get("label"));' in source
+    assert 'policy.get("weight")' not in source
 
 
 @pytest.mark.parametrize("row,java_type,expected", [

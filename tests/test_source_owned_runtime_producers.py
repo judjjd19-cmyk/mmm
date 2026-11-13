@@ -59,7 +59,7 @@ def test_unrelated_behavior_cannot_borrow_source_observer():
         )
 
 
-def test_first_pass_materializes_source_values_before_authoring_consumers(monkeypatch, tmp_path):
+def test_first_pass_materializes_source_values_before_authoring_consumers(tmp_path):
     from test_host_rule_feature import TICKS, compile_run, index
 
     from minecraft_mod_ai.first_pass_java_source import compose_first_pass_java
@@ -67,50 +67,63 @@ def test_first_pass_materializes_source_values_before_authoring_consumers(monkey
 
     behavior = {"behavior_id": "b1", "intent": "Apply the configured threshold",
                 "trigger": "When game time reaches the threshold",
-                "effects": "Update the world using the configured value",
-                "runtime_state_reads": ["game_time", "threshold_table"],
+                "effects": "Store the label from the configured catalog",
+                "runtime_state_reads": ["game_time", "threshold_table", "label_catalog"],
+                "state_writes": ["label"],
                 "event_binding": TICKS + "#END_LEVEL_TICK"}
     symbols = index()
     graph = build_source_work_graph([behavior], producer_obligations=[{
         "behavior_id": "b1", "name": "threshold_table", "reason": "no_inspected_semantic_source",
     }], inspected_hooks=callback_interfaces(symbols))
     state = {}
+    state_access = [{"owner": "example.AuthoredStateModel", "methods": [{
+        "name": "writeState_label", "signature": "public static void writeState_label(String value);",
+    }]}]
     context = {"authoring_contract": {}, "symbols": symbols, "host_source_owned": True,
-               "source_owned_work_graph": graph, "incremental_state": state}
+               "source_owned_work_graph": graph, "incremental_state": state, "host_state_access": state_access}
     spec = {"language": "java", "target_path": "src/main/java/example/Bridge.java", "side": "COMMON",
             "requirement": "Use the configured threshold table",
             "bindings": {"package_name": "example", "class_name": "Bridge", "request_feature_entrypoint": True}}
 
     class Router:
         def generate_structured_data(self, role, messages, *, data_name, parameters):
+            task = json.loads(messages[-1]["content"])
             if data_name.startswith("runtime_value_kind_"):
                 return {"source_kind": "authored_configuration"}
             if data_name.startswith("runtime_value_config_"):
-                return {"json_value": '{"limit": 7}'}
+                return {"json_value": ('{"limit": 7}' if task["missing_value"] == "threshold_table"
+                                       else '["selected"]')}
+            if "_predicate_" in data_name:
+                runtime = {row["observation"]: row for row in task["runtime_values"]}
+                time = next(key for key, (_, expression) in task["numeric_sources"].items()
+                            if expression == runtime["game_time"]["name"])
+                return {"map_id": runtime["threshold_table"]["name"], "key": "limit",
+                        "operator": "==", "right_id": time}
+            if "_required_state_label_" in data_name:
+                source_id, = task["verified_value_sources"]
+                return {"source_id": source_id}
             raise AssertionError(data_name)
 
         def generate_java_source(self, *args, **kwargs):
             raise AssertionError("Runtime producers must use source data, not Java member completions")
 
-    def consumers(_router, messages, *, frame, predicate, **kwargs):
-        task = json.loads(messages[-1]["content"])
-        rows = {row["observation"]: row for row in task["bound_runtime_values"]}
-        assert rows["game_time"]["type"] == "long"
-        data = rows["threshold_table"]
-        assert data["type"] == "java.util.Map" and data["key_types"] == {"limit": "long"}
-        condition = f'return ((Number){data["name"]}.get("limit")).longValue() == {rows["game_time"]["name"]};'
-        effect = "serverLevel.effects++; return true;"
-        return frame["prefix"] + (condition if predicate else effect) + frame["suffix"]
-
-    monkeypatch.setattr("minecraft_mod_ai.host_callback_body.author_indexed_callback_body", consumers)
     source = compose_first_pass_java(Router(), spec, [], construction_context=context, behaviors=[behavior])
     assert 'java.util.Map.entry("limit", 7L)' in source
+    assert 'java.util.List.of("selected")' in source
     assert "this.produceRuntime" in source
-    assert state["required_runtime_value_producers"] == {"b1": ["threshold_table"]}
+    assert state["required_runtime_value_producers"] == {"b1": ["label_catalog", "threshold_table"]}
     compile_run(tmp_path, source, """
         var world = new ServerLevel();
-        tick(world, 6L); check(world.effects == 0);
-        tick(world, 7L); check(world.effects == 1);
-        tick(world, 7L); check(world.effects == 1);
-        tick(world, 8L); check(world.effects == 1);
-    """)
+        tick(world, 6L); check(AuthoredStateModel.writes == 0);
+        tick(world, 7L); check(AuthoredStateModel.writes == 1);
+        check("selected".equals(AuthoredStateModel.label));
+        tick(world, 7L); check(AuthoredStateModel.writes == 1);
+        tick(world, 8L); check(AuthoredStateModel.writes == 1);
+    """, extra_sources={"example/AuthoredStateModel.java": """
+        package example;
+        public class AuthoredStateModel {
+            public static int writes;
+            public static String label;
+            public static void writeState_label(String value) { label = value; writes++; }
+        }
+    """})

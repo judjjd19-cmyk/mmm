@@ -752,6 +752,7 @@ def compose_first_pass_java(
                             "observation": slot["source_name"],
                             "producer_value_ref": slot["task_id"],
                             "key_types": producer.get("key_types", {}),
+                            "item_types": producer.get("item_types", []),
                         })
                         units.append({
                             "kind": "method", "name": producer["name"],

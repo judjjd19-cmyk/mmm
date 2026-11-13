@@ -649,8 +649,11 @@ def _author_predicate(router, scoped, name, frame, correction, verified, rejecte
                 "operator": {"type": "string", "enum": relations},
                 "right_id": {"type": "string", "enum": [right_id]},
             })]
+    sampled_numbers = {value for _, value in numbers.values() if value in observed}
     from .source_runtime_values import collection_predicate_options
-    collection_options = collection_predicate_options(runtime_inputs, numbers)
+    collection_numbers = ({key: value for key, value in numbers.items() if value[1] in sampled_numbers}
+                          if clock else numbers)
+    collection_options = collection_predicate_options(runtime_inputs, collection_numbers)
     options.extend(collection_options)
     if frame.get("host_callback_api") and (
             not options or (len(runtime_inputs) > 2 and not collection_options)):
@@ -667,7 +670,7 @@ def _author_predicate(router, scoped, name, frame, correction, verified, rejecte
     def lower(row):
         if "map_id" in row:
             from .source_runtime_values import lower_collection_predicate
-            expression = lower_collection_predicate(row, runtime_inputs, numbers)
+            expression = lower_collection_predicate(row, runtime_inputs, collection_numbers)
         elif "verified_call_id" in row:
             expression = by_id[row["verified_call_id"]]
         elif "left_id" in row:
@@ -690,7 +693,8 @@ def _author_predicate(router, scoped, name, frame, correction, verified, rejecte
         if clock:
             import re
             references = set(re.findall(r"[A-Za-z_$][A-Za-z0-9_$]*", expression))
-            if observed.isdisjoint(references) or not required_clock_sources <= references:
+            if (not (sampled_numbers or observed) & references
+                    or not required_clock_sources <= references):
                 raise ValueError("CALLBACK_CLOCK_PREDICATE_REQUIRES_RUNTIME_VALUE")
         if not runtime_inputs:
             validate_runtime_observation_predicate(scoped, expression)
@@ -708,6 +712,7 @@ def _author_predicate(router, scoped, name, frame, correction, verified, rejecte
                     "the whole condition. A source_id is a real numeric input or "
                     "observation. The host renders the comparison and literal."),
                     "verified_candidates": verified, "numeric_sources": numbers,
+                    "runtime_values": runtime_inputs,
                     **({"runtime_flags": observed_flags} if observed_flags else {}),
                     **({"runtime_strings": strings} if strings else {})},
                 lower=lower)

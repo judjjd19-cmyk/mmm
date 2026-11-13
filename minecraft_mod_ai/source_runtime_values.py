@@ -393,6 +393,7 @@ def plan_runtime_value(
         provenance = "model_authored_configuration_unverified"
         key_types = ({key: _java_type(child) for key, child in value.items()}
                      if isinstance(value, dict) else {})
+        item_types = [_java_type(child) for child in value] if isinstance(value, list) else []
     else:
         expression = _request(
             router, _LIVE_SCHEMA, evidence,
@@ -415,8 +416,10 @@ def plan_runtime_value(
             raise ValueError("SOURCE_RUNTIME_LIVE_REPAIR_TYPE_MISMATCH")
         provenance = "checked_callback_member_type_unverified"
         key_types = {}
+        item_types = []
     return {
         "key_types": key_types,
+        "item_types": item_types,
         "name": runtime_value_method(behavior_id, source_name),
         "source_name": source_name,
         "java_type": result_type, "expression": expression,
