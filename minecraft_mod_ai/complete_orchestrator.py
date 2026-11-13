@@ -393,6 +393,30 @@ class CompletePipelineResult:
         return asdict(self)
 
 
+def _owned_receipt_file(project_root: Path, raw: str) -> Path | None:
+    """Validate the declared lexical owner before resolving a file path.
+
+    A symlink alias can point at identical bytes but is not the output path
+    actually owned by the producer. Never let such aliases satisfy a cached
+    generation receipt.
+    """
+    root = project_root.resolve()
+    declared = Path(raw).expanduser()
+    if not declared.is_absolute():
+        declared = root / declared
+    if not declared.is_relative_to(root):
+        return None
+    actual = declared.resolve()
+    if not actual.is_relative_to(root):
+        return None
+    if (declared.is_symlink() or any(
+            parent.is_symlink()
+            for parent in declared.parents
+            if parent != root and parent.is_relative_to(root))):
+        return None
+    return actual if actual.is_file() else None
+
+
 class CompleteProductionOrchestrator:
     """Approved request -> deterministic source -> build -> runtime -> release."""
 
@@ -1035,7 +1059,7 @@ class CompleteProductionOrchestrator:
                 )
                 runtime_config = self._runtime_profile(run_root, memory)
                 runtime_manager = MinecraftRuntimeManager(run_root, config_path=runtime_config)
-                launcher_source = Path(options.server_launcher).expanduser().resolve()
+                launcher_source = Path(options.server_launcher).expanduser()
                 if not launcher_source.is_file() or launcher_source.is_symlink():
                     raise CompleteProductionError('server_launcher must be a regular file.')
                 prepared = runtime_manager.prepare_instance(
@@ -3448,18 +3472,12 @@ class CompleteProductionOrchestrator:
         root = project_root.resolve()
         hashes: dict[str, str] = {}
         for raw in receipt_output_paths(receipt):
-            path = Path(raw)
-            candidate = path.resolve() if path.is_absolute() else (root / path).resolve()
-            try:
-                relative = candidate.relative_to(root).as_posix()
-            except ValueError as exc:
+            candidate = _owned_receipt_file(root, raw)
+            if candidate is None:
                 raise CompleteProductionError(
-                    f"Generation receipt output escaped project root: {raw}"
-                ) from exc
-            if not candidate.is_file() or candidate.is_symlink():
-                raise CompleteProductionError(
-                    f"Generation receipt output is missing or unsafe: {candidate}"
+                    f"Generation receipt output is missing, aliased or unsafe: {raw}"
                 )
+            relative = candidate.relative_to(root).as_posix()
             hashes[relative] = file_sha256(candidate)
         bound = dict(receipt)
         bound["_mmm_output_hashes"] = dict(sorted(hashes.items()))
@@ -3479,18 +3497,10 @@ class CompleteProductionOrchestrator:
         root = project_root.resolve()
         current_hashes: dict[str, str] = {}
         for raw in receipt_output_paths(receipt):
-            path = Path(raw)
-            candidate = (
-                path.resolve()
-                if path.is_absolute()
-                else (root / path).resolve()
-            )
-            try:
-                relative = candidate.relative_to(root).as_posix()
-            except ValueError:
+            candidate = _owned_receipt_file(root, raw)
+            if candidate is None:
                 return False
-            if not candidate.is_file() or candidate.is_symlink():
-                return False
+            relative = candidate.relative_to(root).as_posix()
             current_hashes[relative] = file_sha256(candidate)
 
         if set(bound_hashes) != set(current_hashes):
@@ -3512,7 +3522,7 @@ class CompleteProductionOrchestrator:
 
     @staticmethod
     def _source_package_receipt(path: str) -> dict[str, Any]:
-        target = Path(path).expanduser().resolve()
+        target = Path(path).expanduser()
         if not target.is_file() or target.is_symlink():
             raise CompleteProductionError(
                 'Source package did not produce a regular ZIP file.'
@@ -3543,7 +3553,7 @@ class CompleteProductionOrchestrator:
                 expected = item.get('sha256')
                 if not isinstance(raw, str) or not isinstance(expected, str):
                     return False
-                path = Path(raw).expanduser().resolve()
+                path = Path(raw).expanduser()
                 if (
                     not path.is_file()
                     or path.is_symlink()
@@ -3591,7 +3601,7 @@ class CompleteProductionOrchestrator:
             raise CompleteProductionError(
                 'Entity receipt contains no geometry for Blockbench review.'
             )
-        path = Path(raw).expanduser().resolve()
+        path = Path(raw).expanduser()
         if not path.is_file() or path.is_symlink():
             raise CompleteProductionError(
                 'Entity geometry is missing or unsafe before Blockbench review.'
@@ -3612,7 +3622,7 @@ class CompleteProductionOrchestrator:
             or not isinstance(expected, str)
         ):
             return False
-        path = Path(raw).expanduser().resolve()
+        path = Path(raw).expanduser()
         return (
             path.is_file()
             and not path.is_symlink()
@@ -3632,7 +3642,7 @@ class CompleteProductionOrchestrator:
             or not isinstance(manifest_sha256, str)
         ):
             return False
-        root = Path(raw).expanduser().resolve()
+        root = Path(raw).expanduser()
         if not root.is_dir() or root.is_symlink():
             return False
         for item in members:
@@ -3669,7 +3679,7 @@ class CompleteProductionOrchestrator:
         expected = receipt.get('sha256')
         if not isinstance(raw, str) or not isinstance(expected, str):
             return False
-        path = Path(raw).expanduser().resolve()
+        path = Path(raw).expanduser()
         if not path.is_file() or path.is_symlink():
             return False
         return file_sha256(path) == expected
@@ -3789,12 +3799,8 @@ class CompleteProductionOrchestrator:
             expected = receipt.get('sha256')
             if not isinstance(raw, str) or not isinstance(expected, str):
                 return False
-            path = (project_root / raw).resolve()
-            try:
-                path.relative_to(project_root.resolve())
-            except ValueError:
-                return False
-            return path.is_file() and (not path.is_symlink()) and (file_sha256(path) == expected)
+            path = _owned_receipt_file(project_root, raw)
+            return path is not None and file_sha256(path) == expected
         passed_research = {str(receipt.get('module_id')): (str(receipt.get('shard_sha256', '')), str(receipt.get('corpus_sha256', ''))) for receipt in research_ledger_receipts if receipt.get('status') in {'WRITTEN', 'VERIFIED_EXISTING'} and research_file_matches(receipt)}
         gradle_passed = CompleteProductionOrchestrator._full_gradle_build_receipt_passed(
             build_report
