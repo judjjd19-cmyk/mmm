@@ -45,6 +45,9 @@ def _listener_invokes_handler(compact_body: str, marker: str,
                     raw, tree = _parse(
                         "class MmmListenerProof { void run() {" + body + "} }")
                 except ValueError:
+                    # Advance even for malformed AI-authored listeners. A
+                    # retrying scan at the same marker would loop forever.
+                    start = position + len(marker)
                     continue
                 owner = next(
                     (node for node in tree.named_children

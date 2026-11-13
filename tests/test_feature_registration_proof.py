@@ -132,3 +132,16 @@ def test_reachable_registrar_still_proves_listener_connection():
     call = f"ServerTickEvents.{FIELD}.register(this::handleBehavior{suffix});"
     source = _source().replace(call, "if (true) { " + call + " }")
     validate_registered_event_sources(source, [{"behavior_id": "generic"}], _events())
+
+
+def test_invalid_listener_fragment_must_not_hang_registration_proof():
+    from minecraft_mod_ai.feature_registration_proof import _listener_invokes_handler
+
+    # The source parser rejects the malformed Java expression. The scanner
+    # must advance, then examine subsequent registration candidates.
+    marker = "Event.EVENT.register("
+    body = (
+        "Event.EVENT.register(s->{this.handleBehaviorID(??);});"
+        "Event.EVENT.register(this::handleBehaviorID);"
+    )
+    assert _listener_invokes_handler(body, marker, "handleBehaviorID")
