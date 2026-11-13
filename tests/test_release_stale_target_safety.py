@@ -84,3 +84,51 @@ def test_regular_stale_directory_is_replaced_normally(tmp_path):
 
     assert replace_stale_directory_target(old, publish) == "ok"
     assert (old / "new.txt").read_bytes() == b"new"
+
+
+def test_failed_zip_rebuild_restores_previous_verified_bytes(tmp_path):
+    old = tmp_path / "verified.zip"
+    old.write_bytes(b"last-verified-package")
+
+    def broken():
+        old.write_bytes(b"partial-corrupt-new-package")
+        raise RuntimeError("package renderer failed")
+
+    with pytest.raises(RuntimeError, match="renderer failed"):
+        replace_stale_file_target(old, broken)
+    assert old.read_bytes() == b"last-verified-package"
+    assert not list(tmp_path.glob(".*.previous"))
+
+
+def test_failed_directory_rebuild_restores_previous_verified_tree(tmp_path):
+    old = tmp_path / "verified-download"
+    old.mkdir()
+    (old / "retained.json").write_bytes(b"valid manifest")
+
+    def broken():
+        old.mkdir()
+        (old / "incomplete.txt").write_text("not a release")
+        raise RuntimeError("distribution interrupted")
+
+    with pytest.raises(RuntimeError, match="interrupted"):
+        replace_stale_directory_target(old, broken)
+    assert (old / "retained.json").read_bytes() == b"valid manifest"
+    assert not (old / "incomplete.txt").exists()
+
+
+@pytest.mark.parametrize("directory", [False, True])
+def test_packager_returning_without_creating_output_is_failure(tmp_path, directory):
+    old = tmp_path / ("release-dir" if directory else "release.zip")
+    if directory:
+        old.mkdir()
+        (old / "valid.txt").write_bytes(b"retained")
+        replacement = replace_stale_directory_target
+    else:
+        old.write_bytes(b"retained")
+        replacement = replace_stale_file_target
+    with pytest.raises(CompleteProductionError, match="missing or unsafe"):
+        replacement(old, lambda: {"status": "PACKAGED"})
+    if directory:
+        assert (old / "valid.txt").read_bytes() == b"retained"
+    else:
+        assert old.read_bytes() == b"retained"
