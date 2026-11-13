@@ -221,6 +221,23 @@ def test_strict_schema_rejects_ambiguous_multiple_valid_embedded_objects() -> No
         _validate(output)
 
 
+@pytest.mark.parametrize("output", [
+    'prefix {"outer":{"name":"ok","count":1}, "broken": } suffix',
+    'prefix {"name":"wrong","count":,"nested":{"name":"ok","count":1}} suffix',
+    'prefix [{"name":"ok","count":1}, INVALID] suffix',
+])
+def test_schema_recovery_must_not_extract_nested_value_from_invalid_parent(output):
+    with pytest.raises(StructuredOutputValidationError):
+        _validate(output)
+
+
+def test_schema_recovery_handles_braces_inside_json_strings():
+    output = 'prefix {"name":"hello { world }","count":1} suffix'
+    assert json.loads(_validate(output)) == {"name": "hello { world }", "count": 1}
+
+
+
+
 def test_json_without_schema_is_still_strictly_validated() -> None:
     request = GenerationRequest(
         messages=({"role": "user", "content": "json only"},),

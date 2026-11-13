@@ -441,6 +441,45 @@ def _schema_errors(
     )
 
 
+def _top_level_json_starts(output: str, starts: tuple[str, ...]) -> list[int]:
+    """Find only top-level JSON roots, never children of a malformed parent.
+
+    A small decoder may wrap an otherwise valid value in prose or markdown.
+    However, taking a schema-valid nested value out of a broken outer object
+    would silently discard the intended output envelope and its obligations.
+    Track delimiters while ignoring braces inside quoted JSON strings.
+    """
+    depth: list[str] = []
+    quoted = False
+    escaped = False
+    candidates: list[int] = []
+    for index, char in enumerate(output):
+        if quoted:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                quoted = False
+            continue
+        if char == '"':
+            quoted = True
+        elif char in "{[":
+            if not depth and char in starts:
+                candidates.append(index)
+            depth.append(char)
+        elif char in "}]":
+            if not depth:
+                continue
+            expected = "}" if depth[-1] == "{" else "]"
+            if char != expected:
+                # Malformed parent: do not reclassify its nested children as
+                # independent top-level candidates.
+                return candidates
+            depth.pop()
+    return candidates
+
+
 def _extract_schema_valid_embedded_value(
     output: str,
     response_schema: Mapping[str, Any],
@@ -458,9 +497,7 @@ def _extract_schema_valid_embedded_value(
     decoder = json.JSONDecoder()
     valid: list[Any] = []
     seen: set[str] = set()
-    for index, character in enumerate(output):
-        if character not in starts:
-            continue
+    for index in _top_level_json_starts(output, starts):
         try:
             value, _end = decoder.raw_decode(output[index:])
         except json.JSONDecodeError:
