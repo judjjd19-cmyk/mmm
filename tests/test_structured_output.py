@@ -347,3 +347,21 @@ def test_schema_recovery_refuses_prose_wrapped_object_with_extra_fields():
     output = 'prefix {"name":"ok","count":1,"left_out":"important"} suffix'
     with pytest.raises(StructuredOutputValidationError):
         _validate(output)
+
+
+def test_schema_transport_rejects_valid_second_draft_after_invalid_first():
+    output = ('first {"name":"wrong","count":"invalid"} '
+              'revised {"name":"right","count":3}')
+    with pytest.raises(StructuredOutputValidationError):
+        _validate(output)
+
+
+def test_parser_owned_research_rejects_two_conflicting_top_level_drafts():
+    output = (
+        'draft {"research_note":{"domain_id":"r","claims":["old"],'
+        '"gaps":[],"next_queries":[],"sufficient":true}} '
+        'final {"research_note":{"domain_id":"r","claims":["new"],'
+        '"gaps":[],"next_queries":[],"sufficient":true}}'
+    )
+    with pytest.raises(StructuredOutputValidationError):
+        _validate(output, _request(schema=_RESEARCH_SCHEMA))

@@ -223,17 +223,17 @@ def _parser_owned_design_section_schema(schema: Mapping[str, Any] | None) -> boo
 
 
 def _extract_embedded_object(output: str) -> dict[str, Any] | None:
+    """Only recover one independent object, never choose among AI drafts."""
     decoder = json.JSONDecoder()
-    for index, character in enumerate(output):
-        if character != "{":
-            continue
+    decoded = []
+    for index in _top_level_json_starts(output, ("{",)):
         try:
             value, _end = decoder.raw_decode(output[index:])
         except json.JSONDecodeError:
             continue
         if isinstance(value, dict):
-            return value
-    return None
+            decoded.append(value)
+    return decoded[0] if len(decoded) == 1 else None
 
 
 def _canonical_research_envelope(value: Mapping[str, Any]) -> dict[str, Any]:
@@ -447,22 +447,22 @@ def _extract_schema_valid_embedded_value(
         return None
 
     decoder = json.JSONDecoder()
-    valid: list[Any] = []
-    seen: set[str] = set()
+    decoded: list[Any] = []
     for index in _top_level_json_starts(output, starts):
         try:
             value, _end = decoder.raw_decode(output[index:])
         except json.JSONDecodeError:
             continue
-        value, _unicode_changed = _normalize_unicode_scalars(value)
-        if _schema_errors(value, response_schema):
-            continue
-        key = json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)
-        if key in seen:
-            continue
-        seen.add(key)
-        valid.append(value)
-    return valid[0] if len(valid) == 1 else None
+        decoded.append(value)
+        if len(decoded) > 1:
+            # A schema-invalid first draft and schema-valid second draft are
+            # still contradictory model output. The host may not silently
+            # decide which top-level answer the user intended.
+            return None
+    if len(decoded) != 1:
+        return None
+    value, _unicode_changed = _normalize_unicode_scalars(decoded[0])
+    return value if not _schema_errors(value, response_schema) else None
 
 
 def validate_structured_output(
