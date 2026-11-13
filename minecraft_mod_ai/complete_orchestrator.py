@@ -1995,7 +1995,8 @@ class CompleteProductionOrchestrator:
                             return False
                         specification = canonical_specification_input(job.canonical_leaf, inputs)
                         if specification.get("language") == "java":
-                            return bool(specification.get("slots"))
+                            from .construction_classpath import java_job_requires_target_classpath
+                            return java_job_requires_target_classpath(specification)
                         from .task_template_catalog import load_template
 
                         return bool(load_template(job.canonical_leaf).get("resource_contract"))
