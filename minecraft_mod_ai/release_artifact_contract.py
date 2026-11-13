@@ -44,11 +44,25 @@ def generation_receipt_sort_key(value: Any) -> tuple[str, str, str]:
     )
 
 
+def _checked_stale_target(target: Path) -> Path:
+    """Reject a symlink at any hop BEFORE deleting a prior release artifact.
+
+    Path.resolve() follows the final link, so checking is_symlink() after
+    resolve would be too late: it could delete an external user file or tree.
+    """
+    path = target.expanduser().absolute()
+    if any(node.is_symlink() for node in (path, *path.parents)):
+        raise CompleteProductionError(
+            f"Stale package target traverses a symlink: {path}"
+        )
+    return path
+
+
 def replace_stale_file_target(
     target: Path,
     action: Callable[[], Any],
 ) -> Any:
-    path = target.expanduser().resolve()
+    path = _checked_stale_target(target)
     if path.exists():
         if path.is_symlink() or not path.is_file():
             raise CompleteProductionError(
@@ -62,7 +76,7 @@ def replace_stale_directory_target(
     target: Path,
     action: Callable[[], Any],
 ) -> Any:
-    path = target.expanduser().resolve()
+    path = _checked_stale_target(target)
     if path.exists():
         if path.is_symlink() or not path.is_dir():
             raise CompleteProductionError(
