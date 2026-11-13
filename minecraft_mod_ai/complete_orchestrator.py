@@ -3632,7 +3632,7 @@ class CompleteProductionOrchestrator:
     @staticmethod
     def _cached_download_bundle_exists(receipt: Any) -> bool:
         """Bind every package member and the manifest to exact disk bytes."""
-        from .final_artifact import _canonical_sha256
+        from .final_artifact import _canonical_sha256, _safe_existing_directory, _safe_existing_file
 
         if not isinstance(receipt, dict) or receipt.get('status') != 'PASS':
             return False
@@ -3643,8 +3643,8 @@ class CompleteProductionOrchestrator:
                 or not isinstance(members, list)
                 or not isinstance(manifest_sha256, str)):
             return False
-        root = Path(raw).expanduser()
-        if not root.is_dir() or root.is_symlink():
+        root = _safe_existing_directory(raw)
+        if root is None:
             return False
 
         manifest_payload = {
@@ -3665,8 +3665,10 @@ class CompleteProductionOrchestrator:
                     or not isinstance(expected, str) or not expected):
                 return False
             names.append(name)
-            target = root / name
-            if not target.is_file() or target.is_symlink():
+            if name == 'bundle-receipt.json':
+                return False
+            target = _safe_existing_file(root / name)
+            if target is None:
                 return False
             if file_sha256(target) != expected:
                 return False
@@ -3677,8 +3679,8 @@ class CompleteProductionOrchestrator:
         if {item.name for item in root.iterdir()} != set(names) | {'bundle-receipt.json'}:
             return False
 
-        manifest_path = root / 'bundle-receipt.json'
-        if not manifest_path.is_file() or manifest_path.is_symlink():
+        manifest_path = _safe_existing_file(root / 'bundle-receipt.json')
+        if manifest_path is None:
             return False
         try:
             persisted = json.loads(manifest_path.read_text(encoding='utf-8'))
@@ -3688,16 +3690,16 @@ class CompleteProductionOrchestrator:
 
     @staticmethod
     def _cached_package_exists(receipt: Any, *, path_key: str) -> bool:
+        from .final_artifact import _safe_existing_file
+
         if not isinstance(receipt, dict) or receipt.get('status') != 'PACKAGED':
             return False
         raw = receipt.get(path_key)
         expected = receipt.get('sha256')
         if not isinstance(raw, str) or not isinstance(expected, str):
             return False
-        path = Path(raw).expanduser()
-        if not path.is_file() or path.is_symlink():
-            return False
-        return file_sha256(path) == expected
+        path = _safe_existing_file(raw)
+        return path is not None and file_sha256(path) == expected
 
     @staticmethod
     def _cached_build_exists(
@@ -3714,8 +3716,10 @@ class CompleteProductionOrchestrator:
         raw = build.get('jar_path')
         if not isinstance(raw, str):
             return False
-        path = Path(raw).expanduser()
-        if not path.is_file() or path.is_symlink():
+        from .final_artifact import _safe_existing_file
+
+        path = _safe_existing_file(raw)
+        if path is None:
             return False
         expected = build.get('jar_sha256')
         if not isinstance(expected, str) or file_sha256(path) != expected:
@@ -3729,9 +3733,9 @@ class CompleteProductionOrchestrator:
         if raw_report is not None:
             if not isinstance(raw_report, str):
                 return False
-            report = Path(raw_report).expanduser()
+            report = _safe_existing_file(raw_report)
             expected_report = build.get('gametest_report_sha256')
-            if (not report.is_file() or report.is_symlink()
+            if (report is None
                     or not isinstance(expected_report, str)
                     or file_sha256(report) != expected_report):
                 return False
