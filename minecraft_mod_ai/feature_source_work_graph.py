@@ -312,3 +312,22 @@ def runtime_observer_methods(graph: Mapping[str, Any], behavior_id: str) -> list
             "required_action": str(row.get("evidence", {}).get("required_action") or ""),
         })
     return result
+
+def require_runtime_observers(graph, behavior, missing):
+    """Resolve a missing read only to its own pending source-work task.
+
+    This does not mark the task verified or invent a world-state getter. If a
+    source-work obligation is absent, the existing provenance failure wins.
+    """
+    from .host_rule_provenance import RuleMissingRuntimeProducer
+
+    owner = str(behavior.get("behavior_id") or "")
+    requested = tuple(dict.fromkeys(behavior.get("runtime_state_reads") or ()))
+    failures = {str(row.get("name") or ""): dict(row) for row in missing}
+    slots = {row["source_name"]: row for row in runtime_observer_methods(graph, owner)}
+    if (not failures or not set(failures) <= set(requested)
+            or not set(failures) <= set(slots)
+            or any(row.get("reason") != "no_inspected_semantic_source"
+                   for row in failures.values())):
+        raise RuleMissingRuntimeProducer(owner, list(missing))
+    return [slots[name] for name in requested if name in failures]
