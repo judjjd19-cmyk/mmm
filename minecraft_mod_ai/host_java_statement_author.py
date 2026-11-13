@@ -14,8 +14,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from .construction_source_repair import validate_generated_java_source
-from .java_region_parser import _parse
-
+from .java_region_parser import _parse, _text
 
 _STATEMENT_SCHEMA = {
     "type": "object",
@@ -83,16 +82,35 @@ def _top_level_terminates_method(fragment: str) -> bool:
 
 
 def _executable_effect(source: str) -> bool:
-    """Prevent an effects handler from being admitted as an empty return stub."""
-    _, root = _parse("class MmmEffectFrame { void f() {\n" + source + "\n} }")
-    pending = [root]
+    """Require a possible external effect on a path reachable in this member."""
+    from .host_callback_body import _effect_operation
+
+    raw, root = _parse("class MmmEffectFrame { void f() {\n" + source + "\n} }")
+    method = root.named_children[0].child_by_field_name("body").named_children[0]
+    pending = [method.child_by_field_name("body")]
     while pending:
         node = pending.pop()
-        if node.type in {
-            "method_invocation", "assignment_expression", "update_expression",
-            "object_creation_expression", "throw_statement",
-        }:
-            return True
+        if node.type in {"class_body", "lambda_expression", "return_statement", "throw_statement"}:
+            continue
+        if node.type in {"if_statement", "while_statement"}:
+            condition = node.child_by_field_name("condition")
+            text = _text(raw, condition).strip("() \t\r\n")
+            body = node.child_by_field_name("consequence") or node.child_by_field_name("body")
+            alternate = node.child_by_field_name("alternative")
+            if body is not None and text != "false":
+                pending.append(body)
+            if alternate is not None and text != "true":
+                pending.append(alternate)
+            continue
+        if node.type == "expression_statement" and node.named_children:
+            expression = node.named_children[0]
+            operation = {"method_invocation": "call", "assignment_expression": "assign"}.get(expression.type)
+            if operation and _effect_operation(operation, _text(raw, node)):
+                return True
+            if (expression.type == "update_expression" and expression.named_children
+                    and expression.named_children[0].type in {"field_access", "array_access"}):
+                return True
+            continue
         pending.extend(node.named_children)
     return False
 
@@ -229,7 +247,8 @@ def author_java_callback_statements(
                 if not deferred_now:
                     trial = frame["prefix"] + "\n".join([*statements, statement]) + frame["suffix"]
                     from .host_typed_state_access import (
-                        validate_host_state_access, validate_behavior_state_provenance,
+                        validate_behavior_state_provenance,
+                        validate_host_state_access,
                     )
                     contracts = frame.get("host_state_access", ())
                     validate_host_state_access(trial, contracts)
