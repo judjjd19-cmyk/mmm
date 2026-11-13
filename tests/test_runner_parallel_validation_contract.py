@@ -421,7 +421,7 @@ def test_stale_main_source_set_shape_cannot_certify_current_provider_receipt(
     assert _host_gametest_contract(project) is None
 
 
-def test_explicit_gametest_success_without_native_xml_gets_host_attestation(
+def test_explicit_gametest_success_without_native_xml_fails_closed(
     tmp_path: Path,
 ) -> None:
     _reset()
@@ -450,10 +450,10 @@ def test_explicit_gametest_success_without_native_xml_gets_host_attestation(
     runner._run = run_with_terminal_summary
     report = runner.build(project, run_gametest=True)
 
-    assert report.passed
-    assert report.gametest_mode == "explicit_task"
-    assert report.gametest_report is not None
-    assert Path(report.gametest_report).name == "mmm-gametest-attestation.xml"
+    assert not report.passed
+    assert report.gametest_mode is None
+    assert report.gametest_report is None
+    assert report.error_code == "GAMETEST_EVIDENCE_MISSING"
 
 
 def test_target_distribution_api_uses_explicit_version_and_sha(tmp_path: Path) -> None:
@@ -595,7 +595,7 @@ def test_fallback_discovers_real_gradle_task_instead_of_hardcoding_server(
     assert "gametest" in _FakeGradleRunner.run_calls
 
 
-def test_log_only_integrated_gametest_reconstructs_host_bound_xml(
+def test_log_only_integrated_gametest_reruns_for_native_xml(
     tmp_path: Path,
 ) -> None:
     _reset()
@@ -612,12 +612,12 @@ def test_log_only_integrated_gametest_reconstructs_host_bound_xml(
     report = runner.build(project, run_gametest=True)
 
     assert report.passed
-    assert report.gametest_mode == "integrated_build"
+    assert report.gametest_mode == "explicit_task"
     assert report.gametest_task == "runGameTest"
     assert report.gametest_report is not None
-    assert Path(report.gametest_report).name == "mmm-gametest-attestation.xml"
-    assert "gametest" not in _FakeGradleRunner.run_calls
-    assert "gametest_capabilities" not in _FakeGradleRunner.run_calls
+    assert Path(report.gametest_report).name == "gametest-report.xml"
+    assert "gametest" in _FakeGradleRunner.run_calls
+    assert "gametest_capabilities" in _FakeGradleRunner.run_calls
 
 
 def test_log_summary_cannot_create_evidence_without_host_contract(
@@ -641,7 +641,7 @@ def test_log_summary_cannot_create_evidence_without_host_contract(
     ) is None
 
 
-def test_log_only_gametest_reconstructs_contract_when_bootstrap_receipt_is_missing(
+def test_log_only_gametest_cannot_prove_exact_host_testcase_without_xml(
     tmp_path: Path,
 ) -> None:
     project = _project(tmp_path, "receipt-missing", "8.10.2", "f" * 64)
@@ -665,8 +665,7 @@ def test_log_only_gametest_reconstructs_contract_when_bootstrap_receipt_is_missi
         project / "build/gametest-report.xml",
     )
 
-    assert report is not None
-    assert report.name == "mmm-gametest-attestation.xml"
+    assert report is None
 
 
 def test_log_only_gametest_rejects_tampered_host_source_without_bootstrap(
@@ -716,7 +715,7 @@ def test_native_fabric_testcase_with_provider_namespace_is_preserved(tmp_path: P
     assert _structured_gametest_report(project, project / "unavailable.log", native) == native
 
 
-def test_native_passing_xml_with_noncanonical_testcase_is_canonicalized(
+def test_native_passing_xml_with_noncanonical_testcase_requires_new_run(
     tmp_path: Path,
 ) -> None:
     _reset()
@@ -733,16 +732,44 @@ def test_native_passing_xml_with_noncanonical_testcase_is_canonicalized(
     report = runner.build(project, run_gametest=True)
 
     assert report.passed
-    assert report.gametest_mode == "integrated_build"
+    assert report.gametest_mode == "explicit_task"
     assert report.gametest_task == "runGameTest"
     assert report.gametest_report is not None
     report_path = Path(report.gametest_report)
-    assert report_path.name == "mmm-gametest-attestation.xml"
+    assert report_path.name == "gametest-report.xml"
     assert "MmmDebugFixtureModGameTests.generatedRegistriesAreLive" in (
         report_path.read_text(encoding="utf-8")
     )
-    assert "gametest_capabilities" not in _FakeGradleRunner.run_calls
+    assert "gametest_capabilities" in _FakeGradleRunner.run_calls
+    assert "gametest" in _FakeGradleRunner.run_calls
     assert "gametest" not in _FakeGradleRunner.run_calls
+
+
+def test_aggregate_success_with_unrelated_native_testcase_does_not_fabricate_proof(
+    tmp_path: Path,
+) -> None:
+    project = _project(tmp_path, "unrelated-test", "8.10.2", "f" * 64)
+    _install_host_gametest_fixture(project, include_bootstrap=False)
+    native = project / "build/gametest-report.xml"
+    native.parent.mkdir(parents=True, exist_ok=True)
+    native.write_text(
+        '<testsuite tests="2" failures="0" errors="0" skipped="0">'
+        '<testcase name="minecraft:unrelated_test_1"/>'
+        '<testcase name="minecraft:unrelated_test_2"/>'
+        '</testsuite>',
+        encoding="utf-8",
+    )
+    log = project / ".minecraft_ai/logs/gradle-build.log"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    log.write_text(
+        "> Task :runGameTest\\n"
+        "========= 2 GAME TESTS COMPLETE IN 1.0 s ======================\\n"
+        "All 2 required tests passed :)\\n"
+        "BUILD SUCCESSFUL\\n",
+        encoding="utf-8",
+    )
+    assert _structured_gametest_report(project, log, native) is None
+    assert not (project / "build/mmm-gametest-attestation.xml").exists()
 
 
 def test_generic_native_xml_without_required_pass_summary_is_not_evidence(
