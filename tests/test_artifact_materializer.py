@@ -248,3 +248,24 @@ def test_block_scaffold_includes_real_block_item_types_for_recipe_results(tmp_pa
         package_name=package,
     )
     assert blocks.read_text(encoding="utf-8") == updated
+
+
+@pytest.mark.parametrize("link_parent", [False, True])
+def test_materializer_rejects_symlink_targets_without_modifying_owner(tmp_path, link_parent):
+    owned = tmp_path / "owned"
+    owned.mkdir()
+    target = owned / "existing.txt"
+    target.write_bytes(b"unchanged")
+
+    if link_parent:
+        alias_dir = tmp_path / "linked-dir"
+        alias_dir.symlink_to(owned, target_is_directory=True)
+        alias = alias_dir / "existing.txt"
+    else:
+        alias = tmp_path / "linked-file.txt"
+        alias.symlink_to(target)
+
+    with pytest.raises(MaterializeError, match="TARGET_SYMLINK"):
+        materialize_whole_file(alias, "invalid", base_dir=tmp_path)
+    assert target.read_bytes() == b"unchanged"
+    assert alias.is_symlink() if not link_parent else alias_dir.is_symlink()

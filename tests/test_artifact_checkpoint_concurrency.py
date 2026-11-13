@@ -428,3 +428,27 @@ def test_checkpoint_replay_rejects_current_validator_and_retracts_ports(
     assert reused.status == "FAILED"
     assert not replay_registry.has(port.name)
     assert _read_path_hash(tmp_path, "out/replay.txt") is not None
+
+
+def test_checkpoint_rejects_in_project_symlink_target_before_generation(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        "minecraft_mod_ai.artifact_job_checkpoint.load_template",
+        lambda _template_id: {"schema": "test"},
+    )
+    owner = tmp_path / "owned.txt"
+    owner.write_bytes(b"owner bytes")
+    alias = tmp_path / "alias.txt"
+    alias.symlink_to(owner)
+    attempted = []
+
+    def execute(job, **_kwargs):
+        attempted.append(job.job_id)
+        raise AssertionError("untrusted symlink should fail before execution")
+
+    with pytest.raises(ValueError, match="ARTIFACT_TARGET_SYMLINK"):
+        execute_checkpointed_job(
+            _job("alias", "alias.txt"), context={}, router=None,
+            registry=PortRegistry(), base_dir=tmp_path, execute=execute,
+        )
+    assert attempted == []
+    assert owner.read_bytes() == b"owner bytes"

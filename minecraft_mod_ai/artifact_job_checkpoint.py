@@ -376,9 +376,20 @@ def execute_checkpointed_job(job, *, context, router, registry, base_dir, execut
         target_relative = spec['target_path']
     else:
         target_relative = job.target_path
-    target = (root / target_relative).resolve()
+    # Path materialization and checkpoint ownership must use the same
+    # lexical target identity. Resolving a symlink before checking it can
+    # allow a model-created alias to overwrite an unrelated source file.
+    raw_target = Path(target_relative)
+    if not raw_target.is_absolute():
+        raw_target = root / raw_target
+    target = raw_target.resolve()
     if not target.is_relative_to(root):
         raise ValueError("ARTIFACT_TARGET_ESCAPE")
+    if raw_target.is_symlink() or any(
+            parent.is_symlink()
+            for parent in raw_target.parents
+            if parent != root and parent.is_relative_to(root)):
+        raise ValueError("ARTIFACT_TARGET_SYMLINK")
     relative = target.relative_to(root).as_posix()
     definition = job.to_dict()
     for name in ("status", "validation_receipts", "rendered_output"):

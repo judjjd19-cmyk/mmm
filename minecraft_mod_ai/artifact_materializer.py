@@ -48,10 +48,19 @@ def _sha256(data: bytes) -> str:
 
 def _resolve_path(path: Path | str, base_dir: Path | None = None) -> Path:
     p = Path(path)
-    if base_dir is not None and not p.is_absolute():
-        p = base_dir / p
-    if base_dir is not None and not p.resolve().is_relative_to(Path(base_dir).resolve()):
+    root = Path(base_dir).resolve() if base_dir is not None else None
+    if root is not None and not p.is_absolute():
+        p = root / p
+    if root is not None and not p.resolve().is_relative_to(root):
         raise MaterializeError(f"TARGET_ESCAPE: {p}")
+    # Neither the final file nor an in-project directory component may be a
+    # symlink. Otherwise the checkpoint hashes one resolved owner while the
+    # atomic replacement publishes bytes to a DIFFERENT lexical path.
+    if p.is_symlink() or (root is not None and any(
+            parent.is_symlink()
+            for parent in p.parents
+            if parent != root and parent.is_relative_to(root))):
+        raise MaterializeError(f"TARGET_SYMLINK: {p}")
     return p
 
 
