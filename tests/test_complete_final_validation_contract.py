@@ -817,8 +817,12 @@ def test_cached_download_bundle_validates_every_member_digest(tmp_path) -> None:
         "path": str(root),
         "artifact_sha256": "sha256:" + "a" * 64,
         "members": members,
-        "manifest_sha256": "sha256:" + "b" * 64,
+        "manifest_sha256": "",
     }
+    from minecraft_mod_ai.final_artifact import _canonical_sha256
+    receipt["manifest_sha256"] = _canonical_sha256({
+        k: v for k, v in receipt.items() if k not in {"path", "manifest_sha256"}
+    })
     (root / "bundle-receipt.json").write_text(
         __import__("json").dumps(
             {
@@ -1604,3 +1608,46 @@ def test_build_artifact_bundle_preserves_unresolved_release_state(tmp_path) -> N
     assert manifest["release_certified"] is False
 
 
+
+
+def test_cached_package_rejects_symlink_to_identical_verified_bytes(tmp_path):
+    package = tmp_path / "package.zip"
+    package.write_bytes(b"verified")
+    alias = tmp_path / "alias.zip"
+    alias.symlink_to(package)
+
+    receipt = {
+        "status": "PACKAGED", "path": str(alias),
+        "sha256": file_sha256(package),
+    }
+    assert not CompleteProductionOrchestrator._cached_package_exists(
+        receipt, path_key="path")
+
+
+def test_cached_download_bundle_rejects_manifest_substitution_and_unlisted_files(tmp_path):
+    import json
+    from minecraft_mod_ai.final_artifact import _canonical_sha256
+
+    root = tmp_path / "bundle"
+    root.mkdir()
+    member = root / "artifact.jar"
+    member.write_bytes(b"legitimate")
+    payload = {
+        "status": "PASS", "artifact_sha256": file_sha256(member),
+        "members": [{"path": "artifact.jar", "sha256": file_sha256(member),
+                     "size_bytes": member.stat().st_size}],
+    }
+    digest = _canonical_sha256(payload)
+    manifest = {**payload, "manifest_sha256": digest}
+    manifest_path = root / "bundle-receipt.json"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    receipt = {**manifest, "path": str(root)}
+    assert CompleteProductionOrchestrator._cached_download_bundle_exists(receipt)
+
+    (root / "hidden.txt").write_text("not in the manifest")
+    assert not CompleteProductionOrchestrator._cached_download_bundle_exists(receipt)
+    (root / "hidden.txt").unlink()
+
+    manifest["artifact_sha256"] = "sha256:" + "0" * 64
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    assert not CompleteProductionOrchestrator._cached_download_bundle_exists(receipt)

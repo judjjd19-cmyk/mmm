@@ -3631,32 +3631,52 @@ class CompleteProductionOrchestrator:
 
     @staticmethod
     def _cached_download_bundle_exists(receipt: Any) -> bool:
+        """Bind every package member and the manifest to exact disk bytes."""
+        from .final_artifact import _canonical_sha256
+
         if not isinstance(receipt, dict) or receipt.get('status') != 'PASS':
             return False
         raw = receipt.get('path')
         members = receipt.get('members')
         manifest_sha256 = receipt.get('manifest_sha256')
-        if (
-            not isinstance(raw, str)
-            or not isinstance(members, list)
-            or not isinstance(manifest_sha256, str)
-        ):
+        if (not isinstance(raw, str)
+                or not isinstance(members, list)
+                or not isinstance(manifest_sha256, str)):
             return False
         root = Path(raw).expanduser()
         if not root.is_dir() or root.is_symlink():
             return False
+
+        manifest_payload = {
+            key: value for key, value in receipt.items()
+            if key not in {'path', 'manifest_sha256'}
+        }
+        if _canonical_sha256(manifest_payload) != manifest_sha256:
+            return False
+
+        names = []
         for item in members:
             if not isinstance(item, dict):
                 return False
-            name = str(item.get('path') or '')
-            expected = str(item.get('sha256') or '')
-            if not name or Path(name).name != name or not expected:
+            name = item.get('path')
+            expected = item.get('sha256')
+            if (not isinstance(name, str)
+                    or not name or Path(name).name != name
+                    or not isinstance(expected, str) or not expected):
                 return False
+            names.append(name)
             target = root / name
             if not target.is_file() or target.is_symlink():
                 return False
             if file_sha256(target) != expected:
                 return False
+            if 'size_bytes' in item and item['size_bytes'] != target.stat().st_size:
+                return False
+        if len(names) != len(set(names)):
+            return False
+        if {item.name for item in root.iterdir()} != set(names) | {'bundle-receipt.json'}:
+            return False
+
         manifest_path = root / 'bundle-receipt.json'
         if not manifest_path.is_file() or manifest_path.is_symlink():
             return False
@@ -3664,12 +3684,7 @@ class CompleteProductionOrchestrator:
             persisted = json.loads(manifest_path.read_text(encoding='utf-8'))
         except (OSError, UnicodeDecodeError, json.JSONDecodeError):
             return False
-        return (
-            isinstance(persisted, dict)
-            and persisted.get('manifest_sha256') == manifest_sha256
-            and persisted.get('artifact_sha256') == receipt.get('artifact_sha256')
-            and persisted.get('members') == members
-        )
+        return persisted == {**manifest_payload, 'manifest_sha256': manifest_sha256}
 
     @staticmethod
     def _cached_package_exists(receipt: Any, *, path_key: str) -> bool:
