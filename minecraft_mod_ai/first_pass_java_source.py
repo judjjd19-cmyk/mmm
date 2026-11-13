@@ -817,6 +817,7 @@ def compose_first_pass_java(
                 unit_task["source_owned_work"] = member_source_work(
                     source_work_graph, behavior_id, member_role=(
                         "register_callback" if unit.get("host_required_behavior")
+                        else "implement_runtime_producer" if unit.get("host_observer_behavior")
                         else "implement_callback_effects"))
         else:
             unit_task = {
@@ -860,18 +861,25 @@ def compose_first_pass_java(
                      "return_type": "void", "type_parameters": "",
                      "parameters": [], "throws": [], "annotations": []}
         elif host_mode and unit.get("host_observer_behavior") and event_callback:
-            # A missing source belongs to a NEW typed Java method, not an
-            # assumed getter in the Minecraft symbol graph. Freeze its return
-            # type before authoring any dependent predicate/effect signatures.
-            schema = {"type": "object", "properties": {
-                "return_type": {"type": "string", "minLength": 1, "maxLength": 240},
-            }, "required": ["return_type"], "additionalProperties": False}
+            # A callback may return void; a source-owned observation cannot.
+            # Select the value type from bounded original semantic evidence,
+            # not the callback's return or the entire unrelated worksheet.
+            from .runtime_producer_type_protocol import observer_type_request
+            from .feature_source_work_graph import member_source_work
+            producer_work = member_source_work(
+                source_work_graph, unit["host_observer_behavior"],
+                member_role="implement_runtime_producer",
+            ) if source_work_graph is not None else {}
+            type_messages, type_schema = observer_type_request(
+                unit=unit, behavior=selected_behavior,
+                source_work=producer_work, original_messages=messages,
+                host_state_access=(construction_context or {}).get("host_state_access") or (),
+            )
             chosen = _one_structured_action(
-                router, metadata_messages,
-                name=f"submit_runtime_producer_type_{index}", schema=schema,
-            )["return_type"].strip()
-            if chosen in {"void", "java.lang.Void"}:
-                raise ValueError("JAVA_RUNTIME_PRODUCER_VALUE_TYPE_REQUIRED")
+                router, type_messages,
+                name=f"submit_runtime_producer_type_{index}", schema=type_schema,
+                page_structure=False,
+            )["value_type"]
             parts = {"visibility": "private", "static": False,
                      "return_type": chosen, "type_parameters": "",
                      "parameters": callback_parameter_metadata(event_callback),
@@ -1129,13 +1137,22 @@ def compose_first_pass_java(
              "record": selected_host_unit["source_platform_record"]}
             if selected_host_unit.get("source_platform_record") else None
         )
-        member_messages = (
-            _scope_host_implementation_messages(
-                messages, behavior=owned_behavior, purpose=purpose,
-                for_body=True, platform_record=platform_record,
+        if host_mode and selected_host_unit.get("host_observer_behavior"):
+            from .runtime_producer_type_protocol import observer_body_source_messages
+            member_messages = observer_body_source_messages(
+                unit=selected_host_unit, behavior=owned_behavior,
+                source_work=body_task.get("source_owned_work") or {},
+                original_messages=messages,
+                host_state_access=(construction_context or {}).get("host_state_access") or (),
             )
-            if host_mode else list(messages)
-        )
+        else:
+            member_messages = (
+                _scope_host_implementation_messages(
+                    messages, behavior=owned_behavior, purpose=purpose,
+                    for_body=True, platform_record=platform_record,
+                )
+                if host_mode else list(messages)
+            )
         body_messages = [
             *member_messages,
             {"role": "system", "content": member_implementation_instruction(direct_feature, kind)},
