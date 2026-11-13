@@ -212,7 +212,9 @@ def refresh_runtime_receipt_status(
     )
     return {
         **receipt,
-        "status": "PASS" if terminal_ok else "FAIL",
+        # A later liveness probe cannot erase an earlier startup or artifact
+        # binding failure; it can only invalidate a previously passing run.
+        "status": "PASS" if terminal_ok and receipt.get("status") == "PASS" else "FAIL",
         "server": server,
         "client": client,
         "final_status": dict(live_status),

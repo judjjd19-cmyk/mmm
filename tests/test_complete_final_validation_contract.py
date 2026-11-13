@@ -930,6 +930,24 @@ def test_runtime_receipt_is_refreshed_with_terminal_liveness() -> None:
     assert server_only["status"] == "PASS"
 
 
+def test_runtime_liveness_cannot_promote_a_failed_startup_to_pass():
+    failed = {
+        "status": "FAIL",
+        "server": {"server_running": True},
+        "client": {"client_running": True},
+        "failure": "runtime_artifact_binding_invalid",
+    }
+    refreshed = _refresh_runtime_receipt_status(
+        failed,
+        {"server_running": True, "client_running": True},
+        require_client=True,
+    )
+    assert refreshed["status"] == "FAIL"
+    assert refreshed["failure"] == "runtime_artifact_binding_invalid"
+
+
+
+
 def test_checkpoint_miss_replaces_stale_package_targets(tmp_path) -> None:
     stale_file = tmp_path / "package.zip"
     stale_file.write_bytes(b"partial")
