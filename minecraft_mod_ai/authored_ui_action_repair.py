@@ -152,48 +152,44 @@ def _action_guard_literal(stmt: Mapping[str, Any]) -> str:
     return ""
 
 
-def _walk_ir_nodes(value: Any):
-    if isinstance(value, Mapping):
-        yield value
-        for child in value.values():
-            yield from _walk_ir_nodes(child)
-    elif isinstance(value, (list, tuple)):
-        for child in value:
-            yield from _walk_ir_nodes(child)
-
-
-def _is_mutating_action(body: Any, mutating_caps: set[str]) -> bool:
-    return any(
-        node.get("op") == "state_set"
-        or (node.get("op") == "capability"
-            and str(node.get("id") or "") in mutating_caps)
-        for node in _walk_ir_nodes(body)
-    )
-
-
 def _assert_action_mutation_guards(
     rules: list[dict[str, Any]], actions: tuple[str, ...],
 ) -> None:
-    """Demand an exact guarded gameplay write for every UI action."""
-    from .typed_host_capabilities import typed_host_capability_contracts
+    """Prove reachable mutations INSIDE each exact action's guarded branch.
 
-    mutating_caps = {
-        key for key, contract in typed_host_capability_contracts().items()
-        if contract.get("gameplay_mutation") is True
-    }
-    covered = {
-        action
-        for stmt in rules[:-1]
-        if isinstance(stmt, Mapping)
-        if (action := _action_guard_literal(stmt)) in actions
-        if _is_mutating_action(stmt.get("then", ()), mutating_caps)
-    }
-    missing = set(actions) - covered
+    Scanning the descendant AST for any state_set is not sufficient: a nested
+    literal-false branch, an unrelated event guard, or an unguarded write would
+    previously qualify as an implementation for every action label.
+    """
+    from .typed_plan_ir import typed_plan_mutating_events
+
+    functions = []
+    bindings = []
+    for index, action in enumerate(actions):
+        scoped = [
+            statement for statement in rules[:-1]
+            if isinstance(statement, Mapping)
+            and _action_guard_literal(statement) == action
+        ]
+        if not scoped:
+            raise ValueError(
+                "AUTHORED_UI_ACTION_REPAIR_INCOMPLETE: " + action)
+        name = f"__verified_ui_action_{index}"
+        functions.append({"id": name, "body": scoped})
+        bindings.append({"event": action, "function": name})
+
+    observed = typed_plan_mutating_events({
+        "functions": functions, "event_bindings": bindings,
+    })
+    missing = [
+        action for action in actions if not observed.get(action)
+    ]
     if missing:
         raise ValueError(
             "AUTHORED_UI_ACTION_REPAIR_INCOMPLETE: "
             + ", ".join(sorted(missing))
         )
+
 
 def _append_repaired_ui_bindings(
     repaired: dict[str, Any], rules: list[dict[str, Any]],
