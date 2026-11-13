@@ -105,8 +105,11 @@ def test_partial_saved_action_signature_is_completed_not_silently_shortened():
 
     class Coder:
         def generate_structured_data(self, role, messages, *, data_name, parameters):
-            assert data_name == "ui_action_input_argument_type"
-            return {"type": "int"}
+            if data_name == "ui_action_input_argument_type":
+                return {"type": "int"}
+            if data_name == "ui_action_input_bounds":
+                return {"minimum": 1, "maximum": 100}
+            raise AssertionError(data_name)
 
     metadata = author_action_metadata(Coder(), {
         "server_action": {
