@@ -192,7 +192,7 @@ def test_parser_owned_research_normalizes_pre_design_aliases() -> None:
     assert note["claims"][0]["claim"] == "Target-neutral architecture claim"
     assert note["claims"][0]["evidence_refs"] == ["source:receipt"]
     assert note["next_queries"] == ["Resolve exact mappings after target freeze"]
-    assert note["sufficient"] is True
+    assert note["sufficient"] is False
 
 
 def test_parser_owned_research_allows_explicit_insufficient_gap_receipt() -> None:
@@ -365,3 +365,17 @@ def test_parser_owned_research_rejects_two_conflicting_top_level_drafts():
     )
     with pytest.raises(StructuredOutputValidationError):
         _validate(output, _request(schema=_RESEARCH_SCHEMA))
+
+
+def test_parser_owned_research_without_explicit_sufficiency_cannot_pass_by_claim_count():
+    payload = {
+        "domain_id": "request",
+        "claims": ["a statement without sufficient evidence"],
+        "gaps": ["unknown causal effect"],
+    }
+    note = json.loads(_validate(
+        json.dumps(payload), _request(schema=_RESEARCH_SCHEMA),
+    ))["research_note"]
+    assert note["claims"] == payload["claims"]
+    assert note["gaps"] == payload["gaps"]
+    assert note["sufficient"] is False

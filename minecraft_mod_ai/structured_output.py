@@ -280,7 +280,10 @@ def _canonical_research_envelope(value: Mapping[str, Any]) -> dict[str, Any]:
 
     sufficient = value.get("sufficient")
     if type(sufficient) is not bool:
-        sufficient = bool(claims)
+        # Having a claim is not an independent finding that the research is
+        # sufficient. A small model can omit an explicit verdict while still
+        # providing incomplete evidence. Preserve the claims but fail closed.
+        sufficient = False
 
     note = {
         "domain_id": str(value.get("domain_id") or "").strip(),
