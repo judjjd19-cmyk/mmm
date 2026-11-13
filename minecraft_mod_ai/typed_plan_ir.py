@@ -636,36 +636,17 @@ def typed_plan_reachable_function_ids(
 def typed_plan_runtime_mutations(
     plan: Mapping[str, Any],
 ) -> tuple[str, ...]:
-    """Host-proven mutations reachable through real runtime event bindings.
+    """Only mutations possible through the corresponding bound event.
 
-    Merely authoring a function with a state_set is insufficient: uncalled
-    functions and initialization-only code are not gameplay implementations.
-    Read the mutating host capability registry rather than guessing from names.
+    A function may contain a state_set under an event guard that never holds
+    for the event actually bound to that function. A whole-function AST search
+    would incorrectly certify such a source as mutating the live game.
     """
-    from .typed_host_capabilities import typed_host_capability_contracts
-
-    mutating = {
-        identifier for identifier, contract in typed_host_capability_contracts().items()
-        if contract.get("gameplay_mutation") is True
-    }
-    reachable = set(typed_plan_reachable_function_ids(plan, runtime_only=True))
-    operations: set[str] = set()
-    for function in plan.get("functions", ()):
-        if (
-            not isinstance(function, Mapping)
-            or str(function.get("id") or "") not in reachable
-        ):
-            continue
-        for node in _walk_nodes(function.get("body", ())):
-            if node.get("op") == "state_set":
-                operations.add("state_set")
-            elif (
-                node.get("op") == "capability"
-                and str(node.get("id") or "") in mutating
-            ):
-                operations.add("capability:" + str(node["id"]))
-    return tuple(sorted(operations))
-
+    return tuple(sorted({
+        operation
+        for operations in typed_plan_mutating_events(plan).values()
+        for operation in operations
+    }))
 
 
 def typed_plan_mutating_events(
@@ -691,10 +672,29 @@ def typed_plan_mutating_events(
     }
 
     def tested_event(condition: Any, event: str) -> bool | None:
-        if not isinstance(condition, Mapping) or condition.get("op") != "binary":
+        if not isinstance(condition, Mapping):
             return None
-        op = condition.get("operator")
-        if op not in {"==", "!="}:
+        op = condition.get("op")
+        if op == "literal" and condition.get("type") == "boolean":
+            value = condition.get("value")
+            return value if type(value) is bool else None
+        if op == "unary" and condition.get("operator") == "!":
+            value = tested_event(condition.get("value"), event)
+            return None if value is None else not value
+        if op != "binary":
+            return None
+        operator = condition.get("operator")
+        if operator in {"&&", "||"}:
+            left = tested_event(condition.get("left"), event)
+            right = tested_event(condition.get("right"), event)
+            if operator == "&&":
+                if left is False or right is False:
+                    return False
+                return True if left is True and right is True else None
+            if left is True or right is True:
+                return True
+            return False if left is False and right is False else None
+        if operator not in {"==", "!="}:
             return None
         left, right = condition.get("left"), condition.get("right")
         for variable, constant in ((left, right), (right, left)):
@@ -707,7 +707,7 @@ def typed_plan_mutating_events(
                 and constant.get("type") == "string"
             ):
                 equal = constant.get("value") == event
-                return equal if op == "==" else not equal
+                return equal if operator == "==" else not equal
         return None
 
     result: dict[str, tuple[str, ...]] = {}
