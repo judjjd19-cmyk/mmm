@@ -1,11 +1,11 @@
 """Regression contracts for durable member-level Java generation."""
 from __future__ import annotations
 
-import pytest
 import json
 
-from minecraft_mod_ai.construction_journal import JournaledConstructionRouter
+import pytest
 
+from minecraft_mod_ai.construction_journal import JournaledConstructionRouter
 
 FRAME = {"kind": "method", "prefix": "public void ping() {\n",
          "suffix": "\n}"}
@@ -83,6 +83,48 @@ def test_failed_member_can_retry_on_the_same_journal_without_a_cursor_gap(tmp_pa
     assert "return;" in current.generate_java_source(
         "coder", MESSAGES, data_name="ping_body", source_frame=FRAME)
     assert backend.calls == 2
+
+
+def test_failed_structured_transport_can_retry_without_advancing_the_cursor(tmp_path):
+    class DataBackend:
+        attempts = 0
+
+        def generate_structured_data(self, *args, **kwargs):
+            self.attempts += 1
+            if self.attempts == 1:
+                raise RuntimeError("interrupted data request")
+            return {"value": 42}
+
+    current = journal(tmp_path, DataBackend())
+    kwargs = {"data_name": "data", "parameters": {"type": "object"}}
+    with pytest.raises(RuntimeError, match="interrupted data request"):
+        current.generate_structured_data("coder", MESSAGES, **kwargs)
+    assert current.generate_structured_data("coder", MESSAGES, **kwargs) == {"value": 42}
+
+
+def test_callback_correction_replays_only_the_accepted_value(tmp_path):
+    from minecraft_mod_ai.host_callback_body import author_callback_body
+
+    class Backend:
+        def __init__(self, replies):
+            self.replies = iter(replies)
+            self.calls = []
+
+        def generate_structured_data(self, *args, data_name, **kwargs):
+            self.calls.append(data_name)
+            return next(self.replies)
+
+    frame = {**FRAME, "prefix": "private boolean check(Target target) {\n"}
+    backend = Backend([{"expression": "return true;"}, {"expression": "target.active"}])
+    current = journal(tmp_path, backend)
+    expected = author_callback_body(current, [], data_name="predicate", frame=frame, predicate=True)
+    assert backend.calls == ["predicate_predicate_try_0", "predicate_predicate_try_1"]
+    assert len(current.rows) == 1
+    assert "return true;" not in current.rows[0]["response_json"]
+    reloaded = Backend([])
+    assert author_callback_body(journal(tmp_path, reloaded), [], data_name="predicate",
+                                frame=frame, predicate=True) == expected
+    assert reloaded.calls == []
 
 
 def test_metadata_key_order_after_reload_does_not_change_member_request_identity(tmp_path, monkeypatch):

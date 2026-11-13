@@ -438,25 +438,39 @@ def _effect_operation(action, code):
 
 
 def _ask(router, messages, *, name, schema, context, lower):
-    rejected, error = None, ""
-    for attempt in range(2):
+    from .construction_journal import JournaledConstructionRouter
+
+    def request(rejected=None, error=""):
         payload = {**context, "last_error": error, "rejected_payload": rejected}
-        response = None
-        try:
-            response = router.generate_structured_data(
-                "coder", [*messages, {"role": "user", "content": json.dumps(
-                    payload, ensure_ascii=False, separators=(",", ":"))}],
-                data_name=f"{name}_try_{attempt}", parameters=schema,
-            )
-            checked = _validate_native_arguments(response, schema)
-            return lower(checked)
-        except (ValueError, StructuredOutputValidationError) as exc:
-            rejected, error = response if response is not None else getattr(exc, "output", None), str(exc)
-            if attempt:
-                failure = ValueError("CALLBACK_OPERATION_INVALID: " + error)
-                failure.failed_response = json.dumps(response, ensure_ascii=False)
-                raise failure from exc
-    raise AssertionError("unreachable")
+        return [*messages, {"role": "user", "content": json.dumps(
+            payload, ensure_ascii=False, separators=(",", ":"))}]
+
+    def validate(row):
+        return lower(_validate_native_arguments(row, schema))
+
+    def infer(backend):
+        rejected, error = None, ""
+        for attempt in range(2):
+            response = None
+            try:
+                response = backend.generate_structured_data(
+                    "coder", request(rejected, error),
+                    data_name=f"{name}_try_{attempt}", parameters=schema)
+                return response, validate(response)
+            except (ValueError, StructuredOutputValidationError) as exc:
+                rejected = response if response is not None else getattr(exc, "output", None)
+                error = str(exc)
+                if attempt:
+                    failure = ValueError("CALLBACK_OPERATION_INVALID: " + error)
+                    failure.failed_response = json.dumps(response, ensure_ascii=False)
+                    raise failure from exc
+        raise AssertionError("unreachable")
+
+    if isinstance(router, JournaledConstructionRouter):
+        return router.generate_validated_structured_data(
+            "coder", request(), data_name=name, parameters=schema,
+            validate=validate, infer=infer)
+    return infer(router)[1]
 
 
 def lower_operation_from_host_verified_call(expression, frame, statements, blocks):

@@ -84,6 +84,27 @@ def test_invalid_or_empty_authored_data_is_rejected(payload):
         )
 
 
+def test_rejected_configuration_is_reauthored_without_repeating_accepted_decisions(tmp_path):
+    from minecraft_mod_ai.construction_journal import JournaledConstructionRouter
+
+    spec = {"language": "java", "target_path": "src/main/java/example/World.java"}
+    context = {"target": {"minecraft": "26.2"}, "prerequisite_hashes": {}}
+    args = {"behavior": behavior(), "source_name": "assigned_table",
+            "callback_params": [{"name": "world", "type": "example.World"}]}
+    first = DataRouter(payload='{"duplicate": 1, "duplicate": 2}')
+    with pytest.raises(ValueError, match="SOURCE_RUNTIME_DATA_INVALID_JSON"):
+        plan_runtime_value(JournaledConstructionRouter(first, tmp_path, spec, context), **args)
+
+    second = DataRouter(payload='{"accepted": 12}')
+    result = plan_runtime_value(JournaledConstructionRouter(second, tmp_path, spec, context), **args)
+    assert result["key_types"] == {"accepted": "long"}
+    assert [name.split("_")[2] for name, *_ in second.calls] == ["config"]
+
+    replay = DataRouter(payload="should not be used")
+    assert plan_runtime_value(JournaledConstructionRouter(replay, tmp_path, spec, context), **args) == result
+    assert replay.calls == []
+
+
 def test_live_source_requires_real_named_receiver_read():
     assert validate_live_runtime_value(
         "world.getWorldTime()", "world_time", [{"name": "world"}]) == (

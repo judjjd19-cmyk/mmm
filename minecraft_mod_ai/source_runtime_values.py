@@ -14,6 +14,7 @@ from collections.abc import Mapping
 
 from .fixed_template_generation import _validate_native_arguments
 from .java_operation_ir import java_literal
+from .structured_output import StructuredOutputValidationError
 from .typed_resources import JsonResource
 
 _KIND_SCHEMA = {
@@ -57,16 +58,25 @@ def runtime_value_local(behavior_id: str, source_name: str) -> str:
     ).hexdigest()[:16]
 
 
-def _request(router, schema, task, *, name: str, instruction: str):
-    result = router.generate_structured_data(
-        "coder", [
-            {"role": "system", "content": instruction},
-            {"role": "user", "content": json.dumps(
-                task, ensure_ascii=False, default=str,
-            )},
-        ], data_name=name, parameters=schema,
-    )
-    return _validate_native_arguments(result, schema)
+def _request(router, schema, task, *, name: str, instruction: str, lower):
+    messages = [
+        {"role": "system", "content": instruction},
+        {"role": "user", "content": json.dumps(task, ensure_ascii=False, default=str)},
+    ]
+
+    def validate(result):
+        try:
+            return lower(_validate_native_arguments(result, schema))
+        except (ValueError, StructuredOutputValidationError) as error:
+            error.failed_response = json.dumps(result, ensure_ascii=False)
+            raise
+
+    from .construction_journal import JournaledConstructionRouter
+    if isinstance(router, JournaledConstructionRouter):
+        return router.generate_validated_structured_data(
+            "coder", messages, data_name=name, parameters=schema, validate=validate)
+    return validate(router.generate_structured_data(
+        "coder", messages, data_name=name, parameters=schema))
 
 
 def _java_literal(value, *, depth=0, budget=None):
@@ -164,6 +174,24 @@ def _java_type(value):
         else "double" if type(value) is float
         else None
     )
+
+
+def _configuration_value(payload, source_name, required_java_type):
+    try:
+        value = JsonResource.parse(payload).value
+    except (ValueError, TypeError) as exc:
+        raise ValueError("SOURCE_RUNTIME_DATA_INVALID_JSON: " + source_name) from exc
+    result_type = _java_type(value)
+    if result_type is None:
+        raise ValueError("SOURCE_RUNTIME_DATA_TYPE_UNSUPPORTED")
+    if required_java_type and result_type != required_java_type:
+        raise ValueError("SOURCE_RUNTIME_DATA_REPAIR_TYPE_MISMATCH")
+    return {
+        "java_type": result_type, "expression": _java_literal(value),
+        "provenance": "model_authored_configuration_unverified",
+        "key_types": {key: _java_type(child) for key, child in value.items()} if isinstance(value, dict) else {},
+        "item_types": [_java_type(child) for child in value] if isinstance(value, list) else [],
+    }
 
 
 def validate_live_runtime_value(expression: str, source_name: str, callback_params):
@@ -298,6 +326,17 @@ def inspected_live_value_type(expression: str, callback_params, symbols) -> str:
     return resolved
 
 
+def _live_value(expression, source_name, callback_params, symbols, required_java_type):
+    expression = validate_live_runtime_value(expression, source_name, callback_params)
+    result_type = inspected_live_value_type(expression, callback_params, symbols)
+    if required_java_type and result_type != required_java_type:
+        raise ValueError("SOURCE_RUNTIME_LIVE_REPAIR_TYPE_MISMATCH")
+    return {
+        "java_type": result_type, "expression": expression,
+        "provenance": "checked_callback_member_type_unverified", "key_types": {}, "item_types": [],
+    }
+
+
 def plan_runtime_value(
     router, *, behavior: Mapping, source_name: str, callback_params,
     binding=None, source_records=(), compiler_diagnostic="",
@@ -350,10 +389,10 @@ def plan_runtime_value(
         "properties": {"source_kind": {
             "type": "string", "enum": allowed}},
     }
+    request_id = hashlib.sha256((behavior_id + "\0" + source_name).encode()).hexdigest()[:16]
     selected = allowed[0] if len(allowed) == 1 else _request(
         router, kind_schema, evidence,
-        name="runtime_value_kind_" + hashlib.sha256(
-            (behavior_id + "\0" + source_name).encode()).hexdigest()[:16],
+        name="runtime_value_kind_" + request_id,
         instruction=(
             "This missing runtime value MUST become a typed value consumed by "
             "the original behavior, not a boolean existence check. Choose "
@@ -363,12 +402,12 @@ def plan_runtime_value(
             "original user requirement and materialized content. Never invent "
             "a default for a live world/entity/inventory mutation. No Java code."
         ),
-    )["source_kind"]
+        lower=lambda row: row["source_kind"],
+    )
     if selected == "authored_configuration":
-        payload = _request(
+        value_plan = _request(
             router, _CONFIG_SCHEMA, evidence,
-            name="runtime_value_config_" + hashlib.sha256(
-                (behavior_id + "\0" + source_name).encode()).hexdigest()[:16],
+            name="runtime_value_config_" + request_id,
             instruction=(
                 "Author the actual JSON VALUE for this one immutable "
                 "configuration requirement. Use the original requirement's "
@@ -379,26 +418,12 @@ def plan_runtime_value(
                 "standing in for a requested table. This is model-authored "
                 "content and still requires independent gameplay acceptance."
             ),
-        )["json_value"]
-        try:
-            value = JsonResource.parse(payload).value
-        except (ValueError, TypeError) as exc:
-            raise ValueError("SOURCE_RUNTIME_DATA_INVALID_JSON: " + source_name) from exc
-        result_type = _java_type(value)
-        if result_type is None:
-            raise ValueError("SOURCE_RUNTIME_DATA_TYPE_UNSUPPORTED")
-        if required_java_type and result_type != required_java_type:
-            raise ValueError("SOURCE_RUNTIME_DATA_REPAIR_TYPE_MISMATCH")
-        expression = _java_literal(value)
-        provenance = "model_authored_configuration_unverified"
-        key_types = ({key: _java_type(child) for key, child in value.items()}
-                     if isinstance(value, dict) else {})
-        item_types = [_java_type(child) for child in value] if isinstance(value, list) else []
+            lower=lambda row: _configuration_value(row["json_value"], source_name, required_java_type),
+        )
     else:
-        expression = _request(
+        value_plan = _request(
             router, _LIVE_SCHEMA, evidence,
-            name="runtime_value_live_" + hashlib.sha256(
-                (behavior_id + "\0" + source_name).encode()).hexdigest()[:16],
+            name="runtime_value_live_" + request_id,
             instruction=(
                 "Write exactly ONE Java value expression read from the actual "
                 "checked callback receiver. Its getter/field names must "
@@ -407,23 +432,13 @@ def plan_runtime_value(
                 "invented state accessors or a boolean condition as a stand-in "
                 "for a map/list/data value. The host supplies 'return'."
             ),
-        )["expression"]
-        expression = validate_live_runtime_value(
-            expression, source_name, callback_params)
-        result_type = inspected_live_value_type(
-            expression, callback_params, symbols)
-        if required_java_type and result_type != required_java_type:
-            raise ValueError("SOURCE_RUNTIME_LIVE_REPAIR_TYPE_MISMATCH")
-        provenance = "checked_callback_member_type_unverified"
-        key_types = {}
-        item_types = []
+            lower=lambda row: _live_value(
+                row["expression"], source_name, callback_params, symbols, required_java_type),
+        )
     return {
-        "key_types": key_types,
-        "item_types": item_types,
+        **value_plan,
         "name": runtime_value_method(behavior_id, source_name),
         "source_name": source_name,
-        "java_type": result_type, "expression": expression,
-        "provenance": provenance,
         "runtime_verified": False,
     }
 
