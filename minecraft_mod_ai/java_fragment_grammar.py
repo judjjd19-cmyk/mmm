@@ -1,6 +1,6 @@
 """Small native decoder for JSON-escaped Java fragments inside host frames.
 
-This owns the JSON envelope and delimiter/lexical boundaries, not Java typing.
+This owns the JSON envelope and the outer Java expression or statement shapes.
 The Java parser, state checks and compiler still validate the assembled member.
 There is no source, literal, statement or identifier length cap.
 """
@@ -10,7 +10,6 @@ import json
 import string
 from collections.abc import Mapping
 from functools import lru_cache
-
 
 _START = string.ascii_letters + "_$"
 _CONTINUE = _START + string.digits
@@ -73,7 +72,7 @@ inner-code ::= inner-sep* (inner-value inner-sep+)* inner-value?
 '''
 
 
-_FIELD_EXPRESSION = r'''
+_EXPRESSIONS = r'''
 gap ::= blank*
 space ::= blank+
 type-argument ::= "?" (space ("extends" | "super") space type-reference)? | type-reference
@@ -82,39 +81,60 @@ type-name ::= identifier (gap type-arguments)? (gap "." gap identifier (gap type
 type-reference ::= type-name (gap "[" gap "]")*
 array-initializer ::= "{" gap (array-value (gap "," gap array-value)* (gap ",")?)? gap "}"
 array-value ::= expression | array-initializer
-creation ::= "new" space (type-arguments gap)? type-name gap (round (gap curly)? | ("[" inner-code "]" gap)+ array-initializer?)
-field-literal ::= number | "." [0-9] [A-Za-z0-9_.]* | java-string | java-char | text-block
+instance-creation ::= "new" space (type-arguments gap)? type-name gap round (gap curly)?
+array-creation ::= "new" space type-name gap ("[" inner-code "]" gap)+ array-initializer?
+delimited-literal ::= "." [0-9] [A-Za-z0-9_.]* | java-string | java-char | text-block
 type-method-reference ::= type-reference gap "::" gap (type-arguments gap)? (identifier | "new")
-primary ::= field-literal | identifier | type-method-reference | "(" gap expression gap ")" | creation | "switch" gap round gap curly
+word-primary ::= number | identifier | type-method-reference | instance-creation | array-creation | "switch" gap round gap curly
+delimited-primary ::= delimited-literal | "(" gap expression gap ")"
+primary ::= word-primary | delimited-primary
 selector ::= "." gap (type-arguments gap)? (identifier | "class" | "new" space type-name gap round (gap curly)?)
 postfix ::= selector | round | square | "::" gap (type-arguments gap)? (identifier | "new")
 cast ::= "(" gap type-reference (gap "&" gap type-reference)* gap ")" gap (unary | lambda)
-unary ::= ("++" | "--" | "+" | "-" | "!" | "~") gap unary | cast | primary (gap postfix)* (gap ("++" | "--"))?
+update-operator ::= "++" | "--"
+unary-tail ::= (gap postfix)* (gap update-operator)?
+delimited-unary ::= (update-operator | "+" | "-" | "!" | "~") gap unary | cast | delimited-primary unary-tail
+unary ::= delimited-unary | word-primary unary-tail
 binary-operator ::= "+" | "-" | "*" | "/" | "%" | "==" | "!=" | "<=" | ">=" | "<" | ">" | "&&" | "||" | "&" | "|" | "^" | "<<" | ">>" | ">>>"
-binary ::= unary (gap binary-operator gap unary | space "instanceof" space type-reference (space identifier)?)*
 assignment-operator ::= "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>=" | ">>>="
-lambda ::= (identifier | round) gap "->" gap (curly | expression)
-expression ::= lambda | binary (gap "?" gap expression gap ":" gap expression)? (gap assignment-operator gap expression)?
+lambda-tail ::= gap "->" gap (curly | expression)
+lambda ::= (identifier | round) lambda-tail
+expression-tail ::= (gap binary-operator gap unary | space "instanceof" space type-reference (space identifier)?)* (gap "?" gap expression gap ":" gap expression)? (gap assignment-operator gap expression)?
+expression ::= lambda | unary expression-tail
 '''
 
 
-def _fragment_structure(kind, optional, semicolon):
+_BLOCK_STATEMENTS = r'''
+keyword-value ::= space expression | delimited-unary expression-tail | round lambda-tail
+annotation ::= "@" gap type-name (gap round)?
+variable ::= identifier (gap "[" gap "]")* (gap "=" gap array-value)?
+local-variable ::= ("final" space | annotation gap)* type-reference space variable (gap "," gap variable)*
+type-clause ::= space ("extends" | "implements" | "permits") space type-reference (gap "," gap type-reference)*
+local-type ::= (annotation gap | ("abstract" | "final" | "strictfp" | "sealed" | "non-sealed" | "static") space)* ("class" | "record" | "enum" | "interface") space identifier (gap type-arguments)? (gap round)? type-clause* gap curly
+expression-statement ::= instance-creation | update-operator gap primary (gap postfix)* | primary (gap postfix)* gap (round | update-operator | assignment-operator gap expression)
+simple-statement ::= expression-statement | local-variable | "return" keyword-value? | "throw" keyword-value | "yield" keyword-value | "assert" keyword-value (gap ":" gap expression)? | ("break" | "continue") (space identifier)?
+keyword-statement ::= gap (curly | ";") | space statement
+controlled-statement ::= "if" gap round gap statement (gap "else" keyword-statement)? | ("for" | "while") gap round gap statement | "do" keyword-statement gap "while" gap round gap ";" | ("switch" | "synchronized") gap round gap curly | "try" gap round? gap curly (gap "catch" gap round gap curly)* (gap "finally" gap curly)?
+statement ::= ";" | curly | local-type | controlled-statement | identifier gap ":" gap statement | simple-statement gap ";"
+'''
+
+
+def _fragment_structure(kind, allow_empty):
     if kind == "field":
-        # A lexical token bag let `package` become `packageai`, and let a
-        # qualified identifier be followed by an outer class body. Require
-        # expression operators/selectors; braces attach only to an array,
-        # creation, lambda or switch. Nested Java remains AST/compiler checked.
-        empty = ' | ""' if optional else ''
-        return _FIELD_EXPRESSION + f'\nfragment ::= gap array-value gap{empty}\n'
-    return f'''
-first-sep ::= atom | round | square | curly
-top-sep ::= blank | first-sep{semicolon}
-top-value ::= identifier | number | java-string | java-char | text-block
-code ::= top-sep* (top-value top-sep+)* top-value?
-rest ::= top-sep+ code | ""
-fragment ::= blank* (top-value rest | first-sep code){optional} trailing-line-comment?
-'''
-
+        empty = ' | ""' if allow_empty else ''
+        return f'fragment ::= gap array-value gap{empty}'
+    # A dotted name alone is neither an invocation nor a declaration. Match
+    # complete statement shapes so deleting whitespace cannot turn a package
+    # header or an entire class into a valid method-body continuation.
+    statements = "statement"
+    constructor = ""
+    if kind == "constructor":
+        statements = "(statement | constructor-call)"
+        constructor = ('constructor-call ::= (primary (gap postfix)* gap "." gap)? '
+                       '(type-arguments gap)? "super" gap round gap ";" | '
+                       'type-arguments gap "this" gap round gap ";"\n')
+    return (_BLOCK_STATEMENTS + constructor
+            + f'fragment ::= gap ({statements} gap)* trailing-line-comment?')
 
 
 @lru_cache(maxsize=6)
@@ -123,17 +143,12 @@ def native_java_implementation_grammar(kind, allow_empty=False):
     if kind not in {"field", "method", "constructor"}:
         raise ValueError("JAVA_IMPLEMENTATION_GRAMMAR_KIND_INVALID: " + str(kind))
     forbidden = _UNIT_WORDS
-    semicolon = ''
-    optional = '?'
     if kind == "field":
         forbidden += ("static", "final", "class", "interface", "enum", "void", "return")
-        optional = '?' if allow_empty else ''
-    else:
-        semicolon = ' | ";"'
     envelope = ('root ::= ws "{" ws ' + json.dumps('"implementation"')
                 + ' ws ":" ws ' + json.dumps('"') + ' fragment ' + json.dumps('"') + ' ws "}" ws')
     return '\n'.join((envelope, _identifier_grammar(forbidden), _lexical_rules(),
-                      _fragment_structure(kind, optional, semicolon)))
+                      _EXPRESSIONS, _fragment_structure(kind, allow_empty)))
 
 
 def constrain_java_implementation(payload, request):

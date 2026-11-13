@@ -50,6 +50,12 @@ def _accepted(grammar, implementation):
     ("method", "int n = 1; if (n > 0) { work(n); }"),
     ("method", 'event.register((player, world) -> { send(player, "hello"); });'),
     ("method", "/* package is a comment */ packageName.call();"),
+    ("method", "importnet.minecraft.run(); packageai.minecraft = new Example();"),
+    ("method", "try{ work(); } finally{ finish(); } return;"),
+    ("method", "for (int n = 0; n < 2; n++) { work(); } ++calls;"),
+    ("method", "@SuppressWarnings(\"unchecked\") java.util.List<String> value = load();"),
+    ("method", 'String value = new Object() { String value() { return "x"; } }.value();'),
+    ("constructor", "this(new java.util.ArrayList<>());"),
     ("method", "class Local { void work() {} } new Local().work();"),
     ("constructor", "super(7); this.value = 8;"),
     ("method", 'String value = "quote: \\\" and slash \\\\";'),
@@ -98,6 +104,12 @@ def test_member_grammar_preserves_java_expressions_and_nested_blocks(kind, imple
     ("method", "package example; public class Feature {}"),
     ("method", "import java.util.Map; work();"),
     ("method", "public final class Feature {}"),
+    ("method", ("packageai.minecraft.generated; importnet.fabricmc.api.ModInitializer;"
+                "publicfinalclassFeatureimplementsModInitializer{ publicvoidonInitialize(){} }")),
+    ("constructor", "/* header */ packageother.domain;importfoo.Bar;classFeature{}"),
+    ("method", "work(); importnet.fabricmc.api.ModInitializer;"),
+    ("method", "arbitrary.qualified.Name;"),
+    ("method", "arbitrary.qualified.Name {}"),
     ("method", "work(); } public void escaped() { work();"),
     ("method", "/* */ package escaped; /* */"),
     ("method", "/* */ public class Escaped {} /* */"),
@@ -127,7 +139,9 @@ def test_member_grammar_has_no_source_or_identifier_length_ceiling():
 @pytest.mark.parametrize("install_wrapper", [False, True])
 def test_real_source_payload_keeps_the_member_grammar_with_and_without_decode_wrappers(install_wrapper):
     from minecraft_mod_ai import llama_server_hardware_policy as hardware
-    from minecraft_mod_ai.llama_structured_decode_policy import bind_structured_decode_policy
+    from minecraft_mod_ai.llama_structured_decode_policy import (
+        bind_structured_decode_policy,
+    )
 
     if install_wrapper:
         bind_structured_decode_policy(hardware)
@@ -148,10 +162,11 @@ def test_real_source_payload_keeps_the_member_grammar_with_and_without_decode_wr
 def test_production_native_sampler_excludes_wrappers_and_still_emits_executable_java(tmp_path, monkeypatch):
     from test_direct_feature_source import SourceCoder, _fixture, _run_java
     from test_first_pass_java_data_transport import DataRouter
+
+    from minecraft_mod_ai import llama_exact_context
     from minecraft_mod_ai.first_pass_java_source import compose_first_pass_java
     from minecraft_mod_ai.model_adapters import llama_cpp_adapter
     from minecraft_mod_ai.model_adapters.llama_cpp_adapter import LlamaCppAdapter
-    from minecraft_mod_ai import llama_exact_context
 
     monkeypatch.setattr("minecraft_mod_ai.model_context_budget.fit_messages_to_context",
                         lambda messages, **kwargs: messages)
