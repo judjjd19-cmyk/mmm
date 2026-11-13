@@ -722,7 +722,9 @@ def compose_first_pass_java(
                                 "host_observer_behavior": behavior_id,
                                 "host_observer_name": slot["source_name"],
                                 "verified_event_callback": event,
-                                "host_runtime_inputs": runtime_inputs,
+                                # This producer receives only actual callback
+                                # parameters, not another producer's unbound locals.
+                                "host_runtime_inputs": [],
                             })
                     runtime_inputs_by_behavior[behavior_id] = runtime_inputs
                 units.extend([
@@ -1158,8 +1160,8 @@ def compose_first_pass_java(
                 "coder", java_body_messages(body_messages, frame),
                 data_name=action, source_frame=frame)
             body = parts["source"].removeprefix(frame["prefix"]).removesuffix(frame["suffix"]).strip()
-            if re.fullmatch(r"return\s+(?:null|false|true|0|0L|0\\.0|\"\"|"
-                            r"java\\.util\\.(?:Map|List|Set)\\.of\\(\\))\\s*;", body):
+            if re.fullmatch(r"return\s+(?:null|false|true|0|0L|0\.0|\"\"|"
+                            r"java\.util\.(?:Map|List|Set)\.of\(\))\s*;", body):
                 raise ValueError("JAVA_RUNTIME_PRODUCER_PLACEHOLDER")
         elif host_mode and unit_event and owned_behavior_id and kind == "method":
             # The small coder chooses semantic operations and expression
