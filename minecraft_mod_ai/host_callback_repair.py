@@ -34,7 +34,9 @@ def _publish_native_repair(revised, selected, receipts, bindings, predicate):
 def repair_callback_body(router, *, raw, node, original, frame, diagnostic,
                          target_path, symbols, behaviors, api_evidence,
                          prerequisite_api, neighbor_signatures, attempt,
-                         runtime_state_bindings=()):
+                         runtime_state_bindings=(), source_platform_records="[]",
+                         owned_runtime_records="[]",
+                         runtime_value_producer_plans=None):
     """Return an operation-compiled replacement or None for other members."""
     name = _text(raw, node.child_by_field_name("name"))
     selected = None
@@ -49,9 +51,22 @@ def repair_callback_body(router, *, raw, node, original, frame, diagnostic,
         if name in {"matchesBehavior" + suffix, "applyBehavior" + suffix}:
             selected = behavior
             break
-    if selected is None:
+    from .feature_source_work_graph import source_observer_for_method
+    observation = source_observer_for_method(behaviors, name) if selected is None else None
+    value_producer = observation is not None and name.startswith("produceRuntime")
+    if observation is not None:
+        selected, observed_source, observer_task_id = observation
+        if not value_producer:
+            frame["host_observed_source_name"] = observed_source
+    elif selected is None:
+        import re
+        if re.fullmatch(r"(?:observeRuntime|produceRuntime)[a-f0-9]{16}", name):
+            # These identities are exclusively host-generated. Missing provenance
+            # is a broken recovery contract, not authorization for free-form
+            # source rewriting into a false-success boolean.
+            raise ValueError("SOURCE_OBSERVER_REPAIR_PROVENANCE_REQUIRED: " + name)
         return None
-    predicate = name.startswith("matchesBehavior")
+    predicate = name.startswith(("matchesBehavior", "observeRuntime"))
     frame["host_behavior_contract"] = selected
     parameters = []
     for parameter in node.child_by_field_name("parameters").named_children:
@@ -60,8 +75,60 @@ def repair_callback_body(router, *, raw, node, original, frame, diagnostic,
                 _text(raw, parameter.child_by_field_name("type")),
                 _text(raw, parameter.child_by_field_name("name")),
             ))
+    if value_producer:
+        from .source_runtime_values import plan_runtime_value
+        from .construction_source_repair import validate_generated_java_source
+
+        callback_params = [{"type": kind, "name": param_name}
+                           for kind, param_name in parameters]
+        required_type = _text(raw, node.child_by_field_name("type"))
+        prior = (runtime_value_producer_plans or {}).get(
+            str(selected["behavior_id"]), {}).get(observed_source)
+        if not isinstance(prior, dict):
+            raise ValueError(
+                "SOURCE_RUNTIME_VALUE_REPAIR_ORIGINAL_PLAN_REQUIRED: "
+                + observed_source)
+        planned = plan_runtime_value(
+            router, behavior=selected, source_name=observed_source,
+            callback_params=callback_params,
+            binding=dict(runtime_state_bindings).get(observed_source),
+            source_records=[
+                *(json.loads(source_platform_records)
+                  if isinstance(source_platform_records, str)
+                  else source_platform_records),
+                *(json.loads(owned_runtime_records)
+                  if isinstance(owned_runtime_records, str)
+                  else owned_runtime_records),
+            ],
+            compiler_diagnostic=diagnostic,
+            required_java_type=required_type,
+            symbols=symbols, prior_plan=prior,
+        )
+        revised = frame["prefix"] + "return " + planned["expression"] + ";" + frame["suffix"]
+        if revised == original:
+            raise ValueError("SOURCE_RUNTIME_VALUE_REPAIR_NO_PROGRESS")
+        validated = validate_generated_java_source(
+            revised, frame, frame["prefix"], frame["suffix"])
+        # The compiler may require a different, still-inspected getter with
+        # the same exact source concept. Publish its new checked plan only
+        # after validating this host-owned member, so the final source proof
+        # checks the actual repaired expression rather than stale metadata.
+        if planned != prior:
+            runtime_value_producer_plans[
+                str(selected["behavior_id"])][observed_source] = planned
+        return validated
     from .host_source_callback_values import callback_repair_inputs, verify_repaired_callback_values
     runtime_inputs = callback_repair_inputs(selected, parameters, raw.decode("utf-8"))
+    # Preserve the original authored collection key/type catalogue after a
+    # compiler diagnostic. Reconstruct it from host-owned checkpoint state,
+    # never from model guessing or an unrelated map name.
+    plans = ((runtime_value_producer_plans or {}).get(
+        str(selected["behavior_id"])) or {})
+    for value in runtime_inputs:
+        producer_plan = plans.get(value["observation"]) or {}
+        if (value["name"].startswith("__mmmRuntimeValue")
+                and producer_plan.get("key_types")):
+            value["key_types"] = dict(producer_plan["key_types"])
     frame["host_runtime_value_inputs"] = runtime_inputs
     types = [kind for kind, _ in parameters]
     from .construction_file_api_evidence import FileAPIEvidence
@@ -92,6 +159,20 @@ def repair_callback_body(router, *, raw, node, original, frame, diagnostic,
         "runtime_state_observations": {k: v for k, v in dict(runtime_state_bindings).items()
                                        if k in runtime_names},
     }
+    if observation is not None:
+        task["declaration_metadata"] = {"parameters": [
+            {"type": kind, "name": param_name} for kind, param_name in parameters]}
+        task["observed_source_name"] = observed_source
+        task["current_unit_purpose"] = "Observe exactly " + observed_source
+        task["source_owned_work"] = {
+            "schema": "mmm/member-source-work-v1",
+            "behavior_id": selected["behavior_id"],
+            "source_tasks": [{
+                "task_id": observer_task_id, "kind": "runtime_producer",
+                "name": observed_source, "status": "pending",
+            }],
+            "require_real_observer_and_registration": True,
+        }
     messages = [{"role": "user", "content": json.dumps(task)}]
     if predicate and runtime_inputs:
         frame["host_callback_api"] = api

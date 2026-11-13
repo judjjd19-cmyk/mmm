@@ -118,7 +118,10 @@ def repair_compiler_member(router, source: str, diagnostic: str, *,
                            filename: str, target_path: str, symbols: dict,
                            owner: str, api_evidence: dict, attempt: int,
                            prerequisite_api=(), state_access=(), behaviors=(),
-                           runtime_state_bindings=()) -> str:
+                           runtime_state_bindings=(), source_platform_records="[]",
+                           source_platform_side="COMMON",
+                           owned_runtime_records="[]",
+                           runtime_value_producer_plans=None) -> str:
     from .host_java_imports import host_add_verified_imports
 
     checked_constructor = _javac_constructor_repair(
@@ -142,9 +145,51 @@ def repair_compiler_member(router, source: str, diagnostic: str, *,
         neighbor_signatures=_host_declared_neighbor_signatures(
             source, selected_name=original.split("{", 1)[0].strip()),
         runtime_state_bindings=runtime_state_bindings,
+        source_platform_records=source_platform_records,
+        owned_runtime_records=owned_runtime_records,
+        runtime_value_producer_plans=runtime_value_producer_plans,
     )
     if callback_repair is not None:
         updated = (raw[:node.start_byte] + callback_repair.encode("utf-8")
+                   + raw[node.end_byte:]).decode("utf-8")
+        return host_add_verified_imports(
+            updated, symbols=symbols, owner=owner, target_path=target_path)
+    # The source-platform worksheet's linkSourceRecord methods have immutable
+    # identities and a specific source-owner record. Never regenerate one as
+    # an unscoped Java body: that can remove the registry/data connection while
+    # compiling successfully.
+    from .java_region_parser import _text
+    member_name = _text(raw, node.child_by_field_name("name"))
+    if member_name.startswith("linkSourceRecord"):
+        from .source_platform_member_units import source_platform_units
+        from .host_java_statement_author import author_java_callback_statements
+
+        units = source_platform_units(
+            source_platform_records, side=source_platform_side)
+        selected = next((unit for unit in units
+                         if unit["name"] == member_name), None)
+        if selected is None:
+            raise ValueError(
+                "SOURCE_PLATFORM_REPAIR_RECORD_REQUIRED: " + member_name)
+        scoped = [{"role": "user", "content": json.dumps({
+            "target_path": target_path, "response_source_frame": frame,
+            "current_unit_purpose": selected["purpose"],
+            "source_platform_record": selected["source_platform_record"],
+            "source_platform_record_ref": selected["source_platform_record_ref"],
+            "javac_diagnostic": focused_diagnostic,
+            "previous_implementation": original,
+            "inspected_target_api": api_evidence,
+            "materialized_prerequisite_api": list(prerequisite_api),
+            "host_declared_neighbor_signatures": _host_declared_neighbor_signatures(
+                source, selected_name=original.split("{", 1)[0].strip()),
+        }, ensure_ascii=False, default=str)}]
+        revised = author_java_callback_statements(
+            router, scoped,
+            data_name=f"repair_platform_record_{attempt}_{member_name}",
+            frame=frame, require_effect=True)
+        if revised == original:
+            raise ValueError("SOURCE_PLATFORM_REPAIR_NO_PROGRESS")
+        updated = (raw[:node.start_byte] + revised.encode("utf-8")
                    + raw[node.end_byte:]).decode("utf-8")
         return host_add_verified_imports(
             updated, symbols=symbols, owner=owner, target_path=target_path)
