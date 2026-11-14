@@ -1184,6 +1184,12 @@ def setup_colab_runtime(
     bootstrap_monitor = _start_bootstrap_memory_monitor(checkout)
     try:
         _install_project(local_profile=local_profile)
+        # The model/toolchain must not run for hours against untested host
+        # changes. Run actual deterministic tests before GPU/model startup.
+        from tools.production_offline_preflight import (
+            run_offline_production_preflight,
+        )
+        run_offline_production_preflight(checkout)
     finally:
         bootstrap_monitor.shutdown_kernel_memory_watchdog()
     # Record memory before GPU/model/toolchain initialization. The sampling

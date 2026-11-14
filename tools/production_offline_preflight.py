@@ -1,0 +1,82 @@
+"""Mandatory cheap real regression gate before hours of Minecraft model work.
+
+Runs the tests that exercise observed 26-34 production failures plus durable
+inference and runtime re-entry. No LLM, server, Gradle or Minecraft is invoked.
+A PASS certifies only these offline contracts, not a successful mod build.
+"""
+from __future__ import annotations
+
+import compileall
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+_PRODUCTION_SMOKE_TESTS = (
+    "tests/test_unverified_build_scope.py",
+    "tests/test_host_generator_catalog_migration.py",
+    "tests/test_host_runtime_integrity_drift.py",
+    "tests/test_shared_target_retained_materialization.py",
+    "tests/test_canonical_generator_scope_preflight.py",
+    "tests/test_source_runtime_values.py",
+    "tests/test_construction_journal_concurrent_replay.py",
+    "tests/test_runtime_gameplay_feedback_loop.py",
+    "tests/test_colab_main_freshness.py",
+    "tests/test_production_offline_preflight.py",
+)
+
+
+def run_offline_production_preflight(
+    repository: str | Path,
+    *,
+    python_executable: str = sys.executable,
+    test_paths: tuple[str, ...] = _PRODUCTION_SMOKE_TESTS,
+    timeout_seconds: int = 300,
+) -> None:
+    """Fail before model inference if host contracts cannot pass real pytest.
+
+    Missing tests or unavailable pytest are failures, never silent skips.
+    Syntax checks cover *all* Python authoring sources, not only the twelve
+    modules covered by the cheaper closure-scope guard.
+    """
+    root = Path(repository).resolve()
+    missing = [name for name in test_paths if not (root / name).is_file()]
+    if missing:
+        raise RuntimeError(
+            "PRODUCTION_OFFLINE_TEST_FILES_MISSING: " + ", ".join(missing)
+        )
+    for folder in ("minecraft_mod_ai", "tools", "tests"):
+        path = root / folder
+        if not path.is_dir() or not compileall.compile_dir(
+            str(path), quiet=2, force=False,
+        ):
+            raise RuntimeError("PRODUCTION_OFFLINE_SYNTAX_FAILED: " + folder)
+    command = [
+        python_executable, "-m", "pytest", "--noconftest", "-q",
+        *test_paths,
+    ]
+    try:
+        finished = subprocess.run(
+            command, cwd=root, capture_output=True, text=True,
+            timeout=timeout_seconds, check=False,
+            env={**os.environ, "PYTHONUTF8": "1"},
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RuntimeError(
+            "PRODUCTION_OFFLINE_TESTS_UNAVAILABLE_OR_TIMED_OUT: "
+            + type(exc).__name__
+        ) from exc
+    if finished.returncode:
+        detail = (finished.stdout + "\n" + finished.stderr)[-5000:]
+        raise RuntimeError(
+            "PRODUCTION_OFFLINE_TESTS_FAILED: exit="
+            + str(finished.returncode) + "\n" + detail
+        )
+    print(
+        "PRODUCTION_OFFLINE_PREFLIGHT: status=PASS "
+        + "test_modules=" + str(len(test_paths))
+        + " (not Minecraft E2E or gameplay certification)", flush=True,
+    )
+
+
+__all__ = ["run_offline_production_preflight"]
