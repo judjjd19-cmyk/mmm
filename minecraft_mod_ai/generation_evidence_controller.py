@@ -429,6 +429,12 @@ def _has_quality_warning(value: Any) -> bool:
         warning = value.get("retrieval_quality_warning")
         if warning not in (None, "", False, [], {}):
             return True
+        # The normal code-RAG backend puts failures under receipt.warnings,
+        # not retrieval_quality_warning. Both must block admission.
+        if value.get("schema_version") == "mmm/rag-search-receipt-v1":
+            warnings = value.get("warnings")
+            if warnings not in (None, "", False, [], {}):
+                return True
         return any(_has_quality_warning(child) for child in value.values())
     if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
         return any(_has_quality_warning(child) for child in value)

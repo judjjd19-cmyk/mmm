@@ -607,3 +607,16 @@ def test_known_jdt_symbols_require_name_kind_and_location():
     assert not controller.authoritative_java_evidence(
         {**found, "symbols": [{"name": "ServerLevel", "kind": 5}]},
     )
+
+
+def test_code_rag_receipt_warnings_block_even_source_looking_hits():
+    value = {
+        "schema_version": "mmm/code-rag-result-v1",
+        "hits": [{"source_path": "src/main/java/example/Reference.java",
+                  "text": "import net.minecraft.world.item.Item;"}],
+        "receipt": {"schema_version": "mmm/rag-search-receipt-v1",
+                    "warnings": ["insufficient_coverage"]},
+    }
+    diagnostic = controller.authoritative_java_evidence_diagnostic(value)
+    assert not diagnostic["accepted"]
+    assert diagnostic["reason"] == "QUALITY_WARNING"
