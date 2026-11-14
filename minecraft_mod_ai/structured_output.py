@@ -223,17 +223,17 @@ def _parser_owned_design_section_schema(schema: Mapping[str, Any] | None) -> boo
 
 
 def _extract_embedded_object(output: str) -> dict[str, Any] | None:
+    """Only recover one independent object, never choose among AI drafts."""
     decoder = json.JSONDecoder()
-    for index, character in enumerate(output):
-        if character != "{":
-            continue
+    decoded = []
+    for index in _top_level_json_starts(output, ("{",)):
         try:
             value, _end = decoder.raw_decode(output[index:])
         except json.JSONDecodeError:
             continue
         if isinstance(value, dict):
-            return value
-    return None
+            decoded.append(value)
+    return decoded[0] if len(decoded) == 1 else None
 
 
 def _canonical_research_envelope(value: Mapping[str, Any]) -> dict[str, Any]:
@@ -280,7 +280,10 @@ def _canonical_research_envelope(value: Mapping[str, Any]) -> dict[str, Any]:
 
     sufficient = value.get("sufficient")
     if type(sufficient) is not bool:
-        sufficient = bool(claims)
+        # Having a claim is not an independent finding that the research is
+        # sufficient. A small model can omit an explicit verdict while still
+        # providing incomplete evidence. Preserve the claims but fail closed.
+        sufficient = False
 
     note = {
         "domain_id": str(value.get("domain_id") or "").strip(),
@@ -375,54 +378,6 @@ def _normalize_unicode_scalars(value: Any) -> tuple[Any, bool]:
     return value, False
 
 
-def _project_closed_schema(
-    value: Any,
-    schema: Mapping[str, Any] | None,
-) -> tuple[Any, bool]:
-    """Project model data onto host-declared closed object keys.
-
-    Decoder grammars are an optimization, not the authority boundary. When a schema
-    explicitly sets additionalProperties=false, undeclared keys carry no requested
-    semantics and are deterministically discarded. Required fields and declared field
-    types are never invented or repaired here; normal schema validation still rejects
-    those failures after projection.
-    """
-
-    if not isinstance(schema, Mapping):
-        return value, False
-
-    if isinstance(value, Mapping):
-        properties = schema.get("properties")
-        if isinstance(properties, Mapping) and schema.get("additionalProperties") is False:
-            result: dict[str, Any] = {}
-            changed = False
-            for raw_key, raw_value in value.items():
-                key = str(raw_key)
-                child_schema = properties.get(key)
-                if not isinstance(child_schema, Mapping):
-                    changed = True
-                    continue
-                projected, child_changed = _project_closed_schema(
-                    raw_value,
-                    child_schema,
-                )
-                result[key] = projected
-                changed = changed or child_changed
-            return result, changed
-
-    if isinstance(value, list):
-        items = schema.get("items")
-        if isinstance(items, Mapping):
-            result = []
-            changed = False
-            for item in value:
-                projected, item_changed = _project_closed_schema(item, items)
-                result.append(projected)
-                changed = changed or item_changed
-            return result, changed
-
-    return value, False
-
 def _schema_errors(
     value: Any,
     response_schema: Mapping[str, Any],
@@ -441,6 +396,45 @@ def _schema_errors(
     )
 
 
+def _top_level_json_starts(output: str, starts: tuple[str, ...]) -> list[int]:
+    """Find only top-level JSON roots, never children of a malformed parent.
+
+    A small decoder may wrap an otherwise valid value in prose or markdown.
+    However, taking a schema-valid nested value out of a broken outer object
+    would silently discard the intended output envelope and its obligations.
+    Track delimiters while ignoring braces inside quoted JSON strings.
+    """
+    depth: list[str] = []
+    quoted = False
+    escaped = False
+    candidates: list[int] = []
+    for index, char in enumerate(output):
+        if quoted:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                quoted = False
+            continue
+        if char == '"':
+            quoted = True
+        elif char in "{[":
+            if not depth and char in starts:
+                candidates.append(index)
+            depth.append(char)
+        elif char in "}]":
+            if not depth:
+                continue
+            expected = "}" if depth[-1] == "{" else "]"
+            if char != expected:
+                # Malformed parent: do not reclassify its nested children as
+                # independent top-level candidates.
+                return candidates
+            depth.pop()
+    return candidates
+
+
 def _extract_schema_valid_embedded_value(
     output: str,
     response_schema: Mapping[str, Any],
@@ -456,25 +450,22 @@ def _extract_schema_valid_embedded_value(
         return None
 
     decoder = json.JSONDecoder()
-    valid: list[Any] = []
-    seen: set[str] = set()
-    for index, character in enumerate(output):
-        if character not in starts:
-            continue
+    decoded: list[Any] = []
+    for index in _top_level_json_starts(output, starts):
         try:
             value, _end = decoder.raw_decode(output[index:])
         except json.JSONDecodeError:
             continue
-        value, _unicode_changed = _normalize_unicode_scalars(value)
-        value, _projection_changed = _project_closed_schema(value, response_schema)
-        if _schema_errors(value, response_schema):
-            continue
-        key = json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)
-        if key in seen:
-            continue
-        seen.add(key)
-        valid.append(value)
-    return valid[0] if len(valid) == 1 else None
+        decoded.append(value)
+        if len(decoded) > 1:
+            # A schema-invalid first draft and schema-valid second draft are
+            # still contradictory model output. The host may not silently
+            # decide which top-level answer the user intended.
+            return None
+    if len(decoded) != 1:
+        return None
+    value, _unicode_changed = _normalize_unicode_scalars(decoded[0])
+    return value if not _schema_errors(value, response_schema) else None
 
 
 def validate_structured_output(
@@ -603,8 +594,6 @@ def validate_structured_output(
             )
             raise StructuredOutputValidationError(output=output, errors=errors) from exc
 
-        value, projection_changed = _project_closed_schema(value, response_schema)
-        changed = changed or projection_changed
 
     errors = _schema_errors(value, response_schema)
     if errors:

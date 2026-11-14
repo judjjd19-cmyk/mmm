@@ -25,7 +25,15 @@ class _Bridge:
 
     def call(self, action, **params):
         if action == "wait_for":
-            return {"matched": params.get("timeout_ms") != 1, "observed": params}
+            return {"matched": params.get("timeout_ms") != 1,
+                    "type": params["condition"]["type"], "observed": params}
+        if action == "connect":
+            return {"connected": True, "version": "26.2"}
+        if action == "walk_to":
+            return {"connected": True, "position": {
+                "x": params["x"], "y": params["y"], "z": params["z"]}}
+        if action == "inventory":
+            return {"items": []}
         return {"ok": True, "action": action, "params": params}
 
     def close(self):
@@ -117,7 +125,7 @@ def test_real_playtest_receipt_is_consumable_by_release_runtime_verifier(monkeyp
     ), approved)
 
     assert receipt["results"][0]["action"] == "connect"
-    assert receipt["results"][0]["result"]["ok"] is True
+    assert receipt["results"][0]["result"]["connected"] is True
     assert playtest_evidence_passed(receipt, approved)
     assert receipt["interaction_count"] == 1
     assert receipt["assertion_count"] == 1
@@ -205,11 +213,11 @@ def test_each_gameplay_phase_uses_its_own_preaction_baseline(monkeypatch):
                 return {"matched": actual, "type": name}
             if action == "open_container":
                 self.opened = True
-                return {"ok": True}
+                return {"opened": "chest", "window": {"slots": 27}}
             if action == "use_item":
                 self.opened = False
-                return {"ok": True}
-            return {"ok": True, "action": action}
+                return {"used": None}
+            return super().call(action, **params)
 
     monkeypatch.setattr(services, "MineflayerBridge", StatefulWindowBridge)
     approved = ("window opens", "window closes")
@@ -228,3 +236,41 @@ def test_each_gameplay_phase_uses_its_own_preaction_baseline(monkeypatch):
         if row["action"] == "wait_for"
     )
     assert playtest_evidence_passed(receipt, approved)
+
+
+def test_replay_receipt_rejects_success_flags_without_native_action_observations():
+    from minecraft_mod_ai.complete_runtime_evidence import playtest_evidence_passed
+
+    receipt = {
+        "schema_version": "mmm/playtest-result-v3", "status": "PASS",
+        "interaction_count": 1, "assertion_count": 1,
+        "results": [
+            {"action": "connect", "result": {"connected": True}},
+            {"action": "craft", "result": {"ok": True}},
+            {"action": "wait_for",
+             "params": {"condition": {"type": "inventory_contains",
+                                      "item": "minecraft:stone"}},
+             "precondition": {"matched": False, "type": "inventory_contains"},
+             "result": {"matched": True, "type": "inventory_contains"}},
+        ],
+    }
+    assert not playtest_evidence_passed(receipt)
+
+
+def test_replay_receipt_rejects_changed_assertion_predicate_type():
+    from minecraft_mod_ai.complete_runtime_evidence import playtest_evidence_passed
+
+    receipt = {
+        "schema_version": "mmm/playtest-result-v3", "status": "PASS",
+        "interaction_count": 1, "assertion_count": 1,
+        "results": [
+            {"action": "connect", "result": {"connected": True}},
+            {"action": "walk_to", "result": {
+                "connected": True, "position": {"x": 1, "y": 64, "z": 1}}},
+            {"action": "wait_for",
+             "params": {"condition": {"type": "held_item", "item": "stone"}},
+             "precondition": {"matched": False, "type": "held_item"},
+             "result": {"matched": True, "type": "inventory_contains"}},
+        ],
+    }
+    assert not playtest_evidence_passed(receipt)

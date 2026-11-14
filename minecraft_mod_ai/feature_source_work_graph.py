@@ -312,3 +312,172 @@ def runtime_observer_methods(graph: Mapping[str, Any], behavior_id: str) -> list
             "required_action": str(row.get("evidence", {}).get("required_action") or ""),
         })
     return result
+
+
+def require_runtime_observers(graph, behavior, missing):
+    """Bind missing reads only to pending source work for the selected behavior."""
+    from .host_rule_provenance import RuleMissingRuntimeProducer
+
+    owner = str(behavior.get("behavior_id") or "")
+    requested = tuple(dict.fromkeys(behavior.get("runtime_state_reads") or ()))
+    failures = {str(row.get("name") or ""): dict(row) for row in missing}
+    slots = {row["source_name"]: row for row in runtime_observer_methods(graph, owner)}
+    if (not failures or not set(failures) <= set(requested)
+            or not set(failures) <= set(slots)
+            or any(row.get("reason") != "no_inspected_semantic_source"
+                   for row in failures.values())):
+        raise RuleMissingRuntimeProducer(owner, list(missing))
+    return [slots[name] for name in requested if name in failures]
+
+
+def require_selected_callback_runtime_producers(
+    graph: Mapping[str, Any], behavior_id: str, missing_names: Sequence[str],
+) -> dict[str, Any]:
+    """Reconcile late source duties after selecting a concrete callback.
+
+    A graph planned against a family of possible events can miss producers
+    required by the event that was actually selected. Register them as new,
+    ordered source work instead of pretending a planned getter exists.
+    """
+    from copy import deepcopy
+
+    amended = deepcopy(dict(graph))
+    tasks = amended["tasks"]
+    hook = next((row for row in tasks
+                 if row["kind"] == "occurrence_hook"
+                 and row["behavior_id"] == behavior_id), None)
+    if hook is None:
+        raise ValueError("FEATURE_WORK_SELECTED_CALLBACK_HOOK_REQUIRED")
+    existing = {row.get("name"): row for row in tasks
+                if row["kind"] == "runtime_producer"
+                and row["behavior_id"] == behavior_id}
+    for name in dict.fromkeys(missing_names):
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("FEATURE_WORK_RUNTIME_PRODUCER_NAME_INVALID")
+        previous = existing.get(name)
+        if previous is not None:
+            if previous.get("status") == "verified":
+                raise ValueError("FEATURE_WORK_VERIFIED_PRODUCER_UNREACHABLE: " + name)
+            continue
+        identifier = _id("runtime_producer", behavior_id, name)
+        if any(row["task_id"] == identifier for row in tasks):
+            raise ValueError("FEATURE_WORK_RUNTIME_PRODUCER_ID_COLLISION")
+        insert_at = next((i for i, row in enumerate(tasks)
+                          if row["behavior_id"] == behavior_id
+                          and row["kind"] in {
+                              "runtime_mutation", "gameplay_effect", "event_registration",
+                          }), None)
+        if insert_at is None:
+            raise ValueError("FEATURE_WORK_RUNTIME_PRODUCER_EFFECT_REQUIRED")
+        tasks.insert(insert_at, {
+            "task_id": identifier, "kind": "runtime_producer",
+            "behavior_id": behavior_id, "name": name,
+            "depends_on": [hook["task_id"]], "status": "pending",
+            "evidence": {
+                "reason": "selected_callback_has_no_inspected_semantic_source",
+                "required_action": (
+                    "Implement an actual source on the selected callback receiver "
+                    "or materialize its independent data owner before effects"),
+                "source_order": "after_occurrence_hook_before_effect",
+                "runtime_verified": False,
+            },
+        })
+        existing[name] = tasks[insert_at]
+        for row in tasks:
+            if row["behavior_id"] == behavior_id and row["kind"] in {
+                    "runtime_mutation", "gameplay_effect"}:
+                row["depends_on"] = list(dict.fromkeys(
+                    [*row["depends_on"], identifier]))
+    indices = {row["task_id"]: i for i, row in enumerate(tasks)}
+    if any(any(indices.get(dep, -1) >= i or dep not in indices
+               for dep in row["depends_on"])
+           for i, row in enumerate(tasks)):
+        raise ValueError("FEATURE_WORK_DEPENDENCY_CYCLE_OR_UNBOUND")
+    amended["unverified_obligations"] = sum(
+        row.get("status") != "verified" for row in tasks)
+    amended["completion_verified"] = False
+    return amended
+
+
+def source_observer_for_method(behaviors, method_name: str):
+    """Recover a host-owned observer's exact immutable source obligation.
+
+    Compiler recovery has only the javac member and original behaviors, not
+    the transient selected-event work graph. Never guess semantic ownership
+    from a method prefix, and never fall back to arbitrary Java for a reserved
+    observer whose source obligation cannot be recovered.
+    """
+    matches = []
+    for behavior in behaviors:
+        behavior_id = str(behavior.get("behavior_id") or "")
+        if not behavior_id:
+            continue
+        for source_name in dict.fromkeys(behavior.get("runtime_state_reads") or ()):
+            task_id = _id("runtime_producer", behavior_id, source_name)
+            if method_name in {
+                "observeRuntime" + task_id.partition(":")[2],
+                "produceRuntime" + task_id.partition(":")[2],
+            }:
+                matches.append((behavior, source_name, task_id))
+    if len(matches) > 1:
+        raise ValueError("SOURCE_OBSERVER_AMBIGUOUS_OWNER")
+    return matches[0] if matches else None
+
+
+def materialize_source_work_evidence(graph, proof, *, source_sha256):
+    """Promote a planned data producer only to SOURCE-MATERIALIZED, not verified.
+
+    A producer DAG is a work-order, not execution evidence. Registered Java
+    methods and successful javac may annotate the source layer, but completion
+    requires independent original-trigger/real-effect runtime evidence.
+    """
+    from copy import deepcopy
+    if (not isinstance(proof, Mapping)
+            or proof.get("schema") != "mmm/source-runtime-value-materialization-v1"
+            or proof.get("source_sha256") != source_sha256
+            or proof.get("compilation_verified") is not True
+            or proof.get("runtime_verified") is not False):
+        raise ValueError("FEATURE_WORK_SOURCE_RECEIPT_UNVERIFIED")
+    amended = deepcopy(dict(graph))
+    tasks = amended.get("tasks")
+    if not isinstance(tasks, list) or not tasks:
+        raise ValueError("FEATURE_WORK_GRAPH_TASKS_REQUIRED")
+    by_key = {}
+    for row in tasks:
+        key = (row.get("behavior_id"), row.get("name"))
+        if row.get("kind") == "runtime_producer":
+            if key in by_key:
+                raise ValueError("FEATURE_WORK_DUPLICATE_PRODUCER")
+            by_key[key] = row
+    seen = set()
+    for produced in proof.get("producers") or ():
+        if (not isinstance(produced, Mapping)
+                or produced.get("runtime_verified") is not False
+                or produced.get("status") != "source_materialized"):
+            raise ValueError("FEATURE_WORK_SOURCE_PRODUCER_RECEIPT_INVALID")
+        key = (produced.get("behavior_id"), produced.get("source_name"))
+        row = by_key.get(key)
+        if row is None or key in seen:
+            raise ValueError("FEATURE_WORK_SOURCE_PRODUCER_NOT_PLANNED")
+        seen.add(key)
+        from .source_runtime_values import runtime_value_method
+        if produced.get("method") != runtime_value_method(*key):
+            raise ValueError("FEATURE_WORK_SOURCE_PRODUCER_IDENTITY_MISMATCH")
+        row["status"] = "source_materialized"
+        row.setdefault("evidence", {})["source_sha256"] = source_sha256
+        row["evidence"]["runtime_verified"] = False
+    required = proof.get("required_manifest")
+    if required is not None:
+        named = {(behavior_id, name) for behavior_id, names in required.items()
+                 for name in names}
+        if seen != named:
+            raise ValueError("FEATURE_WORK_SOURCE_PRODUCER_COVERAGE_MISSING")
+    for row in tasks:
+        if row.get("kind") == "target_compile":
+            row["status"] = "source_compiled"
+            row.setdefault("evidence", {})["source_sha256"] = source_sha256
+    amended["unverified_obligations"] = sum(
+        row.get("status") != "verified" for row in tasks)
+    amended["completion_verified"] = False
+    amended["runtime_verified"] = False
+    return amended

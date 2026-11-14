@@ -192,7 +192,7 @@ def test_parser_owned_research_normalizes_pre_design_aliases() -> None:
     assert note["claims"][0]["claim"] == "Target-neutral architecture claim"
     assert note["claims"][0]["evidence_refs"] == ["source:receipt"]
     assert note["next_queries"] == ["Resolve exact mappings after target freeze"]
-    assert note["sufficient"] is True
+    assert note["sufficient"] is False
 
 
 def test_parser_owned_research_allows_explicit_insufficient_gap_receipt() -> None:
@@ -219,6 +219,23 @@ def test_strict_schema_rejects_ambiguous_multiple_valid_embedded_objects() -> No
 
     with pytest.raises(StructuredOutputValidationError):
         _validate(output)
+
+
+@pytest.mark.parametrize("output", [
+    'prefix {"outer":{"name":"ok","count":1}, "broken": } suffix',
+    'prefix {"name":"wrong","count":,"nested":{"name":"ok","count":1}} suffix',
+    'prefix [{"name":"ok","count":1}, INVALID] suffix',
+])
+def test_schema_recovery_must_not_extract_nested_value_from_invalid_parent(output):
+    with pytest.raises(StructuredOutputValidationError):
+        _validate(output)
+
+
+def test_schema_recovery_handles_braces_inside_json_strings():
+    output = 'prefix {"name":"hello { world }","count":1} suffix'
+    assert json.loads(_validate(output)) == {"name": "hello { world }", "count": 1}
+
+
 
 
 def test_json_without_schema_is_still_strictly_validated() -> None:
@@ -315,3 +332,50 @@ def test_bounded_numeric_transport_rejects_out_of_range_oneof_value() -> None:
             _request(schema=schema),
         )
 
+
+
+def test_closed_schema_rejects_extra_semantic_output_without_dropping_it():
+    output = '{"name":"ok","count":1,"unexpected_gameplay_effect":"damage + 3"}'
+    with pytest.raises(StructuredOutputValidationError) as raised:
+        _validate(output)
+    assert raised.value.output == output
+    assert any("Additional properties are not allowed" in error
+               for error in raised.value.errors)
+
+
+def test_schema_recovery_refuses_prose_wrapped_object_with_extra_fields():
+    output = 'prefix {"name":"ok","count":1,"left_out":"important"} suffix'
+    with pytest.raises(StructuredOutputValidationError):
+        _validate(output)
+
+
+def test_schema_transport_rejects_valid_second_draft_after_invalid_first():
+    output = ('first {"name":"wrong","count":"invalid"} '
+              'revised {"name":"right","count":3}')
+    with pytest.raises(StructuredOutputValidationError):
+        _validate(output)
+
+
+def test_parser_owned_research_rejects_two_conflicting_top_level_drafts():
+    output = (
+        'draft {"research_note":{"domain_id":"r","claims":["old"],'
+        '"gaps":[],"next_queries":[],"sufficient":true}} '
+        'final {"research_note":{"domain_id":"r","claims":["new"],'
+        '"gaps":[],"next_queries":[],"sufficient":true}}'
+    )
+    with pytest.raises(StructuredOutputValidationError):
+        _validate(output, _request(schema=_RESEARCH_SCHEMA))
+
+
+def test_parser_owned_research_without_explicit_sufficiency_cannot_pass_by_claim_count():
+    payload = {
+        "domain_id": "request",
+        "claims": ["a statement without sufficient evidence"],
+        "gaps": ["unknown causal effect"],
+    }
+    note = json.loads(_validate(
+        json.dumps(payload), _request(schema=_RESEARCH_SCHEMA),
+    ))["research_note"]
+    assert note["claims"] == payload["claims"]
+    assert note["gaps"] == payload["gaps"]
+    assert note["sufficient"] is False

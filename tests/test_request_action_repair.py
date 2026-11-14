@@ -251,3 +251,51 @@ def test_repair_schema_binds_host_event_before_model_decoding(monkeypatch):
     )
     assert result["updates"][0]["trigger"] == fixed
     assert calls == [{"type": "string", "enum": [fixed]}]
+
+
+def test_ui_action_guard_repair_refuses_unreachable_nested_mutation():
+    from minecraft_mod_ai.authored_ui_action_repair import (
+        _assert_action_mutation_guards,
+    )
+
+    event = {"op": "ref", "name": "event"}
+    def guard(action, body):
+        return {"op": "if", "condition": {
+            "op": "binary", "operator": "==",
+            "left": event, "right": {
+                "op": "literal", "type": "string", "value": action},
+        }, "then": body, "else": []}
+
+    impossible = guard("purchase", [{
+        "op": "if", "condition": {
+            "op": "literal", "type": "boolean", "value": False},
+        "then": [{"op": "state_set"}], "else": [],
+    }])
+    with pytest.raises(ValueError, match="AUTHORED_UI_ACTION_REPAIR_INCOMPLETE"):
+        _assert_action_mutation_guards(
+            [impossible, {"op": "return"}], ("purchase",))
+
+
+def test_ui_action_guard_repair_proves_each_action_independently():
+    from minecraft_mod_ai.authored_ui_action_repair import (
+        _assert_action_mutation_guards,
+    )
+
+    def guard(action, statements):
+        return {"op": "if", "condition": {
+            "op": "binary", "operator": "==",
+            "left": {"op": "ref", "name": "event"},
+            "right": {"op": "literal", "type": "string", "value": action},
+        }, "then": statements, "else": []}
+
+    rules = [
+        guard("purchase", [{"op": "state_set"}]),
+        guard("refund", [{"op": "expr", "value": {
+            "op": "literal", "type": "string", "value": "no effect"}}]),
+        {"op": "state_set"},  # Global write is NOT a refund effect.
+        {"op": "return"},
+    ]
+    with pytest.raises(ValueError, match="refund"):
+        _assert_action_mutation_guards(rules, ("purchase", "refund"))
+    rules[1] = guard("refund", [{"op": "state_set"}])
+    _assert_action_mutation_guards(rules, ("purchase", "refund"))

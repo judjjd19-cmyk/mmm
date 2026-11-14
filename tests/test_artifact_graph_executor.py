@@ -288,3 +288,68 @@ def test_native_artifact_generation_does_not_queue_more_than_real_model_slots(mo
     assert executor._generation_parallelism(32, router) == 2
     config.provider = "remote"
     assert executor._generation_parallelism(32, router) == 8
+
+
+@pytest.mark.parametrize("case", ["missing_hash", "wrong_hash", "outside_project", "symlink"])
+def test_graph_validation_rejects_forged_or_unowned_materialized_file(
+        tmp_path, case):
+    import hashlib
+
+    from minecraft_mod_ai.artifact_graph_executor import (
+        ArtifactGraphError,
+        _validate_completed_job,
+    )
+    from minecraft_mod_ai.artifact_ports import PortRegistry
+
+    source = tmp_path / "owned.txt"
+    source.write_bytes(b"approved")
+    path = source
+    digest = hashlib.sha256(source.read_bytes()).hexdigest()
+    if case == "missing_hash":
+        digest = ""
+    elif case == "wrong_hash":
+        digest = "0" * 64
+    elif case == "outside_project":
+        path = tmp_path.parent / "unowned-outside.txt"
+        path.write_bytes(b"approved")
+    elif case == "symlink":
+        link = tmp_path / "alias.txt"
+        link.symlink_to(source)
+        path = link
+
+    job = ArtifactJob(
+        job_id="materialization-check", template_id="test/template",
+        owner_module="test", target_path="owned.txt",
+    )
+    receipt = {
+        "status": "PASS",
+        "materialization": {
+            "status": "SUCCESS", "path": str(path), "after_sha256": digest,
+        },
+    }
+    with pytest.raises(ArtifactGraphError, match="ARTIFACT_"):
+        _validate_completed_job(
+            job, receipt, context={}, registry=PortRegistry(), base_dir=tmp_path,
+        )
+
+
+def test_graph_validation_accepts_sha_bound_regular_artifact(tmp_path):
+    import hashlib
+
+    from minecraft_mod_ai.artifact_graph_executor import _validate_completed_job
+    from minecraft_mod_ai.artifact_ports import PortRegistry
+
+    output = tmp_path / "verified.txt"
+    output.write_bytes(b"verified")
+    job = ArtifactJob(
+        job_id="verified", template_id="test/template",
+        owner_module="test", target_path="verified.txt",
+    )
+    _validate_completed_job(
+        job,
+        {"status": "PASS", "materialization": {
+            "status": "SUCCESS", "path": str(output),
+            "after_sha256": hashlib.sha256(output.read_bytes()).hexdigest(),
+        }},
+        context={}, registry=PortRegistry(), base_dir=tmp_path,
+    )

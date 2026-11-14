@@ -85,6 +85,22 @@ _INPUTS = ("settings.gradle", "settings.gradle.kts", "build.gradle", "build.grad
            "gradle/gradle-wrapper.properties", "gradle/gradle-daemon-jvm.properties")
 
 
+def java_job_requires_target_classpath(specification) -> bool:
+    """Require the real Fabric classpath for every authored Java entrypoint.
+
+    Empty optional model slots do not mean the host-generated Java callbacks
+    may safely invent or compile against unknown Minecraft APIs.
+    """
+    if not isinstance(specification, dict) or specification.get("language") != "java":
+        return False
+    bindings = specification.get("bindings")
+    host_entrypoint = (
+        isinstance(bindings, dict)
+        and bool(bindings.get("request_feature_entrypoint"))
+    )
+    return bool(specification.get("slots")) or host_entrypoint
+
+
 def _config_signature(root: Path) -> tuple[tuple[str, str], ...]:
     # Do not reuse an old classpath when this Fabric project's declared
     # dependencies or Gradle configuration have changed.

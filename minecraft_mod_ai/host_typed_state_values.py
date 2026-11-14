@@ -10,13 +10,38 @@ import json
 import math
 import re
 
-
 _TYPES = {
     "boolean": "boolean", "java.lang.Boolean": "boolean", "Boolean": "boolean",
     "byte": "byte", "short": "short", "int": "int", "long": "long",
     "float": "float", "double": "double",
     "String": "string", "java.lang.String": "string",
 }
+_COLLECTION_VALUE_CASTS = {
+    "boolean": "java.lang.Boolean", "long": "java.lang.Long",
+    "double": "java.lang.Double", "string": "java.lang.String",
+}
+
+
+def _collection_scalar_reads(observations, kind):
+    """Read only keys and positions whose value types the host materialized."""
+    cast = _COLLECTION_VALUE_CASTS.get(kind)
+    if cast is None:
+        return []
+    from .java_operation_ir import java_literal
+
+    reads = []
+    for row in observations:
+        name = row["name"]
+        if row["type"] == "java.util.Map":
+            for key, value_type in sorted(row.get("key_types", {}).items()):
+                if _TYPES.get(value_type) == kind:
+                    key_source = java_literal(key, "java.lang.String")
+                    reads.append(f"({cast}) {name}.get({key_source})")
+        elif row["type"] == "java.util.List":
+            for index, value_type in enumerate(row.get("item_types", ())):
+                if _TYPES.get(value_type) == kind:
+                    reads.append(f"({cast}) {name}.get({index})")
+    return reads
 
 
 def callback_value_sources(messages, frame, java_type, *, state_context=None):
@@ -39,6 +64,7 @@ def callback_value_sources(messages, frame, java_type, *, state_context=None):
     observations = frame.get("host_runtime_value_inputs", ())
     values = [row["name"] for row in observations
               if _TYPES.get(row["type"], row["type"]) == kind]
+    values.extend(_collection_scalar_reads(observations, kind))
     has_observed_type = bool(values)
     already_sampled = {row["direct_input"] for row in observations if "direct_input" in row}
     if state_context is not None:

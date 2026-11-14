@@ -393,6 +393,30 @@ class CompletePipelineResult:
         return asdict(self)
 
 
+def _owned_receipt_file(project_root: Path, raw: str) -> Path | None:
+    """Validate the declared lexical owner before resolving a file path.
+
+    A symlink alias can point at identical bytes but is not the output path
+    actually owned by the producer. Never let such aliases satisfy a cached
+    generation receipt.
+    """
+    root = project_root.resolve()
+    declared = Path(raw).expanduser()
+    if not declared.is_absolute():
+        declared = root / declared
+    if not declared.is_relative_to(root):
+        return None
+    actual = declared.resolve()
+    if not actual.is_relative_to(root):
+        return None
+    if (declared.is_symlink() or any(
+            parent.is_symlink()
+            for parent in declared.parents
+            if parent != root and parent.is_relative_to(root))):
+        return None
+    return actual if actual.is_file() else None
+
+
 class CompleteProductionOrchestrator:
     """Approved request -> deterministic source -> build -> runtime -> release."""
 
@@ -1035,7 +1059,7 @@ class CompleteProductionOrchestrator:
                 )
                 runtime_config = self._runtime_profile(run_root, memory)
                 runtime_manager = MinecraftRuntimeManager(run_root, config_path=runtime_config)
-                launcher_source = Path(options.server_launcher).expanduser().resolve()
+                launcher_source = Path(options.server_launcher).expanduser()
                 if not launcher_source.is_file() or launcher_source.is_symlink():
                     raise CompleteProductionError('server_launcher must be a regular file.')
                 prepared = runtime_manager.prepare_instance(
@@ -1995,7 +2019,8 @@ class CompleteProductionOrchestrator:
                             return False
                         specification = canonical_specification_input(job.canonical_leaf, inputs)
                         if specification.get("language") == "java":
-                            return bool(specification.get("slots"))
+                            from .construction_classpath import java_job_requires_target_classpath
+                            return java_job_requires_target_classpath(specification)
                         from .task_template_catalog import load_template
 
                         return bool(load_template(job.canonical_leaf).get("resource_contract"))
@@ -3447,18 +3472,12 @@ class CompleteProductionOrchestrator:
         root = project_root.resolve()
         hashes: dict[str, str] = {}
         for raw in receipt_output_paths(receipt):
-            path = Path(raw)
-            candidate = path.resolve() if path.is_absolute() else (root / path).resolve()
-            try:
-                relative = candidate.relative_to(root).as_posix()
-            except ValueError as exc:
+            candidate = _owned_receipt_file(root, raw)
+            if candidate is None:
                 raise CompleteProductionError(
-                    f"Generation receipt output escaped project root: {raw}"
-                ) from exc
-            if not candidate.is_file() or candidate.is_symlink():
-                raise CompleteProductionError(
-                    f"Generation receipt output is missing or unsafe: {candidate}"
+                    f"Generation receipt output is missing, aliased or unsafe: {raw}"
                 )
+            relative = candidate.relative_to(root).as_posix()
             hashes[relative] = file_sha256(candidate)
         bound = dict(receipt)
         bound["_mmm_output_hashes"] = dict(sorted(hashes.items()))
@@ -3478,18 +3497,10 @@ class CompleteProductionOrchestrator:
         root = project_root.resolve()
         current_hashes: dict[str, str] = {}
         for raw in receipt_output_paths(receipt):
-            path = Path(raw)
-            candidate = (
-                path.resolve()
-                if path.is_absolute()
-                else (root / path).resolve()
-            )
-            try:
-                relative = candidate.relative_to(root).as_posix()
-            except ValueError:
+            candidate = _owned_receipt_file(root, raw)
+            if candidate is None:
                 return False
-            if not candidate.is_file() or candidate.is_symlink():
-                return False
+            relative = candidate.relative_to(root).as_posix()
             current_hashes[relative] = file_sha256(candidate)
 
         if set(bound_hashes) != set(current_hashes):
@@ -3511,7 +3522,7 @@ class CompleteProductionOrchestrator:
 
     @staticmethod
     def _source_package_receipt(path: str) -> dict[str, Any]:
-        target = Path(path).expanduser().resolve()
+        target = Path(path).expanduser()
         if not target.is_file() or target.is_symlink():
             raise CompleteProductionError(
                 'Source package did not produce a regular ZIP file.'
@@ -3542,7 +3553,7 @@ class CompleteProductionOrchestrator:
                 expected = item.get('sha256')
                 if not isinstance(raw, str) or not isinstance(expected, str):
                     return False
-                path = Path(raw).expanduser().resolve()
+                path = Path(raw).expanduser()
                 if (
                     not path.is_file()
                     or path.is_symlink()
@@ -3590,7 +3601,7 @@ class CompleteProductionOrchestrator:
             raise CompleteProductionError(
                 'Entity receipt contains no geometry for Blockbench review.'
             )
-        path = Path(raw).expanduser().resolve()
+        path = Path(raw).expanduser()
         if not path.is_file() or path.is_symlink():
             raise CompleteProductionError(
                 'Entity geometry is missing or unsafe before Blockbench review.'
@@ -3611,7 +3622,7 @@ class CompleteProductionOrchestrator:
             or not isinstance(expected, str)
         ):
             return False
-        path = Path(raw).expanduser().resolve()
+        path = Path(raw).expanduser()
         return (
             path.is_file()
             and not path.is_symlink()
@@ -3620,58 +3631,75 @@ class CompleteProductionOrchestrator:
 
     @staticmethod
     def _cached_download_bundle_exists(receipt: Any) -> bool:
+        """Bind every package member and the manifest to exact disk bytes."""
+        from .final_artifact import _canonical_sha256, _safe_existing_directory, _safe_existing_file
+
         if not isinstance(receipt, dict) or receipt.get('status') != 'PASS':
             return False
         raw = receipt.get('path')
         members = receipt.get('members')
         manifest_sha256 = receipt.get('manifest_sha256')
-        if (
-            not isinstance(raw, str)
-            or not isinstance(members, list)
-            or not isinstance(manifest_sha256, str)
-        ):
+        if (not isinstance(raw, str)
+                or not isinstance(members, list)
+                or not isinstance(manifest_sha256, str)):
             return False
-        root = Path(raw).expanduser().resolve()
-        if not root.is_dir() or root.is_symlink():
+        root = _safe_existing_directory(raw)
+        if root is None:
             return False
+
+        manifest_payload = {
+            key: value for key, value in receipt.items()
+            if key not in {'path', 'manifest_sha256'}
+        }
+        if _canonical_sha256(manifest_payload) != manifest_sha256:
+            return False
+
+        names = []
         for item in members:
             if not isinstance(item, dict):
                 return False
-            name = str(item.get('path') or '')
-            expected = str(item.get('sha256') or '')
-            if not name or Path(name).name != name or not expected:
+            name = item.get('path')
+            expected = item.get('sha256')
+            if (not isinstance(name, str)
+                    or not name or Path(name).name != name
+                    or not isinstance(expected, str) or not expected):
                 return False
-            target = root / name
-            if not target.is_file() or target.is_symlink():
+            names.append(name)
+            if name == 'bundle-receipt.json':
+                return False
+            target = _safe_existing_file(root / name)
+            if target is None:
                 return False
             if file_sha256(target) != expected:
                 return False
-        manifest_path = root / 'bundle-receipt.json'
-        if not manifest_path.is_file() or manifest_path.is_symlink():
+            if 'size_bytes' in item and item['size_bytes'] != target.stat().st_size:
+                return False
+        if len(names) != len(set(names)):
+            return False
+        if {item.name for item in root.iterdir()} != set(names) | {'bundle-receipt.json'}:
+            return False
+
+        manifest_path = _safe_existing_file(root / 'bundle-receipt.json')
+        if manifest_path is None:
             return False
         try:
             persisted = json.loads(manifest_path.read_text(encoding='utf-8'))
         except (OSError, UnicodeDecodeError, json.JSONDecodeError):
             return False
-        return (
-            isinstance(persisted, dict)
-            and persisted.get('manifest_sha256') == manifest_sha256
-            and persisted.get('artifact_sha256') == receipt.get('artifact_sha256')
-            and persisted.get('members') == members
-        )
+        return persisted == {**manifest_payload, 'manifest_sha256': manifest_sha256}
 
     @staticmethod
     def _cached_package_exists(receipt: Any, *, path_key: str) -> bool:
+        from .final_artifact import _safe_existing_file
+
         if not isinstance(receipt, dict) or receipt.get('status') != 'PACKAGED':
             return False
         raw = receipt.get(path_key)
         expected = receipt.get('sha256')
         if not isinstance(raw, str) or not isinstance(expected, str):
             return False
-        path = Path(raw).expanduser().resolve()
-        if not path.is_file() or path.is_symlink():
-            return False
-        return file_sha256(path) == expected
+        path = _safe_existing_file(raw)
+        return path is not None and file_sha256(path) == expected
 
     @staticmethod
     def _cached_build_exists(
@@ -3688,8 +3716,10 @@ class CompleteProductionOrchestrator:
         raw = build.get('jar_path')
         if not isinstance(raw, str):
             return False
-        path = Path(raw).expanduser()
-        if not path.is_file() or path.is_symlink():
+        from .final_artifact import _safe_existing_file
+
+        path = _safe_existing_file(raw)
+        if path is None:
             return False
         expected = build.get('jar_sha256')
         if not isinstance(expected, str) or file_sha256(path) != expected:
@@ -3703,9 +3733,9 @@ class CompleteProductionOrchestrator:
         if raw_report is not None:
             if not isinstance(raw_report, str):
                 return False
-            report = Path(raw_report).expanduser()
+            report = _safe_existing_file(raw_report)
             expected_report = build.get('gametest_report_sha256')
-            if (not report.is_file() or report.is_symlink()
+            if (report is None
                     or not isinstance(expected_report, str)
                     or file_sha256(report) != expected_report):
                 return False
@@ -3788,12 +3818,8 @@ class CompleteProductionOrchestrator:
             expected = receipt.get('sha256')
             if not isinstance(raw, str) or not isinstance(expected, str):
                 return False
-            path = (project_root / raw).resolve()
-            try:
-                path.relative_to(project_root.resolve())
-            except ValueError:
-                return False
-            return path.is_file() and (not path.is_symlink()) and (file_sha256(path) == expected)
+            path = _owned_receipt_file(project_root, raw)
+            return path is not None and file_sha256(path) == expected
         passed_research = {str(receipt.get('module_id')): (str(receipt.get('shard_sha256', '')), str(receipt.get('corpus_sha256', ''))) for receipt in research_ledger_receipts if receipt.get('status') in {'WRITTEN', 'VERIFIED_EXISTING'} and research_file_matches(receipt)}
         gradle_passed = CompleteProductionOrchestrator._full_gradle_build_receipt_passed(
             build_report

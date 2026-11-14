@@ -132,6 +132,8 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
     mirror_root = os.environ.get("MMM_INCREMENTAL_CHECKPOINT_ROOT", "").strip()
     partial_mirror = (Path(mirror_root).expanduser().resolve() / (identifier + ".json")) if mirror_root else None
     proof_path = root / ".mmm" / "construction_host_mutations" / (identifier + ".json")
+    data_proof_path = root / ".mmm" / "construction_host_runtime_values" / (identifier + ".json")
+    work_proof_path = root / ".mmm" / "construction_host_source_work" / (identifier + ".json")
     from .runtime_mutation_author import verify_native_runtime_mutation_coverage
     from .incremental_java_work_order import native_mutation_receipts_required
     # The source-owned route for newly requested features now emits native
@@ -159,6 +161,39 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                     verify_native_runtime_mutation_coverage(
                         saved["source"], behaviors,
                         json.loads(saved_proof.get("receipts_json") or "null"))
+                from .source_runtime_values import verify_materialized_runtime_values
+                saved_source_plan = _read_checkpoint(data_proof_path, identifier)
+                proof_json = saved_source_plan.get("proof_json")
+                plans_json = saved_source_plan.get("plans_json")
+                if not isinstance(proof_json, str) or not isinstance(plans_json, str):
+                    raise ValueError("SOURCE_RUNTIME_VALUE_CHECKPOINT_PROOF_MISSING")
+                materialized_proof = json.loads(proof_json)
+                required_plans = json.loads(plans_json)
+                if not isinstance(materialized_proof, dict) or (
+                        "required_manifest" not in materialized_proof):
+                    raise ValueError("SOURCE_RUNTIME_VALUE_CHECKPOINT_PROOF_MISSING")
+                saved_data_proof = verify_materialized_runtime_values(
+                    saved["source"], behaviors,
+                    required_manifest=materialized_proof["required_manifest"],
+                    required_plans=required_plans)
+                saved_data_proof["compilation_verified"] = True
+                if saved_data_proof != materialized_proof:
+                    raise ValueError("SOURCE_RUNTIME_VALUE_CHECKPOINT_PROOF_INVALID")
+                if saved_data_proof["required_manifest"] is not None:
+                    from .feature_source_work_graph import materialize_source_work_evidence
+                    work_json = _read_checkpoint(
+                        work_proof_path, identifier).get("work_json")
+                    if not isinstance(work_json, str):
+                        raise ValueError("SOURCE_RUNTIME_VALUE_WORK_PROOF_MISSING")
+                    stored_work = json.loads(work_json)
+                    if (not isinstance(stored_work, dict)
+                            or not isinstance(stored_work.get("source_graph"), dict)):
+                        raise ValueError("SOURCE_RUNTIME_VALUE_WORK_PROOF_MISSING")
+                    materialized = materialize_source_work_evidence(
+                        stored_work["source_graph"], saved_data_proof,
+                        source_sha256=saved_data_proof["source_sha256"])
+                    if stored_work.get("materialized_graph") != materialized:
+                        raise ValueError("SOURCE_RUNTIME_VALUE_WORK_PROOF_DRIFT")
             except (RuntimeError, ValueError, OSError):
                 # Do not certify an old source after a prerequisite change.
                 pass
@@ -221,7 +256,8 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
         effective_spec["requirement"] = requirement
         try:
             pending = _read_checkpoint(candidate, identifier)
-            if direct_feature and pending and pending.get("engine") == "host_members":
+            if (direct_feature and pending.get("engine") == "host_members"
+                    and not context.get("source_owned_work_graph")):
                 # Recover the changed implementation representation and its
                 # API-backed work graph, rather than repeating the entire old
                 # model-generated AST after process restart.
@@ -431,6 +467,27 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                     if required_native:
                         verify_native_runtime_mutation_coverage(
                             source, behavior_rows, mutation_receipts)
+                    from .source_runtime_values import verify_materialized_runtime_values
+                    if (incremental_state.get("engine") == "host_members"
+                            and "required_runtime_value_producers" not in incremental_state):
+                        raise ValueError("SOURCE_RUNTIME_VALUE_WORK_MANIFEST_MISSING")
+                    data_plans = incremental_state.get(
+                        "runtime_value_producer_plans", {})
+                    data_proof = verify_materialized_runtime_values(
+                        source, behavior_rows,
+                        required_manifest=incremental_state.get(
+                            "required_runtime_value_producers"),
+                        required_plans=data_plans)
+                    data_proof["compilation_verified"] = True
+                    work_graph = incremental_state.get(
+                        "runtime_value_source_work_graph")
+                    if data_proof["required_manifest"] is not None:
+                        if not isinstance(work_graph, dict):
+                            raise ValueError("SOURCE_RUNTIME_VALUE_WORK_GRAPH_MISSING")
+                        from .feature_source_work_graph import materialize_source_work_evidence
+                        materialized_graph = materialize_source_work_evidence(
+                            work_graph, data_proof,
+                            source_sha256=data_proof["source_sha256"])
                     break
         except (RuntimeError, ValueError, OSError) as exc:
             trace = root / ".mmm" / "construction_host_failures"
@@ -449,6 +506,23 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                 "source_sha256": hashlib.sha256(source.encode()).hexdigest(),
                 "receipts_json": json.dumps(
                     mutation_receipts, ensure_ascii=False, sort_keys=True),
+            })
+        # Every compiler-valid source, even one with no missing producer,
+        # is paired with a hash-bound evidence receipt. No source can inherit
+        # a prior run's unrelated or deleted producer proof.
+        _save_checkpoint(data_proof_path, identifier, {
+            "proof_json": json.dumps(
+                data_proof, ensure_ascii=False, sort_keys=True),
+            "plans_json": json.dumps(
+                data_plans if data_proof["required_manifest"] is not None
+                else {}, ensure_ascii=False, sort_keys=True),
+        })
+        if data_proof["required_manifest"] is not None:
+            _save_checkpoint(work_proof_path, identifier, {
+                "work_json": json.dumps({
+                    "source_graph": work_graph,
+                    "materialized_graph": materialized_graph,
+                }, ensure_ascii=False, sort_keys=True),
             })
         _save_checkpoint(checkpoint, identifier, {"source": source})
         candidate.unlink(missing_ok=True)
@@ -483,4 +557,10 @@ def _repair_context(spec, context, name, owner, prompt, state_access, behaviors,
             "api_evidence": prompt["inspected_target_api"],
             "prerequisite_api": prompt["materialized_prerequisite_api"],
             "state_access": state_access, "behaviors": behaviors,
-            "runtime_state_bindings": _repair_runtime_bindings(spec, receipts), "attempt": attempt + 1}
+            "runtime_state_bindings": _repair_runtime_bindings(spec, receipts),
+            "source_platform_records": spec.get("bindings", {}).get("source_platform_records_json") or "[]",
+            "owned_runtime_records": spec.get("bindings", {}).get("owned_runtime_records_json") or "[]",
+            "runtime_value_producer_plans": context.get(
+                "incremental_state", {}).get("runtime_value_producer_plans", {}),
+            "source_platform_side": spec.get("side") or "COMMON",
+            "attempt": attempt + 1}

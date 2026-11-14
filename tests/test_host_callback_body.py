@@ -495,7 +495,9 @@ def test_missing_runtime_producer_requires_real_receiver_observation():
         validate_runtime_observation_predicate(scoped, "player != null")
     with pytest.raises(ValueError, match="SOURCE_RUNTIME_OBSERVATION_NOT_GROUNDED"):
         validate_runtime_observation_predicate(scoped, "true")
-    validate_runtime_observation_predicate(scoped, "player.level() != null")
+    with pytest.raises(ValueError, match="SOURCE_RUNTIME_PRODUCER_SEMANTIC_UNVERIFIED"):
+        validate_runtime_observation_predicate(scoped, "player.level() != null")
+    validate_runtime_observation_predicate(scoped, "player.getAvailablePlanets() != null")
 
 
 def test_feature_completion_requires_its_real_host_owned_state_write():

@@ -145,3 +145,22 @@ def test_split_environment_client_compile_classpath_is_inspected():
     assert 'sets.findByName("client")' in probe._INIT
     assert "inspectedClasspath.from(clientSet.compileClasspath)" in probe._INIT
     assert "inspectedClasspath.from(sets.main.compileClasspath)" in probe._INIT
+
+
+def test_java_feature_with_no_optional_ai_slots_still_inspects_target_classpath():
+    from minecraft_mod_ai.construction_classpath import java_job_requires_target_classpath
+
+    assert java_job_requires_target_classpath({
+        "language": "java", "slots": [],
+        "bindings": {"request_feature_entrypoint": "sample.Mod"},
+    })
+    assert java_job_requires_target_classpath({
+        "language": "java", "slots": [{"name": "body"}], "bindings": {},
+    })
+    assert not java_job_requires_target_classpath({
+        "language": "java", "slots": [], "bindings": {},
+    })
+    assert not java_job_requires_target_classpath({
+        "language": "json", "slots": [],
+        "bindings": {"request_feature_entrypoint": "sample.Mod"},
+    })

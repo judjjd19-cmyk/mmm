@@ -114,7 +114,7 @@ def execute_artifact_template(
         target_file = receipt["target_file"]
         anchor = receipt["anchor"]
         target_spec = load_template(job.template_id).get("target") or {}
-        if job.operation and (job.target_path != target_file or job.anchor != anchor):
+        if job.target_path != target_file or job.anchor != anchor:
             raise ValueError(
                 "TEMPLATE_JOB_TARGET_DRIFT: re-expand the job against the current template"
             )

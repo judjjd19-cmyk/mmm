@@ -87,3 +87,61 @@ def test_verified_lambda_forwarding_to_exact_handler_is_supported():
         f"register(s -> this.handleBehavior{suffix}(s))",
     )
     validate_registered_event_sources(src, [{"behavior_id": "generic"}], _events())
+
+
+def test_literal_false_event_listener_does_not_prove_callback_activation():
+    suffix = hashlib.sha256(b"generic").hexdigest()[:20]
+    source = _source().replace(
+        f"register(this::handleBehavior{suffix})",
+        f"register(s -> {{ if (false) this.handleBehavior{suffix}(s); }})",
+    )
+    with pytest.raises(ValueError, match="INSPECTED_HOOK_NOT_REGISTERED"):
+        validate_registered_event_sources(source, [{"behavior_id": "generic"}], _events())
+
+
+def test_nested_uninvoked_lambda_does_not_prove_callback_activation():
+    suffix = hashlib.sha256(b"generic").hexdigest()[:20]
+    source = _source().replace(
+        f"register(this::handleBehavior{suffix})",
+        f"register(s -> {{ Runnable later = () -> this.handleBehavior{suffix}(s); }})",
+    )
+    with pytest.raises(ValueError, match="INSPECTED_HOOK_NOT_REGISTERED"):
+        validate_registered_event_sources(source, [{"behavior_id": "generic"}], _events())
+
+
+def test_reachable_conditional_lambda_can_forward_selected_event():
+    suffix = hashlib.sha256(b"generic").hexdigest()[:20]
+    source = _source().replace(
+        f"register(this::handleBehavior{suffix})",
+        f"register(s -> {{ if (s != null) this.handleBehavior{suffix}(s); }})",
+    )
+    validate_registered_event_sources(source, [{"behavior_id": "generic"}], _events())
+
+
+@pytest.mark.parametrize("wrapper", ["if (false) { CALL }", "while (false) { CALL }"])
+def test_unreachable_registrar_cannot_claim_event_listener(wrapper):
+    suffix = hashlib.sha256(b"generic").hexdigest()[:20]
+    call = f"ServerTickEvents.{FIELD}.register(this::handleBehavior{suffix});"
+    source = _source().replace(call, wrapper.replace("CALL", call))
+    with pytest.raises(ValueError, match="INSPECTED_HOOK_NOT_REGISTERED"):
+        validate_registered_event_sources(source, [{"behavior_id": "generic"}], _events())
+
+
+def test_reachable_registrar_still_proves_listener_connection():
+    suffix = hashlib.sha256(b"generic").hexdigest()[:20]
+    call = f"ServerTickEvents.{FIELD}.register(this::handleBehavior{suffix});"
+    source = _source().replace(call, "if (true) { " + call + " }")
+    validate_registered_event_sources(source, [{"behavior_id": "generic"}], _events())
+
+
+def test_invalid_listener_fragment_must_not_hang_registration_proof():
+    from minecraft_mod_ai.feature_registration_proof import _listener_invokes_handler
+
+    # The source parser rejects the malformed Java expression. The scanner
+    # must advance, then examine subsequent registration candidates.
+    marker = "Event.EVENT.register("
+    body = (
+        "Event.EVENT.register(s->{this.handleBehaviorID(??);});"
+        "Event.EVENT.register(this::handleBehaviorID);"
+    )
+    assert _listener_invokes_handler(body, marker, "handleBehaviorID")

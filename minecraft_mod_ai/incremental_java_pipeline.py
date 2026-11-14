@@ -75,6 +75,18 @@ def candidate_data(source, diagnostic, state):
     result = {"source": source, "diagnostic": diagnostic}
     if state.get("engine") == "host_members":
         result["engine"] = "host_members"
+        manifest = state.get("required_runtime_value_producers")
+        if manifest is not None:
+            result["runtime_value_manifest_json"] = json.dumps(
+                manifest, ensure_ascii=False, sort_keys=True)
+        graph = state.get("runtime_value_source_work_graph")
+        if graph is not None:
+            result["runtime_value_work_graph_json"] = json.dumps(
+                graph, ensure_ascii=False, sort_keys=True)
+        plans = state.get("runtime_value_producer_plans")
+        if plans is not None:
+            result["runtime_value_producer_plans_json"] = json.dumps(
+                plans, ensure_ascii=False, sort_keys=True)
     elif state.get("program"):
         result["program_json"] = json.dumps(state["program"], ensure_ascii=False, separators=(",", ":"))
     return result
@@ -83,12 +95,45 @@ def candidate_data(source, diagnostic, state):
 def load_candidate(pending, state, direct):
     if not pending:
         return pending
-    if set(pending) - {"source", "diagnostic", "program_json", "engine"} or not {"source", "diagnostic"} <= set(pending):
+    if set(pending) - {"source", "diagnostic", "program_json", "engine", "runtime_value_manifest_json", "runtime_value_work_graph_json", "runtime_value_producer_plans_json"} or not {"source", "diagnostic"} <= set(pending):
         raise ValueError("JAVA_HOST_CANDIDATE_INVALID")
     if "engine" in pending:
         if pending["engine"] != "host_members" or "program_json" in pending:
             raise ValueError("JAVA_HOST_CANDIDATE_ENGINE_INVALID")
         state["engine"] = "host_members"
+        if not isinstance(pending.get("runtime_value_manifest_json"), str):
+            # A source-owned candidate from before producer manifests must be
+            # authored again. It cannot prove a deleted or missing producer.
+            return {}
+        try:
+            manifest = json.loads(pending["runtime_value_manifest_json"])
+        except ValueError as exc:
+            raise ValueError("SOURCE_RUNTIME_VALUE_CANDIDATE_MANIFEST_INVALID") from exc
+        if not isinstance(manifest, dict):
+            raise ValueError("SOURCE_RUNTIME_VALUE_CANDIDATE_MANIFEST_INVALID")
+        state["required_runtime_value_producers"] = manifest
+        raw_graph = pending.get("runtime_value_work_graph_json")
+        if raw_graph is not None:
+            if not isinstance(raw_graph, str):
+                raise ValueError("SOURCE_RUNTIME_VALUE_CANDIDATE_GRAPH_INVALID")
+            try:
+                graph = json.loads(raw_graph)
+            except ValueError as exc:
+                raise ValueError("SOURCE_RUNTIME_VALUE_CANDIDATE_GRAPH_INVALID") from exc
+            if not isinstance(graph, dict) or graph.get("schema") != "mmm/source-feature-work-v1":
+                raise ValueError("SOURCE_RUNTIME_VALUE_CANDIDATE_GRAPH_INVALID")
+            state["runtime_value_source_work_graph"] = graph
+        raw_plans = pending.get("runtime_value_producer_plans_json")
+        if raw_plans is not None:
+            if not isinstance(raw_plans, str):
+                raise ValueError("SOURCE_RUNTIME_VALUE_CANDIDATE_PLANS_INVALID")
+            try:
+                plans = json.loads(raw_plans)
+            except ValueError as exc:
+                raise ValueError("SOURCE_RUNTIME_VALUE_CANDIDATE_PLANS_INVALID") from exc
+            if not isinstance(plans, dict):
+                raise ValueError("SOURCE_RUNTIME_VALUE_CANDIDATE_PLANS_INVALID")
+            state["runtime_value_producer_plans"] = plans
     if direct and state.get("engine") == "host_members" and "program_json" in pending:
         # A candidate from the old incremental AST cannot be repaired through
         # the source-owned member compiler as if it had an existing work graph.

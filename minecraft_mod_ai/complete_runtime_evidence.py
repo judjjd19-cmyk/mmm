@@ -58,12 +58,21 @@ def collect_runtime_screenshot_receipts(
     client_root = (Path(instance_raw).expanduser().resolve() / "client").resolve()
     explicit = tuple(str(value) for value in explicit_paths if str(value).strip())
     if explicit:
-        candidates = [Path(value).expanduser().resolve() for value in explicit]
+        candidates = []
+        for raw in explicit:
+            path = Path(raw).expanduser()
+            if not path.is_absolute():
+                path = Path(runtime_manager.workspace_root) / path
+            candidates.append(path.absolute())
     else:
         screenshots_root = client_root / "screenshots"
+        if screenshots_root.is_symlink():
+            raise CompleteProductionError(
+                "Runtime screenshot directory cannot be a symlink."
+            )
         candidates = (
             [
-                path.resolve()
+                path
                 for path in sorted(screenshots_root.rglob("*"))
                 if path.is_file()
                 and not path.is_symlink()
@@ -85,6 +94,14 @@ def collect_runtime_screenshot_receipts(
             raise CompleteProductionError(
                 "Visual evidence must come from the current disposable client directory."
             ) from exc
+        if path.is_symlink() or any(
+                ancestor.is_symlink()
+                for ancestor in path.parents
+                if ancestor != client_root
+                and ancestor.is_relative_to(client_root)):
+            raise CompleteProductionError(
+                "Visual evidence must not follow screenshot symlinks."
+            )
 
         receipt = runtime_manager.register_screenshot(path)
         if (
@@ -212,11 +229,68 @@ def refresh_runtime_receipt_status(
     )
     return {
         **receipt,
-        "status": "PASS" if terminal_ok else "FAIL",
+        # A later liveness probe cannot erase an earlier startup or artifact
+        # binding failure; it can only invalidate a previously passing run.
+        "status": "PASS" if terminal_ok and receipt.get("status") == "PASS" else "FAIL",
         "server": server,
         "client": client,
         "final_status": dict(live_status),
     }
+
+
+def _valid_playtest_observation(
+    action: str, params: dict[str, Any], result: Any,
+) -> bool:
+    """Check the native Mineflayer result ABI, not just a success-like flag.
+
+    A model-written log entry with {ok:true} cannot prove walking, crafting,
+    item use, or a matched predicate. Each bridge action has a distinct result
+    shape defined in integrations/mineflayer/bridge.mjs.
+    """
+    if not isinstance(result, dict) or result.get("error"):
+        return False
+    if result.get("ok") is False or result.get("success") is False:
+        return False
+    if action in {"connect", "status", "walk_to"}:
+        if result.get("connected") is not True:
+            return False
+        if action == "walk_to":
+            position = result.get("position")
+            return (isinstance(position, dict)
+                    and all(type(position.get(axis)) in (int, float)
+                            for axis in ("x", "y", "z")))
+        return True
+    if action == "inventory":
+        return isinstance(result.get("items"), list)
+    if action == "interact_block":
+        return isinstance(result.get("name"), str) and isinstance(
+            result.get("position"), dict)
+    if action == "use_item":
+        return "used" in result
+    if action == "attack_entity":
+        return isinstance(result.get("attacked"), str) and type(
+            result.get("entityId")) is int
+    if action == "chat":
+        return isinstance(result.get("sent"), str) and bool(result["sent"])
+    if action == "craft":
+        return isinstance(result.get("crafted"), str) and type(
+            result.get("count")) is int and result["count"] > 0
+    if action == "open_container":
+        return isinstance(result.get("opened"), str) and isinstance(
+            result.get("window"), dict)
+    if action == "click_slot":
+        return type(result.get("clicked")) is int
+    if action == "wait_for":
+        condition = params.get("condition")
+        expected = (condition.get("type") if isinstance(condition, dict)
+                    else condition)
+        return (
+            isinstance(expected, str)
+            and expected in MineflayerBridge.WAIT_FOR_CONDITIONS
+            and result.get("type") == expected
+            and type(result.get("matched")) is bool
+        )
+    return False
 
 
 def playtest_evidence_passed(
@@ -254,16 +328,15 @@ def playtest_evidence_passed(
                 or row.get("ok") is False or row.get("success") is False):
             return False
         observation = row.get("result", row)
-        if not isinstance(observation, dict):
-            return False
-        if (observation.get("ok") is False
-                or observation.get("success") is False
-                or observation.get("error")):
+        params = row.get("params", {})
+        if not isinstance(params, dict) or not _valid_playtest_observation(
+                action, params, observation):
             return False
         if action == "wait_for":
             precondition = row.get("precondition")
             if (observed_interactions == 0
-                    or not isinstance(precondition, dict)
+                    or not _valid_playtest_observation(
+                        "wait_for", params, precondition)
                     or precondition.get("matched") is not False
                     or observation.get("matched") is not True):
                 return False

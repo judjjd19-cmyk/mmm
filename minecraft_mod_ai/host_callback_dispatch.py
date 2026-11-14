@@ -78,7 +78,7 @@ def select_callback_results(router, event, symbols):
     return selected
 
 
-def render_callback_dispatch(condition, effect, arguments, results, *, observers=()):
+def render_callback_dispatch(condition, effect, arguments, results, *, observers=(), observer_arguments=None):
     # Every missing world/UI source is now a concrete, separately compiled
     # predicate. No gameplay effect can run merely because the broad event
     # predicate matched; all required observers must also evaluate true.
@@ -91,7 +91,10 @@ def render_callback_dispatch(condition, effect, arguments, results, *, observers
         raise ValueError("CALLBACK_EFFECT_METHOD_ALIASES_OBSERVER")
     if not all(isinstance(name, str) and name.isidentifier() for name in guards):
         raise ValueError("CALLBACK_OBSERVER_METHOD_INVALID")
-    predicate = " && ".join(f"this.{name}({arguments})" for name in guards)
+    checks = [f"this.{condition}({arguments})"]
+    observer_args = arguments if observer_arguments is None else observer_arguments
+    checks.extend(f"this.{name}({observer_args})" for name in observers)
+    predicate = " && ".join(checks)
     if not results:
         return (f"if ({predicate}) {{\n"
                 f"    this.{effect}({arguments});\n}}")

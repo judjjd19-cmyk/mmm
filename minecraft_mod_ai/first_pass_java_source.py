@@ -616,6 +616,7 @@ def compose_first_pass_java(
         bound_events.update({row["behavior_id"]: declared_ui[row["behavior_id"]] for row in additional_ui})
     units = []
     callback_values = {}
+    value_producers = {}
     clock_histories = {}
     for index, item in enumerate(plan["units"], 1):
         unit = dict(item)
@@ -660,18 +661,110 @@ def compose_first_pass_java(
                     clock_histories[behavior_id] = ("activeClock" + condition.removeprefix("matchesBehavior"),
                                                     event["parameters"][0])
                 runtime_inputs = []
+                value_slots = []
                 if row.get("runtime_state_reads"):
                     from .host_rule_source_plan import RuntimeSourcePlanner
-                    from .host_source_callback_values import compile_callback_values
+                    from .host_source_callback_values import (
+                        compile_callback_values, partition_callback_runtime_reads,
+                    )
                     if runtime_source_planner is None:
                         runtime_source_planner = RuntimeSourcePlanner(symbol_index)
-                    compiled = compile_callback_values(
-                        router, runtime_source_planner, event, row, callback_parameter_metadata(event),
-                        runtime_bindings,
-                        owner=package_name + "." + class_name, path=task["target_path"],
-                    )
-                    callback_values[behavior_id] = compiled
-                    runtime_inputs = compiled[2]
+                    observed_behavior = row
+                    if source_work_graph is not None:
+                        available, missing = partition_callback_runtime_reads(
+                            runtime_source_planner, event, row,
+                            callback_parameter_metadata(event), runtime_bindings,
+                        )
+                        if missing:
+                            from .host_rule_provenance import RuleMissingRuntimeProducer
+                            from .feature_source_work_graph import (
+                                require_selected_callback_runtime_producers,
+                                require_runtime_observers,
+                            )
+                            from .source_runtime_values import (
+                                plan_runtime_value, runtime_value_local,
+                            )
+                            failures = [{"name": name, "reason": "no_inspected_semantic_source"}
+                                        for name in missing]
+                            if any((runtime_bindings.get(name) or {}).get("verified_symbol_ref")
+                                   for name in missing):
+                                raise RuleMissingRuntimeProducer(behavior_id, failures)
+                            source_work_graph = require_selected_callback_runtime_producers(
+                                source_work_graph, behavior_id, missing,
+                            )
+                            planned_slots = require_runtime_observers(source_work_graph, row, failures)
+                            source_records = json.loads(
+                                bindings.get("source_platform_records_json") or "[]")
+                            owned_records = json.loads(
+                                bindings.get("owned_runtime_records_json") or "[]")
+                            for slot in planned_slots:
+                                name = slot["source_name"]
+                                producer = plan_runtime_value(
+                                    router, behavior=row, source_name=name,
+                                    callback_params=callback_parameter_metadata(event),
+                                    binding=runtime_bindings.get(name),
+                                    source_records=[*source_records, *owned_records],
+                                    symbols=symbol_index,
+                                )
+                                value_slots.append({
+                                    **slot, "plan": producer, "behavior_id": behavior_id,
+                                    "local_name": runtime_value_local(behavior_id, name),
+                                })
+                        observed_behavior = {**row, "runtime_state_reads": available}
+                    if observed_behavior.get("runtime_state_reads"):
+                        compiled = compile_callback_values(
+                            router, runtime_source_planner, event, observed_behavior,
+                            callback_parameter_metadata(event), runtime_bindings,
+                            owner=package_name + "." + class_name, path=task["target_path"],
+                        )
+                        callback_values[behavior_id] = compiled
+                        runtime_inputs = list(compiled[2])
+                if source_work_graph is not None:
+                    # The immutable source duty exists independently of the
+                    # Java methods. Preserve it through repair/restart so
+                    # deleting both a producer and its call cannot pass javac.
+                    state = (construction_context or {}).get("incremental_state")
+                    if not isinstance(state, dict):
+                        raise ValueError("SOURCE_RUNTIME_VALUE_WORK_MANIFEST_OWNER_REQUIRED")
+                    manifest = state.setdefault("required_runtime_value_producers", {})
+                    required_names = sorted(
+                        slot["source_name"] for slot in value_slots)
+                    if (behavior_id in manifest
+                            and manifest[behavior_id] != required_names):
+                        raise ValueError("SOURCE_RUNTIME_VALUE_WORK_MANIFEST_DRIFT")
+                    if value_slots:
+                        plans = state.setdefault("runtime_value_producer_plans", {})
+                        current_plans = {
+                            slot["source_name"]: dict(slot["plan"])
+                            for slot in value_slots
+                        }
+                        if behavior_id in plans and plans[behavior_id] != current_plans:
+                            raise ValueError("SOURCE_RUNTIME_VALUE_WORK_PLAN_DRIFT")
+                        plans[behavior_id] = current_plans
+                    manifest[behavior_id] = required_names
+                if value_slots:
+                    value_producers[behavior_id] = tuple(value_slots)
+                    for slot in value_slots:
+                        producer = slot["plan"]
+                        runtime_inputs.append({
+                            "name": slot["local_name"],
+                            "type": producer["java_type"],
+                            "observation": slot["source_name"],
+                            "producer_value_ref": slot["task_id"],
+                            "key_types": producer.get("key_types", {}),
+                            "item_types": producer.get("item_types", []),
+                        })
+                        units.append({
+                            "kind": "method", "name": producer["name"],
+                            "purpose": (
+                                "Produce the ACTUAL TYPED VALUE " + repr(slot["source_name"])
+                                + " for the selected callback's exact gameplay "
+                                "owner. This method returns data, never a boolean "
+                                "existence flag or an unrelated observation."
+                            ),
+                            "host_value_plan": producer,
+                            "verified_event_callback": event,
+                        })
                 units.extend([
                     {"kind": "method", "name": condition,
                      "purpose": "Test only the original trigger and preconditions: "
@@ -726,6 +819,17 @@ def compose_first_pass_java(
         units.extend(source_platform_units(
             bindings["source_platform_records_json"], side=spec.get("side"),
         ))
+    if source_work_graph is not None:
+        state = (construction_context or {}).get("incremental_state")
+        if not isinstance(state, dict):
+            raise ValueError("SOURCE_RUNTIME_VALUE_WORK_MANIFEST_OWNER_REQUIRED")
+        manifest = state.setdefault("required_runtime_value_producers", {})
+        for behavior in behaviors:
+            manifest.setdefault(behavior["behavior_id"], [])
+        from .source_runtime_values import normalize_runtime_value_manifest
+        state["required_runtime_value_producers"] = normalize_runtime_value_manifest(
+            manifest, behaviors)
+        state["runtime_value_source_work_graph"] = deepcopy(source_work_graph)
     declarations: list[tuple[dict[str, Any], dict[str, Any]]] = []
     for index, unit in enumerate(units, 1):
         if host_mode:
@@ -764,6 +868,7 @@ def compose_first_pass_java(
                 unit_task["source_owned_work"] = member_source_work(
                     source_work_graph, behavior_id, member_role=(
                         "register_callback" if unit.get("host_required_behavior")
+                        else "test_callback_condition" if unit.get("host_condition_behavior")
                         else "implement_callback_effects"))
         else:
             unit_task = {
@@ -806,7 +911,7 @@ def compose_first_pass_java(
             parts = {"visibility": "private", "static": False,
                      "return_type": "void", "type_parameters": "",
                      "parameters": [], "throws": [], "annotations": []}
-        elif host_mode and _owned_behavior_id(unit) and event_callback:
+        elif host_mode and (unit.get("host_value_plan") or _owned_behavior_id(unit)) and event_callback:
             # A callback's inputs/return value belong to Fabric's actual SAM.
             # Never ask a 9B model to invent 'player' or other locals in a
             # no-argument lifecycle method.
@@ -814,8 +919,10 @@ def compose_first_pass_java(
                      *({"type": row["type"], "name": row["name"]}
                        for row in unit.get("host_runtime_inputs", ()))]
             parts = {"visibility": "private", "static": False,
-                     "return_type": ("boolean" if unit.get("host_condition_behavior")
-                                     else "boolean" if unit.get("host_effect_behavior")
+                     "return_type": (unit["host_value_plan"]["java_type"]
+                                     if unit.get("host_value_plan")
+                                     else "boolean" if (unit.get("host_condition_behavior")
+                                                     or unit.get("host_effect_behavior"))
                                      else event_callback["return_type"]),
                      "type_parameters": ", ".join(event_callback.get("type_parameters") or []),
                      "parameters": names, "throws": list(event_callback.get("throws") or []),
@@ -914,20 +1021,39 @@ def compose_first_pass_java(
                     compiled, unhandled=" " + results["unhandled"] if results else "") + "\n"
                 inputs.extend(row["name"] for row in compiled[2])
             condition, effect = host_unit["host_condition_method"], host_unit["host_effect_method"]
+            callback_arguments = ", ".join(
+                inputs[:len(callback_parameter_metadata(unit_event))])
+            produced = value_producers.get(
+                host_unit["host_handler_behavior"], ())
+            from .source_runtime_values import render_runtime_value_dispatch
+            source_calls, source_names = render_runtime_value_dispatch(
+                produced, callback_arguments)
+            inputs.extend(source_names)
             arguments = ", ".join(inputs)
+            setup = setup + "\n".join(source_calls) + ("\n" if source_calls else "")
             history = clock_histories.get(host_unit["host_handler_behavior"])
             if history:
                 field, _ = history
                 world = inputs[0]
+                active = f"this.{condition}({arguments})"
                 statement = (
-                    f"if (!this.{condition}({arguments})) {{\n"
+                    f"if (!({active})) {{\n"
                     f"    this.{field}.remove({world});\n    return;\n}}\n"
                     f"if (!this.{field}.contains({world}) && this.{effect}({arguments})) {{\n"
                     f"    this.{field}.add({world});\n}}"
                 )
             else:
-                statement = render_callback_dispatch(condition, effect, arguments, results)
+                statement = render_callback_dispatch(
+                    condition, effect, arguments, results,
+                )
             parts["source"] = frame["prefix"] + setup + statement + frame["suffix"]
+            return
+        if host_mode and host_unit.get("host_value_plan"):
+            from .construction_source_repair import validate_generated_java_source
+            producer = host_unit["host_value_plan"]
+            source = frame["prefix"] + "return " + producer["expression"] + ";" + frame["suffix"]
+            parts["source"] = validate_generated_java_source(
+                source, frame, frame["prefix"], frame["suffix"])
             return
         # Inference receives a projected view of this member's signatures and behavior.
         selected_host_unit = next((
@@ -1006,8 +1132,7 @@ def compose_first_pass_java(
         if source_work_graph is not None and owned_behavior_id:
             from .feature_source_work_graph import member_source_work
             body_task["source_owned_work"] = member_source_work(
-                source_work_graph, owned_behavior_id,
-                member_role=body_task["member_role"])
+                source_work_graph, owned_behavior_id, member_role=body_task["member_role"])
         if host_mode and unit_event:
             # Free-text gameplay retrieval can have no target matches. The
             # selected real callback still provides exact receiver and return
@@ -1083,12 +1208,20 @@ def compose_first_pass_java(
     for name, world_type in clock_histories.values():
         finished.append(f"private final java.util.Set<{world_type}> {name} = "
                         "java.util.Collections.newSetFromMap(new java.util.WeakHashMap<>());")
-    if callback_values:
+    if callback_values or value_producers:
         from .host_source_callback_values import verify_callback_value_uses
         for behavior in behaviors:
             identity = behavior["behavior_id"]
-            if identity in callback_values:
-                verify_callback_value_uses(behavior, callback_values[identity][2], [
+            inputs = [
+                *(callback_values[identity][2] if identity in callback_values else ()),
+                *({
+                    "name": slot["local_name"],
+                    "type": slot["plan"]["java_type"],
+                    "observation": slot["source_name"],
+                } for slot in value_producers.get(identity, ())),
+            ]
+            if inputs:
+                verify_callback_value_uses(behavior, inputs, [
                     parts["source"] for unit, parts in declarations
                     if identity in (unit.get("host_condition_behavior"), unit.get("host_effect_behavior"))
                 ])

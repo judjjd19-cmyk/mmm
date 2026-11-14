@@ -575,39 +575,91 @@ def _author_prose_action_inputs(ask, *, record=None, state_context=None):
     return title, inputs
 
 
+def _verified_action_source_inputs(record, sections):
+    """Return only inputs proven by executable source expressions, if present."""
+    if sections is None:
+        return None
+    from .authored_structured_design import active_concern_records
+    from .ui_action_input_source import source_action_inputs
+
+    state = active_concern_records(sections, "state_model")
+    interactions = active_concern_records(
+        sections, "resources_and_ui").get("interactions", ())
+    return source_action_inputs(
+        record, state, interactions, validate_expression=_expression)
+
+
+def _action_metadata_needs_reconciliation(record, sections):
+    """Prevent saved but incomplete action forms from bypassing migration."""
+    raw = record.get("server_action")
+    if not isinstance(raw, Mapping):
+        return False
+    metadata = validate_action_metadata(raw)
+    declared = {field["name"]: field["type"] for field in metadata["inputs"]}
+    sourced = _verified_action_source_inputs(record, sections)
+    if sourced is not None and any(
+            declared.get(field["name"]) != field["type"] for field in sourced):
+        return True
+    named = [
+        *(_call_style_action_arguments(record) or ()),
+        *_selected_action_arguments(record),
+    ]
+    return any(name not in declared for name in named)
+
+
 def author_action_metadata(router, record, *, budget=None, source_sections=None,
                            requested_prompt=""):
     saved_action = record.get("server_action")
     selected = _selected_action_arguments(record)
-    if isinstance(saved_action, Mapping):
-        saved_action = validate_action_metadata(saved_action)
-        if saved_action["inputs"] or not selected:
-            return saved_action
+    signature_operands = _call_style_action_arguments(record)
     state_context = {}
     if source_sections is not None:
         from .authored_structured_design import active_concern_records
-        from .ui_action_input_source import source_action_inputs
-
         state_context = active_concern_records(source_sections, "state_model")
-        interactions = active_concern_records(source_sections, "resources_and_ui").get("interactions", ())
-        inputs = source_action_inputs(record, state_context, interactions,
-                                      validate_expression=_expression)
-        if inputs is not None:
-            return validate_action_metadata({
-                "intent": (saved_action["intent"] if isinstance(saved_action, Mapping)
-                           else str(saved_action or "").strip()),
-                "inputs": inputs,
-            })
-    ask = _action_input_asker(router, record, budget, state_context, requested_prompt)
+    sourced_inputs = _verified_action_source_inputs(record, source_sections)
+
     if isinstance(saved_action, Mapping):
+        saved_action = validate_action_metadata(saved_action)
+        inputs = deepcopy(saved_action["inputs"])
+        names = {row["name"]: row for row in inputs}
+
+        # Existing approved bounds and labels are retained. Missing fields
+        # proven by executable source expressions are completed without any
+        # further small-model inference.
+        for required in sourced_inputs or ():
+            previous = names.get(required["name"])
+            if previous is not None:
+                if previous["type"] != required["type"]:
+                    raise ValueError(
+                        "ACTION_SOURCE_INPUT_TYPE_MISMATCH: " + required["name"])
+                continue
+            inputs.append(required)
+            names[required["name"]] = required
+
+        # Named operands in the original action signature are obligations,
+        # not optional entries chosen by the model's previous input_count.
+        required_names = list(dict.fromkeys(
+            [*(signature_operands or ()), *selected]))
+        missing = [name for name in required_names if name not in names]
+        if missing:
+            ask = _action_input_asker(
+                router, record, budget, state_context, requested_prompt)
+            inferred = _author_named_action_inputs(
+                ask, missing, state_context, client_input=bool(selected))
+            inputs.extend(inferred)
         return validate_action_metadata({
-            "intent": saved_action["intent"],
-            "inputs": _author_named_action_inputs(ask, selected, state_context, client_input=True),
+            "intent": saved_action["intent"], "inputs": inputs,
         })
+
+    if sourced_inputs is not None:
+        return validate_action_metadata({
+            "intent": str(saved_action or "").strip(),
+            "inputs": sourced_inputs,
+        })
+    ask = _action_input_asker(router, record, budget, state_context, requested_prompt)
     title, inputs = _author_prose_action_inputs(
         ask, record=record, state_context=state_context,
     )
-    # The screen title is not the server transaction.
     return validate_action_metadata({
         "intent": str(record.get("server_action") or "").strip() or title,
         "inputs": inputs,
@@ -911,9 +963,11 @@ def migrate_ui_action_plan(router, plan, *, minecraft_version=""):
         all(isinstance(row.get("server_action"), Mapping)
             or is_presentation_only_interaction(row, state) for row in rows)
         and expected == existing
-        and not any(isinstance(row.get("server_action"), Mapping)
-                    and not row["server_action"]["inputs"] and _selected_action_arguments(row)
-                    for row in rows)
+        and not any(
+            isinstance(row.get("server_action"), Mapping)
+            and _action_metadata_needs_reconciliation(
+                row, plan.structured_sections)
+            for row in rows)
     ):
         return plan
     sections = deepcopy(plan.structured_sections)

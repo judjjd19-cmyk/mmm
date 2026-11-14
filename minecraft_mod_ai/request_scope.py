@@ -303,8 +303,19 @@ def author_request_scope(router: Any, prompt: str, *, budget: Any = None) -> dic
                 features.extend(_source_recovery(prompt, start, chunk, prior, index))
                 break
             if row["status"] == "complete":
+                # A small model's terminal marker is not proof that it found
+                # every feature. Any remaining original source characters
+                # must remain in the requirement ledger, including semantics
+                # outside the host's known action-family vocabulary.
+                if any(str(row[key]).strip()
+                       for key in ("statement", "search_query", "source_quote")):
+                    features.extend(_source_recovery(
+                        prompt, start, chunk, prior, index))
+                    break
                 missing_families = _missing_action_families(chunk, prior)
                 if not missing_families:
+                    features.extend(_source_recovery(
+                        prompt, start, chunk, prior, index))
                     break
                 premature_completions += 1
                 if premature_completions >= 3:

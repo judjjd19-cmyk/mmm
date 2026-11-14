@@ -209,6 +209,9 @@ def _execute_one(
             registry=registry,
             base_dir=base_dir,
             execute=execute_artifact_template,
+            validate_output=lambda receipt: _validate_completed_job(
+                job, receipt, context=context, registry=registry, base_dir=base_dir,
+            ),
         )
 
 
@@ -243,18 +246,33 @@ def _validate_completed_job(
         )
 
     materialization = receipt.get("materialization")
-    if isinstance(materialization, dict):
+    if materialization is not None:
+        import hashlib
+        import re
+
+        if not isinstance(materialization, dict) or materialization.get("status") not in {"SUCCESS", "PASS"}:
+            raise ArtifactGraphError(f"ARTIFACT_MATERIALIZATION_INVALID: {job.job_id!r}")
         raw_path = materialization.get("path")
-        if raw_path:
-            path = Path(str(raw_path))
-            if not path.is_absolute() and base_dir is not None:
-                candidate = Path(base_dir) / path
-                if candidate.exists() or not path.exists():
-                    path = candidate
-            if not path.exists():
-                raise ArtifactGraphError(
-                    f"ARTIFACT_OUTPUT_MISSING: {job.job_id!r} materialized {path} but it does not exist"
-                )
+        evidence_hash = materialization.get("after_sha256")
+        if (not isinstance(raw_path, str) or not raw_path.strip()
+                or not isinstance(evidence_hash, str)
+                or re.fullmatch(r"[0-9a-f]{64}", evidence_hash) is None):
+            raise ArtifactGraphError(f"ARTIFACT_MATERIALIZATION_EVIDENCE_MISSING: {job.job_id!r}")
+        path = Path(raw_path)
+        if not path.is_absolute() and base_dir is not None:
+            path = Path(base_dir) / path
+        if path.is_symlink() or not path.is_file():
+            raise ArtifactGraphError(
+                f"ARTIFACT_OUTPUT_MISSING: {job.job_id!r} materialized {path} but it is not a regular file"
+            )
+        if base_dir is not None and not path.resolve().is_relative_to(Path(base_dir).resolve()):
+            raise ArtifactGraphError(f"ARTIFACT_OUTPUT_OUTSIDE_PROJECT: {job.job_id!r}")
+        actual = hashlib.sha256()
+        with path.open("rb") as stream:
+            for block in iter(lambda: stream.read(1024 * 1024), b""):
+                actual.update(block)
+        if actual.hexdigest() != evidence_hash:
+            raise ArtifactGraphError(f"ARTIFACT_OUTPUT_HASH_DRIFT: {job.job_id!r}")
 
     validator: Callable[[ArtifactJob, dict[str, Any]], Any] | None = None
     if isinstance(context, dict):

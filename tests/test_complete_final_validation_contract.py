@@ -661,9 +661,13 @@ def test_required_runtime_needs_live_client_playtest_and_visual_evidence(tmp_pat
         "artifact_sha256": artifact_sha,
         "results": [
             {"action": "connect", "result": {"connected": True}},
-            {"action": "walk_to", "result": {"moved": True}},
-            {"action": "wait_for", "result": {"matched": True},
-             "precondition": {"matched": False}},
+            {"action": "walk_to", "result": {
+                "connected": True, "position": {"x": 1, "y": 64, "z": 1}}},
+            {"action": "wait_for",
+             "params": {"condition": {"type": "position_near",
+                                      "x": 1, "y": 64, "z": 1}},
+             "result": {"matched": True, "type": "position_near"},
+             "precondition": {"matched": False, "type": "position_near"}},
         ],
     }
     visual = {
@@ -813,8 +817,12 @@ def test_cached_download_bundle_validates_every_member_digest(tmp_path) -> None:
         "path": str(root),
         "artifact_sha256": "sha256:" + "a" * 64,
         "members": members,
-        "manifest_sha256": "sha256:" + "b" * 64,
+        "manifest_sha256": "",
     }
+    from minecraft_mod_ai.final_artifact import _canonical_sha256
+    receipt["manifest_sha256"] = _canonical_sha256({
+        k: v for k, v in receipt.items() if k not in {"path", "manifest_sha256"}
+    })
     (root / "bundle-receipt.json").write_text(
         __import__("json").dumps(
             {
@@ -928,6 +936,24 @@ def test_runtime_receipt_is_refreshed_with_terminal_liveness() -> None:
         require_client=False,
     )
     assert server_only["status"] == "PASS"
+
+
+def test_runtime_liveness_cannot_promote_a_failed_startup_to_pass():
+    failed = {
+        "status": "FAIL",
+        "server": {"server_running": True},
+        "client": {"client_running": True},
+        "failure": "runtime_artifact_binding_invalid",
+    }
+    refreshed = _refresh_runtime_receipt_status(
+        failed,
+        {"server_running": True, "client_running": True},
+        require_client=True,
+    )
+    assert refreshed["status"] == "FAIL"
+    assert refreshed["failure"] == "runtime_artifact_binding_invalid"
+
+
 
 
 def test_checkpoint_miss_replaces_stale_package_targets(tmp_path) -> None:
@@ -1582,3 +1608,85 @@ def test_build_artifact_bundle_preserves_unresolved_release_state(tmp_path) -> N
     assert manifest["release_certified"] is False
 
 
+
+
+def test_cached_package_rejects_symlink_to_identical_verified_bytes(tmp_path):
+    package = tmp_path / "package.zip"
+    package.write_bytes(b"verified")
+    alias = tmp_path / "alias.zip"
+    alias.symlink_to(package)
+
+    receipt = {
+        "status": "PACKAGED", "path": str(alias),
+        "sha256": file_sha256(package),
+    }
+    assert not CompleteProductionOrchestrator._cached_package_exists(
+        receipt, path_key="path")
+
+
+def test_cached_download_bundle_rejects_manifest_substitution_and_unlisted_files(tmp_path):
+    import json
+    from minecraft_mod_ai.final_artifact import _canonical_sha256
+
+    root = tmp_path / "bundle"
+    root.mkdir()
+    member = root / "artifact.jar"
+    member.write_bytes(b"legitimate")
+    payload = {
+        "status": "PASS", "artifact_sha256": file_sha256(member),
+        "members": [{"path": "artifact.jar", "sha256": file_sha256(member),
+                     "size_bytes": member.stat().st_size}],
+    }
+    digest = _canonical_sha256(payload)
+    manifest = {**payload, "manifest_sha256": digest}
+    manifest_path = root / "bundle-receipt.json"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    receipt = {**manifest, "path": str(root)}
+    assert CompleteProductionOrchestrator._cached_download_bundle_exists(receipt)
+
+    (root / "hidden.txt").write_text("not in the manifest")
+    assert not CompleteProductionOrchestrator._cached_download_bundle_exists(receipt)
+    (root / "hidden.txt").unlink()
+
+    manifest["artifact_sha256"] = "sha256:" + "0" * 64
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    assert not CompleteProductionOrchestrator._cached_download_bundle_exists(receipt)
+
+
+def test_archive_cache_rejects_parent_symlink_even_if_bytes_match(tmp_path):
+    real = tmp_path / "artifacts"
+    real.mkdir()
+    package = real / "release.zip"
+    package.write_bytes(b"last valid")
+    alias = tmp_path / "linked-artifacts"
+    alias.symlink_to(real, target_is_directory=True)
+    receipt = {
+        "status": "PACKAGED",
+        "path": str(alias / "release.zip"),
+        "sha256": file_sha256(package),
+    }
+    assert not CompleteProductionOrchestrator._cached_package_exists(
+        receipt, path_key="path")
+
+
+def test_download_cache_rejects_symlink_parent_directory(tmp_path):
+    import json
+    from minecraft_mod_ai.final_artifact import _canonical_sha256
+
+    real = tmp_path / "real"
+    real.mkdir()
+    jar = real / "artifact.jar"
+    jar.write_bytes(b"verified")
+    manifest = {
+        "status": "PASS", "artifact_sha256": file_sha256(jar),
+        "members": [{"path": jar.name, "sha256": file_sha256(jar)}],
+    }
+    manifest["manifest_sha256"] = _canonical_sha256({
+        k: v for k, v in manifest.items() if k != "manifest_sha256"
+    })
+    (real / "bundle-receipt.json").write_text(json.dumps(manifest))
+    alias = tmp_path / "alias"
+    alias.symlink_to(real, target_is_directory=True)
+    assert not CompleteProductionOrchestrator._cached_download_bundle_exists({
+        **manifest, "path": str(alias),
+    })

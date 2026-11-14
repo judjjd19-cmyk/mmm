@@ -113,6 +113,9 @@ def _file_digest(root: Path, path_value: str | Path | None) -> str | None:
 
 
 def _passing_gametest_xml(root: Path, path_value: str | Path | None) -> bool:
+    # Old releases could mint a passing testcase from an aggregate log count.
+    if path_value is not None and Path(path_value).name == 'mmm-gametest-attestation.xml':
+        return False
     path = _safe_regular_file(root, path_value)
     if path is None:
         return False

@@ -415,7 +415,16 @@ def _effect_operation(action, code):
             logger = bool(re.search(
                 r"(?:\bSystem\.(?:out|err)\.|\b(?:logger|log)\.)",
                 expression, re.IGNORECASE))
-            passive = name.startswith(("get", "is", "has", "can", "peek", "read"))
+            passive = (
+                name.startswith((
+                    "get", "is", "has", "can", "peek", "read", "find", "query",
+                    "lookup", "contains",
+                ))
+                or name in {
+                    "hashCode", "toString", "equals", "compareTo", "size",
+                    "length", "count", "iterator", "spliterator", "stream",
+                }
+            )
             if not logger and not passive and name not in {
                     "print", "println", "printf", "log", "debug", "info",
                     "warn", "warning", "error", "trace"}:
@@ -429,25 +438,39 @@ def _effect_operation(action, code):
 
 
 def _ask(router, messages, *, name, schema, context, lower):
-    rejected, error = None, ""
-    for attempt in range(2):
+    from .construction_journal import JournaledConstructionRouter
+
+    def request(rejected=None, error=""):
         payload = {**context, "last_error": error, "rejected_payload": rejected}
-        response = None
-        try:
-            response = router.generate_structured_data(
-                "coder", [*messages, {"role": "user", "content": json.dumps(
-                    payload, ensure_ascii=False, separators=(",", ":"))}],
-                data_name=f"{name}_try_{attempt}", parameters=schema,
-            )
-            checked = _validate_native_arguments(response, schema)
-            return lower(checked)
-        except (ValueError, StructuredOutputValidationError) as exc:
-            rejected, error = response if response is not None else getattr(exc, "output", None), str(exc)
-            if attempt:
-                failure = ValueError("CALLBACK_OPERATION_INVALID: " + error)
-                failure.failed_response = json.dumps(response, ensure_ascii=False)
-                raise failure from exc
-    raise AssertionError("unreachable")
+        return [*messages, {"role": "user", "content": json.dumps(
+            payload, ensure_ascii=False, separators=(",", ":"))}]
+
+    def validate(row):
+        return lower(_validate_native_arguments(row, schema))
+
+    def infer(backend):
+        rejected, error = None, ""
+        for attempt in range(2):
+            response = None
+            try:
+                response = backend.generate_structured_data(
+                    "coder", request(rejected, error),
+                    data_name=f"{name}_try_{attempt}", parameters=schema)
+                return response, validate(response)
+            except (ValueError, StructuredOutputValidationError) as exc:
+                rejected = response if response is not None else getattr(exc, "output", None)
+                error = str(exc)
+                if attempt:
+                    failure = ValueError("CALLBACK_OPERATION_INVALID: " + error)
+                    failure.failed_response = json.dumps(response, ensure_ascii=False)
+                    raise failure from exc
+        raise AssertionError("unreachable")
+
+    if isinstance(router, JournaledConstructionRouter):
+        return router.generate_validated_structured_data(
+            "coder", request(), data_name=name, parameters=schema,
+            validate=validate, infer=infer)
+    return infer(router)[1]
 
 
 def lower_operation_from_host_verified_call(expression, frame, statements, blocks):
@@ -525,6 +548,29 @@ def validate_runtime_observation_predicate(scoped, expression):
             raise ValueError(
                 "SOURCE_RUNTIME_PRODUCER_NOT_IMPLEMENTED: " + observed_source
             )
+        # An arbitrary checked getter is not proof of the *named* value.
+        # E.g. world.getDayTime() must not discharge crop_season_map just
+        # because both compile and reference the same event receiver.
+        from .host_rule_provenance import observation_words
+        requested = observation_words(observed_source)
+        observed_members = set()
+        visit = [root]
+        while visit:
+            node = visit.pop()
+            if node.type == "method_invocation":
+                member = node.child_by_field_name("name")
+            elif node.type == "field_access":
+                member = node.child_by_field_name("field")
+            else:
+                member = None
+            if member is not None:
+                observed_members.update(observation_words(_text(raw, member)))
+            visit.extend(node.named_children)
+        if not requested or not requested <= observed_members:
+            raise ValueError(
+                "SOURCE_RUNTIME_PRODUCER_SEMANTIC_UNVERIFIED: "
+                + observed_source
+            )
 
 
 def _author_predicate(router, scoped, name, frame, correction, verified, rejected):
@@ -533,7 +579,10 @@ def _author_predicate(router, scoped, name, frame, correction, verified, rejecte
     # boolean getter is not a substitute. Additional conditions/data are
     # still authored and checked through independent observers.
     from .host_native_occurrence_predicate import predicate_from_scoped_messages
-    native = predicate_from_scoped_messages(scoped, frame)
+    # An event's occurrence is not proof that a separate required value
+    # exists. A source-owned observer must actually inspect the named data.
+    native = (None if frame.get("host_observed_source_name")
+              else predicate_from_scoped_messages(scoped, frame))
     if native is not None:
         source = frame["prefix"] + "return " + native + ";" + frame["suffix"]
         if rejected is not None and _same_compiled_member(source, rejected):
@@ -614,7 +663,14 @@ def _author_predicate(router, scoped, name, frame, correction, verified, rejecte
                 "operator": {"type": "string", "enum": relations},
                 "right_id": {"type": "string", "enum": [right_id]},
             })]
-    if frame.get("host_callback_api") and (len(runtime_inputs) > 2 or not options):
+    sampled_numbers = {value for _, value in numbers.values() if value in observed}
+    from .source_runtime_values import collection_predicate_options
+    collection_numbers = ({key: value for key, value in numbers.items() if value[1] in sampled_numbers}
+                          if clock else numbers)
+    collection_options = collection_predicate_options(runtime_inputs, collection_numbers)
+    options.extend(collection_options)
+    if frame.get("host_callback_api") and (
+            not options or (len(runtime_inputs) > 2 and not collection_options)):
         from .host_source_callback_values import author_callback_rule_predicate
         body = author_callback_rule_predicate(router, frame)
         source = frame["prefix"] + body + frame["suffix"]
@@ -626,7 +682,10 @@ def _author_predicate(router, scoped, name, frame, correction, verified, rejecte
     schema = options[0] if len(options) == 1 else {"oneOf": options}
 
     def lower(row):
-        if "verified_call_id" in row:
+        if "map_id" in row:
+            from .source_runtime_values import lower_collection_predicate
+            expression = lower_collection_predicate(row, runtime_inputs, collection_numbers)
+        elif "verified_call_id" in row:
             expression = by_id[row["verified_call_id"]]
         elif "left_id" in row:
             left, right = numbers[row["left_id"]][1], numbers[row["right_id"]][1]
@@ -648,7 +707,8 @@ def _author_predicate(router, scoped, name, frame, correction, verified, rejecte
         if clock:
             import re
             references = set(re.findall(r"[A-Za-z_$][A-Za-z0-9_$]*", expression))
-            if observed.isdisjoint(references) or not required_clock_sources <= references:
+            if (not (sampled_numbers or observed) & references
+                    or not required_clock_sources <= references):
                 raise ValueError("CALLBACK_CLOCK_PREDICATE_REQUIRES_RUNTIME_VALUE")
         if not runtime_inputs:
             validate_runtime_observation_predicate(scoped, expression)
@@ -666,6 +726,7 @@ def _author_predicate(router, scoped, name, frame, correction, verified, rejecte
                     "the whole condition. A source_id is a real numeric input or "
                     "observation. The host renders the comparison and literal."),
                     "verified_candidates": verified, "numeric_sources": numbers,
+                    "runtime_values": runtime_inputs,
                     **({"runtime_flags": observed_flags} if observed_flags else {}),
                     **({"runtime_strings": strings} if strings else {})},
                 lower=lower)

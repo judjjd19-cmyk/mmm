@@ -215,10 +215,12 @@ def test_source_owned_candidate_persists_strategy_choice_across_restart():
              "effects": "Record the arrival"}]
     stored = candidate_data("class Source {}", "javac error", {
         "engine": "host_members",
+        "required_runtime_value_producers": {"b1": []},
     })
     assert stored["engine"] == "host_members"
     state = {}
     assert load_candidate(stored, state, True)["source"] == "class Source {}"
     assert state["engine"] == "host_members"
+    assert state["required_runtime_value_producers"] == {"b1": []}
     graph = build_host_member_source_graph(rows, {}, _symbols(), [])
     assert graph and graph["tasks"]

@@ -84,39 +84,59 @@ class JournaledConstructionRouter:
         return getattr(self.router, name)
 
     def generate_structured_data(self, role, messages, *, data_name, parameters, **kwargs):
+        return self.generate_validated_structured_data(
+            role, messages, data_name=data_name, parameters=parameters,
+            validate=lambda value: value, **kwargs)
+
+    def generate_validated_structured_data(
+        self, role, messages, *, data_name, parameters, validate, infer=None, **kwargs,
+    ):
+        """Publish one accepted answer, including when inference needs correction.
+
+        An inference callback returns the raw and lowered values for a new
+        answer. Replay checks and lowers the stored raw value without inference.
+        """
         identity = _sha({"role": role, "messages": _canonical_messages(messages),
                          "data_name": data_name, "parameters": parameters,
                          "kwargs": kwargs})
         with _LOCK:
             index = self.position
-            self.position += 1
             if index < len(self.rows):
                 row = self.rows[index]
                 if row.get("input_sha256") != identity:
                     raise ValueError("CONSTRUCTION_INFERENCE_REPLAY_DRIFT: " + str(index))
-                return json.loads(row["response_json"])
+                accepted = validate(json.loads(row["response_json"]))
+                self.position += 1
+                return accepted
             if index != len(self.rows):
                 raise ValueError("CONSTRUCTION_INFERENCE_GAP")
         # Do not hold the journal lock while running the model.
-        result = self.router.generate_structured_data(
-            role, messages, data_name=data_name, parameters=parameters, **kwargs)
+        if infer is None:
+            result = self.router.generate_structured_data(
+                role, messages, data_name=data_name, parameters=parameters, **kwargs)
+            accepted = validate(result)
+        else:
+            result, accepted = infer(self.router)
         serialized = _json(result)
         with _LOCK:
             if len(self.rows) != index:
                 raise ValueError("CONSTRUCTION_INFERENCE_CONCURRENT_CONFLICT")
-            self.rows.append({"input_sha256": identity, "response_json": serialized})
-            envelope = {"binding": self.binding, "rows": self.rows,
-                        "digest": _sha(self.rows)}
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self.path.with_name("." + self.path.name + "." + uuid4().hex + ".tmp")
-            try:
-                tmp.write_text(_json(envelope), encoding="utf-8")
-                with model_execution_publication():
-                    tmp.replace(self.path)
-            finally:
-                if tmp.exists():
-                    tmp.unlink()
-        return result
+            self._publish(identity, serialized)
+        return accepted
+
+    def _publish(self, identity, serialized):
+        rows = [*self.rows, {"input_sha256": identity, "response_json": serialized}]
+        envelope = {"binding": self.binding, "rows": rows, "digest": _sha(rows)}
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_name("." + self.path.name + "." + uuid4().hex + ".tmp")
+        try:
+            tmp.write_text(_json(envelope), encoding="utf-8")
+            with model_execution_publication():
+                tmp.replace(self.path)
+        finally:
+            tmp.unlink(missing_ok=True)
+        self.rows = rows
+        self.position += 1
 
     def generate_java_source(self, role, messages, *, data_name, source_frame, **kwargs):
         """Replay a previously validated declaration without consuming another LLM call.
@@ -153,17 +173,5 @@ class JournaledConstructionRouter:
         with _LOCK:
             if len(self.rows) != index:
                 raise ValueError("CONSTRUCTION_INFERENCE_CONCURRENT_CONFLICT")
-            self.rows.append({"input_sha256": identity, "response_json": _json(source)})
-            envelope = {"binding": self.binding, "rows": self.rows,
-                        "digest": _sha(self.rows)}
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self.path.with_name("." + self.path.name + "." + uuid4().hex + ".tmp")
-            try:
-                tmp.write_text(_json(envelope), encoding="utf-8")
-                with model_execution_publication():
-                    tmp.replace(self.path)
-            finally:
-                if tmp.exists():
-                    tmp.unlink()
-            self.position += 1
+            self._publish(identity, _json(source))
         return source

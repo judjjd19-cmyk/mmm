@@ -17,16 +17,24 @@ def _digest(raw: bytes) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
-def _coverage_path(project_root, requirement_id):
+def _safe_source_evidence_path(project_root, category, identity):
+    """Keep evidence bytes under the canonical project, not a symlink cache."""
     root = Path(project_root).resolve()
-    return root / ".mmm" / "construction_coverage" / (
-        _digest(requirement_id.encode()) + ".json")
+    path = root / ".mmm" / category / (_digest(identity.encode()) + ".json")
+    if any(node.is_symlink() for node in (path, *path.parents)
+           if node != root and node.is_relative_to(root)):
+        raise ValueError("CONSTRUCTION_EVIDENCE_PATH_SYMLINK: " + str(path))
+    return path
+
+
+def _coverage_path(project_root, requirement_id):
+    return _safe_source_evidence_path(
+        project_root, "construction_coverage", requirement_id)
 
 
 def _authored_source_path(project_root, target_path):
-    root = Path(project_root).resolve()
-    return root / ".mmm" / "construction_authorship" / (
-        _digest(target_path.encode()) + ".json")
+    return _safe_source_evidence_path(
+        project_root, "construction_authorship", target_path)
 
 
 def record_authored_source_calls(project_root, target_path, source, *,
@@ -226,8 +234,14 @@ def summarize_construction_coverage(project_root, request_scope, runtime_receipt
         child_ids = {x["behavior_id"] for x in recorded["behaviors"]}
         if child_ids != ids or not ids:
             raise ValueError("CONSTRUCTION_COVERAGE_SCOPE_MISMATCH: " + rid)
-        target = (Path(project_root).resolve() / recorded["target_path"]).resolve()
-        if not target.is_relative_to(Path(project_root).resolve()) or not target.is_file():
+        root = Path(project_root).resolve()
+        untrusted_target = root / recorded["target_path"]
+        target = untrusted_target.resolve()
+        if (not target.is_relative_to(root)
+                or not target.is_file()
+                or any(node.is_symlink() for node in
+                       (untrusted_target, *untrusted_target.parents)
+                       if node != root and node.is_relative_to(root))):
             summaries.append({"requirement_id": rid, "status": "SOURCE_MISSING",
                               "missing_behavior_ids": sorted(ids)})
             continue

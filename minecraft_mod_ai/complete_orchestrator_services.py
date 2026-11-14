@@ -211,18 +211,17 @@ def run_playtest(
             + ", ".join(missing)
         )
 
+    from .complete_runtime_evidence import _valid_playtest_observation
+
     bridge = MineflayerBridge()
     results: list[dict[str, Any]] = []
     try:
-        results.append({
-            "action": "connect",
-            "result": bridge.call(
-                "connect",
-                host="127.0.0.1",
-                port=25565,
-                username="MMMTestBot",
-            ),
-        })
+        connected = bridge.call(
+            "connect", host="127.0.0.1", port=25565, username="MMMTestBot",
+        )
+        if not _valid_playtest_observation("connect", {}, connected):
+            raise CompleteProductionError("PLAYTEST_CONNECTION_EVIDENCE_INVALID")
+        results.append({"action": "connect", "result": connected})
         # Every action phase owns its preconditions. Probe immediately
         # BEFORE that phase's first gameplay interaction, not only at session
         # connect: later assertions (e.g. open then close a window) may be
@@ -247,7 +246,9 @@ def run_playtest(
                     baseline = bridge.call(
                         "wait_for", **{**future_params, "timeout_ms": 1}
                     )
-                    if baseline.get("matched") is not False:
+                    if (not _valid_playtest_observation(
+                            "wait_for", future_params, baseline)
+                            or baseline.get("matched") is not False):
                         raise CompleteProductionError(
                             "PLAYTEST_PREEXISTING_OUTCOME: wait_for condition "
                             "already satisfied before its gameplay action phase; "
@@ -261,6 +262,9 @@ def run_playtest(
                     preconditions[future] = baseline
                 need_phase_baseline = False
             result = bridge.call(name, **params)
+            if not _valid_playtest_observation(name, params, result):
+                raise CompleteProductionError(
+                    "PLAYTEST_ACTION_EVIDENCE_INVALID: " + name)
             if name == "wait_for":
                 need_phase_baseline = True
             if name == "wait_for" and result.get("matched") is not True:
@@ -285,12 +289,10 @@ def run_playtest(
                         "evidence": result,
                     }
                 )
-        results.append(
-            {
-                "action": "inventory",
-                "result": bridge.call("inventory"),
-            }
-        )
+        inventory = bridge.call("inventory")
+        if not _valid_playtest_observation("inventory", {}, inventory):
+            raise CompleteProductionError("PLAYTEST_INVENTORY_EVIDENCE_INVALID")
+        results.append({"action": "inventory", "result": inventory})
         return {
             "schema_version": "mmm/playtest-result-v3",
             "status": "PASS",

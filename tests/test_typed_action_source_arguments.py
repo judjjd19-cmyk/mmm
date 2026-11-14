@@ -75,3 +75,51 @@ def test_prose_and_expressions_are_not_misread_as_call_style_abi(operation):
 def test_duplicate_explicit_argument_cannot_be_accepted_as_two_independent_fields():
     with pytest.raises(ValueError, match="ACTION_SOURCE_SIGNATURE_INVALID"):
         _call_style_action_arguments({"server_action": "perform(item_id, item_id)"})
+
+
+def test_saved_empty_metadata_never_erases_explicit_source_signature_operands():
+    from minecraft_mod_ai.typed_action_authoring import author_action_metadata
+
+    class Coder:
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            assert data_name != "ui_action_input_count"
+            if data_name == "ui_action_input_argument_type":
+                return {"type": "string"}
+            raise AssertionError(data_name)
+
+    record = {
+        "server_action": {
+            "intent": "perform_action(crop_id, plot_id)",
+            "inputs": [],
+        },
+    }
+    metadata = author_action_metadata(Coder(), record)
+    assert metadata["intent"] == record["server_action"]["intent"]
+    assert [field["name"] for field in metadata["inputs"]] == [
+        "crop_id", "plot_id",
+    ]
+
+
+def test_partial_saved_action_signature_is_completed_not_silently_shortened():
+    from minecraft_mod_ai.typed_action_authoring import author_action_metadata
+
+    class Coder:
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            if data_name == "ui_action_input_argument_type":
+                return {"type": "int"}
+            if data_name == "ui_action_input_bounds":
+                return {"minimum": 1, "maximum": 100}
+            raise AssertionError(data_name)
+
+    metadata = author_action_metadata(Coder(), {
+        "server_action": {
+            "intent": "modify(crop_id, growth_delta)",
+            "inputs": [{"name": "crop_id", "type": "string", "label": "Crop",
+                        "max_length": 32, "choices": []}],
+        },
+    })
+    assert [field["name"] for field in metadata["inputs"]] == [
+        "crop_id", "growth_delta",
+    ]
+    assert metadata["inputs"][0]["max_length"] == 32
+    assert metadata["inputs"][1]["type"] == "int"

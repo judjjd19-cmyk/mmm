@@ -30,7 +30,13 @@ def digest(value):
 
 def _record_path(root, namespace, key):
     filename = sha256(str(key).encode("utf-8")).hexdigest() + ".json"
-    return root / ".mmm/artifact_jobs" / namespace / filename
+    path = root / ".mmm/artifact_jobs" / namespace / filename
+    # No model-controlled symlink may redirect durable evidence storage away
+    # from the project, even when the generated artifact path is safe.
+    if any(node.is_symlink() for node in (path, *path.parents)
+           if node != root and node.is_relative_to(root)):
+        raise ValueError("ARTIFACT_CHECKPOINT_PATH_SYMLINK")
+    return path
 
 
 def _read_record(root, namespace, key):
@@ -225,10 +231,29 @@ def _verify_retained_contribution(root, relative, current, checkpoint, operation
     raise ValueError(f'ARTIFACT_CHECKPOINT_TARGET_DRIFT: {relative}')
 
 
-def _restore_checkpoint(job, receipt, registry):
+def _restore_checkpoint(job, receipt, registry, validate_output=None):
+    """Revalidate a reused output before exposing it to dependent work.
+
+    A replayed checkpoint can predate stronger validators. Its old success
+    receipt is not authority to bypass the current graph contract.
+    """
     restored = deepcopy(receipt)
-    for port in restored["ports_published"].values():
-        registry.publish(TypedPort.from_dict(port))
+    if not isinstance(restored, dict) or restored.get("status") != "PASS":
+        raise ValueError("ARTIFACT_REUSED_RECEIPT_NOT_PASS")
+    published_new = []
+    try:
+        for raw in restored["ports_published"].values():
+            port = TypedPort.from_dict(raw)
+            if registry.get(port.name) is None:
+                published_new.append(port)
+            registry.publish(port)
+        if validate_output is not None:
+            validate_output(restored)
+    except BaseException:
+        job.status = "FAILED"
+        for port in reversed(published_new):
+            registry._retract_uncommitted(port.name, port)
+        raise
     restored["reuse"] = "VERIFIED_CHECKPOINT"
     job.status = "SUCCESS"
     job.rendered_output = restored["rendered_output"]
@@ -236,7 +261,111 @@ def _restore_checkpoint(job, receipt, registry):
     return restored
 
 
-def execute_checkpointed_job(job, *, context, router, registry, base_dir, execute):
+from contextlib import ExitStack, contextmanager
+
+
+def _sidecar_publications(root, spec):
+    """Files a generator can publish or delete before its target is committed.
+
+    Coverage and authorship sidecars are emitted from inside Java generation;
+    legacy client-source retirement removes an existing source. They must
+    participate in the SAME rollback decision as the output and its ports.
+    """
+    from .construction_coverage import _authored_source_path, _coverage_path
+
+    bindings = spec.get("bindings") or {}
+    paths = []
+    if bindings.get("construction_behaviors_json"):
+        requirement = str(bindings.get("parent_requirement_id") or "")
+        if requirement:
+            paths.append(_coverage_path(root, requirement))
+    if spec.get("language") == "java":
+        path = str(spec.get("target_path") or "").replace("\\", "/")
+        paths.append(_authored_source_path(root, path))
+        if (str(spec.get("side") or "").upper() == "CLIENT"
+                and path.startswith("src/client/java/")
+                and "/client/generated/" in path):
+            paths.append(root / path.replace(
+                "src/client/java/", "src/main/java/", 1))
+    return tuple(dict.fromkeys(paths))
+
+
+@contextmanager
+def _locked_artifact_targets(root, job_id, relative, sidecars=()):
+    """Serialize writers across ALL owned paths, including shared evidence.
+
+    Two jobs can own disjoint Java files while publishing the same requirement
+    sidecar. Locking only the Java targets permits a late rollback to erase
+    another job's committed proof. Acquire path locks in sorted lexical order
+    to avoid lock inversion between independent parallel jobs.
+    """
+    job_lock, _target_lock = _locks_for(root, job_id, relative)
+    owned = {relative}
+    for path in sidecars:
+        if not path.is_relative_to(root):
+            raise ValueError("ARTIFACT_TRANSACTION_SIDECAR_ESCAPE")
+        owned.add(path.relative_to(root).as_posix())
+    with job_lock, ExitStack() as locks:
+        for name in sorted(owned):
+            locks.enter_context(_locks_for(root, job_id, name)[1])
+        yield
+
+
+@contextmanager
+def _rollback_uncommitted_artifact(target, job, registry, baseline_ports, sidecars=()):
+    """Restore ALL known candidate outputs on a failed pre-commit operation.
+
+    A materialized Java source, ownership proof or retired prior source is
+    never durable until the matching path checkpoint is published.
+    """
+    tracked = tuple(dict.fromkeys((target, *sidecars)))
+    originals = {}
+    for path in tracked:
+        if path.is_symlink():
+            raise ValueError("ARTIFACT_TRANSACTION_SYMLINK: " + str(path))
+        originals[path] = (
+            (path.read_bytes(), path.stat().st_mode & 0o777)
+            if path.is_file() else None
+        )
+    committed = False
+
+    def mark_committed():
+        nonlocal committed
+        committed = True
+
+    try:
+        yield mark_committed
+    except BaseException:
+        job.status = "FAILED"
+        if not committed:
+            for name in job.produces:
+                if baseline_ports.get(name) is None:
+                    candidate = registry.get(name)
+                    if candidate is not None:
+                        registry._retract_uncommitted(name, candidate)
+            for path in reversed(tracked):
+                original = originals[path]
+                if original is None:
+                    if path.is_symlink() or path.is_file():
+                        path.unlink()
+                    elif path.exists():
+                        raise ValueError(
+                            "ARTIFACT_ROLLBACK_UNEXPECTED_DIRECTORY: " + str(path))
+                    continue
+                data, mode = original
+                if path.is_symlink() or not path.is_file() or path.read_bytes() != data:
+                    temporary = path.with_name(f".{path.name}.{uuid4().hex}.rollback")
+                    try:
+                        temporary.parent.mkdir(parents=True, exist_ok=True)
+                        temporary.write_bytes(data)
+                        temporary.chmod(mode)
+                        temporary.replace(path)
+                    finally:
+                        temporary.unlink(missing_ok=True)
+        raise
+
+
+def execute_checkpointed_job(job, *, context, router, registry, base_dir, execute, validate_output=None):
     raise_if_model_execution_cancelled()
     from .artifact_template_runner import prepare_artifact_template, template_approval_inputs
     from .integrity_dispatcher import _canonical_inputs_for_job, verify_job_binding
@@ -274,9 +403,20 @@ def execute_checkpointed_job(job, *, context, router, registry, base_dir, execut
         target_relative = spec['target_path']
     else:
         target_relative = job.target_path
-    target = (root / target_relative).resolve()
+    # Path materialization and checkpoint ownership must use the same
+    # lexical target identity. Resolving a symlink before checking it can
+    # allow a model-created alias to overwrite an unrelated source file.
+    raw_target = Path(target_relative)
+    if not raw_target.is_absolute():
+        raw_target = root / raw_target
+    target = raw_target.resolve()
     if not target.is_relative_to(root):
         raise ValueError("ARTIFACT_TARGET_ESCAPE")
+    if raw_target.is_symlink() or any(
+            parent.is_symlink()
+            for parent in raw_target.parents
+            if parent != root and parent.is_relative_to(root)):
+        raise ValueError("ARTIFACT_TARGET_SYMLINK")
     relative = target.relative_to(root).as_posix()
     definition = job.to_dict()
     for name in ("status", "validation_receipts", "rendered_output"):
@@ -297,12 +437,12 @@ def execute_checkpointed_job(job, *, context, router, registry, base_dir, execut
         'template_inputs': template_inputs,
     })
     target_inputs = _generator_target_inputs(template, spec, context) if is_generator else {}
-    job_lock, target_lock = _locks_for(root, job.job_id, relative)
+    sidecars = _sidecar_publications(root, spec) if is_generator else ()
 
-    # Job identity and target identity are the only checkpoint collision domains.
-    # Different jobs writing different targets do not share a project-wide lock, so
-    # expensive model/render/template execution and checkpoint commits can overlap.
-    with job_lock, target_lock:
+    # Lock all exact publication identities rather than using one project-wide
+    # mutex. Jobs with distinct sources remain parallel unless they share a
+    # requirement coverage file, authorship receipt or retiring client source.
+    with _locked_artifact_targets(root, job.job_id, relative, sidecars):
         current = _current_sha256(target)
         prior = _read_job_record(root, job.job_id, relative)
         recorded = _read_path_hash(root, relative)
@@ -350,9 +490,11 @@ def execute_checkpointed_job(job, *, context, router, registry, base_dir, execut
                     if reusable[key] != prepared[key]:
                         raise ValueError(f'ARTIFACT_ADAPT_REQUIRED: changed template contribution for {job.job_id}')
                 reusable = {**reusable, 'validations': prepared['validations']}
+                restored = _restore_checkpoint(
+                    job, reusable, registry, validate_output)
                 if prior['input_hash'] != binding:
                     _update_reused_record(root, job.job_id, relative, {**prior, **input_record, 'receipt': reusable})
-                return _restore_checkpoint(job, reusable, registry)
+                return restored
             sources_match = all(previous_sources.get(path) == source_hashes.get(path)
                                 for path in previous_sources.keys() | source_hashes.keys())
             legacy_input_matches = legacy_context is not None and sources_match and prior['input_hash'] == digest({
@@ -412,15 +554,18 @@ def execute_checkpointed_job(job, *, context, router, registry, base_dir, execut
                         row for row in reusable["validations"]
                         if row.get("validator") != "resource_references"
                     ] + [validation]
+                restored = _restore_checkpoint(
+                    job, reusable, registry, validate_output)
                 if target_changed:
                     _update_reused_record(root, job.job_id, relative, {**prior, **input_record, 'receipt': reusable})
-                return _restore_checkpoint(job, reusable, registry)
+                return restored
             # Same approved inputs and verified output, new implementation:
             # regenerate under the normal target lock. Preserve old evidence
             # until a complete new receipt and target hash are committed.
         if recorded is not None and current != recorded:
             raise ValueError(f"ARTIFACT_CHECKPOINT_TARGET_DRIFT: {relative}")
         before = current
+        baseline_ports = {name: registry.get(name) for name in job.produces}
         execution_inputs = context
         if prior is not None and is_generator and spec.get('operation') in {'CREATE_FILE', 'REPLACE_FILE'}:
             execution_inputs = dict(context)
@@ -429,68 +574,76 @@ def execute_checkpointed_job(job, *, context, router, registry, base_dir, execut
                 'before_sha256': before, 'input_hash': prior['input_hash'],
             }
 
-        try:
-            receipt = execute(
-                job,
-                context=execution_inputs,
-                router=router,
-                port_registry=registry,
-                base_dir=root,
-            )
-        except Exception:
-            job.status = "FAILED"
-            raise
+        with _rollback_uncommitted_artifact(
+                target, job, registry, baseline_ports,
+                (*sidecars, _record_path(root, "paths", relative))) as mark_committed:
+            try:
+                receipt = execute(
+                    job,
+                    context=execution_inputs,
+                    router=router,
+                    port_registry=registry,
+                    base_dir=root,
+                )
+            except Exception:
+                job.status = "FAILED"
+                raise
 
-        raise_if_model_execution_cancelled()
-        after = _current_sha256(target)
-        if after is None:
-            raise ValueError(f"ARTIFACT_CHECKPOINT_TARGET_MISSING: {relative}")
-        if is_generator:
-            materialized = receipt.get('materialization') or {}
-            if materialized.get('after_sha256') != after:
-                raise ValueError(f'ARTIFACT_CHECKPOINT_OUTPUT_DRIFT: {relative}')
-            if spec['language'] == 'java':
-                # The compiler may have loaded additional package companions.
-                # Persist the exact source bytes actually used for verification.
-                declared = {row['path']: row['sha256'] for row in sources}
-                used = {**declared, **_captured_source_hashes(receipt)}
-                input_record = _input_record(approved_binding, dependencies, used, target_inputs)
+            raise_if_model_execution_cancelled()
+            if not isinstance(receipt, dict) or receipt.get("status") != "PASS":
+                raise ValueError("ARTIFACT_GENERATION_NOT_PASS")
+            if validate_output is not None:
+                validate_output(receipt)
+            after = _current_sha256(target)
+            if after is None:
+                raise ValueError(f"ARTIFACT_CHECKPOINT_TARGET_MISSING: {relative}")
+            if is_generator:
+                materialized = receipt.get('materialization') or {}
+                if materialized.get('after_sha256') != after:
+                    raise ValueError(f'ARTIFACT_CHECKPOINT_OUTPUT_DRIFT: {relative}')
+                if spec['language'] == 'java':
+                    # The compiler may have loaded additional package companions.
+                    # Persist the exact source bytes actually used for verification.
+                    declared = {row['path']: row['sha256'] for row in sources}
+                    used = {**declared, **_captured_source_hashes(receipt)}
+                    input_record = _input_record(approved_binding, dependencies, used, target_inputs)
 
-        # Re-read the per-target record after execution. This detects any mutation
-        # that escaped the in-process target lock without serializing unrelated jobs.
-        recorded = _read_path_hash(root, relative)
-        if recorded is not None and recorded != before:
-            raise ValueError(f"ARTIFACT_CHECKPOINT_TARGET_DRIFT: {relative}")
+            # Re-read the per-target record after execution. This detects any mutation
+            # that escaped the in-process target lock without serializing unrelated jobs.
+            recorded = _read_path_hash(root, relative)
+            if recorded is not None and recorded != before:
+                raise ValueError(f"ARTIFACT_CHECKPOINT_TARGET_DRIFT: {relative}")
 
-        checkpoint = {
-            **input_record,
-            "template_id": job.template_id,
-            "implementation_fingerprint": implementation_fingerprint,
-            "target_path": relative,
-            "before_hash": before,
-            "after_hash": after,
-            "status": "SUCCESS",
-            "receipt": receipt,
-            "verification_level": "artifact_materialized_not_behavior_proven",
-        }
-        history = []
-        if relative.endswith('.java'):
-            from .artifact_java_materialization import (
-                checkpoint_java_patch_edge,
-                read_java_patch_history,
-            )
-            edge = checkpoint_java_patch_edge(checkpoint, root, relative)
-            if edge is not None:
-                history = read_java_patch_history(root, relative, before)
-                if edge not in history:
-                    history.append(edge)
-        # One atomic envelope publishes the target identity and this job's
-        # complete receipt together. The jobs table is only an index: a crash
-        # before updating it cannot detach refreshed bytes from their evidence.
-        _write_record(root, "paths", relative, {
-            'schema_version': 'mmm/artifact-path-checkpoint-v2',
-            'sha256': after, 'job_id': job.job_id, 'job_checkpoint': checkpoint,
-            **({'java_patch_history': history} if relative.endswith('.java') else {}),
-        })
+            checkpoint = {
+                **input_record,
+                "template_id": job.template_id,
+                "implementation_fingerprint": implementation_fingerprint,
+                "target_path": relative,
+                "before_hash": before,
+                "after_hash": after,
+                "status": "SUCCESS",
+                "receipt": receipt,
+                "verification_level": "artifact_materialized_not_behavior_proven",
+            }
+            history = []
+            if relative.endswith('.java'):
+                from .artifact_java_materialization import (
+                    checkpoint_java_patch_edge,
+                    read_java_patch_history,
+                )
+                edge = checkpoint_java_patch_edge(checkpoint, root, relative)
+                if edge is not None:
+                    history = read_java_patch_history(root, relative, before)
+                    if edge not in history:
+                        history.append(edge)
+            # One atomic envelope publishes the target identity and this job's
+            # complete receipt together. The jobs table is only an index: a crash
+            # before updating it cannot detach refreshed bytes from their evidence.
+            _write_record(root, "paths", relative, {
+                'schema_version': 'mmm/artifact-path-checkpoint-v2',
+                'sha256': after, 'job_id': job.job_id, 'job_checkpoint': checkpoint,
+                **({'java_patch_history': history} if relative.endswith('.java') else {}),
+            })
+            mark_committed()
         _write_record(root, "jobs", job.job_id, checkpoint)
         return receipt
