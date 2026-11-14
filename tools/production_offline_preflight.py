@@ -91,7 +91,7 @@ def run_offline_production_preflight(
             "PRODUCTION_OFFLINE_TESTS_FAILED: exit="
             + str(finished.returncode) + "\n" + detail
         )
-    if re.search(r"\\b[1-9][0-9]* passed\\b", finished.stdout) is None:
+    if re.search(r"\b[1-9][0-9]* passed\b", finished.stdout) is None:
         raise RuntimeError("PRODUCTION_OFFLINE_TESTS_NO_PASS: actual pytest executed no passing tests")
     summary = next(
         (line.strip() for line in reversed(finished.stdout.splitlines())
