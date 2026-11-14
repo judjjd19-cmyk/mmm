@@ -284,8 +284,17 @@ def _validate_completed_job(
             )
 
             op = materialization.get("operation")
+            # JSON_ARRAY_MERGE is committed by the host's additive-array
+            # materializer as a whole_file receipt. Its operation *intent*
+            # remains explicit on the job and the retained contribution check
+            # requires every earlier list entry to survive.
+            shared_array = (
+                op == "whole_file"
+                and job.operation == "JSON_ARRAY_MERGE"
+                and path.suffix == ".json"
+            )
             if (base_dir is None
-                    or (op != "java_patch" and op != "json_merge")
+                    or (op not in {"java_patch", "json_merge"} and not shared_array)
                     or (op == "java_patch" and path.suffix != ".java")
                     or (op == "json_merge" and path.suffix != ".json")):
                 raise ArtifactGraphError(f"ARTIFACT_OUTPUT_HASH_DRIFT: {job.job_id!r}")
