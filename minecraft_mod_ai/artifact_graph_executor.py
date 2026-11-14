@@ -272,7 +272,58 @@ def _validate_completed_job(
             for block in iter(lambda: stream.read(1024 * 1024), b""):
                 actual.update(block)
         if actual.hexdigest() != evidence_hash:
-            raise ArtifactGraphError(f"ARTIFACT_OUTPUT_HASH_DRIFT: {job.job_id!r}")
+            # A shared Java registry or JSON language file can contain later
+            # independently committed contributions. The earlier job's whole-
+            # file digest is then historical, not corrupt. Only accept a later
+            # exact file if the durable *same-job* checkpoint and host-owned
+            # preserving patch/merge proof attest the retained contribution.
+            # This branch never applies to exclusive/whole-file operations.
+            from .artifact_job_checkpoint import (
+                _locked_artifact_targets, _read_job_record, _read_path_hash,
+                _verify_retained_contribution,
+            )
+
+            op = materialization.get("operation")
+            if (base_dir is None
+                    or (op != "java_patch" and op != "json_merge")
+                    or (op == "java_patch" and path.suffix != ".java")
+                    or (op == "json_merge" and path.suffix != ".json")):
+                raise ArtifactGraphError(f"ARTIFACT_OUTPUT_HASH_DRIFT: {job.job_id!r}")
+            root = Path(base_dir).resolve()
+            relative = path.resolve().relative_to(root).as_posix()
+            if job.target_path and (root / job.target_path).resolve() != path.resolve():
+                raise ArtifactGraphError(f"ARTIFACT_OUTPUT_TARGET_MISMATCH: {job.job_id!r}")
+            with _locked_artifact_targets(root, job.job_id, relative):
+                # Read the bytes and ledger under the same target lock; another
+                # artifact worker may be appending a third contribution now.
+                current_hash = hashlib.sha256(path.read_bytes()).hexdigest()
+                if current_hash != evidence_hash:
+                    if _read_path_hash(root, relative) != current_hash:
+                        raise ArtifactGraphError(
+                            f"ARTIFACT_OUTPUT_HASH_DRIFT: {job.job_id!r}"
+                        )
+                    checkpoint = _read_job_record(root, job.job_id, relative)
+                    saved = (checkpoint or {}).get("receipt") or {}
+                    if (not isinstance(checkpoint, dict)
+                            or checkpoint.get("status") != "SUCCESS"
+                            or checkpoint.get("target_path") != relative
+                            or checkpoint.get("after_hash") != evidence_hash
+                            or saved.get("status") != "PASS"
+                            or saved.get("job_id") != job.job_id
+                            or saved.get("materialization") != materialization
+                            or saved.get("rendered_output") != receipt.get("rendered_output")
+                            or saved.get("ports_published") != receipt.get("ports_published")):
+                        raise ArtifactGraphError(
+                            f"ARTIFACT_RETAINED_CONTRIBUTION_UNBOUND: {job.job_id!r}"
+                        )
+                    try:
+                        _verify_retained_contribution(
+                            root, relative, current_hash, checkpoint, job.operation,
+                        )
+                    except ValueError as exc:
+                        raise ArtifactGraphError(
+                            f"ARTIFACT_OUTPUT_HASH_DRIFT: {job.job_id!r}"
+                        ) from exc
 
     validator: Callable[[ArtifactJob, dict[str, Any]], Any] | None = None
     if isinstance(context, dict):
