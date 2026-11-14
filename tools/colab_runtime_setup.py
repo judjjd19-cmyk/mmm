@@ -1184,6 +1184,18 @@ def setup_colab_runtime(
     bootstrap_monitor = _start_bootstrap_memory_monitor(checkout)
     try:
         _install_project(local_profile=local_profile)
+        # The model/toolchain must not run for hours against untested host
+        # changes. Run actual deterministic tests before GPU/model startup.
+        import importlib.util
+        preflight_path = checkout / "tools" / "production_offline_preflight.py"
+        preflight_spec = importlib.util.spec_from_file_location(
+            "_mmm_production_offline_preflight", preflight_path,
+        )
+        if preflight_spec is None or preflight_spec.loader is None:
+            raise RuntimeError("PRODUCTION_OFFLINE_PREFLIGHT_MISSING")
+        preflight_module = importlib.util.module_from_spec(preflight_spec)
+        preflight_spec.loader.exec_module(preflight_module)
+        preflight_module.run_offline_production_preflight(checkout)
     finally:
         bootstrap_monitor.shutdown_kernel_memory_watchdog()
     # Record memory before GPU/model/toolchain initialization. The sampling
