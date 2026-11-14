@@ -75,3 +75,17 @@ def test_all_skipped_pytests_are_not_reported_as_verified(tmp_path):
     root = _fixture_repo(tmp_path, "import pytest\n@pytest.mark.skip(reason='no execution')\ndef test_real():\n    assert True\n")
     with pytest.raises(RuntimeError, match="OFFLINE_TESTS_NO_PASS"):
         run_offline_production_preflight(root, test_paths=("tests/test_real.py",), timeout_seconds=30)
+
+
+def test_a_partial_skip_is_never_converted_to_green_preflight(tmp_path):
+    root = _fixture_repo(
+        tmp_path,
+        "import pytest\n"
+        "def test_real():\n    assert True\n"
+        "@pytest.mark.skip(reason='unexecuted contract')\n"
+        "def test_never_ran():\n    assert False\n",
+    )
+    with pytest.raises(RuntimeError, match="TESTS_INCOMPLETE"):
+        run_offline_production_preflight(
+            root, test_paths=("tests/test_real.py",), timeout_seconds=30,
+        )

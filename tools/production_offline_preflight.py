@@ -40,6 +40,10 @@ _PRODUCTION_SMOKE_TESTS = (
     "tests/test_request_action_repair.py",
     "tests/test_feature_source_owned_dispatch.py",
     "tests/test_generated_java_source_handoff.py",
+    # Observability and cross-process journal replay are production safety
+    # requirements, not optional post-hoc diagnostics.
+    "tests/test_root_cause_observability.py",
+    "tests/test_construction_journal_concurrent_replay.py",
 )
 
 
@@ -65,7 +69,7 @@ def run_offline_production_preflight(
     for folder in ("minecraft_mod_ai", "tools", "tests"):
         path = root / folder
         if not path.is_dir() or not compileall.compile_dir(
-            str(path), quiet=2, force=False,
+            str(path), quiet=2, force=True,
         ):
             raise RuntimeError("PRODUCTION_OFFLINE_SYNTAX_FAILED: " + folder)
     command = [
@@ -93,6 +97,13 @@ def run_offline_production_preflight(
         )
     if re.search(r"\b[1-9][0-9]* passed\b", finished.stdout) is None:
         raise RuntimeError("PRODUCTION_OFFLINE_TESTS_NO_PASS: actual pytest executed no passing tests")
+    # A nonzero successful-test count does not certify that the remaining
+    # critical regressions ran. Reject even a single skipped/xfail/deselected
+    # critical case rather than displaying a misleading green preflight.
+    if re.search(r"\b[1-9][0-9]* (?:skipped|xfailed|xpassed|deselected)\b", finished.stdout):
+        raise RuntimeError(
+            "PRODUCTION_OFFLINE_TESTS_INCOMPLETE: " + finished.stdout[-5000:]
+        )
     summary = next(
         (line.strip() for line in reversed(finished.stdout.splitlines())
          if " passed" in line or " failed" in line),
