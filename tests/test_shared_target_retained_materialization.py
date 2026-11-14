@@ -208,3 +208,46 @@ def test_json_prior_key_change_fails_even_if_new_hash_is_recorded(tmp_path):
             replacement, '{"item.first":"Changed"}')
     with pytest.raises(ArtifactGraphError, match="ARTIFACT_OUTPUT_HASH_DRIFT"):
         _verify(j1, receipt1, tmp_path)
+
+
+def test_additive_json_array_resume_preserves_original_entries(tmp_path):
+    relative = "data/example/tags/items/group.json"
+    first = ArtifactJob(
+        "tag.first", "test/tags", "first", target_path=relative,
+        operation="JSON_ARRAY_MERGE",
+    )
+    before = '["example:first"]'
+    mat1 = materialize_whole_file(relative, before + "\n", base_dir=tmp_path)
+    receipt1 = _record(tmp_path, first, mat1, before)
+    later = ArtifactJob(
+        "tag.later", "test/tags", "later", target_path=relative,
+        operation="JSON_ARRAY_MERGE",
+    )
+    content = '["example:first","example:later"]'
+    mat2 = materialize_whole_file(relative, content + "\n", base_dir=tmp_path)
+    receipt2 = _record(tmp_path, later, mat2, content)
+    _verify(first, receipt1, tmp_path)
+    _verify(later, receipt2, tmp_path)
+    assert json.loads((tmp_path / relative).read_text(encoding="utf-8")) == [
+        "example:first", "example:later",
+    ]
+
+
+def test_additive_json_array_rejects_deleted_entry(tmp_path):
+    relative = "data/example/tags/items/group.json"
+    first = ArtifactJob(
+        "tag.first", "test/tags", "first", target_path=relative,
+        operation="JSON_ARRAY_MERGE",
+    )
+    before = '["example:first"]'
+    mat1 = materialize_whole_file(relative, before + "\n", base_dir=tmp_path)
+    receipt1 = _record(tmp_path, first, mat1, before)
+    later = ArtifactJob(
+        "tag.later", "test/tags", "later", target_path=relative,
+        operation="JSON_ARRAY_MERGE",
+    )
+    replacement = '["example:other"]'
+    mat2 = materialize_whole_file(relative, replacement + "\n", base_dir=tmp_path)
+    _record(tmp_path, later, mat2, replacement)
+    with pytest.raises(ArtifactGraphError, match="ARTIFACT_OUTPUT_HASH_DRIFT"):
+        _verify(first, receipt1, tmp_path)
