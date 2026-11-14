@@ -143,3 +143,17 @@ def test_jdt_timeout_reports_missing_and_mismatched_uris(capsys: pytest.CaptureF
     progress = next(item for item in payloads if item["event"] == "jdt_server_progress")
     assert progress["details"]["params"]["message"] == "Importing Gradle project"
     assert timeout["details"]["server_progress_tail"][-1]["params"]["message"] == "Importing Gradle project"
+
+
+def test_host_trace_never_interprets_unverified_value_as_pass():
+    from minecraft_mod_ai.root_cause_trace import _semantic_outcome
+
+    for unverified in (None, 0, 17, "", "PENDING", [], {}, {"state": "PENDING"},
+                       {"status": None}, {"something": "valid"}):
+        assert _semantic_outcome(unverified) == "UNKNOWN"
+    for failed in (False, "FAIL", {"status": "ERROR"}, {"ok": False},
+                   {"status": "PASS", "success": False}):
+        assert _semantic_outcome(failed) == "FAIL"
+    for passed in (True, "PASS", {"status": "PASS"}, {"success": True}):
+        assert _semantic_outcome(passed) == "PASS"
+    assert _semantic_outcome({"status": "SKIP"}) == "SKIP"

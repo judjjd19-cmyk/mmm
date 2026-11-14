@@ -389,17 +389,44 @@ def exception_chain(exc: BaseException) -> list[dict[str, Any]]:
     return chain
 
 
+_SUCCESS_STATUSES = frozenset({
+    "PASS", "PASSED", "SUCCESS", "SUCCEEDED", "OK", "COMPLETE", "COMPLETED",
+})
+
+
 def _semantic_outcome(value: Any) -> str:
-    if not isinstance(value, Mapping):
+    """A returned value is not by itself proof that the operation passed.
+
+    Missing, ambiguous and unrecognized outcomes are UNKNOWN, never PASS.
+    This is trace classification only; it does not modify host return values
+    or replace independent artifact/gameplay verification.
+    """
+    if isinstance(value, Mapping):
+        status = str(value.get("status") or value.get("state") or value.get("outcome") or "").strip().upper()
+        if value.get("ok") is False or value.get("success") is False:
+            return "FAIL"
+        if status in _FAILURE_STATUSES:
+            return "FAIL"
+        if status in _SKIP_STATUSES:
+            return "SKIP"
+        if status in _SUCCESS_STATUSES:
+            return "PASS"
+        if not status and (value.get("ok") is True or value.get("success") is True):
+            return "PASS"
+        return "UNKNOWN"
+    if value is True:
         return "PASS"
-    status = str(value.get("status") or value.get("state") or value.get("outcome") or "").strip().upper()
-    if status in _FAILURE_STATUSES:
+    if value is False:
         return "FAIL"
-    if status in _SKIP_STATUSES:
-        return "SKIP"
-    if value.get("ok") is False or value.get("success") is False:
-        return "FAIL"
-    return "PASS"
+    if isinstance(value, str):
+        normalized = value.strip().upper()
+        if normalized in _FAILURE_STATUSES:
+            return "FAIL"
+        if normalized in _SKIP_STATUSES:
+            return "SKIP"
+        if normalized in _SUCCESS_STATUSES:
+            return "PASS"
+    return "UNKNOWN"
 
 
 def _is_failure(result: str, exc: BaseException | None) -> bool:
