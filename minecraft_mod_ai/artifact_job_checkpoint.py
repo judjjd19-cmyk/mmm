@@ -437,6 +437,21 @@ def execute_checkpointed_job(job, *, context, router, registry, base_dir, execut
         'template_inputs': template_inputs,
     })
     target_inputs = _generator_target_inputs(template, spec, context) if is_generator else {}
+    repair_scopes = context.get("_runtime_repair_feedback_by_owner") or {}
+    repair_feedback = (
+        repair_scopes.get(job.owner_module)
+        if is_generator and isinstance(repair_scopes, dict) else None
+    )
+    if repair_feedback is not None:
+        if not isinstance(repair_feedback, dict):
+            raise ValueError("ARTIFACT_RUNTIME_REPAIR_FEEDBACK_INVALID")
+        # Execution feedback changes the live generator input, not the approved
+        # artifact contract. The hash must force a new model candidate rather
+        # than treating a runtime failure as a classpath-only refresh.
+        target_inputs = {
+            **target_inputs,
+            "runtime_repair_feedback_sha256": digest(repair_feedback),
+        }
     sidecars = _sidecar_publications(root, spec) if is_generator else ()
 
     # Lock all exact publication identities rather than using one project-wide
@@ -508,7 +523,7 @@ def execute_checkpointed_job(job, *, context, router, registry, base_dir, execut
             # An updated compile classpath can contain the project's own new
             # build/classes. Revalidate the candidate before asking a model
             # to rewrite it when the consumed sources and ports are identical.
-            validation_refresh = (is_generator and target_changed and sources_match
+            validation_refresh = (is_generator and repair_feedback is None and target_changed and sources_match
                                   and prior.get('dependency_hashes') == dependencies
                                   and (legacy_input_matches or prior.get('input_schema') == _INPUT_SCHEMA)
                                   and (spec['language'] != 'java' or context.get('java_classpath')))

@@ -205,6 +205,13 @@ def execute_generator_job(job, *, context, router, port_registry=None, base_dir=
     source_context = _generator_source_context(job, spec=spec, context=context,
         port_registry=port_registry, base_dir=base_dir)
     extra_context = {"source_context": source_context} if source_context else {}
+    repair_scopes = context.get("_runtime_repair_feedback_by_owner") or {}
+    if isinstance(repair_scopes, dict):
+        repair_feedback = repair_scopes.get(job.owner_module)
+        if repair_feedback is not None:
+            if not isinstance(repair_feedback, dict):
+                raise ValueError("GENERATOR_RUNTIME_REPAIR_FEEDBACK_INVALID")
+            extra_context["runtime_repair_feedback"] = repair_feedback
     if manifest.get("resource_contract"):
         from .canonical_resource_contract import prepare_resource_context
 

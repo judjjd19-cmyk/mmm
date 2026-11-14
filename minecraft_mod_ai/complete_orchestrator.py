@@ -2018,7 +2018,7 @@ class CompleteProductionOrchestrator:
                                     "acceptance_test": runtime_feedback.get("acceptance_test"),
                                     "runtime_observation": runtime_feedback.get("runtime_observation"),
                                 }
-                                for owner in member_ids
+                                for owner in {module.module_id for module in members}
                                 if owner in repair_owners
                             }
                     # Dynamic prerequisites are certified by completed current
