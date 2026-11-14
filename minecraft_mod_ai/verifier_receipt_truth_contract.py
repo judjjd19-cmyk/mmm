@@ -73,7 +73,11 @@ def _commands_passed(build: Mapping[str, Any]) -> bool:
 
 def _validation_evidence(stage: str, node_id: str, receipt: Mapping[str, Any]) -> dict[str, Any]:
     status = str(receipt.get("status") or "").strip().upper()
-    if status not in {"PASS", "NOT_REQUIRED"}:
+    # Only runtime verification has a policy-defined NOT_REQUIRED state.
+    # Marking source/JAR/quality validation "NOT_REQUIRED" while attaching
+    # plausible counts or hashes must never create a verified-stage receipt.
+    allowed = {"PASS", "NOT_REQUIRED"} if stage == "validate:runtime" else {"PASS"}
+    if status not in allowed:
         raise VerifierReceiptTruthError(
             f"VERIFIER_RECEIPT_STATUS_INVALID: {node_id} cannot succeed with status {status!r}."
         )

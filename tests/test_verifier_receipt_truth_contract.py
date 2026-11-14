@@ -387,3 +387,27 @@ def test_gradle_build_name_without_executed_task_argv_cannot_certify_release(nam
                 },
             },
         )
+
+
+@pytest.mark.parametrize("stage,node_id,fields", [
+    ("validate:source", "validate-source",
+     {"checks_run": 2, "project_manifest": "sha256:tree"}),
+    ("validate:source-final", "validate-source-final",
+     {"checks_run": 2, "project_manifest": "sha256:tree"}),
+    ("validate:jar", "validate-jar",
+     {"checks_run": 2, "jar_sha256": "sha256:jar"}),
+    ("validate:quality", "validate-quality",
+     {"receipt_id": "receipt-1", "dimension_id": "quality-1",
+      "receipt_sha256": "sha256:" + "a" * 64}),
+])
+def test_nonruntime_verifier_cannot_fake_pass_with_not_required(stage, node_id, fields):
+    with pytest.raises(VerifierReceiptTruthError, match="VERIFIER_RECEIPT_STATUS_INVALID"):
+        _decorate_receipt(_row(stage, node_id), {"status": "NOT_REQUIRED", **fields})
+
+
+def test_runtime_policy_may_explicitly_be_not_required():
+    receipt = _decorate_receipt(
+        _row("validate:runtime", "runtime-playtest"),
+        {"status": "NOT_REQUIRED"},
+    )
+    assert receipt["_mmm_completion_evidence"]["status"] == "NOT_REQUIRED"
