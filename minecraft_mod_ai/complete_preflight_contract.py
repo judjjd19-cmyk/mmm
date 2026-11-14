@@ -197,7 +197,23 @@ def validate_external_execution_preflight(
         return
 
     required = bool(getattr(proposal, "external_runtime_required", False))
-    if required:
+    # This is only an execution-mode exception. Keep the approved proposal's
+    # external_runtime_required=True and preserve unresolved release gates.
+    unverified_build = getattr(options, "allow_unverified_build", False) is True
+    if unverified_build and any((
+        getattr(options, "run_runtime", False),
+        getattr(options, "run_client", False),
+        getattr(options, "run_mineflayer", False),
+        getattr(options, "run_visual_review", False),
+    )):
+        raise CompleteProductionError(
+            "Unverified build scope cannot be combined with external runtime checks."
+        )
+    if unverified_build and getattr(options, "publish_provider", None):
+        raise CompleteProductionError(
+            "Unverified build scope cannot publish an uncertified release."
+        )
+    if required and not unverified_build:
         disabled = [
             name
             for name, enabled in (
