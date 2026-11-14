@@ -288,9 +288,24 @@ def validate_external_execution_preflight(
             expected_set = set(expected_tests)
             covered: set[str] = set()
             unknown: set[str] = set()
+            approved_owners = {
+                str(module.module_id)
+                for module in getattr(proposal, "modules", ())
+                if getattr(module, "module_id", None)
+            }
             for action in actions:
                 if not isinstance(action, dict):
                     continue
+                owner = action.get("module_id")
+                if owner is not None and (
+                    action.get("action") != "wait_for"
+                    or not isinstance(owner, str)
+                    or owner not in approved_owners
+                ):
+                    raise CompleteProductionError(
+                        "Mineflayer observation module_id must be an approved "
+                        "module owner on a wait_for assertion."
+                    )
                 if str(action.get("action") or "") != "wait_for":
                     continue
                 raw_test = action.get("acceptance_test")
