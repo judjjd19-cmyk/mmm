@@ -1083,6 +1083,56 @@ def _start_bootstrap_memory_monitor(checkout: Path) -> Any:
     return monitor
 
 
+def assert_checkout_contains_current_main(
+    repo_dir: str | Path, used_commit: str,
+) -> str:
+    """Refuse stale production branches *before* model/toolchain spending.
+
+    Fetch only the current main commit; require it to be an ancestor of the
+    checkout actually selected in Colab. Never reset a branch or silently
+    discard intentionally authored work. Offline/uncertain provenance fails
+    before generating potentially hours of unrepeatable model artifacts.
+    """
+    checkout = Path(repo_dir).resolve()
+    git = ["git", "-C", str(checkout)]
+    try:
+        fetched = subprocess.run(
+            [*git, "fetch", "--no-tags", "--quiet", "origin", "main"],
+            check=False, capture_output=True, text=True, timeout=90,
+        )
+        if fetched.returncode != 0:
+            raise RuntimeError("COLAB_MAIN_FRESHNESS_UNVERIFIED: origin/main fetch failed")
+        current_main = subprocess.run(
+            [*git, "rev-parse", "--verify", "FETCH_HEAD^{commit}"],
+            check=False, capture_output=True, text=True, timeout=15,
+        )
+        if current_main.returncode != 0:
+            raise RuntimeError("COLAB_MAIN_FRESHNESS_UNVERIFIED: origin/main has no commit")
+        main_sha = current_main.stdout.strip()
+        ancestry = subprocess.run(
+            [*git, "merge-base", "--is-ancestor", main_sha, used_commit],
+            check=False, capture_output=True, text=True, timeout=15,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RuntimeError("COLAB_MAIN_FRESHNESS_UNVERIFIED: cannot verify origin/main") from exc
+    if ancestry.returncode == 1:
+        raise RuntimeError(
+            "COLAB_SOURCE_BEHIND_MAIN: selected=" + used_commit[:12]
+            + " origin/main=" + main_sha[:12]
+            + ". The selected branch is missing main fixes. Change REPO_REF "
+            "to main or integrate the latest main before creating a plan/JAR."
+        )
+    if ancestry.returncode != 0:
+        raise RuntimeError(
+            "COLAB_MAIN_FRESHNESS_UNVERIFIED: cannot establish source ancestry"
+        )
+    print(
+        "COLAB_MAIN_ANCESTRY_PREFLIGHT: git=" + used_commit[:12]
+        + " main=" + main_sha[:12] + " status=PASS", flush=True,
+    )
+    return main_sha
+
+
 def setup_colab_runtime(
     *,
     repo_dir: str | Path,
@@ -1120,6 +1170,10 @@ def setup_colab_runtime(
         engine_was_loaded=engine_was_loaded,
         engine_module_file=engine_module_file,
     )
+    # A selected development branch can be current *for its own name* but
+    # dozens of fixes behind main. That was the 34th production log. Fail
+    # before installing deps or invoking any expensive model request.
+    assert_checkout_contains_current_main(checkout, commit)
     os.chdir(checkout)
 
     local_profile = _is_local_profile(profile)
