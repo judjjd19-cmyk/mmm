@@ -149,10 +149,13 @@ def _baseline_inputs(tmp_path: Path) -> dict:
             "interaction_count": 1,
             "assertion_count": 1,
             "results": [
-                {"action": "connect"},
-                {"action": "use_item", "timestamp": "2026-08-02T00:00:01Z"},
-                {"action": "wait_for", "matched": True,
-                 "precondition": {"matched": False}},
+                {"action": "connect", "result": {"connected": True}},
+                {"action": "use_item", "result": {"used": "example_item"},
+                 "timestamp": "2026-08-02T00:00:01Z"},
+                {"action": "wait_for",
+                 "params": {"condition": {"type": "healthy"}},
+                 "result": {"matched": True, "type": "healthy"},
+                 "precondition": {"matched": False, "type": "healthy"}},
             ],
         },
     }
@@ -448,7 +451,7 @@ def test_runtime_quality_binds_public_acceptance_before_pass(tmp_path: Path) -> 
     bound["acceptance_test_results"] = [{
         "test": "observed expected effect",
         "status": "PASS",
-        "evidence": {"matched": True},
+        "evidence": {"matched": True, "type": "healthy"},
     }]
     bound["results"][2]["acceptance_test"] = "observed expected effect"
     assert _runtime_evidence(runtime, bound, ("observed expected effect",)) is not None

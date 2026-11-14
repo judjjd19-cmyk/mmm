@@ -197,7 +197,24 @@ def validate_external_execution_preflight(
         return
 
     required = bool(getattr(proposal, "external_runtime_required", False))
-    if required:
+    # This is only an execution-mode exception. Keep the approved proposal's
+    # external_runtime_required=True and preserve unresolved release gates.
+    unverified_build = getattr(options, "allow_unverified_build", False) is True
+    if unverified_build and (
+        getattr(options, "run_client", False)
+        or getattr(options, "run_visual_review", False)
+        or bool(getattr(options, "run_runtime", False))
+           != bool(getattr(options, "run_mineflayer", False))
+    ):
+        raise CompleteProductionError(
+            "Unverified build scope permits build-only or server+Mineflayer "
+            "gameplay observation; never partial visual/client certification."
+        )
+    if unverified_build and getattr(options, "publish_provider", None):
+        raise CompleteProductionError(
+            "Unverified build scope cannot publish an uncertified release."
+        )
+    if required and not unverified_build:
         disabled = [
             name
             for name, enabled in (
@@ -264,6 +281,21 @@ def validate_external_execution_preflight(
                 "Mineflayer verification requires explicit playtest_actions "
                 "before generation starts."
             )
+        approved_owners = {
+            str(module.module_id)
+            for module in getattr(proposal, "modules", ())
+            if getattr(module, "module_id", None)
+        }
+        for action in actions:
+            if not isinstance(action, dict) or "module_id" not in action:
+                continue
+            owner = action["module_id"]
+            if (action.get("action") != "wait_for" or not isinstance(owner, str)
+                    or owner not in approved_owners):
+                raise CompleteProductionError(
+                    "Mineflayer observation module_id must be an approved "
+                    "module owner on a wait_for assertion."
+                )
         expected_tests = tuple(
             str(value)
             for value in getattr(proposal, "acceptance_tests", ())

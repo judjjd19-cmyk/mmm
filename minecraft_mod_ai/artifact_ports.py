@@ -114,6 +114,17 @@ class PortRegistry:
                 )
             self._ports[port.name] = port
 
+    def _retract_uncommitted(self, name: str, candidate: TypedPort) -> None:
+        """Remove only a newly published, uncommitted port by exact identity.
+
+        Rollback must not delete another producer's value on a parallel graph.
+        This cleanup is allowed after a cancellation signal and never marks
+        a successful port as verified.
+        """
+        with self._lock:
+            if self._ports.get(name) == candidate:
+                del self._ports[name]
+
     def register(
         self,
         name: str,

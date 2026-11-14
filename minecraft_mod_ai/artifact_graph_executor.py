@@ -209,6 +209,9 @@ def _execute_one(
             registry=registry,
             base_dir=base_dir,
             execute=execute_artifact_template,
+            validate_output=lambda receipt: _validate_completed_job(
+                job, receipt, context=context, registry=registry, base_dir=base_dir,
+            ),
         )
 
 
@@ -243,18 +246,93 @@ def _validate_completed_job(
         )
 
     materialization = receipt.get("materialization")
-    if isinstance(materialization, dict):
+    if materialization is not None:
+        import hashlib
+        import re
+
+        if not isinstance(materialization, dict) or materialization.get("status") not in {"SUCCESS", "PASS"}:
+            raise ArtifactGraphError(f"ARTIFACT_MATERIALIZATION_INVALID: {job.job_id!r}")
         raw_path = materialization.get("path")
-        if raw_path:
-            path = Path(str(raw_path))
-            if not path.is_absolute() and base_dir is not None:
-                candidate = Path(base_dir) / path
-                if candidate.exists() or not path.exists():
-                    path = candidate
-            if not path.exists():
-                raise ArtifactGraphError(
-                    f"ARTIFACT_OUTPUT_MISSING: {job.job_id!r} materialized {path} but it does not exist"
-                )
+        evidence_hash = materialization.get("after_sha256")
+        if (not isinstance(raw_path, str) or not raw_path.strip()
+                or not isinstance(evidence_hash, str)
+                or re.fullmatch(r"[0-9a-f]{64}", evidence_hash) is None):
+            raise ArtifactGraphError(f"ARTIFACT_MATERIALIZATION_EVIDENCE_MISSING: {job.job_id!r}")
+        path = Path(raw_path)
+        if not path.is_absolute() and base_dir is not None:
+            path = Path(base_dir) / path
+        if path.is_symlink() or not path.is_file():
+            raise ArtifactGraphError(
+                f"ARTIFACT_OUTPUT_MISSING: {job.job_id!r} materialized {path} but it is not a regular file"
+            )
+        if base_dir is not None and not path.resolve().is_relative_to(Path(base_dir).resolve()):
+            raise ArtifactGraphError(f"ARTIFACT_OUTPUT_OUTSIDE_PROJECT: {job.job_id!r}")
+        actual = hashlib.sha256()
+        with path.open("rb") as stream:
+            for block in iter(lambda: stream.read(1024 * 1024), b""):
+                actual.update(block)
+        if actual.hexdigest() != evidence_hash:
+            # A shared Java registry or JSON language file can contain later
+            # independently committed contributions. The earlier job's whole-
+            # file digest is then historical, not corrupt. Only accept a later
+            # exact file if the durable *same-job* checkpoint and host-owned
+            # preserving patch/merge proof attest the retained contribution.
+            # This branch never applies to exclusive/whole-file operations.
+            from .artifact_job_checkpoint import (
+                _locked_artifact_targets, _read_job_record, _read_path_hash,
+                _verify_retained_contribution,
+            )
+
+            op = materialization.get("operation")
+            # JSON_ARRAY_MERGE is committed by the host's additive-array
+            # materializer as a whole_file receipt. Its operation *intent*
+            # remains explicit on the job and the retained contribution check
+            # requires every earlier list entry to survive.
+            shared_array = (
+                op == "whole_file"
+                and job.operation == "JSON_ARRAY_MERGE"
+                and path.suffix == ".json"
+            )
+            if (base_dir is None
+                    or (op not in {"java_patch", "json_merge"} and not shared_array)
+                    or (op == "java_patch" and path.suffix != ".java")
+                    or (op == "json_merge" and path.suffix != ".json")):
+                raise ArtifactGraphError(f"ARTIFACT_OUTPUT_HASH_DRIFT: {job.job_id!r}")
+            root = Path(base_dir).resolve()
+            relative = path.resolve().relative_to(root).as_posix()
+            if job.target_path and (root / job.target_path).resolve() != path.resolve():
+                raise ArtifactGraphError(f"ARTIFACT_OUTPUT_TARGET_MISMATCH: {job.job_id!r}")
+            with _locked_artifact_targets(root, job.job_id, relative):
+                # Read the bytes and ledger under the same target lock; another
+                # artifact worker may be appending a third contribution now.
+                current_hash = hashlib.sha256(path.read_bytes()).hexdigest()
+                if current_hash != evidence_hash:
+                    if _read_path_hash(root, relative) != current_hash:
+                        raise ArtifactGraphError(
+                            f"ARTIFACT_OUTPUT_HASH_DRIFT: {job.job_id!r}"
+                        )
+                    checkpoint = _read_job_record(root, job.job_id, relative)
+                    saved = (checkpoint or {}).get("receipt") or {}
+                    if (not isinstance(checkpoint, dict)
+                            or checkpoint.get("status") != "SUCCESS"
+                            or checkpoint.get("target_path") != relative
+                            or checkpoint.get("after_hash") != evidence_hash
+                            or saved.get("status") != "PASS"
+                            or saved.get("job_id") != job.job_id
+                            or saved.get("materialization") != materialization
+                            or saved.get("rendered_output") != receipt.get("rendered_output")
+                            or saved.get("ports_published") != receipt.get("ports_published")):
+                        raise ArtifactGraphError(
+                            f"ARTIFACT_RETAINED_CONTRIBUTION_UNBOUND: {job.job_id!r}"
+                        )
+                    try:
+                        _verify_retained_contribution(
+                            root, relative, current_hash, checkpoint, job.operation,
+                        )
+                    except ValueError as exc:
+                        raise ArtifactGraphError(
+                            f"ARTIFACT_OUTPUT_HASH_DRIFT: {job.job_id!r}"
+                        ) from exc
 
     validator: Callable[[ArtifactJob, dict[str, Any]], Any] | None = None
     if isinstance(context, dict):

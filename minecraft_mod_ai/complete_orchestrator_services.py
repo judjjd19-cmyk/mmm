@@ -120,6 +120,8 @@ def run_playtest(
     allowed = MineflayerBridge.ACTIONS - {"connect", "disconnect"}
     observational = {"status", "inventory"}
     normalized: list[tuple[str, dict[str, Any], str | None]] = []
+    # Observed failures may request a retry only for an explicitly identified owner.
+    scoped_assertions: dict[int, str] = {}
     has_interaction = False
     has_assertion = False
     covered_tests: set[str] = set()
@@ -133,6 +135,7 @@ def run_playtest(
             "action",
             "params",
             "acceptance_test",
+            "module_id",
         }:
             raise CompleteProductionError(
                 "Every playtest action may contain only action, params, and acceptance_test."
@@ -154,6 +157,15 @@ def run_playtest(
         acceptance_test = action.get("acceptance_test")
         if acceptance_test is not None:
             acceptance_test = str(acceptance_test)
+        owner = action.get("module_id")
+        if owner is not None:
+            if (name != "wait_for" or not isinstance(owner, str)
+                    or not owner.strip() or owner != owner.strip()):
+                raise CompleteProductionError(
+                    "PLAYTEST_OWNER_BINDING_INVALID: module_id is valid only on "
+                    "wait_for and must name a nonempty exact module owner."
+                )
+            scoped_assertions[len(normalized)] = owner
         if name not in observational and name != "wait_for":
             has_interaction = True
         if name == "wait_for":
@@ -211,18 +223,17 @@ def run_playtest(
             + ", ".join(missing)
         )
 
+    from .complete_runtime_evidence import _valid_playtest_observation
+
     bridge = MineflayerBridge()
     results: list[dict[str, Any]] = []
     try:
-        results.append({
-            "action": "connect",
-            "result": bridge.call(
-                "connect",
-                host="127.0.0.1",
-                port=25565,
-                username="MMMTestBot",
-            ),
-        })
+        connected = bridge.call(
+            "connect", host="127.0.0.1", port=25565, username="MMMTestBot",
+        )
+        if not _valid_playtest_observation("connect", {}, connected):
+            raise CompleteProductionError("PLAYTEST_CONNECTION_EVIDENCE_INVALID")
+        results.append({"action": "connect", "result": connected})
         # Every action phase owns its preconditions. Probe immediately
         # BEFORE that phase's first gameplay interaction, not only at session
         # connect: later assertions (e.g. open then close a window) may be
@@ -247,7 +258,9 @@ def run_playtest(
                     baseline = bridge.call(
                         "wait_for", **{**future_params, "timeout_ms": 1}
                     )
-                    if baseline.get("matched") is not False:
+                    if (not _valid_playtest_observation(
+                            "wait_for", future_params, baseline)
+                            or baseline.get("matched") is not False):
                         raise CompleteProductionError(
                             "PLAYTEST_PREEXISTING_OUTCOME: wait_for condition "
                             "already satisfied before its gameplay action phase; "
@@ -261,11 +274,23 @@ def run_playtest(
                     preconditions[future] = baseline
                 need_phase_baseline = False
             result = bridge.call(name, **params)
+            if not _valid_playtest_observation(name, params, result):
+                raise CompleteProductionError(
+                    "PLAYTEST_ACTION_EVIDENCE_INVALID: " + name)
             if name == "wait_for":
                 need_phase_baseline = True
             if name == "wait_for" and result.get("matched") is not True:
-                raise CompleteProductionError(
-                    "Mineflayer wait_for returned without a matched condition."
+                # Only a well-formed negative observation following a proven
+                # false baseline is semantic repair evidence. Timeouts, broken
+                # bridges, and malformed ABI results are not model-repairable.
+                from .runtime_gameplay_feedback import RuntimeGameplayFailure
+                raise RuntimeGameplayFailure(
+                    acceptance_test=acceptance_test,
+                    module_id=scoped_assertions.get(index),
+                    condition=params.get("condition"),
+                    precondition=preconditions.get(index),
+                    observation=result,
+                    interaction_results=results,
                 )
             result_row = {
                 "action": name,
@@ -276,6 +301,8 @@ def run_playtest(
                 result_row["precondition"] = preconditions[index]
             if acceptance_test is not None:
                 result_row["acceptance_test"] = acceptance_test
+            if name == "wait_for" and index in scoped_assertions:
+                result_row["module_id"] = scoped_assertions[index]
             results.append(result_row)
             if name == "wait_for" and acceptance_test is not None:
                 acceptance_results.append(
@@ -285,12 +312,10 @@ def run_playtest(
                         "evidence": result,
                     }
                 )
-        results.append(
-            {
-                "action": "inventory",
-                "result": bridge.call("inventory"),
-            }
-        )
+        inventory = bridge.call("inventory")
+        if not _valid_playtest_observation("inventory", {}, inventory):
+            raise CompleteProductionError("PLAYTEST_INVENTORY_EVIDENCE_INVALID")
+        results.append({"action": "inventory", "result": inventory})
         return {
             "schema_version": "mmm/playtest-result-v3",
             "status": "PASS",

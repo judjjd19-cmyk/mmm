@@ -58,7 +58,9 @@ def runtime_value_local(behavior_id: str, source_name: str) -> str:
     ).hexdigest()[:16]
 
 
-def _request(router, schema, task, *, name: str, instruction: str, lower):
+def _request(router, schema, task, *, name: str, instruction: str, lower,
+             repair_attempts: int = 0):
+    """Validate before journaling, and retry only bounded rejected model drafts."""
     messages = [
         {"role": "system", "content": instruction},
         {"role": "user", "content": json.dumps(task, ensure_ascii=False, default=str)},
@@ -71,10 +73,39 @@ def _request(router, schema, task, *, name: str, instruction: str, lower):
             error.failed_response = json.dumps(result, ensure_ascii=False)
             raise
 
+    def infer(delegate):
+        failure = None
+        for attempt in range(repair_attempts + 1):
+            attempt_messages = messages
+            if failure is not None:
+                # Do not resend a large rejected answer or create a new
+                # semantic requirement: the original task remains authoritative.
+                attempt_messages = [*messages, {"role": "system", "content": (
+                    "Your last JSON value was rejected by the deterministic host "
+                    "validator (" + str(failure).split(":")[0][:120] + "). "
+                    "Generate a DIFFERENT, concrete value for only "
+                    + str(task.get("requested_value_name", task.get("missing_value", "")))
+                    + ". Do not copy request metadata, behavior definitions, "
+                    "source-record envelopes or unknown/null defaults. Keep the "
+                    "original requirement and materialized evidence authoritative."
+                )}]
+            result = delegate.generate_structured_data(
+                "coder", attempt_messages, data_name=name, parameters=schema)
+            try:
+                return result, validate(result)
+            except (ValueError, StructuredOutputValidationError) as error:
+                failure = error
+                if attempt == repair_attempts:
+                    raise
+        raise AssertionError("SOURCE_RUNTIME_DATA_REPAIR_UNREACHABLE")
+
     from .construction_journal import JournaledConstructionRouter
     if isinstance(router, JournaledConstructionRouter):
         return router.generate_validated_structured_data(
-            "coder", messages, data_name=name, parameters=schema, validate=validate)
+            "coder", messages, data_name=name, parameters=schema,
+            validate=validate, infer=infer if repair_attempts else None)
+    if repair_attempts:
+        return infer(router)[1]
     return validate(router.generate_structured_data(
         "coder", messages, data_name=name, parameters=schema))
 
@@ -176,11 +207,59 @@ def _java_type(value):
     )
 
 
-def _configuration_value(payload, source_name, required_java_type):
+def _reject_configuration_prompt_echo(value, task):
+    """Reject worksheet transport copied verbatim as supposed game data."""
+    if isinstance(value, list):
+        # A batch of provenance records is not a runtime table. The returned
+        # list must contain the domain data, not the author's evidence pages.
+        if value and all(
+            isinstance(item, dict) and {"record_ref", "record"} <= set(item)
+            for item in value
+        ):
+            raise ValueError("SOURCE_RUNTIME_DATA_PROMPT_ECHO")
+        if any(
+            value == original for original in task.values()
+            if isinstance(original, list)
+        ):
+            raise ValueError("SOURCE_RUNTIME_DATA_PROMPT_ECHO")
+        return
+    if not isinstance(value, dict):
+        return
+    # These are framework transport fields. A real event configuration can
+    # legitimately contain intent/trigger/effects keys; those alone are not
+    # evidence that the model copied the request.
+    transport = {
+        "behavior_id", "missing_value", "saved_semantic_binding",
+        "verified_callback_parameters", "available_source_records",
+        "runtime_state_reads", "runtime_state_writes", "compiler_diagnostic",
+        "required_java_type", "behavior", "source_quote", "intent",
+        "trigger", "effects", "requested_value_name",
+        "original_requirement", "materialized_records",
+    }
+    envelope = {
+        "missing_value", "saved_semantic_binding",
+        "verified_callback_parameters", "available_source_records",
+        "runtime_state_reads", "runtime_state_writes",
+        "compiler_diagnostic", "required_java_type",
+        "requested_value_name", "materialized_records",
+    }
+    echoes = sum(
+        key in value and value[key] == original
+        for key, original in task.items()
+    )
+    evidence_keys = set(value) & transport
+    if ({"record_ref", "record"} <= set(value)
+            or echoes >= 2
+            or (len(evidence_keys) >= 4 and bool(evidence_keys & envelope))):
+        raise ValueError("SOURCE_RUNTIME_DATA_PROMPT_ECHO")
+
+
+def _configuration_value(payload, source_name, required_java_type, *, task=None):
     try:
         value = JsonResource.parse(payload).value
     except (ValueError, TypeError) as exc:
         raise ValueError("SOURCE_RUNTIME_DATA_INVALID_JSON: " + source_name) from exc
+    _reject_configuration_prompt_echo(value, task or {})
     result_type = _java_type(value)
     if result_type is None:
         raise ValueError("SOURCE_RUNTIME_DATA_TYPE_UNSUPPORTED")
@@ -405,20 +484,37 @@ def plan_runtime_value(
         lower=lambda row: row["source_kind"],
     )
     if selected == "authored_configuration":
+        # Give the small model just the requested value and its provenance.
+        # Passing the entire behavior/worksheet envelope led it to reproduce
+        # that envelope as JSON data instead of authoring the actual value.
+        config_task = {
+            "requested_value_name": source_name,
+            "original_requirement": behavior.get("source_quote"),
+            "behavior_intent": behavior.get("intent"),
+            "behavior_effect": behavior.get("effects"),
+            "required_java_type": required_java_type,
+            "materialized_records": evidence["available_source_records"][:6],
+        }
         value_plan = _request(
-            router, _CONFIG_SCHEMA, evidence,
+            router, _CONFIG_SCHEMA, config_task,
             name="runtime_value_config_" + request_id,
             instruction=(
-                "Author the actual JSON VALUE for this one immutable "
-                "configuration requirement. Use the original requirement's "
-                "semantics and identifiers from materialized content. A map "
-                "is a JSON object with distinct string keys; a list is an array. "
-                "Return only json_value, no Java or extra fields. Never use "
-                "an empty map/list, invented sentinel, placeholder or a Boolean "
-                "standing in for a requested table. This is model-authored "
-                "content and still requires independent gameplay acceptance."
+                "Generate the actual JSON VALUE for requested_value_name, "
+                "not a copy of the JSON input or its planner fields. "
+                "Use original_requirement and materialized_records as the "
+                "authority for identifiers, units and data; preserve their "
+                "meaning rather than fabricating extra mechanics. A map is "
+                "an object of actual data keys to values, a list is actual "
+                "data elements. Return only json_value; no Java, metadata, "
+                "source records, nullable placeholder fields, or explanations. "
+                "Never use empty maps/lists, invented sentinels, or a Boolean "
+                "instead of the requested data. If evidence is insufficient, "
+                "do not claim gameplay verification."
             ),
-            lower=lambda row: _configuration_value(row["json_value"], source_name, required_java_type),
+            lower=lambda row: _configuration_value(
+                row["json_value"], source_name, required_java_type,
+                task=config_task),
+            repair_attempts=2,
         )
     else:
         value_plan = _request(
@@ -552,6 +648,142 @@ def normalize_runtime_value_manifest(manifest, behaviors):
     return normalized
 
 
+
+_IMMUTABLE_COLLECTION_MUTATORS = frozenset({
+    "put", "putAll", "remove", "clear", "replace", "replaceAll",
+    "compute", "computeIfAbsent", "computeIfPresent", "merge",
+    "add", "addAll", "set", "sort", "removeIf", "retainAll",
+    "removeAll", "setValue", "sort",
+})
+_IMMUTABLE_COLLECTION_VIEWS = frozenset({
+    "get", "values", "keySet", "entrySet", "iterator", "listIterator",
+    "next", "getValue", "getKey", "subList", "reversed",
+})
+
+
+def _reject_immutable_runtime_mutation(raw, consumers, immutable_names, behavior_id):
+    """Reject direct, aliased and nested mutators on host-authored immutable data.
+
+    Map.ofEntries/List.of and their nested collections cannot be mutated.
+    A model-generated consumer may alias them through a local or get()/view()
+    chain. A fresh mutable copy (new HashMap<>(data)) is independent and is
+    not tainted. This is independent of the gameplay-effect verifier.
+    """
+    from .java_region_parser import _text
+
+    def is_immutable(node, aliases):
+        if node is None:
+            return False
+        if node.type == "identifier":
+            return _text(raw, node) in aliases
+        if node.type == "method_invocation":
+            member = node.child_by_field_name("name")
+            return (
+                member is not None
+                and _text(raw, member) in _IMMUTABLE_COLLECTION_VIEWS
+                and is_immutable(node.child_by_field_name("object"), aliases)
+            )
+        if node.type == "field_access":
+            return is_immutable(node.child_by_field_name("object"), aliases)
+        if node.type in {"parenthesized_expression", "cast_expression",
+                         "array_access", "ternary_expression"}:
+            return any(is_immutable(child, aliases) for child in node.named_children)
+        # A constructor produces a new owner, not an alias of its argument.
+        return False
+
+    for consumer in consumers:
+        aliases = set(immutable_names)
+
+        def inspect(node):
+            if node is None or node.type in {
+                    "class_declaration", "lambda_expression", "method_declaration"}:
+                return
+            if node.type == "variable_declarator":
+                name = node.child_by_field_name("name")
+                value = node.child_by_field_name("value")
+                if name is not None:
+                    identifier = _text(raw, name)
+                    if is_immutable(value, aliases):
+                        aliases.add(identifier)
+                    else:
+                        aliases.discard(identifier)
+            if node.type == "assignment_expression":
+                left = node.child_by_field_name("left")
+                right = node.child_by_field_name("right")
+                if left is not None and left.type == "identifier":
+                    identifier = _text(raw, left)
+                    if is_immutable(right, aliases):
+                        aliases.add(identifier)
+                    else:
+                        aliases.discard(identifier)
+            if node.type == "method_invocation":
+                member = node.child_by_field_name("name")
+                if (member is not None
+                        and _text(raw, member) in _IMMUTABLE_COLLECTION_MUTATORS
+                        and is_immutable(node.child_by_field_name("object"), aliases)):
+                    raise ValueError(
+                        "SOURCE_RUNTIME_IMMUTABLE_CONFIGURATION_MUTATED: "
+                        + behavior_id)
+            for child in node.named_children:
+                inspect(child)
+
+        inspect(consumer.child_by_field_name("body"))
+
+
+def _reachable_handler_nodes(raw, body):
+    """Inspect only Java handler code that can execute synchronously.
+
+    A producer call inside an if(false), while(false), deferred lambda, or
+    after an unconditional return cannot be used as source-to-consumer proof.
+    Unknown conditions conservatively keep both branches possible.
+    """
+    from .java_region_parser import _text
+
+    def walk(node):
+        if node is None:
+            return [], True
+        kind = node.type
+        if kind in {"class_declaration", "class_body", "lambda_expression"}:
+            return [], True
+        if kind == "block":
+            seen = [node]
+            for child in node.named_children:
+                rows, continues = walk(child)
+                seen.extend(rows)
+                if not continues:
+                    return seen, False
+            return seen, True
+        if kind == "if_statement":
+            condition = node.child_by_field_name("condition")
+            literal = _text(raw, condition).strip("() \t\r\n") if condition else ""
+            guard, _ = walk(condition)
+            then = node.child_by_field_name("consequence")
+            alternate = node.child_by_field_name("alternative")
+            if literal == "false":
+                rows, continues = walk(alternate)
+            elif literal == "true":
+                rows, continues = walk(then)
+            else:
+                left, yes = walk(then)
+                right, no = walk(alternate)
+                rows, continues = left + right, yes or no
+            return [node, *guard, *rows], continues
+        if kind == "while_statement":
+            condition = node.child_by_field_name("condition")
+            literal = _text(raw, condition).strip("() \t\r\n") if condition else ""
+            guard, _ = walk(condition)
+            if literal == "false":
+                return [node, *guard], True
+            rows, _ = walk(node.child_by_field_name("body"))
+            return [node, *guard, *rows], True
+        result = [node]
+        for child in node.named_children:
+            rows, _ = walk(child)
+            result.extend(rows)
+        return result, kind not in {"return_statement", "throw_statement"}
+
+    return walk(body)[0]
+
 def verify_materialized_runtime_values(
         source: str, behaviors, *, required_manifest=None, required_plans=None) -> dict:
     """Verify actual Java producer-to-consumer wiring after compiler repair.
@@ -657,9 +889,8 @@ def verify_materialized_runtime_values(
             declarations = []
             callback_calls = {"matchesBehavior" + suffix: False,
                               "applyBehavior" + suffix: False}
-            live = [handler.child_by_field_name("body")]
-            while live:
-                node = live.pop()
+            for node in _reachable_handler_nodes(
+                    raw, handler.child_by_field_name("body")):
                 if node.type == "variable_declarator":
                     name_node = node.child_by_field_name("name")
                     value = node.child_by_field_name("value")
@@ -678,7 +909,6 @@ def verify_materialized_runtime_values(
                                     c.type == "identifier" and _text(raw, c) == local_name
                                     for c in args.named_children):
                                 callback_calls[method_called] = True
-                live.extend(node.named_children)
             if len(declarations) != 1 or declarations[0] is None:
                 raise ValueError("SOURCE_RUNTIME_VALUE_LOCAL_MISSING: " + source_name)
             call = declarations[0]
@@ -708,35 +938,11 @@ def verify_materialized_runtime_values(
             verify_callback_value_uses(
                 behavior, active, [_text(raw, condition), _text(raw, effect)])
             if immutable_config_inputs:
-                # java.util.Map.ofEntries and List.of produce immutable values.
-                # A model may emit a syntactically valid mutator on these
-                # values; that fails at runtime with UnsupportedOperationException.
-                # Detect this misuse without forbidding legitimate mutations
-                # to independent game-world receivers.
-                immutable_mutators = {
-                    "put", "putAll", "remove", "clear", "replace",
-                    "replaceAll", "compute", "computeIfAbsent",
-                    "computeIfPresent", "merge", "add", "addAll",
-                    "set", "sort", "removeIf", "retainAll",
-                    "removeAll",
-                }
-                pending_effect = [effect.child_by_field_name("body")]
-                while pending_effect:
-                    operation = pending_effect.pop()
-                    if operation.type == "method_invocation":
-                        receiver = operation.child_by_field_name("object")
-                        member = operation.child_by_field_name("name")
-                        if (receiver is not None and member is not None
-                                and _text(raw, receiver) in immutable_config_inputs
-                                and _text(raw, member) in immutable_mutators):
-                            raise ValueError(
-                                "SOURCE_RUNTIME_IMMUTABLE_CONFIGURATION_MUTATED: "
-                                + behavior_id)
-                    pending_effect.extend(operation.named_children)
-            from .host_callback_body import _effect_operation
+                _reject_immutable_runtime_mutation(
+                    raw, (condition, effect), immutable_config_inputs, behavior_id)
+            from .host_java_statement_author import _executable_effect
             effect_body = _text(raw, effect.child_by_field_name("body"))
-            if (not _effect_operation("call", effect_body)
-                    and not _effect_operation("assign", effect_body)):
+            if not _executable_effect(effect_body):
                 # A true return, a detached local and a pure getter can all
                 # compile; none is evidence that the game world was changed.
                 raise ValueError(

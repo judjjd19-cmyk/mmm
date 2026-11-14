@@ -242,6 +242,45 @@ def test_any_dropped_producer_or_consumer_fails_source_attestation(changed):
         verify_materialized_runtime_values(changed(source, name, local), [b])
 
 
+@pytest.mark.parametrize("replacement", [
+    "if (false) { world.applyData(VALUE); }",
+    "return true; world.applyData(VALUE);",
+    "if (true) { return true; } world.applyData(VALUE);",
+])
+def test_source_receipt_rejects_effect_on_unreachable_path(replacement):
+    b, source, _name, local = _java_with_data_producer()
+    invalid = source.replace(
+        "world.applyData(" + local + ");",
+        replacement.replace("VALUE", local),
+    )
+    with pytest.raises(ValueError, match="NO_GAMEPLAY_EFFECT"):
+        verify_materialized_runtime_values(invalid, [b])
+
+
+
+
+@pytest.mark.parametrize("guard", ["if (false)", "while (false)"])
+def test_unreachable_handler_wiring_cannot_pass_producer_source_proof(guard):
+    b, source, producer, local = _java_with_data_producer()
+    suffix = hashlib.sha256(b"b1").hexdigest()[:20]
+    original = (
+        "final java.util.Map " + local + " = this." + producer + "(world);"
+        + "\n            if (!this.matchesBehavior" + suffix
+        + "(world, " + local + ")) return;"
+        + "\n            this.applyBehavior" + suffix + "(world, " + local + ");"
+    )
+    assert original in source
+    hidden = source.replace(original, guard + " { " + original + " }")
+    with pytest.raises(ValueError, match="LOCAL_MISSING|CONSUMER_CALL_MISSING"):
+        verify_materialized_runtime_values(
+            hidden, [b],
+            required_manifest={"b1": ["assigned_table"]},
+            required_plans=_fixture_producer_plans(source),
+        )
+
+
+
+
 def test_legacy_boolean_observer_cannot_complete_typed_source_obligation():
     b, source, name, _local = _java_with_data_producer()
     with pytest.raises(ValueError, match="LEGACY_BOOLEAN_OBSERVER_FORBIDDEN"):
@@ -459,6 +498,66 @@ def test_compiler_valid_map_mutation_cannot_be_used_as_a_gameplay_effect():
         )
 
 
+@pytest.mark.parametrize("which", ["alias", "nested", "predicate"])
+def test_immutable_authored_data_cannot_be_mutated_through_alias_or_predicate(which):
+    b, source, _method, local = _java_with_data_producer()
+    if which == "alias":
+        invalid = source.replace(
+            "world.applyData(" + local + ");",
+            "java.util.Map alias = " + local + "; alias.put(\"bad\", 3L);",
+        )
+    elif which == "nested":
+        source = source.replace(
+            'java.util.Map.entry("alpha", 1L)',
+            'java.util.Map.entry("alpha", java.util.List.of(1L))',
+        )
+        invalid = source.replace(
+            "world.applyData(" + local + ");",
+            '((java.util.List)' + local + '.get("alpha")).add(3L);',
+        )
+    else:
+        invalid = source.replace(
+            "return " + local + '.containsKey("alpha");',
+            "return " + local + '.put("alpha", 3L) != null;',
+        )
+    with pytest.raises(ValueError, match="IMMUTABLE_CONFIGURATION_MUTATED"):
+        verify_materialized_runtime_values(
+            invalid, [b],
+            required_manifest={"b1": ["assigned_table"]},
+            required_plans=_fixture_producer_plans(source),
+        )
+
+
+def test_explicit_mutable_copy_does_not_inherit_immutable_source_ownership():
+    b, source, _method, local = _java_with_data_producer()
+    copied = source.replace(
+        "world.applyData(" + local + ");",
+        "java.util.Map copy = new java.util.HashMap(" + local + ");"
+        'copy.put("new", 5L); world.applyData(copy);',
+    )
+    verify_materialized_runtime_values(
+        copied, [b],
+        required_manifest={"b1": ["assigned_table"]},
+        required_plans=_fixture_producer_plans(source),
+    )
+
+
+def test_detached_local_collection_mutation_is_not_a_gameplay_effect():
+    b, source, _method, local = _java_with_data_producer()
+    invalid = source.replace(
+        "world.applyData(" + local + ");",
+        "java.util.Map detached = new java.util.HashMap(" + local + ");"
+        'detached.put("x", 3L);',
+    )
+    with pytest.raises(ValueError, match="NO_GAMEPLAY_EFFECT"):
+        verify_materialized_runtime_values(
+            invalid, [b], required_manifest={"b1": ["assigned_table"]},
+            required_plans=_fixture_producer_plans(source),
+        )
+
+
+
+
 def test_host_member_feature_without_missing_runtime_reads_has_no_fake_plans():
     b = behavior(reads=())
     source = (
@@ -504,3 +603,91 @@ def test_compiler_repair_may_not_change_authored_data_while_keeping_method_name(
             changed, [b], required_manifest={"b1": ["assigned_table"]},
             required_plans=_fixture_producer_plans(source),
         )
+
+
+def test_runtime_configuration_rejects_copied_planner_envelope():
+    from minecraft_mod_ai.source_runtime_values import _configuration_value
+    import json
+
+    worksheet_echo = {
+        "behavior_id": "b1",
+        "intent": "Use authored data as part of a real game effect",
+        "trigger": "When an inspected game event occurs",
+        "source_quote": "Use the authored game data",
+        "runtime_state_reads": ["assigned_table"],
+        "runtime_state_writes": None,
+        "missing_value": "assigned_table",
+        "saved_semantic_binding": {"binding": "world_state"},
+        "available_source_records": [],
+    }
+    with pytest.raises(ValueError, match="SOURCE_RUNTIME_DATA_PROMPT_ECHO"):
+        _configuration_value(json.dumps(worksheet_echo), "assigned_table", None)
+
+
+def test_runtime_configuration_retries_rejected_data_then_journals_only_valid_value(tmp_path):
+    from minecraft_mod_ai.construction_journal import JournaledConstructionRouter
+
+    class SequenceRouter(DataRouter):
+        def __init__(self):
+            super().__init__()
+            self.config_attempts = 0
+
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            if data_name.startswith("runtime_value_config_"):
+                self.calls.append((data_name, messages, parameters))
+                self.config_attempts += 1
+                if self.config_attempts == 1:
+                    return {"json_value": (
+                        '{"behavior_id":"b1","intent":"copied",'
+                        '"runtime_state_reads":["assigned_table"],'
+                        '"missing_value":"assigned_table"}')}
+                return {"json_value": '{"real_data": [1, 2, 3]}'}
+            return super().generate_structured_data(
+                role, messages, data_name=data_name, parameters=parameters)
+
+    spec = {"language": "java", "target_path": "src/main/java/example/World.java"}
+    context = {"target": {"minecraft": "26.2"}, "prerequisite_hashes": {}}
+    args = {"behavior": behavior(), "source_name": "assigned_table",
+            "callback_params": [{"name": "world", "type": "example.World"}]}
+    router = SequenceRouter()
+    accepted = plan_runtime_value(
+        JournaledConstructionRouter(router, tmp_path, spec, context), **args)
+    assert accepted["java_type"] == "java.util.Map"
+    assert '"real_data"' in accepted["expression"]
+    assert router.config_attempts == 2
+    # The failed draft never occupies a journal position. Replay takes the
+    # accepted source without invoking the underlying model.
+    replay = DataRouter(payload="should never be used")
+    restored = plan_runtime_value(
+        JournaledConstructionRouter(replay, tmp_path, spec, context), **args)
+    assert restored == accepted
+    assert replay.calls == []
+
+
+def test_runtime_configuration_recovery_is_bounded_and_does_not_save_invalid_data(tmp_path):
+    from minecraft_mod_ai.construction_journal import JournaledConstructionRouter
+    spec = {"language": "java", "target_path": "src/main/java/example/World.java"}
+    context = {"target": {"minecraft": "26.2"}, "prerequisite_hashes": {}}
+    router = DataRouter(payload='{"x": [null]}')
+    with pytest.raises(ValueError, match="SOURCE_RUNTIME_DATA_NULL_UNSUPPORTED"):
+        plan_runtime_value(
+            JournaledConstructionRouter(router, tmp_path, spec, context),
+            behavior=behavior(), source_name="assigned_table",
+            callback_params=[{"name": "world", "type": "example.World"}])
+    assert sum(name.startswith("runtime_value_config_") for name, *_ in router.calls) == 3
+
+
+def test_runtime_configuration_accepts_legitimate_event_data_but_not_copied_record_batch():
+    from minecraft_mod_ai.source_runtime_values import _configuration_value
+    import json
+
+    authored = {"intent": "on tick", "trigger": "tick",
+                "effects": "increase count", "source_quote": "mod design"}
+    assert _configuration_value(
+        json.dumps(authored), "event_rules", "java.util.Map",
+        task={"requested_value_name": "event_rules"})["java_type"] == "java.util.Map"
+    copied_records = [{"record_ref": "behavior_contract.inputs[0]",
+                       "record": {"name": "calendar", "default": None}}]
+    with pytest.raises(ValueError, match="SOURCE_RUNTIME_DATA_PROMPT_ECHO"):
+        _configuration_value(
+            json.dumps(copied_records), "calendar", "java.util.List")

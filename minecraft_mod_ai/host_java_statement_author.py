@@ -82,37 +82,115 @@ def _top_level_terminates_method(fragment: str) -> bool:
 
 
 def _executable_effect(source: str) -> bool:
-    """Require a possible external effect on a path reachable in this member."""
+    """Require an external mutation on a syntactically reachable path.
+
+    Traversal is in statement order: a direct return/throw makes subsequent
+    statements unreachable, and a literal-false branch cannot manufacture
+    effect coverage. This is still necessary structural proof, not a playtest.
+    """
     from .host_callback_body import _effect_operation
 
     raw, root = _parse("class MmmEffectFrame { void f() {\n" + source + "\n} }")
     method = root.named_children[0].child_by_field_name("body").named_children[0]
-    pending = [method.child_by_field_name("body")]
-    while pending:
-        node = pending.pop()
-        if node.type in {"class_body", "lambda_expression", "return_statement", "throw_statement"}:
-            continue
-        if node.type in {"if_statement", "while_statement"}:
+
+    def visit(node, locally_allocated):
+        """Return (effect_possible, path_can_continue)."""
+        if node is None:
+            return False, True
+        kind = node.type
+        if kind in {"class_body", "lambda_expression",
+                    "method_declaration", "class_declaration"}:
+            return False, True
+        if kind in {"return_statement", "throw_statement",
+                    "break_statement", "continue_statement"}:
+            return False, False
+        if kind == "block":
+            possible = False
+            for child in node.named_children:
+                if child.type in _COMMENT_NODES:
+                    continue
+                effect, continues = visit(child, locally_allocated)
+                possible = possible or effect
+                if not continues:
+                    return possible, False
+            return possible, True
+        if kind == "local_variable_declaration":
+            # A fresh local object is not itself a Minecraft/world mutation.
+            # Changing only that object cannot discharge a gameplay effect.
+            for child in node.named_children:
+                if child.type != "variable_declarator":
+                    continue
+                name, value = (child.child_by_field_name("name"),
+                               child.child_by_field_name("value"))
+                if name is None:
+                    continue
+                identifier = _text(raw, name)
+                if value is not None and value.type in {
+                        "object_creation_expression", "array_creation_expression"}:
+                    locally_allocated.add(identifier)
+                else:
+                    locally_allocated.discard(identifier)
+            return False, True
+        if kind == "if_statement":
             condition = node.child_by_field_name("condition")
-            text = _text(raw, condition).strip("() \t\r\n")
-            body = node.child_by_field_name("consequence") or node.child_by_field_name("body")
+            literal = _text(raw, condition).strip("() \t\r\n") if condition else ""
+            then = node.child_by_field_name("consequence")
             alternate = node.child_by_field_name("alternative")
-            if body is not None and text != "false":
-                pending.append(body)
-            if alternate is not None and text != "true":
-                pending.append(alternate)
-            continue
-        if node.type == "expression_statement" and node.named_children:
+            if literal == "true":
+                return visit(then, set(locally_allocated))
+            if literal == "false":
+                return visit(alternate, set(locally_allocated))
+            yes = visit(then, set(locally_allocated))
+            no = visit(alternate, set(locally_allocated))
+            return yes[0] or no[0], yes[1] or no[1]
+        if kind in {"else_clause", "labeled_statement"}:
+            for child in node.named_children:
+                return visit(child, locally_allocated)
+            return False, True
+        if kind == "while_statement":
+            condition = node.child_by_field_name("condition")
+            literal = _text(raw, condition).strip("() \t\r\n") if condition else ""
+            if literal == "false":
+                return False, True
+            effect, _continues = visit(
+                node.child_by_field_name("body"), set(locally_allocated))
+            return effect, True
+        if kind == "expression_statement" and node.named_children:
             expression = node.named_children[0]
-            operation = {"method_invocation": "call", "assignment_expression": "assign"}.get(expression.type)
+            if expression.type == "assignment_expression":
+                left = expression.child_by_field_name("left")
+                right = expression.child_by_field_name("right")
+                if left is not None and left.type == "identifier":
+                    identifier = _text(raw, left)
+                    if right is not None and right.type in {
+                            "object_creation_expression", "array_creation_expression"}:
+                        locally_allocated.add(identifier)
+                    else:
+                        locally_allocated.discard(identifier)
+            if expression.type == "method_invocation":
+                receiver = expression.child_by_field_name("object")
+                if (receiver is not None and receiver.type == "identifier"
+                        and _text(raw, receiver) in locally_allocated):
+                    # If it matters to the game, the new value must still be
+                    # passed to an external owner via a separate observable call.
+                    return False, True
+            operation = {"method_invocation": "call",
+                         "assignment_expression": "assign"}.get(expression.type)
             if operation and _effect_operation(operation, _text(raw, node)):
-                return True
-            if (expression.type == "update_expression" and expression.named_children
+                return True, True
+            if (expression.type == "update_expression"
+                    and expression.named_children
                     and expression.named_children[0].type in {"field_access", "array_access"}):
-                return True
-            continue
-        pending.extend(node.named_children)
-    return False
+                return True, True
+            return False, True
+
+        possible = False
+        for child in node.named_children:
+            effect, _continues = visit(child, set(locally_allocated))
+            possible = possible or effect
+        return possible, True
+
+    return visit(method.child_by_field_name("body"), set())[0]
 
 
 def author_java_callback_statements(

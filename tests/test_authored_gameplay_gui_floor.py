@@ -264,3 +264,56 @@ def test_empty_atomic_mutation_discovery_gets_actionable_retry(monkeypatch) -> N
             },
         )
     assert len(calls) == 2
+
+
+def test_unreachable_literal_and_short_circuit_guards_never_prove_live_mutation():
+    from minecraft_mod_ai.typed_plan_ir import (
+        typed_plan_mutating_events,
+        typed_plan_runtime_mutations,
+    )
+
+    false = {"op": "literal", "type": "boolean", "value": False}
+    true = {"op": "literal", "type": "boolean", "value": True}
+    unknown = {"op": "ref", "name": "flag"}
+    impossible = [
+        false,
+        {"op": "unary", "operator": "!", "value": true},
+        {"op": "binary", "operator": "&&", "left": false, "right": unknown},
+        {"op": "binary", "operator": "||", "left": false, "right": false},
+    ]
+    for condition in impossible:
+        plan = {
+            "functions": [{
+                "id": "on_tick",
+                "body": [{
+                    "op": "if", "condition": condition,
+                    "then": [{"op": "state_set", "key": {
+                        "op": "literal", "type": "string", "value": "irrelevant",
+                    }}],
+                    "else": [],
+                }],
+            }],
+            "event_bindings": [{"event": "server_tick", "function": "on_tick"}],
+        }
+        assert typed_plan_mutating_events(plan)["server_tick"] == ()
+        assert typed_plan_runtime_mutations(plan) == ()
+
+
+def test_reachable_typed_mutation_still_counts_on_bound_event():
+    from minecraft_mod_ai.typed_plan_ir import typed_plan_mutating_events
+
+    plan = {
+        "functions": [{
+            "id": "on_tick",
+            "body": [{
+                "op": "if",
+                "condition": {
+                    "op": "literal", "type": "boolean", "value": True,
+                },
+                "then": [{"op": "state_set"}],
+                "else": [],
+            }],
+        }],
+        "event_bindings": [{"event": "server_tick", "function": "on_tick"}],
+    }
+    assert typed_plan_mutating_events(plan)["server_tick"] == ("state_set",)

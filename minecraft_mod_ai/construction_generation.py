@@ -61,6 +61,16 @@ def compose(router, spec, *, source_context=(), construction_context=None,
         raise ValueError('CONSTRUCTION_TARGET_CONTEXT_REQUIRED')
     context = dict(construction_context)
     context['authoring_contract'] = dict(authoring_contract or {})
+    if context.get("runtime_repair_feedback") is not None:
+        # Separate progress and inference journals from pre-repair accepted
+        # bytes. Replaying the same old declarations is not a retry.
+        context['authoring_contract']['runtime_repair_feedback_sha256'] = (
+            hashlib.sha256(json.dumps(
+                context["runtime_repair_feedback"],
+                ensure_ascii=False, sort_keys=True,
+                separators=(",", ":"), default=str,
+            ).encode("utf-8")).hexdigest()
+        )
     context['binding_pages'] = dict(binding_pages or {})
     header_policy = context['authoring_contract'].get('host_requirements', {}).get(
         'java_class_header', 'authored')

@@ -101,6 +101,50 @@ def test_published_generator_migration_accepts_only_unreviewed_historical_bindin
         )
 
 
+def test_packaged_catalog_bytes_are_pinned_and_generator_snapshot_is_uniform():
+    from hashlib import sha256
+    import json
+    from minecraft_mod_ai.host_version_catalog import DEFAULT_CATALOG
+    from minecraft_mod_ai.host_generator_catalog_migration import (
+        _PUBLISHED_CATALOG_SHA256, _PUBLISHED_GENERATOR,
+        _PUBLISHED_GENERATOR_BINDINGS, _PUBLISHED_BUNDLES,
+    )
+
+    raw = DEFAULT_CATALOG.read_bytes()
+    assert "sha256:" + sha256(raw).hexdigest() == _PUBLISHED_CATALOG_SHA256
+    catalog = json.loads(raw)
+    assert len(catalog["bundles"]) == _PUBLISHED_BUNDLES
+    bindings = [
+        row for bundle in catalog["bundles"]
+        for leaf, row in bundle["host_facts"]["leaf_bindings"].items()
+        if isinstance(row.get("implementation"), dict)
+        and row["implementation"].get("implementation_id")
+            == "python_generator:" + leaf
+    ]
+    assert len(bindings) == _PUBLISHED_GENERATOR_BINDINGS
+    assert all(
+        row["state"] == "not_reviewed"
+        and not row["implementation"].get("evidence_id")
+        and row["implementation"]["implementation_sha256"] == _PUBLISHED_GENERATOR
+        for row in bindings
+    )
+
+
+def test_all_43_host_versions_resolve_after_published_generator_migration():
+    from minecraft_mod_ai.host_version_catalog import load_host_catalog
+    from minecraft_mod_ai.resolved_version_context import VersionRequest
+
+    resolver, bundles = load_host_catalog()
+    assert len(bundles) == 43
+    assert len({bundle.minecraft for bundle in bundles}) == 43
+    for bundle in bundles:
+        actual = resolver.resolve(VersionRequest.from_input(bundle.minecraft))
+        assert actual.context_id == bundle.context_id
+    assert resolver.resolve(VersionRequest()).context_id in {
+        bundle.context_id for bundle in bundles
+    }
+
+
 def test_fabric_26_2_target_selectable_at_session_entry():
     """Exercise the exact version-only and version+loader API preflight paths."""
     from minecraft_mod_ai.api import _validate_requested_target

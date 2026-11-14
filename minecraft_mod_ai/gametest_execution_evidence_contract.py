@@ -2,11 +2,8 @@ from __future__ import annotations
 
 """GameTest contract validation and execution-attestation authority."""
 
-import hashlib
 import json
-import os
 import re
-import threading
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
 from pathlib import Path
@@ -350,83 +347,24 @@ def structured_gametest_report(
     safe_regular_file: SafeRegularFile,
     passing_gametest_xml: PassingXml,
 ) -> Path | None:
-    """Return exact native XML or build a host-bound attestation from Fabric output."""
+    """Accept only an actual native report containing the exact host test.
 
+    A Gradle terminal summary proves aggregate test success but never proves
+    that the required host-owned testcase ran. Do not synthesize a passing
+    testcase from an unrelated or ambiguous aggregate count.
+    """
+    del log_path  # Retained for caller compatibility; summaries cannot prove identity.
     contract = host_gametest_contract(root, safe_regular_file=safe_regular_file)
-    safe_native = safe_regular_file(root, native_report)
-    if (
-        contract is not None
-        and safe_native is not None
-        and passing_gametest_xml(root, safe_native)
-        and report_contains_contract_testcase(
-            root,
-            safe_native,
-            contract,
-            safe_regular_file=safe_regular_file,
-        )
+    native = safe_regular_file(root, native_report)
+    if contract is None or native is None:
+        return None
+    if not passing_gametest_xml(root, native):
+        return None
+    if not report_contains_contract_testcase(
+        root, native, contract, safe_regular_file=safe_regular_file,
     ):
-        return safe_native
-
-    passed_count = gametest_pass_summary(log_path)
-    if contract is None or passed_count is None:
         return None
-    log_file = safe_regular_file(root, log_path)
-    if log_file is None:
-        return None
-
-    target = root / "build" / "mmm-gametest-attestation.xml"
-    if target.is_symlink():
-        return None
-    target.parent.mkdir(parents=True, exist_ok=True)
-    temporary = target.with_name(
-        f".{target.name}.{os.getpid()}.{threading.get_ident()}.tmp"
-    )
-    suite = ET.Element(
-        "testsuite",
-        {
-            "name": "mmm-host-required-gametest",
-            "tests": "1",
-            "failures": "0",
-            "errors": "0",
-            "skipped": "0",
-        },
-    )
-    properties = ET.SubElement(suite, "properties")
-    ET.SubElement(
-        properties,
-        "property",
-        {
-            "name": "mmm.runtime.required_tests_passed",
-            "value": str(passed_count),
-        },
-    )
-    ET.SubElement(
-        properties,
-        "property",
-        {
-            "name": "mmm.gradle_log_sha256",
-            "value": "sha256:" + hashlib.sha256(log_file.read_bytes()).hexdigest(),
-        },
-    )
-    ET.SubElement(
-        suite,
-        "testcase",
-        {"name": contract["testcase"], "classname": contract["entrypoint"]},
-    )
-    try:
-        ET.ElementTree(suite).write(
-            temporary,
-            encoding="utf-8",
-            xml_declaration=True,
-        )
-        os.replace(temporary, target)
-    except OSError:
-        temporary.unlink(missing_ok=True)
-        return None
-    safe_target = safe_regular_file(root, target)
-    if safe_target is None or not passing_gametest_xml(root, safe_target):
-        return None
-    return safe_target
+    return native
 
 
 __all__ = [

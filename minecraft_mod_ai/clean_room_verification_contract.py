@@ -25,8 +25,18 @@ def _copy_source(
     validation_module: Any,
 ) -> None:
     source = source.expanduser().resolve()
-    destination = destination.expanduser().resolve()
+    # Do not resolve the destination before link checking: a stale workspace
+    # symlink could otherwise redirect rmtree into another user's directory.
+    destination = destination.expanduser().absolute()
+    if any(node.is_symlink() for node in (destination, *destination.parents)):
+        raise CleanRoomBuildError(
+            "CLEAN_ROOM_DESTINATION_SYMLINK: " + str(destination)
+        )
     if destination.exists():
+        if not destination.is_dir():
+            raise CleanRoomBuildError(
+                "CLEAN_ROOM_DESTINATION_NOT_DIRECTORY: " + str(destination)
+            )
         shutil.rmtree(destination)
     destination.mkdir(parents=True)
     for path in sorted(source.rglob("*"), key=lambda item: item.as_posix()):
@@ -167,7 +177,7 @@ def clean_room_build(
     if report.get("status") == "PASS":
         raw = report.get("jar_path")
         if isinstance(raw, str):
-            jar = Path(raw).expanduser().resolve()
+            jar = Path(raw).expanduser()
             if jar.is_file() and not jar.is_symlink():
                 jar_validation = validate_jar(
                     jar,

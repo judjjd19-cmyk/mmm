@@ -188,3 +188,32 @@ def test_install_jdtls_checks_pinned_hash_before_extracting(monkeypatch, tmp_pat
     with pytest.raises(jdtls_bootstrap.JDTLSBootstrapError, match="checksum mismatch"):
         jdtls_bootstrap._install_jdtls(root)
     assert not root.exists()
+
+
+def test_jdk_tar_rejects_descendant_written_through_embedded_symlink(tmp_path):
+    archive_path = tmp_path / "symlink-descendant-jdk.tar.gz"
+    with tarfile.open(archive_path, "w:gz") as archive:
+        link = tarfile.TarInfo("jdk/current")
+        link.type = tarfile.SYMTYPE
+        link.linkname = "lib"
+        archive.addfile(link)
+
+        payload = b"untrusted"
+        entry = tarfile.TarInfo("jdk/current/../lib/java")
+        entry.size = len(payload)
+        archive.addfile(entry, io.BytesIO(payload))
+
+    with pytest.raises(jdtls_bootstrap.JDTLSBootstrapError, match="ARCHIVE_ENTRY_UNDER_LINK"):
+        jdtls_bootstrap._safe_extract_jdk(
+            archive_path, tmp_path / "extracted",
+        )
+
+
+def test_jdtls_tar_rejects_special_fifo_entry(tmp_path):
+    archive_path = tmp_path / "special.tar.gz"
+    with tarfile.open(archive_path, "w:gz") as archive:
+        entry = tarfile.TarInfo("jdtls/special")
+        entry.type = tarfile.FIFOTYPE
+        archive.addfile(entry)
+    with pytest.raises(jdtls_bootstrap.JDTLSBootstrapError, match="special entry"):
+        jdtls_bootstrap._safe_extract(archive_path, tmp_path / "extracted")

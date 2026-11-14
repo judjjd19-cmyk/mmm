@@ -280,6 +280,16 @@ def _object_field_schemas(
         return ()
     if len(properties) <= 1:
         return ()
+    # A forced per-field call can invent values for OPTIONAL fields, or produce
+    # incompatible branches of a conditional schema. Isolate only objects
+    # whose whole top-level shape is mandatory under the host contract.
+    required = parameters.get("required")
+    if (not isinstance(required, list)
+            or len(required) != len(properties)
+            or set(required) != set(properties)):
+        return ()
+    if any(keyword in parameters for keyword in ("oneOf", "anyOf", "if", "then", "else", "not")):
+        return ()
 
     projected: list[tuple[str, dict[str, Any]]] = []
     for raw_name, raw_schema in properties.items():

@@ -44,32 +44,93 @@ def generation_receipt_sort_key(value: Any) -> tuple[str, str, str]:
     )
 
 
+def _checked_stale_target(target: Path) -> Path:
+    """Reject a symlink at any hop BEFORE deleting a prior release artifact.
+
+    Path.resolve() follows the final link, so checking is_symlink() after
+    resolve would be too late: it could delete an external user file or tree.
+    """
+    path = target.expanduser().absolute()
+    if any(node.is_symlink() for node in (path, *path.parents)):
+        raise CompleteProductionError(
+            f"Stale package target traverses a symlink: {path}"
+        )
+    return path
+
+
+def _replace_stale_target_transaction(
+    target: Path,
+    action: Callable[[], Any],
+    *,
+    directory: bool,
+) -> Any:
+    """Preserve the last verified package until its replacement exists.
+
+    Deleting an old ZIP/directory before running a model-driven package action
+    would turn a transient failure into permanent loss of an older artifact.
+    A sibling rename is atomic on the same filesystem and is reversible.
+    """
+    from uuid import uuid4
+
+    path = _checked_stale_target(target)
+    if path.exists():
+        valid = path.is_dir() if directory else path.is_file()
+        if not valid:
+            kind = "directory" if directory else "file"
+            raise CompleteProductionError(
+                f"Stale package target is not a regular {kind}: {path}"
+            )
+    backup = path.with_name(f".{path.name}.{uuid4().hex}.previous")
+    had_previous = path.exists()
+    if had_previous:
+        os.replace(path, backup)
+
+    def discard_current():
+        if path.is_symlink() or path.is_file():
+            path.unlink()
+        elif path.is_dir():
+            shutil.rmtree(path)
+        elif path.exists():
+            raise CompleteProductionError(
+                f"Unexpected replacement package target type: {path}"
+            )
+
+    try:
+        result = action()
+        # A successful return without a materialized package is not a commit.
+        valid_new = (path.is_dir() if directory else path.is_file())
+        if path.is_symlink() or not valid_new:
+            raise CompleteProductionError(
+                f"Replacement package target missing or unsafe: {path}"
+            )
+    except BaseException:
+        discard_current()
+        if had_previous:
+            os.replace(backup, path)
+        raise
+
+    if had_previous:
+        if directory:
+            shutil.rmtree(backup)
+        else:
+            backup.unlink()
+    return result
+
+
 def replace_stale_file_target(
     target: Path,
     action: Callable[[], Any],
 ) -> Any:
-    path = target.expanduser().resolve()
-    if path.exists():
-        if path.is_symlink() or not path.is_file():
-            raise CompleteProductionError(
-                f"Stale package target is not a regular file: {path}"
-            )
-        path.unlink()
-    return action()
+    return _replace_stale_target_transaction(
+        target, action, directory=False)
 
 
 def replace_stale_directory_target(
     target: Path,
     action: Callable[[], Any],
 ) -> Any:
-    path = target.expanduser().resolve()
-    if path.exists():
-        if path.is_symlink() or not path.is_dir():
-            raise CompleteProductionError(
-                f"Stale package target is not a regular directory: {path}"
-            )
-        shutil.rmtree(path)
-    return action()
+    return _replace_stale_target_transaction(
+        target, action, directory=True)
 
 
 def attach_verified_release_artifact(

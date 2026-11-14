@@ -219,3 +219,30 @@ def test_saved_prose_migration_uses_source_inputs_and_retains_unrelated_function
     assert migrated.typed_plan_ir["functions"][0] == unrelated
     assert migrated.typed_plan_ir["event_bindings"][0]["config"]["action"]["inputs"][0]["name"] == "amount"
     assert saved.to_dict() == before
+
+
+def test_saved_action_form_is_completed_from_source_owned_effects_without_model():
+    design = prose_design()
+    record = design["resources_and_ui"]["specification"]["interactions"][0]
+    record["server_action"] = {
+        "intent": "Record the selected amount on the server",
+        "inputs": [{"name": "unrelated", "type": "boolean", "label": "Unrelated"}],
+    }
+    metadata = author_action_metadata(
+        NoInference(), record, source_sections=design)
+    assert [item["name"] for item in metadata["inputs"]] == [
+        "unrelated", "amount",
+    ]
+    assert metadata["inputs"][1]["type"] == "int"
+
+
+def test_existing_source_input_wrong_type_is_rejected_not_silently_accepted():
+    design = prose_design()
+    record = design["resources_and_ui"]["specification"]["interactions"][0]
+    record["server_action"] = {
+        "intent": "Record the selected amount on the server",
+        "inputs": [{"name": "amount", "type": "string", "label": "Amount",
+                    "max_length": 32, "choices": []}],
+    }
+    with pytest.raises(ValueError, match="ACTION_SOURCE_INPUT_TYPE_MISMATCH"):
+        author_action_metadata(NoInference(), record, source_sections=design)

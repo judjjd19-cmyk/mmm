@@ -548,6 +548,9 @@ def _command_passed(value: Mapping[str, Any]) -> bool:
     return _nonnegative_int(value.get('exit_code')) == 0 and value.get('timed_out', False) is False
 
 def _passing_gametest_xml(path: Path) -> dict[str, Any] | None:
+    # Never promote a legacy log-derived synthetic testcase to runtime evidence.
+    if path.name == 'mmm-gametest-attestation.xml':
+        return None
     digest = _regular_file_sha256(path)
     if digest is None:
         return None

@@ -130,3 +130,37 @@ def test_log_reader_and_tail_use_independent_log_lock(
     assert not thread.is_alive()
 
     assert manager.tail_logs(lines=2)["server"] == ["two", "three"]
+
+
+@pytest.mark.parametrize("alias_kind", ["jar", "parent"])
+def test_runtime_inputs_reject_in_workspace_symlink_aliases(tmp_path, alias_kind):
+    workspace, mod, launcher = _workspace(tmp_path)
+    manager = MinecraftRuntimeManager(workspace)
+    if alias_kind == "jar":
+        alias = workspace / "alias.jar"
+        alias.symlink_to(mod)
+    else:
+        alias_dir = workspace / "link-folder"
+        alias_dir.symlink_to(workspace, target_is_directory=True)
+        alias = alias_dir / mod.name
+    with pytest.raises(RuntimePolicyError, match="symlink"):
+        manager.prepare_instance(
+            "untrusted_instance", mod_jar=alias, server_launcher=launcher,
+            eula_accepted=True,
+        )
+    assert not (workspace / "runtime-instances" / "untrusted_instance").exists()
+
+
+def test_screenshot_registration_rejects_symlinked_client_alias(tmp_path):
+    workspace, mod, launcher = _workspace(tmp_path)
+    manager = MinecraftRuntimeManager(workspace)
+    root = _prepare(manager, mod, launcher)
+    screenshots = root / "client" / "screenshots"
+    screenshots.mkdir(parents=True)
+    original = screenshots / "screen.png"
+    original.write_bytes(b"sample-image")
+    alias = screenshots / "alias.png"
+    alias.symlink_to(original)
+    with pytest.raises(RuntimePolicyError, match="symlink"):
+        manager.register_screenshot(alias)
+    manager.cleanup()

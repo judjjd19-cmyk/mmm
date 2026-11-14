@@ -89,6 +89,43 @@ def test_unevidenced_historical_candidate_tracks_installed_generator(monkeypatch
     assert original == saved
 
 
+def test_published_43_bundle_identity_requires_exact_catalog_bytes(monkeypatch):
+    _install_fake_runtime(monkeypatch)
+    catalog = _catalog(_row(migration._PUBLISHED_GENERATOR))
+    with pytest.raises(ValueError, match="HOST_GENERATOR_BINDING_UNRECOGNIZED"):
+        migration.migrate_published_generator_authority(catalog)
+    with pytest.raises(ValueError, match="HOST_GENERATOR_BINDING_UNRECOGNIZED"):
+        migration.migrate_published_generator_authority(
+            catalog, published_catalog_sha256="sha256:" + "0" * 64,
+        )
+    result = migration.migrate_published_generator_authority(
+        catalog, published_catalog_sha256=migration._PUBLISHED_CATALOG_SHA256,
+    )
+    original = catalog["bundles"][0]["host_facts"]["leaf_bindings"][
+        "minecraft/screen/registration"
+    ]
+    updated = result["bundles"][0]["host_facts"]["leaf_bindings"][
+        "minecraft/screen/registration"
+    ]
+    assert original["implementation"]["implementation_sha256"] == migration._PUBLISHED_GENERATOR
+    assert updated["implementation"]["implementation_sha256"] == NEW_SOURCE
+    assert updated["state"] == "not_reviewed"
+    assert result["auto_context_id"] == result["bundles"][0]["context_id"]
+
+
+def test_published_identity_never_rewrites_admitted_or_evidenced(monkeypatch):
+    _install_fake_runtime(monkeypatch)
+    for state, evidence in (
+        ("admitted", "admission"), ("not_reviewed", "evidence"),
+        ("unsupported", None),
+    ):
+        original = _catalog(_row(migration._PUBLISHED_GENERATOR, state, evidence))
+        with pytest.raises(ValueError, match="HOST_GENERATOR_BINDING_UNRECOGNIZED"):
+            migration.migrate_published_generator_authority(
+                original, published_catalog_sha256=migration._PUBLISHED_CATALOG_SHA256,
+            )
+
+
 def test_current_generator_catalog_is_idempotent(monkeypatch):
     _install_fake_runtime(monkeypatch)
     catalog = _catalog(_row(NEW_SOURCE))
@@ -113,6 +150,15 @@ def test_unknown_historical_sha_is_rejected(monkeypatch):
     _install_fake_runtime(monkeypatch)
     with pytest.raises(ValueError, match="HOST_GENERATOR_BINDING_UNRECOGNIZED"):
         migration.migrate_published_generator_authority(_catalog(_row("sha256:" + "0" * 64)))
+
+
+def test_exact_published_checksum_does_not_authorize_unknown_generator_hash(monkeypatch):
+    _install_fake_runtime(monkeypatch)
+    with pytest.raises(ValueError, match="HOST_GENERATOR_BINDING_UNRECOGNIZED"):
+        migration.migrate_published_generator_authority(
+            _catalog(_row("sha256:" + "0" * 64)),
+            published_catalog_sha256=migration._PUBLISHED_CATALOG_SHA256,
+        )
 
 
 def test_foreign_43_bundle_catalog_cannot_inherit_published_generator_scope(monkeypatch):
