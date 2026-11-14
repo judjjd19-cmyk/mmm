@@ -27,6 +27,13 @@ _PRODUCTION_SMOKE_TESTS = (
     "tests/test_state_symbol_table_and_concern_validation.py",
     "tests/test_planner_state_authoring.py",
     "tests/test_state_atomic_schema_consistency.py",
+    # Small-model bad-but-JSON-valid decisions and streaming non-progress paths.
+    "tests/test_relation_matrix_batching.py",
+    "tests/test_content_relation_capability_contract.py",
+    "tests/test_llama_semantic_progress_watchdog.py",
+    "tests/test_llama_completion_liveness_contract.py",
+    "tests/test_incremental_java_semantic_liveness.py",
+    "tests/test_host_callback_repair.py",
     "tests/test_runtime_gameplay_feedback_loop.py",
     "tests/test_colab_main_freshness.py",
     "tests/test_production_offline_preflight.py",
