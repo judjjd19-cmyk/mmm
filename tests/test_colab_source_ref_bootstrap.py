@@ -36,3 +36,8 @@ def test_colab_bootstrap_never_reverts_to_main_implicitly():
     assert '"clone", "--branch", "main"' not in bootstrap
     assert '"checkout", "main"' not in bootstrap
     assert '"merge", "--ff-only", "origin/main"' not in bootstrap
+
+
+def test_colab_default_executes_merged_main_not_a_frozen_repair_branch():
+    configuration = _cell_source('RUN_MODE = "Full"')
+    assert 'REPO_REF = "main"' in configuration
