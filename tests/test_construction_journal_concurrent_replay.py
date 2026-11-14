@@ -120,3 +120,54 @@ def test_corruption_detected_before_any_model_call(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="CONSTRUCTION_INFERENCE_JOURNAL_CORRUPT"):
         _ask(j)
     assert router.calls == 1
+
+
+def _multiprocess_worker(root, counter, starting, outputs):
+    """Child process exercises an identical journal with its own Python locks."""
+    import time
+
+    class SharedRouter:
+        def generate_structured_data(self, role, messages, **kwargs):
+            with counter.get_lock():
+                counter.value += 1
+            time.sleep(0.2)
+            return {"answer": "published-once"}
+
+    try:
+        journal = _journal(SharedRouter(), root)
+        starting.wait(5)
+        outputs.put(("PASS", _ask(journal)))
+    except BaseException as exc:
+        outputs.put(("FAIL", type(exc).__name__, str(exc)))
+
+
+@pytest.mark.skipif(
+    "fork" not in __import__("multiprocessing").get_all_start_methods(),
+    reason="POSIX cross-process locking is required",
+)
+def test_separate_processes_cannot_overwrite_identical_journal(tmp_path):
+    import multiprocessing
+
+    ctx = multiprocessing.get_context("fork")
+    calls = ctx.Value("i", 0)
+    start = ctx.Event()
+    output = ctx.Queue()
+    processes = [
+        ctx.Process(target=_multiprocess_worker,
+                    args=(str(tmp_path), calls, start, output))
+        for _ in range(2)
+    ]
+    for process in processes:
+        process.start()
+    start.set()
+    for process in processes:
+        process.join(timeout=15)
+        if process.is_alive():
+            process.terminate()
+            process.join(5)
+    assert all(process.exitcode == 0 for process in processes)
+    assert [output.get(timeout=5) for _ in processes] == [
+        ("PASS", {"answer": "published-once"}),
+        ("PASS", {"answer": "published-once"}),
+    ]
+    assert calls.value == 1

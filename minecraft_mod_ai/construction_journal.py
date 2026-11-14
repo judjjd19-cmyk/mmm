@@ -7,17 +7,60 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import time
+from contextlib import contextmanager
 from pathlib import Path
 from threading import RLock
 from uuid import uuid4
 
 from .construction_state import PROTOCOL_VERSION
-from .model_concurrency import model_execution_publication
+from .model_concurrency import (
+    model_execution_publication,
+    raise_if_model_execution_cancelled,
+)
 
 _LOCK = RLock()
 # Serialize inference for the same durable binding only. Unrelated class/member
 # journals retain their existing model parallelism.
 _BINDING_LOCKS: dict[str, RLock] = {}
+
+
+@contextmanager
+def _exclusive_disk_journal(path: Path):
+    """Cross-process lock around read -> model inference -> atomic publication.
+
+    In-memory locks and disk CAS are insufficient across processes: two
+    processes may read the same previous row then both successfully replace
+    the journal. The lock is per exact journal, never global to all tasks.
+    """
+    try:
+        import fcntl
+    except ImportError as exc:
+        raise RuntimeError("CONSTRUCTION_INFERENCE_OS_LOCK_REQUIRED") from exc
+    lock_path = path.with_name(path.name + ".lock")
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(
+        lock_path, os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600,
+    )
+    acquired = False
+    try:
+        deadline = time.monotonic() + 600.0
+        while not acquired:
+            raise_if_model_execution_cancelled()
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("CONSTRUCTION_INFERENCE_OS_LOCK_TIMEOUT")
+                time.sleep(0.05)
+            else:
+                acquired = True
+        yield
+    finally:
+        if acquired:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
 
 
 def _json(value):
@@ -151,7 +194,7 @@ class JournaledConstructionRouter:
     def generate_validated_structured_data(
         self, role, messages, *, data_name, parameters, validate, infer=None, **kwargs,
     ):
-        with self._binding_lock:
+        with self._binding_lock, _exclusive_disk_journal(self.path):
             self._refresh()
             return self._generate_validated_structured_data(
                 role, messages, data_name=data_name, parameters=parameters,
@@ -220,7 +263,7 @@ class JournaledConstructionRouter:
         self.position += 1
 
     def generate_java_source(self, role, messages, *, data_name, source_frame, **kwargs):
-        with self._binding_lock:
+        with self._binding_lock, _exclusive_disk_journal(self.path):
             self._refresh()
             return self._generate_java_source(
                 role, messages, data_name=data_name,
