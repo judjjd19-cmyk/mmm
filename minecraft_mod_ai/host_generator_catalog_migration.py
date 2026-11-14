@@ -18,6 +18,12 @@ from .resolved_version_context import ResolvedVersionContext, _encode
 _OLD_GENERATOR = "sha256:c16768f8ee7c094762ea102bcc8d9b95a85fca854335a2e9209906815d0fa8ab"
 _REVIEWED_GENERATOR = "sha256:544d6b43e511f3b37be8b28cfa80c849f97cf06340b98c92eab84221197f0576"
 _HISTORIC_GENERATORS = frozenset({_OLD_GENERATOR, _REVIEWED_GENERATOR})
+# These two identities refer to the exact immutable catalog checked into this
+# repository, not a blanket exception for arbitrary source or runtime data.
+_PUBLISHED_GENERATOR = "sha256:831642a654af34ffc9f034cce68fdec5b2a363885e2f9decbd8313b3675a0400"
+_PUBLISHED_CATALOG_SHA256 = (
+    "sha256:db4430769a3969eecba97b6260c2ebd6700939fc2515098e27fd75aaf42cf35b"
+)
 _PUBLISHED_BUNDLES = 43
 _PUBLISHED_GENERATOR_BINDINGS = 13449
 
@@ -28,6 +34,7 @@ def _rebind_unreviewed_generator(
     row: dict,
     actual: str,
     minecraft: str,
+    trusted_published_catalog: bool = False,
 ) -> bool:
     """Update one known, unevidenced Python candidate; never reapprove anything."""
     impl = row.get("implementation")
@@ -40,7 +47,10 @@ def _rebind_unreviewed_generator(
     if current == actual:
         return False
     if (
-        current not in _HISTORIC_GENERATORS
+        (
+            current not in _HISTORIC_GENERATORS
+            and not (trusted_published_catalog and current == _PUBLISHED_GENERATOR)
+        )
         or row.get("state") != "not_reviewed"
         or impl.get("evidence_id")
     ):
@@ -52,13 +62,24 @@ def _rebind_unreviewed_generator(
     return True
 
 
-def migrate_published_generator_authority(catalog: dict) -> dict:
-    """Upgrade only preexisting, not_reviewed candidate identities to current code."""
+def migrate_published_generator_authority(
+    catalog: dict, *, published_catalog_sha256: str | None = None,
+) -> dict:
+    """Rebind known unevidenced HOST candidates, never widen publication trust.
+
+    The current 43-bundle catalog uses a newer generator fingerprint than the
+    two historical candidates. Its exact raw file SHA-256 is checked *before*
+    any snapshot migrations; only those bytes authorize that third identity.
+    Unknown or edited catalogs still fail closed.
+    """
     # This migration is not a general license to change HOST version facts.
     bundles = catalog.get("bundles", ())
     if not isinstance(bundles, list) or len(bundles) != _PUBLISHED_BUNDLES:
         return catalog
 
+    trusted_published_catalog = (
+        published_catalog_sha256 == _PUBLISHED_CATALOG_SHA256
+    )
     from .integrity_bootstrap import get_integrity_authority
 
     authority = get_integrity_authority()
@@ -87,6 +108,7 @@ def migrate_published_generator_authority(catalog: dict) -> dict:
             total += 1
             if _rebind_unreviewed_generator(
                 leaf=leaf, row=row, actual=actual, minecraft=version,
+                trusted_published_catalog=trusted_published_catalog,
             ):
                 changed += 1
                 changed_here = True

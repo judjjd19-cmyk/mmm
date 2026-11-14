@@ -1,6 +1,7 @@
 """Read a host-published coherent bundle catalog; no component discovery fallback."""
 
 import json
+import hashlib
 from functools import lru_cache
 import os
 from pathlib import Path
@@ -25,6 +26,7 @@ def load_host_catalog():
 @lru_cache(maxsize=2)
 def _parse_catalog(content: bytes, *, correct_published_recipe_schema=False):
     # Cache by complete bytes, never by timestamps: edits always revalidate.
+    published_catalog_sha256 = "sha256:" + hashlib.sha256(content).hexdigest()
     value = json.loads(content)
     if not isinstance(value, dict) or set(value) != {"schema_version", "auto_context_id", "bundles"}:
         raise VersionContextError("HOST_BUNDLE_CATALOG_INVALID")
@@ -42,7 +44,9 @@ def _parse_catalog(content: bytes, *, correct_published_recipe_schema=False):
     value = migrate_published_block_item_authority(value)
     from .host_generator_catalog_migration import migrate_published_generator_authority
 
-    value = migrate_published_generator_authority(value)
+    value = migrate_published_generator_authority(
+        value, published_catalog_sha256=published_catalog_sha256,
+    )
     if correct_published_recipe_schema:
         _correct_published_recipe_schema(value)
     bundles = tuple(ResolvedVersionContext.from_dict(bundle) for bundle in value["bundles"])
