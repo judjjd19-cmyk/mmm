@@ -20,6 +20,8 @@ from minecraft_mod_ai.complete_runtime_evidence import playtest_evidence_passed
 class _ObservedBot:
     """Only test evidence adapters; never claim this is a Minecraft E2E run."""
 
+    ACTIONS = frozenset({"connect", "disconnect", "use_item", "inventory", "status", "wait_for"})
+    WAIT_FOR_CONDITIONS = frozenset({"inventory_contains"})
     match_after_interaction = False
 
     def __init__(self):

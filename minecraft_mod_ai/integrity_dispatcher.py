@@ -235,6 +235,7 @@ def execute_generator_job(job, *, context, router, port_registry=None, base_dir=
         port_registry=port_registry, base_dir=base_dir)
     extra_context = {"source_context": source_context} if source_context else {}
     repair_scopes = context.get("_runtime_repair_feedback_by_owner") or {}
+    repair_feedback = None
     if isinstance(repair_scopes, dict):
         repair_feedback = repair_scopes.get(job.owner_module)
         if repair_feedback is not None:

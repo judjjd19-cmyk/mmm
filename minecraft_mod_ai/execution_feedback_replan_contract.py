@@ -960,7 +960,7 @@ def execution_feedback_scoped(current_execute: Any) -> Any:
                                 "fingerprint": fingerprint,
                             },
                         )
-                        if gameplay_failure:
+                        if gameplay_failure and fingerprint:
                             fingerprint = "gameplay:" + fingerprint
                         if (
                             receipt.get("global_replan_required") is True
