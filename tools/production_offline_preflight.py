@@ -44,6 +44,7 @@ _PRODUCTION_SMOKE_TESTS = (
     # requirements, not optional post-hoc diagnostics.
     "tests/test_root_cause_observability.py",
     "tests/test_construction_journal_concurrent_replay.py",
+    "tests/test_small_model_agent_policy_verification.py",
 )
 
 
