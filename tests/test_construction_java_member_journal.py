@@ -168,7 +168,8 @@ def test_structured_journal_never_persists_schema_invalid_model_response(tmp_pat
     }
     backend = BadThenGood()
     current = journal(tmp_path, backend)
-    with pytest.raises(Exception):
+    from minecraft_mod_ai.structured_output import StructuredOutputValidationError
+    with pytest.raises(StructuredOutputValidationError):
         current.generate_structured_data("coder", MESSAGES, data_name="checked", parameters=params)
     assert current.rows == []
     assert current.position == 0
