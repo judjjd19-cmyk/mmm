@@ -675,3 +675,19 @@ def test_runtime_configuration_recovery_is_bounded_and_does_not_save_invalid_dat
             behavior=behavior(), source_name="assigned_table",
             callback_params=[{"name": "world", "type": "example.World"}])
     assert sum(name.startswith("runtime_value_config_") for name, *_ in router.calls) == 3
+
+
+def test_runtime_configuration_accepts_legitimate_event_data_but_not_copied_record_batch():
+    from minecraft_mod_ai.source_runtime_values import _configuration_value
+    import json
+
+    authored = {"intent": "on tick", "trigger": "tick",
+                "effects": "increase count", "source_quote": "mod design"}
+    assert _configuration_value(
+        json.dumps(authored), "event_rules", "java.util.Map",
+        task={"requested_value_name": "event_rules"})["java_type"] == "java.util.Map"
+    copied_records = [{"record_ref": "behavior_contract.inputs[0]",
+                       "record": {"name": "calendar", "default": None}}]
+    with pytest.raises(ValueError, match="SOURCE_RUNTIME_DATA_PROMPT_ECHO"):
+        _configuration_value(
+            json.dumps(copied_records), "calendar", "java.util.List")

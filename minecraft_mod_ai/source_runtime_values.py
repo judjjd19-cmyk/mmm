@@ -208,11 +208,26 @@ def _java_type(value):
 
 
 def _reject_configuration_prompt_echo(value, task):
-    """Do not turn the model's input worksheet into a compiled game constant."""
+    """Reject worksheet transport copied verbatim as supposed game data."""
+    if isinstance(value, list):
+        # A batch of provenance records is not a runtime table. The returned
+        # list must contain the domain data, not the author's evidence pages.
+        if value and all(
+            isinstance(item, dict) and {"record_ref", "record"} <= set(item)
+            for item in value
+        ):
+            raise ValueError("SOURCE_RUNTIME_DATA_PROMPT_ECHO")
+        if any(
+            value == original for original in task.values()
+            if isinstance(original, list)
+        ):
+            raise ValueError("SOURCE_RUNTIME_DATA_PROMPT_ECHO")
+        return
     if not isinstance(value, dict):
         return
-    # The same guard works for any gameplay theme: the keys below describe
-    # planner/evidence transport, not the one requested runtime value.
+    # These are framework transport fields. A real event configuration can
+    # legitimately contain intent/trigger/effects keys; those alone are not
+    # evidence that the model copied the request.
     transport = {
         "behavior_id", "missing_value", "saved_semantic_binding",
         "verified_callback_parameters", "available_source_records",
@@ -221,12 +236,21 @@ def _reject_configuration_prompt_echo(value, task):
         "trigger", "effects", "requested_value_name",
         "original_requirement", "materialized_records",
     }
+    envelope = {
+        "missing_value", "saved_semantic_binding",
+        "verified_callback_parameters", "available_source_records",
+        "runtime_state_reads", "runtime_state_writes",
+        "compiler_diagnostic", "required_java_type",
+        "requested_value_name", "materialized_records",
+    }
     echoes = sum(
         key in value and value[key] == original
         for key, original in task.items()
     )
     evidence_keys = set(value) & transport
-    if echoes >= 2 or len(evidence_keys) >= 4:
+    if ({"record_ref", "record"} <= set(value)
+            or echoes >= 2
+            or (len(evidence_keys) >= 4 and bool(evidence_keys & envelope))):
         raise ValueError("SOURCE_RUNTIME_DATA_PROMPT_ECHO")
 
 
