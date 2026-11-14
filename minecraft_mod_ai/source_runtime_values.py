@@ -58,7 +58,9 @@ def runtime_value_local(behavior_id: str, source_name: str) -> str:
     ).hexdigest()[:16]
 
 
-def _request(router, schema, task, *, name: str, instruction: str, lower):
+def _request(router, schema, task, *, name: str, instruction: str, lower,
+             repair_attempts: int = 0):
+    """Validate before journaling, and retry only bounded rejected model drafts."""
     messages = [
         {"role": "system", "content": instruction},
         {"role": "user", "content": json.dumps(task, ensure_ascii=False, default=str)},
@@ -71,10 +73,39 @@ def _request(router, schema, task, *, name: str, instruction: str, lower):
             error.failed_response = json.dumps(result, ensure_ascii=False)
             raise
 
+    def infer(delegate):
+        failure = None
+        for attempt in range(repair_attempts + 1):
+            attempt_messages = messages
+            if failure is not None:
+                # Do not resend a large rejected answer or create a new
+                # semantic requirement: the original task remains authoritative.
+                attempt_messages = [*messages, {"role": "system", "content": (
+                    "Your last JSON value was rejected by the deterministic host "
+                    "validator (" + str(failure).split(":")[0][:120] + "). "
+                    "Generate a DIFFERENT, concrete value for only "
+                    + str(task.get("requested_value_name", task.get("missing_value", "")))
+                    + ". Do not copy request metadata, behavior definitions, "
+                    "source-record envelopes or unknown/null defaults. Keep the "
+                    "original requirement and materialized evidence authoritative."
+                )}]
+            result = delegate.generate_structured_data(
+                "coder", attempt_messages, data_name=name, parameters=schema)
+            try:
+                return result, validate(result)
+            except (ValueError, StructuredOutputValidationError) as error:
+                failure = error
+                if attempt == repair_attempts:
+                    raise
+        raise AssertionError("SOURCE_RUNTIME_DATA_REPAIR_UNREACHABLE")
+
     from .construction_journal import JournaledConstructionRouter
     if isinstance(router, JournaledConstructionRouter):
         return router.generate_validated_structured_data(
-            "coder", messages, data_name=name, parameters=schema, validate=validate)
+            "coder", messages, data_name=name, parameters=schema,
+            validate=validate, infer=infer if repair_attempts else None)
+    if repair_attempts:
+        return infer(router)[1]
     return validate(router.generate_structured_data(
         "coder", messages, data_name=name, parameters=schema))
 
@@ -176,11 +207,35 @@ def _java_type(value):
     )
 
 
-def _configuration_value(payload, source_name, required_java_type):
+def _reject_configuration_prompt_echo(value, task):
+    """Do not turn the model's input worksheet into a compiled game constant."""
+    if not isinstance(value, dict):
+        return
+    # The same guard works for any gameplay theme: the keys below describe
+    # planner/evidence transport, not the one requested runtime value.
+    transport = {
+        "behavior_id", "missing_value", "saved_semantic_binding",
+        "verified_callback_parameters", "available_source_records",
+        "runtime_state_reads", "runtime_state_writes", "compiler_diagnostic",
+        "required_java_type", "behavior", "source_quote", "intent",
+        "trigger", "effects", "requested_value_name",
+        "original_requirement", "materialized_records",
+    }
+    echoes = sum(
+        key in value and value[key] == original
+        for key, original in task.items()
+    )
+    evidence_keys = set(value) & transport
+    if echoes >= 2 or len(evidence_keys) >= 4:
+        raise ValueError("SOURCE_RUNTIME_DATA_PROMPT_ECHO")
+
+
+def _configuration_value(payload, source_name, required_java_type, *, task=None):
     try:
         value = JsonResource.parse(payload).value
     except (ValueError, TypeError) as exc:
         raise ValueError("SOURCE_RUNTIME_DATA_INVALID_JSON: " + source_name) from exc
+    _reject_configuration_prompt_echo(value, task or {})
     result_type = _java_type(value)
     if result_type is None:
         raise ValueError("SOURCE_RUNTIME_DATA_TYPE_UNSUPPORTED")
@@ -405,20 +460,37 @@ def plan_runtime_value(
         lower=lambda row: row["source_kind"],
     )
     if selected == "authored_configuration":
+        # Give the small model just the requested value and its provenance.
+        # Passing the entire behavior/worksheet envelope led it to reproduce
+        # that envelope as JSON data instead of authoring the actual value.
+        config_task = {
+            "requested_value_name": source_name,
+            "original_requirement": behavior.get("source_quote"),
+            "behavior_intent": behavior.get("intent"),
+            "behavior_effect": behavior.get("effects"),
+            "required_java_type": required_java_type,
+            "materialized_records": evidence["available_source_records"][:6],
+        }
         value_plan = _request(
-            router, _CONFIG_SCHEMA, evidence,
+            router, _CONFIG_SCHEMA, config_task,
             name="runtime_value_config_" + request_id,
             instruction=(
-                "Author the actual JSON VALUE for this one immutable "
-                "configuration requirement. Use the original requirement's "
-                "semantics and identifiers from materialized content. A map "
-                "is a JSON object with distinct string keys; a list is an array. "
-                "Return only json_value, no Java or extra fields. Never use "
-                "an empty map/list, invented sentinel, placeholder or a Boolean "
-                "standing in for a requested table. This is model-authored "
-                "content and still requires independent gameplay acceptance."
+                "Generate the actual JSON VALUE for requested_value_name, "
+                "not a copy of the JSON input or its planner fields. "
+                "Use original_requirement and materialized_records as the "
+                "authority for identifiers, units and data; preserve their "
+                "meaning rather than fabricating extra mechanics. A map is "
+                "an object of actual data keys to values, a list is actual "
+                "data elements. Return only json_value; no Java, metadata, "
+                "source records, nullable placeholder fields, or explanations. "
+                "Never use empty maps/lists, invented sentinels, or a Boolean "
+                "instead of the requested data. If evidence is insufficient, "
+                "do not claim gameplay verification."
             ),
-            lower=lambda row: _configuration_value(row["json_value"], source_name, required_java_type),
+            lower=lambda row: _configuration_value(
+                row["json_value"], source_name, required_java_type,
+                task=config_task),
+            repair_attempts=2,
         )
     else:
         value_plan = _request(

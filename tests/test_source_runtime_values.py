@@ -603,3 +603,75 @@ def test_compiler_repair_may_not_change_authored_data_while_keeping_method_name(
             changed, [b], required_manifest={"b1": ["assigned_table"]},
             required_plans=_fixture_producer_plans(source),
         )
+
+
+def test_runtime_configuration_rejects_copied_planner_envelope():
+    from minecraft_mod_ai.source_runtime_values import _configuration_value
+    import json
+
+    worksheet_echo = {
+        "behavior_id": "b1",
+        "intent": "Use authored data as part of a real game effect",
+        "trigger": "When an inspected game event occurs",
+        "source_quote": "Use the authored game data",
+        "runtime_state_reads": ["assigned_table"],
+        "runtime_state_writes": None,
+        "missing_value": "assigned_table",
+        "saved_semantic_binding": {"binding": "world_state"},
+        "available_source_records": [],
+    }
+    with pytest.raises(ValueError, match="SOURCE_RUNTIME_DATA_PROMPT_ECHO"):
+        _configuration_value(json.dumps(worksheet_echo), "assigned_table", None)
+
+
+def test_runtime_configuration_retries_rejected_data_then_journals_only_valid_value(tmp_path):
+    from minecraft_mod_ai.construction_journal import JournaledConstructionRouter
+
+    class SequenceRouter(DataRouter):
+        def __init__(self):
+            super().__init__()
+            self.config_attempts = 0
+
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            if data_name.startswith("runtime_value_config_"):
+                self.calls.append((data_name, messages, parameters))
+                self.config_attempts += 1
+                if self.config_attempts == 1:
+                    return {"json_value": (
+                        '{"behavior_id":"b1","intent":"copied",'
+                        '"runtime_state_reads":["assigned_table"],'
+                        '"missing_value":"assigned_table"}')}
+                return {"json_value": '{"real_data": [1, 2, 3]}'}
+            return super().generate_structured_data(
+                role, messages, data_name=data_name, parameters=parameters)
+
+    spec = {"language": "java", "target_path": "src/main/java/example/World.java"}
+    context = {"target": {"minecraft": "26.2"}, "prerequisite_hashes": {}}
+    args = {"behavior": behavior(), "source_name": "assigned_table",
+            "callback_params": [{"name": "world", "type": "example.World"}]}
+    router = SequenceRouter()
+    accepted = plan_runtime_value(
+        JournaledConstructionRouter(router, tmp_path, spec, context), **args)
+    assert accepted["java_type"] == "java.util.Map"
+    assert '"real_data"' in accepted["expression"]
+    assert router.config_attempts == 2
+    # The failed draft never occupies a journal position. Replay takes the
+    # accepted source without invoking the underlying model.
+    replay = DataRouter(payload="should never be used")
+    restored = plan_runtime_value(
+        JournaledConstructionRouter(replay, tmp_path, spec, context), **args)
+    assert restored == accepted
+    assert replay.calls == []
+
+
+def test_runtime_configuration_recovery_is_bounded_and_does_not_save_invalid_data(tmp_path):
+    from minecraft_mod_ai.construction_journal import JournaledConstructionRouter
+    spec = {"language": "java", "target_path": "src/main/java/example/World.java"}
+    context = {"target": {"minecraft": "26.2"}, "prerequisite_hashes": {}}
+    router = DataRouter(payload='{"x": [null]}')
+    with pytest.raises(ValueError, match="SOURCE_RUNTIME_DATA_NULL_UNSUPPORTED"):
+        plan_runtime_value(
+            JournaledConstructionRouter(router, tmp_path, spec, context),
+            behavior=behavior(), source_name="assigned_table",
+            callback_params=[{"name": "world", "type": "example.World"}])
+    assert sum(name.startswith("runtime_value_config_") for name, *_ in router.calls) == 3
