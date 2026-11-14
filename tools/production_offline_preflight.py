@@ -23,6 +23,23 @@ _PRODUCTION_SMOKE_TESTS = (
     "tests/test_runtime_gameplay_feedback_loop.py",
     "tests/test_colab_main_freshness.py",
     "tests/test_production_offline_preflight.py",
+    # Graph/ledger/repair/compilation boundary: anticipates failures after the
+    # first 120 jobs, not just failures at session initialization.
+    "tests/test_artifact_checkpoint_concurrency.py",
+    "tests/test_artifact_graph_executor.py",
+    "tests/test_artifact_graph_event_driven.py",
+    "tests/test_artifact_graph_execution_lifecycle.py",
+    "tests/test_artifact_materializer.py",
+    "tests/test_artifact_java_source_ports.py",
+    "tests/test_execution_feedback_replan_contract.py",
+    "tests/test_production_checkpoint_fingerprint.py",
+    "tests/test_complete_final_validation_contract.py",
+    "tests/test_playtest_acceptance_binding.py",
+    "tests/test_production_ci_e2e_gate.py",
+    "tests/test_feature_source_work_graph.py",
+    "tests/test_request_action_repair.py",
+    "tests/test_feature_source_owned_dispatch.py",
+    "tests/test_generated_java_source_handoff.py",
 )
 
 
