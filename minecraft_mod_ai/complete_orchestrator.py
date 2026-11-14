@@ -333,13 +333,14 @@ class CompleteExecutionOptions:
             raise CompleteProductionError('allow_unverified_build must be boolean.')
         if self.allow_unverified_build and self.publish_provider:
             raise CompleteProductionError('Unverified build artifacts cannot be published.')
-        if self.allow_unverified_build and any((
-            self.run_runtime, self.run_client, self.run_mineflayer,
-            self.run_visual_review,
-        )):
+        if self.allow_unverified_build and (
+            self.run_client or self.run_visual_review
+            or self.run_runtime != self.run_mineflayer
+        ):
             raise CompleteProductionError(
-                'allow_unverified_build requires all external runtime checks disabled; '
-                'use the fully verified execution path when requesting runtime checks.'
+                'allow_unverified_build permits either build-only or real '
+                'server+Mineflayer observation, without client/visual certification. '
+                'For a verified release use the full runtime execution path.'
             )
         if self.gradle_heap_mb is not None and self.gradle_heap_mb < 512:
             raise CompleteProductionError('gradle_heap_mb must be at least 512 when supplied.')
@@ -2005,6 +2006,16 @@ class CompleteProductionOrchestrator:
                         "project_root": project_root, "base_dir": project_root,
                         "resolved_version_context": spec.platform.version_context.to_dict(),
                     }
+                    # Durable owner-scoped gameplay feedback survives a resume.
+                    # The approved work ledger binds this file to one plan/graph.
+                    from .runtime_gameplay_feedback import load_runtime_repair_intents
+                    repair_intents = load_runtime_repair_intents(ledger)
+                    if repair_intents:
+                        generation_context["_runtime_repair_feedback_by_owner"] = {
+                            owner: repair_intents[owner]
+                            for owner in {module.module_id for module in members}
+                            if owner in repair_intents
+                        }
                     # Dynamic prerequisites are certified by completed current
                     # WorkNodes, separately from the approved consumer contract.
                     planned_nodes = {item.node_id: item for item in work_plan.nodes}

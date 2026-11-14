@@ -1,0 +1,201 @@
+"""Behavior-level gameplay observation -> owner repair re-entry regression."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from minecraft_mod_ai import complete_orchestrator_services as services
+from minecraft_mod_ai import execution_feedback_replan_contract as feedback
+from minecraft_mod_ai.runtime_gameplay_feedback import (
+    RuntimeGameplayFailure,
+    load_runtime_repair_intents,
+    save_runtime_repair_intent,
+)
+from minecraft_mod_ai.complete_runtime_evidence import playtest_evidence_passed
+
+
+class _ObservedBot:
+    """Only test evidence adapters; never claim this is a Minecraft E2E run."""
+
+    ACTIONS = frozenset({"connect", "disconnect", "use_item", "inventory", "status", "wait_for"})
+    WAIT_FOR_CONDITIONS = frozenset({"inventory_contains"})
+    match_after_interaction = False
+
+    def __init__(self):
+        self.waits = 0
+        self.closed = False
+
+    def call(self, action, **params):
+        if action == "connect":
+            return {"connected": True}
+        if action == "use_item":
+            return {"used": True}
+        if action == "wait_for":
+            self.waits += 1
+            return {"matched": self.waits > 1 and self.match_after_interaction,
+                    "type": "inventory_contains", "count": 0}
+        if action == "inventory":
+            return {"items": []}
+        raise AssertionError("Unrecognized fake bot action")
+
+    def close(self):
+        self.closed = True
+
+
+_ACTIONS = [
+    {"action": "use_item", "params": {}},
+    {"action": "wait_for", "module_id": "garden",
+     "acceptance_test": "harvest adds item",
+     "params": {"condition": {"type": "inventory_contains", "item": "demo:crop"}}},
+]
+
+
+def _failure(*, owner="garden", before=False, after=False):
+    return RuntimeGameplayFailure(
+        module_id=owner, acceptance_test="harvest adds item",
+        condition={"type": "inventory_contains", "item": "demo:crop"},
+        precondition={"matched": before, "type": "inventory_contains"},
+        observation={"matched": after, "type": "inventory_contains"},
+        interaction_results=[{"action": "use_item", "result": {"used": True}}],
+    )
+
+
+def test_negative_real_playtest_assertion_is_explicit_observation(monkeypatch):
+    monkeypatch.setattr(services, "MineflayerBridge", _ObservedBot)
+    with pytest.raises(RuntimeGameplayFailure) as raised:
+        services.run_playtest(_ACTIONS, ("harvest adds item",))
+    exc = raised.value
+    assert exc.module_id == "garden"
+    assert exc.observation["precondition"]["matched"] is False
+    assert exc.observation["result"]["matched"] is False
+    assert exc.observation["prior_interactions"][-1]["action"] == "use_item"
+    accepted = feedback.runtime_gameplay_failure_feedback(exc)
+    assert accepted["module_ids"] == ["garden"]
+    assert accepted["failure_scope"] == "runtime_gameplay_observation"
+
+
+def test_matched_real_playtest_does_not_request_regeneration(monkeypatch):
+    class _SuccessBot(_ObservedBot):
+        match_after_interaction = True
+    monkeypatch.setattr(services, "MineflayerBridge", _SuccessBot)
+    receipt = services.run_playtest(_ACTIONS, ("harvest adds item",))
+    assert receipt["status"] == "PASS"
+    assert receipt["results"][2]["module_id"] == "garden"
+    assert playtest_evidence_passed(receipt, ("harvest adds item",))
+
+
+@pytest.mark.parametrize("owner,before,after", [
+    ("", False, False), ("garden", True, False),
+    ("garden", False, True),
+])
+def test_unscoped_or_nonnegative_observations_cannot_trigger_repair(owner, before, after):
+    assert feedback.runtime_gameplay_failure_feedback(
+        _failure(owner=owner, before=before, after=after)
+    ) is None
+
+
+def test_runtime_feedback_persists_by_owner_and_detects_tampering(tmp_path):
+    ledger = SimpleNamespace(path=tmp_path / "work-ledger.sqlite3")
+    first = feedback.runtime_gameplay_failure_feedback(_failure())
+    save_runtime_repair_intent(ledger, first)
+    loaded = load_runtime_repair_intents(ledger)
+    assert set(loaded) == {"garden"}
+    assert loaded["garden"]["runtime_observation"]["result"]["matched"] is False
+    second = feedback.runtime_gameplay_failure_feedback(_failure(owner="other"))
+    save_runtime_repair_intent(ledger, second)
+    assert set(load_runtime_repair_intents(ledger)) == {"garden", "other"}
+    path = tmp_path / "runtime-repair-intents.json"
+    parsed = json.loads(path.read_text(encoding="utf-8"))
+    parsed["owners"]["garden"]["acceptance_test"] = "different"
+    path.write_text(json.dumps(parsed), encoding="utf-8")
+    with pytest.raises(ValueError, match="HASH_INVALID"):
+        load_runtime_repair_intents(ledger)
+
+
+def test_execution_reenters_for_exact_approved_runtime_owner(tmp_path, monkeypatch):
+    monkeypatch.setattr(feedback, "emit_root_cause", lambda *a, **k: None)
+
+    class _Ledger:
+        path = tmp_path / "work-ledger.sqlite3"
+        def __init__(self):
+            self.invalidations = []
+        def invalidate_execution_feedback(self, row):
+            self.invalidations.append(row)
+            return {
+                "feedback_fingerprint": "sha256:first",
+                "global_replan_required": False,
+                "impacted_generation_node_ids": ["generate:garden"],
+            }
+
+    class _Owner:
+        def __init__(self):
+            self.calls = 0
+            self.ledger = _Ledger()
+        @feedback.execution_feedback_scoped
+        def execute(self, proposal, **kwargs):
+            self.calls += 1
+            self._mmm_feedback_ledger = self.ledger
+            self._mmm_feedback_plan = object()
+            if self.calls == 1:
+                raise _failure()
+            assert kwargs["options"].resume is True
+            return "regenerated"
+
+    owner = _Owner()
+    proposal = SimpleNamespace(
+        acceptance_tests=("harvest adds item",),
+        modules=(SimpleNamespace(module_id="garden"),),
+    )
+    assert owner.execute(proposal) == "regenerated"
+    assert owner.calls == 2
+    assert len(owner.ledger.invalidations) == 1
+    assert owner.ledger.invalidations[0]["module_ids"] == ["garden"]
+    assert set(load_runtime_repair_intents(owner.ledger)) == {"garden"}
+
+
+def test_repeated_unfixed_observation_cannot_loop_forever(tmp_path, monkeypatch):
+    monkeypatch.setattr(feedback, "emit_root_cause", lambda *a, **k: None)
+
+    class _Ledger:
+        path = tmp_path / "work-ledger.sqlite3"
+        def invalidate_execution_feedback(self, row):
+            return {
+                "feedback_fingerprint": "sha256:repeat",
+                "global_replan_required": False,
+                "impacted_generation_node_ids": ["generate:garden"],
+            }
+
+    class _Owner:
+        def __init__(self):
+            self.calls = 0
+            self._mmm_feedback_ledger = _Ledger()
+            self._mmm_feedback_plan = object()
+        @feedback.execution_feedback_scoped
+        def execute(self, proposal, **kwargs):
+            self.calls += 1
+            raise _failure()
+
+    proposal = SimpleNamespace(
+        acceptance_tests=("harvest adds item",),
+        modules=(SimpleNamespace(module_id="garden"),),
+    )
+    owner = _Owner()
+    with pytest.raises(RuntimeGameplayFailure):
+        owner.execute(proposal)
+    assert owner.calls == 2
+
+
+def test_observed_feedback_changes_generator_input_instead_of_reusing_cache():
+    source = Path(__file__).resolve().parents[1] / "minecraft_mod_ai"
+    checkpoint = (source / "artifact_job_checkpoint.py").read_text(encoding="utf-8")
+    dispatcher = (source / "integrity_dispatcher.py").read_text(encoding="utf-8")
+    construction = (source / "construction_generation.py").read_text(encoding="utf-8")
+    journal = (source / "construction_journal.py").read_text(encoding="utf-8")
+    assert '"runtime_repair_feedback_sha256": digest(repair_feedback)' in checkpoint
+    assert "repair_feedback is None and target_changed" in checkpoint
+    assert 'extra_context["runtime_repair_feedback"] = repair_feedback' in dispatcher
+    assert "runtime_repair_feedback_sha256" in construction
+    assert "_ObservedFailureRouter(router, observed)" in journal

@@ -9,7 +9,8 @@ from .task_template_catalog import load_template
 
 
 def generate_canonical_leaf(inputs, *, leaf_id, router, authority, source_context=(),
-                            construction_context=None, resource_context=None):
+                            construction_context=None, resource_context=None,
+                            runtime_repair_feedback=None):
     """Generate one declared artifact, keeping identity/receipt fields host-owned."""
     from .fixed_template_generation import generate_fixed_template_value
     from .integrity_validators import validate_semantic_contract, validate_json_schema
@@ -94,6 +95,22 @@ def generate_canonical_leaf(inputs, *, leaf_id, router, authority, source_contex
                 ),
             },
         ]
+        if runtime_repair_feedback is not None:
+            # This is evidence from a real game transition, not another user
+            # requirement or a fabricated source proof. Only the owning job
+            # receives it; an unrelated cached generator is unchanged.
+            if not isinstance(runtime_repair_feedback, dict):
+                raise ValueError("CANONICAL_RUNTIME_REPAIR_CONTEXT_INVALID")
+            messages.append({"role": "system", "content": (
+                "This is a correction attempt after an observed failed Minecraft "
+                "playtest. Preserve the original requirement, class identity, "
+                "API contracts, and unrelated mechanics. Make a substantive "
+                "implementation change addressing the failed observed transition. "
+                "Do not return metadata as Java or claim a passing playtest."
+            )})
+            messages.append({"role": "user", "content": json.dumps(
+                {"runtime_failure": runtime_repair_feedback},
+                ensure_ascii=False, sort_keys=True, default=str)})
         # Compile full Java classes from *first-pass* bounded, complete member
         # actions. Do not repeatedly ask the model to regenerate an oversized
         # compilation unit with a larger output allowance.
@@ -110,6 +127,11 @@ def generate_canonical_leaf(inputs, *, leaf_id, router, authority, source_contex
             from .construction_generation import compose
             from .construction_contract import construction_contract
             contract, binding_pages = construction_contract(manifest, inputs, spec)
+            if runtime_repair_feedback is not None:
+                construction_context = {
+                    **construction_context,
+                    "runtime_repair_feedback": runtime_repair_feedback,
+                }
             value = compose(router, spec, source_context=source_context,
                             construction_context=construction_context,
                             authoring_contract=contract, binding_pages=binding_pages)

@@ -48,11 +48,54 @@ def _canonical_messages(messages):
     return result
 
 
+class _ObservedFailureRouter:
+    """Model-call adapter adding *actual* gameplay observations to correction prompts.
+
+    Every source/member API delegates to the original router; this is not an
+    off-policy synthetic fallback. Per-inference receipts remain independent.
+    """
+    def __init__(self, router, observation):
+        self.router = router
+        self._observation = observation
+
+    def _messages(self, messages):
+        return [*messages, {
+            "role": "system",
+            "content": (
+                "The previous Minecraft implementation did not produce this "
+                "observed gameplay outcome. Preserve the approved requirement; "
+                "use the real precondition/result evidence below to correct only "
+                "the current owned source. Do not claim verification."
+            ),
+        }, {
+            "role": "user",
+            "content": _json({"runtime_gameplay_observation": self._observation}),
+        }]
+
+    def generate_structured_data(self, role, messages, **kwargs):
+        return self.router.generate_structured_data(
+            role, self._messages(messages), **kwargs
+        )
+
+    def generate_java_source(self, role, messages, **kwargs):
+        return self.router.generate_java_source(
+            role, self._messages(messages), **kwargs
+        )
+
+    def __getattr__(self, name):
+        return getattr(self.router, name)
+
+
 class JournaledConstructionRouter:
     def __init__(self, router, project_root, spec, context):
         from .construction_implementation import construction_implementation_fingerprint
-        self.router = router
+        observed = context.get("runtime_repair_feedback")
+        self.router = (
+            _ObservedFailureRouter(router, observed)
+            if isinstance(observed, dict) else router
+        )
         self.binding = _sha({
+            "runtime_repair_feedback": observed,
             "schema": "mmm/construction-inference-v1",
             "construction_protocol": PROTOCOL_VERSION,
             "implementation": construction_implementation_fingerprint(),
