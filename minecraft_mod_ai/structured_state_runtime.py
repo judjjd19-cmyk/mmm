@@ -1061,9 +1061,13 @@ def mutations_schema(allowed_state_symbols: Any = None) -> dict[str, Any]:
             "additionalProperties": False,
         }
 
+    # The atomic state author supports three-or-more assignments by
+    # independently authoring each validated element. A fixed two-item schema
+    # here made its valid results unrepresentable at section validation time.
+    # The work-order controls termination; the data schema must not truncate
+    # a legitimately larger transaction.
     return {
         "type": "array",
-        "maxItems": 2,
         "items": item_schema,
     }
 
