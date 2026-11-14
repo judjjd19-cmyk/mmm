@@ -748,3 +748,96 @@ def test_replay_34_host_rejects_echo_even_if_nested_null_is_removed():
     }
     with pytest.raises(ValueError, match="SOURCE_RUNTIME_DATA_PROMPT_ECHO"):
         _configuration_value(json.dumps(fake_model_response), "value_1", None)
+
+
+def test_world_state_ambiguous_read_cannot_be_reclassified_by_model():
+    router = DataRouter()
+    bound = {"original_name": "season_start_times", "binding": "world_state",
+             "observation": "season_start_times",
+             "semantic_status": "host_classified_unbound_read"}
+    b = behavior(reads=["season_start_times"])
+    with pytest.raises(ValueError, match="SOURCE_RUNTIME_VALUE_"):
+        plan_runtime_value(
+            router, behavior=b, source_name="season_start_times",
+            callback_params=[{"name": "world", "type": "example.World"}],
+            binding=bound,
+            source_records=[{
+                "record_ref": "resources_and_ui.data_resources[3]",
+                "record": {
+                    "kind": "seasonal_calendar_registry",
+                    "purpose": "Fixed 2025 season start dates for the FarmPlotScreen",
+                },
+            }],
+        )
+    # The source-kind model did not get permission to turn world_state
+    # into a static map; the only attempted path is a checked live getter.
+    assert all(not name.startswith("runtime_value_kind_") for name, *_ in router.calls)
+
+
+def test_materialized_exact_immutable_value_is_compiled_without_model():
+    record = {"record_ref": "resources_and_ui.data_resources[1]",
+              "record": {"name": "assigned_table",
+                         "source_kind": "authored_configuration",
+                         "value": {"spring": [1, 2], "summer": [3, 4]},
+                         "source_requirement_id": "r1"}}
+    b = {**behavior(), "requirement_id": "r1"}
+    bound = {"original_name": "assigned_table", "binding": "world_state",
+             "observation": "assigned_table",
+             "semantic_status": "host_classified_unbound_read"}
+    router = DataRouter(payload="invalid and should never be called")
+    result = plan_runtime_value(
+        router, behavior=b, source_name="assigned_table",
+        callback_params=[{"name": "world", "type": "example.World"}],
+        binding=bound, source_records=[record],
+    )
+    assert result["provenance"] == "materialized_authored_configuration_unverified"
+    assert '"spring"' in result["expression"]
+    assert result["runtime_verified"] is False
+    assert router.calls == []
+    replay = plan_runtime_value(
+        router, behavior=b, source_name="assigned_table",
+        callback_params=[{"name": "world", "type": "example.World"}],
+        binding=bound, source_records=[record], required_java_type="java.util.Map",
+        prior_plan=result,
+    )
+    assert replay == result
+    assert router.calls == []
+
+
+def test_old_model_configuration_cannot_replay_into_world_state():
+    b = behavior()
+    router = DataRouter()
+    prior = plan_runtime_value(
+        router, behavior=b, source_name="assigned_table",
+        callback_params=[{"name": "world", "type": "example.World"}],
+    )
+    bound = {"original_name": "assigned_table", "binding": "world_state",
+             "observation": "assigned_table",
+             "semantic_status": "host_classified_unbound_read"}
+    with pytest.raises(ValueError, match="REPLAY_OWNER_DRIFT"):
+        plan_runtime_value(
+            router, behavior=b, source_name="assigned_table",
+            callback_params=[{"name": "world", "type": "example.World"}],
+            binding=bound, required_java_type="java.util.Map", prior_plan=prior,
+        )
+
+
+def test_materialized_runtime_source_must_preserve_original_bytes_on_repair():
+    record = {"record_ref": "data_resources[1]",
+              "record": {"name": "assigned_table",
+                         "source_kind": "authored_configuration",
+                         "value": {"spring": 1}, "source_requirement_id": "r1"}}
+    b = {**behavior(), "requirement_id": "r1"}
+    bound = {"binding": "world_state",
+             "semantic_status": "host_classified_unbound_read"}
+    args = {"behavior": b, "source_name": "assigned_table",
+            "callback_params": [{"name": "world", "type": "example.World"}],
+            "binding": bound, "source_records": [record]}
+    prior = plan_runtime_value(DataRouter(), **args)
+    edited = {**record, "record": {**record["record"],
+                                   "value": {"spring": 999}}}
+    with pytest.raises(ValueError, match="REPAIR_SOURCE_DRIFT"):
+        plan_runtime_value(
+            DataRouter(), **{**args, "source_records": [edited]},
+            required_java_type="java.util.Map", prior_plan=prior,
+        )

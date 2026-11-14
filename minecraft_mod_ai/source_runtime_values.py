@@ -173,6 +173,54 @@ def _authored_configuration_records(source_records, source_name, behavior):
     return [entry for _, entry in sorted(ranked, key=lambda pair: -pair[0])[:14]]
 
 
+def _exact_materialized_configuration(source_records, source_name, behavior):
+    """Resolve an immutable table from a *named* canonical data record.
+
+    A prose description, matching keywords, a state-owner label, or the
+    small model's proposed value is never source authority. This is only a
+    structural source-of-truth check; independent gameplay tests must still
+    verify the authored design itself.
+    """
+    owner = behavior.get("requirement_id")
+    matches = []
+    for entry in source_records:
+        if not isinstance(entry, Mapping):
+            continue
+        record = entry.get("record")
+        if not isinstance(record, Mapping):
+            continue
+        if (record.get("name") != source_name
+                or record.get("source_kind") != "authored_configuration"
+                or "value" not in record):
+            continue
+        if owner and record.get("source_requirement_id") != owner:
+            continue
+        reference = entry.get("record_ref")
+        if not isinstance(reference, str) or not reference:
+            continue
+        matches.append((reference, record))
+    if len(matches) > 1:
+        raise ValueError("SOURCE_RUNTIME_CONFIGURATION_SOURCE_AMBIGUOUS: " + source_name)
+    return matches[0] if matches else None
+
+
+def _materialized_configuration_plan(record, reference, source_name, required_java_type):
+    """Generate Java data deterministically, without asking a small model to copy it."""
+    payload = json.dumps(record["value"], ensure_ascii=False, allow_nan=False)
+    if len(payload) > 8192:
+        raise ValueError("SOURCE_RUNTIME_CONFIGURATION_SOURCE_TOO_LARGE: " + source_name)
+    plan = _configuration_value(payload, source_name, required_java_type)
+    plan["provenance"] = "materialized_authored_configuration_unverified"
+    plan["source_record_ref"] = reference
+    plan["source_record_sha256"] = hashlib.sha256(
+        json.dumps(
+            {"record_ref": reference, "record": record},
+            ensure_ascii=False, sort_keys=True, allow_nan=False,
+        ).encode("utf-8")
+    ).hexdigest()
+    return plan
+
+
 def render_runtime_value_dispatch(slots, callback_arguments: str):
     """Host-only Java local declarations and the matching argument references."""
     statements, names = [], []
@@ -431,6 +479,22 @@ def plan_runtime_value(
     if not behavior_id or not source_name:
         raise ValueError("SOURCE_RUNTIME_VALUE_IDENTITY_REQUIRED")
     from .construction_behavior_state import _runtime_owned_state_reference
+    if binding is not None and not isinstance(binding, Mapping):
+        raise ValueError("SOURCE_RUNTIME_VALUE_BINDING_INVALID")
+    bound_world = isinstance(binding, Mapping) and binding.get("binding") == "world_state"
+    # Read-only unbound sources are labeled world_state during state planning.
+    # Only a distinct exact named immutable record may prove they are
+    # configurations; the model must not reclassify a dynamic world read.
+    can_use_exact_config = (
+        bound_world
+        and binding.get("semantic_status") == "host_classified_unbound_read"
+        and source_name not in (behavior.get("runtime_state_writes") or ())
+        and not _runtime_owned_state_reference(source_name)
+    )
+    exact_config = (
+        _exact_materialized_configuration(source_records, source_name, behavior)
+        if can_use_exact_config else None
+    )
     if prior_plan is not None:
         if (not isinstance(prior_plan, Mapping)
                 or prior_plan.get("name") != runtime_value_method(
@@ -439,18 +503,41 @@ def plan_runtime_value(
                 or prior_plan.get("java_type") != required_java_type
                 or prior_plan.get("provenance") not in {
                     "model_authored_configuration_unverified",
+                    "materialized_authored_configuration_unverified",
                     "checked_callback_member_type_unverified",
                 }):
             raise ValueError("SOURCE_RUNTIME_VALUE_REPAIR_PLAN_IDENTITY_DRIFT")
         if prior_plan["provenance"] == "model_authored_configuration_unverified":
-            # A javac diagnostic cannot authorize a new semantic table.
-            # Preserve the ORIGINAL authored bytes and let the real compiler
-            # report a structural error instead of silently changing data.
+            if bound_world:
+                # Old accepted model tables must not bypass the corrected
+                # state authority through a replay checkpoint.
+                raise ValueError("SOURCE_RUNTIME_VALUE_REPLAY_OWNER_DRIFT: " + source_name)
+            # A javac diagnostic cannot authorize new semantic data.
+            return dict(prior_plan)
+        if prior_plan["provenance"] == "materialized_authored_configuration_unverified":
+            if not exact_config:
+                raise ValueError("SOURCE_RUNTIME_VALUE_REPAIR_SOURCE_MISSING: " + source_name)
+            reference, record = exact_config
+            current = _materialized_configuration_plan(
+                record, reference, source_name, required_java_type)
+            if (prior_plan.get("expression") != current["expression"]
+                    or prior_plan.get("source_record_sha256") != current["source_record_sha256"]):
+                raise ValueError("SOURCE_RUNTIME_VALUE_REPAIR_SOURCE_DRIFT: " + source_name)
             return dict(prior_plan)
     writable = source_name in (behavior.get("runtime_state_writes") or ())
     native = _runtime_owned_state_reference(source_name)
+    if exact_config is not None and not writable and not native and prior_plan is None:
+        reference, record = exact_config
+        value_plan = _materialized_configuration_plan(
+            record, reference, source_name, required_java_type)
+        return {
+            **value_plan,
+            "name": runtime_value_method(behavior_id, source_name),
+            "source_name": source_name,
+            "runtime_verified": False,
+        }
     allowed = ["live_runtime_read"]
-    if not writable and not native and prior_plan is None:
+    if not writable and not native and not bound_world and prior_plan is None:
         allowed.append("authored_configuration")
     evidence = {
         "behavior": {key: behavior.get(key) for key in (
@@ -884,7 +971,8 @@ def verify_materialized_runtime_values(
             local_name = runtime_value_local(behavior_id, source_name)
             if (required is not None
                     and original_plan.get("provenance")
-                        == "model_authored_configuration_unverified"):
+                        in {"model_authored_configuration_unverified",
+                    "materialized_authored_configuration_unverified"}):
                 immutable_config_inputs.add(local_name)
             declarations = []
             callback_calls = {"matchesBehavior" + suffix: False,
