@@ -173,3 +173,46 @@ def test_slow_validation_overlaps_unrelated_generation(monkeypatch):
     )
     assert sibling_saw_validation.is_set()
     assert result["completed_jobs"] == ["producer", "sibling"]
+
+
+@pytest.mark.parametrize("unverified", [
+    None, {}, {"status": None}, {"status": "FAIL"}, "PASS", 0,
+])
+def test_artifact_validator_must_explicitly_pass(monkeypatch, unverified):
+    """Malformed/forgotten validation never opens downstream dependency gates."""
+    dependent_started = threading.Event()
+
+    def fake_execute(job, **kwargs):
+        if job.job_id == "dependent":
+            dependent_started.set()
+        return {"status": "PASS"}
+
+    monkeypatch.setattr(executor, "_execute_one", fake_execute)
+    monkeypatch.setenv("MMM_ARTIFACT_MAX_WORKERS", "1")
+    with pytest.raises(executor.ArtifactGraphError, match="ARTIFACT_VALIDATION_FAILED"):
+        executor.execute_artifact_graph(
+            [_job("producer", produces=("p",)),
+             _job("dependent", requires=("p",))],
+            context={"artifact_validator": lambda job, receipt: unverified},
+        )
+    assert not dependent_started.is_set()
+
+
+@pytest.mark.parametrize("verified", [True, {"status": "PASS"}])
+def test_artifact_validator_accepts_only_explicit_pass(monkeypatch, verified):
+    monkeypatch.setattr(executor, "_execute_one",
+                        lambda job, **kwargs: {"status": "PASS"})
+    result = executor.execute_artifact_graph(
+        [_job("producer")],
+        context={"artifact_validator": lambda job, receipt: verified},
+    )
+    assert result["completed_jobs"] == ["producer"]
+
+
+def test_artifact_validator_present_but_noncallable_is_not_silently_disabled(monkeypatch):
+    monkeypatch.setattr(executor, "_execute_one",
+                        lambda job, **kwargs: {"status": "PASS"})
+    with pytest.raises(executor.ArtifactGraphError, match="ARTIFACT_VALIDATOR_INVALID"):
+        executor.execute_artifact_graph(
+            [_job("producer")], context={"artifact_validator": None},
+        )

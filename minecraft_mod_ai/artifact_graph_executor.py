@@ -335,17 +335,25 @@ def _validate_completed_job(
                         ) from exc
 
     validator: Callable[[ArtifactJob, dict[str, Any]], Any] | None = None
-    if isinstance(context, dict):
-        candidate = context.get("artifact_validator")
-        if callable(candidate):
-            validator = candidate
+    if isinstance(context, dict) and "artifact_validator" in context:
+        candidate = context["artifact_validator"]
+        if not callable(candidate):
+            raise ArtifactGraphError(
+                f"ARTIFACT_VALIDATOR_INVALID: {job.job_id!r} has no callable validator"
+            )
+        validator = candidate
     if validator is not None:
         validation = validator(job, receipt)
-        if validation is False:
-            raise ArtifactGraphError(f"ARTIFACT_VALIDATION_FAILED: {job.job_id!r}")
-        if isinstance(validation, dict) and validation.get("status") not in {None, "PASS"}:
+        # A checker that forgets to return, returns {}, or reports an
+        # unfamiliar status has NOT validated the artifact. The previous
+        # None-is-PASS behavior could release dependent jobs unverified.
+        explicit_pass = (validation is True or (
+            isinstance(validation, dict)
+            and validation.get("status") == "PASS"
+        ))
+        if not explicit_pass:
             raise ArtifactGraphError(
-                f"ARTIFACT_VALIDATION_FAILED: {job.job_id!r} returned {validation.get('status')!r}"
+                f"ARTIFACT_VALIDATION_FAILED: {job.job_id!r} returned {validation!r}"
             )
 
 
