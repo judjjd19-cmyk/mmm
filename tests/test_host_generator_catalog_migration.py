@@ -152,6 +152,15 @@ def test_unknown_historical_sha_is_rejected(monkeypatch):
         migration.migrate_published_generator_authority(_catalog(_row("sha256:" + "0" * 64)))
 
 
+def test_exact_published_checksum_does_not_authorize_unknown_generator_hash(monkeypatch):
+    _install_fake_runtime(monkeypatch)
+    with pytest.raises(ValueError, match="HOST_GENERATOR_BINDING_UNRECOGNIZED"):
+        migration.migrate_published_generator_authority(
+            _catalog(_row("sha256:" + "0" * 64)),
+            published_catalog_sha256=migration._PUBLISHED_CATALOG_SHA256,
+        )
+
+
 def test_foreign_43_bundle_catalog_cannot_inherit_published_generator_scope(monkeypatch):
     _install_fake_runtime(monkeypatch)
     monkeypatch.setattr(migration, "_PUBLISHED_GENERATOR_BINDINGS", 2)

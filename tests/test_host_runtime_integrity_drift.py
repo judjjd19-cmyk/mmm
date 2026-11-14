@@ -130,6 +130,21 @@ def test_packaged_catalog_bytes_are_pinned_and_generator_snapshot_is_uniform():
     )
 
 
+def test_all_43_host_versions_resolve_after_published_generator_migration():
+    from minecraft_mod_ai.host_version_catalog import load_host_catalog
+    from minecraft_mod_ai.resolved_version_context import VersionRequest
+
+    resolver, bundles = load_host_catalog()
+    assert len(bundles) == 43
+    assert len({bundle.minecraft for bundle in bundles}) == 43
+    for bundle in bundles:
+        actual = resolver.resolve(VersionRequest.from_input(bundle.minecraft))
+        assert actual.context_id == bundle.context_id
+    assert resolver.resolve(VersionRequest()).context_id in {
+        bundle.context_id for bundle in bundles
+    }
+
+
 def test_fabric_26_2_target_selectable_at_session_entry():
     """Exercise the exact version-only and version+loader API preflight paths."""
     from minecraft_mod_ai.api import _validate_requested_target
