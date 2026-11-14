@@ -578,6 +578,15 @@ class CompleteModAISession:
         from .complete_planner import CompleteGameDesignPlanner
         from .model_router import ModelRouter
 
+        # Check our own critical authoring modules before any expensive planner
+        # inference or Java toolchain preparation. This catches closure-local
+        # UnboundLocalError regressions which bytecode compilation cannot catch.
+        if os.environ.get("MMM_COLAB_SETUP_RECEIPT", "").strip():
+            from .production_source_scope_guard import (
+                assert_critical_production_sources_safe,
+            )
+            assert_critical_production_sources_safe()
+
         version, loader_id = _validate_requested_target(minecraft_version, loader)
         self.minecraft_version = version
         self.loader = loader_id
