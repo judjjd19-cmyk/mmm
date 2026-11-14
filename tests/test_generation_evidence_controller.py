@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from dataclasses import dataclass
 
 from minecraft_mod_ai import generation_evidence_controller as controller
@@ -556,3 +558,52 @@ def test_nonvisible_read_file_is_rebound_to_host_owned_mcp_schema() -> None:
     assert normalized is not None
     assert normalized[0].name == "external_mcp_schema"
     assert normalized[0].arguments == {"capability": "source_search"}
+
+
+@pytest.mark.parametrize("untrusted", [
+    {"query": "import net.minecraft.world.item.Item;"},
+    {"text": "import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;"},
+    {"mappings": {"fake.Method": "valid"}},
+    {"schema_version": "mmm/code-rag-result-v1",
+     "query": "import net.minecraft.world.item.Item;", "hits": []},
+    {"schema_version": "mmm/code-rag-result-v1",
+     "hits": [{"text": "import net.minecraft.world.item.Item;"}]},
+    {"schema_version": "mmm/code-rag-result-v1",
+     "hits": [{"source_path": "../escaped/Unsafe.java",
+               "text": "import net.minecraft.world.item.Item;"}]},
+    {"schema_version": "mmm/code-rag-result-v1",
+     "hits": [{"source_path": "src/main/java/example/NoApi.java",
+               "text": "class NoApi {}"}]},
+    {"schema_version": "mmm/java-symbols-v1",
+     "symbols": [{"name": "Fabric", "kind": "CLASS"}]},
+])
+def test_unverified_api_like_text_cannot_authorize_java(untrusted):
+    assert not controller.authoritative_java_evidence(untrusted)
+
+
+def test_code_rag_source_hit_requires_distinct_attributable_source():
+    target = "src/main/java/example/Target.java"
+    genuine = {
+        "schema_version": "mmm/code-rag-result-v1",
+        "hits": [{
+            "source_path": "src/main/java/example/Reference.java",
+            "text": "import net.minecraft.world.item.Item;",
+        }],
+    }
+    assert controller.authoritative_java_evidence(genuine, target_path=target)
+    assert not controller.authoritative_java_evidence(
+        {**genuine, "hits": [{**genuine["hits"][0], "source_path": "./" + target}]},
+        target_path=target,
+    )
+
+
+def test_known_jdt_symbols_require_name_kind_and_location():
+    found = {
+        "schema_version": "mmm/java-symbols-v1",
+        "symbols": [{"name": "ServerLevel", "kind": 5,
+                     "location": {"uri": "file:///workspace/ServerLevel.java"}}],
+    }
+    assert controller.authoritative_java_evidence(found)
+    assert not controller.authoritative_java_evidence(
+        {**found, "symbols": [{"name": "ServerLevel", "kind": 5}]},
+    )

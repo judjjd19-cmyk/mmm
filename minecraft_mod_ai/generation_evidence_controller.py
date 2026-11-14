@@ -492,24 +492,79 @@ def _has_mapping_records(value: Any) -> bool:
 
 
 def _api_hit_exists(value: Any, *, target_path: str | None) -> bool:
-    target = str(target_path or "").replace("\\", "/").strip()
-    if isinstance(value, Mapping):
-        path = str(
-            value.get("source_path")
-            or value.get("path")
-            or value.get("file")
-            or ""
-        ).replace("\\", "/").strip()
-        if path and target and path == target:
-            return False
-        if any(_JAVA_API_EVIDENCE_RE.search(text) for text in _text_fields(value)):
+    """Accept API-looking text only inside attributable retrieved source hits.
+
+    The model's query, self-description, receipt, source summary, or an
+    unrelated nested metadata value is not a retrieved Java API. A project
+    source hit must name its distinct source path and contain qualified
+    Minecraft/Fabric API source text. This is *reference evidence*, not a
+    compile/runtime proof of a particular API signature.
+    """
+    from pathlib import PurePosixPath
+
+    if not isinstance(value, Mapping):
+        return False
+    hits = value.get("hits")
+    if not isinstance(hits, Sequence) or isinstance(hits, (str, bytes, bytearray)):
+        return False
+
+    def safe_path(raw):
+        if not isinstance(raw, str) or not raw.strip():
+            return ""
+        normalized = raw.replace("\\", "/").strip()
+        while normalized.startswith("./"):
+            normalized = normalized[2:]
+        path = PurePosixPath(normalized)
+        if (not normalized or path.is_absolute()
+                or ".." in path.parts or normalized.endswith("/")):
+            return ""
+        return path.as_posix()
+
+    target = safe_path(target_path)
+    for hit in hits:
+        if not isinstance(hit, Mapping):
+            continue
+        path = safe_path(hit.get("source_path") or hit.get("path"))
+        if not path or (target and path == target):
+            continue
+        if any(_QUALIFIED_API_RE.search(text) for text in _text_fields(hit)):
             return True
-        return any(
-            _api_hit_exists(child, target_path=target)
-            for child in value.values()
-        )
-    if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
-        return any(_api_hit_exists(child, target_path=target) for child in value)
+    return False
+
+
+def _schema_payloads(value: Any, schema: str):
+    """Only inspect structured provider envelopes, not arbitrary nested prose."""
+    if not isinstance(value, Mapping):
+        return
+    if value.get("schema_version") == schema:
+        yield value
+    for key in ("structured_content", "result", "data"):
+        child = value.get(key)
+        if isinstance(child, Mapping):
+            yield from _schema_payloads(child, schema)
+
+
+def _has_verified_java_symbols(value: Any) -> bool:
+    """JDT symbol records need an actual name/kind/location, not empty metadata."""
+    if not isinstance(value, Mapping):
+        return False
+    records = value.get("symbols")
+    if not isinstance(records, Sequence) or isinstance(records, (str, bytes, bytearray)):
+        return False
+    for row in records:
+        if not isinstance(row, Mapping):
+            continue
+        if not isinstance(row.get("name"), str) or not row["name"].strip():
+            continue
+        kind = row.get("kind")
+        if not isinstance(kind, (str, int)) or kind in ("", None):
+            continue
+        location = row.get("location")
+        if isinstance(location, Mapping) and (
+            isinstance(location.get("uri"), str)
+            or isinstance(location.get("targetUri"), str)
+        ):
+            return True
     return False
 
 
@@ -544,9 +599,17 @@ def authoritative_java_evidence_diagnostic(
     if _mapping_schema(value, "mmm/rag-result-v2"):
         return {**base, "reason": "PROJECT_RAG_NOT_AUTHORITATIVE"}
 
-    symbol_records = _has_symbol_records(value)
-    api_hit = _api_hit_exists(value, target_path=target_path)
-    mapping_records = _has_mapping_records(value)
+    symbol_records = any(
+        _has_verified_java_symbols(payload)
+        for payload in _schema_payloads(value, "mmm/java-symbols-v1")
+    )
+    api_hit = any(
+        _api_hit_exists(payload, target_path=target_path)
+        for payload in _schema_payloads(value, "mmm/code-rag-result-v1")
+    )
+    # Unversioned provider text/mappings cannot grant API authority. A
+    # structured, target-resolved mapping contract requires separate proof.
+    mapping_records = False
     facts = {
         **base,
         "api_hit": api_hit,
@@ -569,11 +632,7 @@ def authoritative_java_evidence_diagnostic(
             "accepted": api_hit,
             "reason": "CODE_RAG_API_HIT" if api_hit else "CODE_RAG_API_HIT_MISSING",
         }
-    if api_hit:
-        return {**facts, "accepted": True, "reason": "API_HIT"}
-    if mapping_records:
-        return {**facts, "accepted": True, "reason": "MAPPING_RECORDS"}
-    return {**facts, "reason": "NO_API_OR_MAPPING_RECORDS"}
+    return {**facts, "reason": "UNRECOGNIZED_EVIDENCE_SCHEMA"}
 
 
 def authoritative_java_evidence(
