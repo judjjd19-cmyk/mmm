@@ -127,13 +127,17 @@ def generate_canonical_leaf(inputs, *, leaf_id, router, authority, source_contex
             from .construction_generation import compose
             from .construction_contract import construction_contract
             contract, binding_pages = construction_contract(manifest, inputs, spec)
+            # The closure must never rebind construction_context: Python
+            # otherwise classifies that outer parameter as an uninitialized
+            # local in generate_slot, even on the normal no-repair path.
+            effective_construction_context = construction_context
             if runtime_repair_feedback is not None:
-                construction_context = {
+                effective_construction_context = {
                     **construction_context,
                     "runtime_repair_feedback": runtime_repair_feedback,
                 }
             value = compose(router, spec, source_context=source_context,
-                            construction_context=construction_context,
+                            construction_context=effective_construction_context,
                             authoring_contract=contract, binding_pages=binding_pages)
         else:
             value = generate_fixed_template_value(
