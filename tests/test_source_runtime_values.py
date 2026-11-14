@@ -691,3 +691,60 @@ def test_runtime_configuration_accepts_legitimate_event_data_but_not_copied_reco
     with pytest.raises(ValueError, match="SOURCE_RUNTIME_DATA_PROMPT_ECHO"):
         _configuration_value(
             json.dumps(copied_records), "calendar", "java.util.List")
+
+
+
+def test_replay_34_copied_evidence_with_nested_null_is_rejected_as_prompt_echo():
+    """Production (34) returned the evidence envelope, not season/calendar data.
+
+    The shape matters, not the actual user's prompt or module identifiers.
+    A nested null is a secondary defect: a copied planner transport is NEVER
+    eligible to be interpreted as an authored Java Map.
+    """
+    from minecraft_mod_ai.source_runtime_values import _configuration_value
+    import json
+
+    source_name = "unbound_configuration"
+    planner_transport = {
+        "behavior_id": "feature-1",
+        "intent": "Do the requested gameplay effect",
+        "trigger": "When an actual event occurs",
+        "effects": "A verified state transition must happen",
+        "source_quote": "Generate an interactive mod with data",
+        "runtime_state_reads": ["world_time", source_name],
+        "runtime_state_writes": None,
+        "missing_value": source_name,
+        "saved_semantic_binding": {"binding": "world_state"},
+        "verified_callback_parameters": [
+            {"type": "net.minecraft.server.level.ServerLevel", "name": "world"}
+        ],
+        "available_source_records": [
+            {"record_ref": "assets[%d]" % index,
+             "record": {"kind": "registry", "purpose": "record " + "x" * 450}}
+            for index in range(14)
+        ],
+    }
+    copied = json.dumps(planner_transport, ensure_ascii=False)
+    assert 7000 <= len(copied) <= 8192
+    with pytest.raises(ValueError, match="SOURCE_RUNTIME_DATA_PROMPT_ECHO"):
+        _configuration_value(copied, source_name, "java.util.Map")
+
+
+def test_replay_34_host_rejects_echo_even_if_nested_null_is_removed():
+    """A benign-looking echo must not be accepted as gameplay configuration."""
+    from minecraft_mod_ai.source_runtime_values import _configuration_value
+    import json
+
+    fake_model_response = {
+        "behavior_id": "feature-1",
+        "missing_value": "value_1",
+        "saved_semantic_binding": {"binding": "world_state"},
+        "verified_callback_parameters": [{"type": "example.Level", "name": "world"}],
+        "available_source_records": [
+            {"record_ref": "asset[0]", "record": {"kind": "registry"}}
+        ],
+        "runtime_state_reads": ["value_1"],
+        "runtime_state_writes": [],
+    }
+    with pytest.raises(ValueError, match="SOURCE_RUNTIME_DATA_PROMPT_ECHO"):
+        _configuration_value(json.dumps(fake_model_response), "value_1", None)
