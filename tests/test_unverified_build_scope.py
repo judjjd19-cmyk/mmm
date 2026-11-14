@@ -180,3 +180,59 @@ def test_public_api_normalizes_before_scaffold_and_generation():
         "selected = normalize_legacy_colab_build_scope(selected)"
     ) < source.index("with _production_target_scope(self):", source.index("def build("))
     assert "selected.validate()" in source
+
+
+def test_old_colab_options_are_normalized_on_actual_session_build_path(monkeypatch):
+    """Replay the 31st log's public call without Minecraft, model or network."""
+    from contextlib import nullcontext
+    from minecraft_mod_ai import api as public_api
+
+    monkeypatch.setenv("MMM_COLAB_SETUP_RECEIPT", '{"setup":"colab"}')
+    monkeypatch.setattr(public_api, "_validate_internal_engine_preflight",
+                        lambda: None)
+    monkeypatch.setattr(public_api, "_production_target_scope",
+                        lambda _session: nullcontext())
+    monkeypatch.setattr(public_api, "_bound_platform_for_preflight",
+                        lambda _session, _proposal: None)
+    monkeypatch.setattr(public_api, "_prepare_production_scaffold",
+                        lambda _session, _proposal, _platform: None)
+
+    class _Approved:
+        modules = ()
+        @staticmethod
+        def calculate_hash():
+            return "approved-hash"
+
+    approved = _Approved()
+    monkeypatch.setattr(public_api, "_production_proposal",
+                        lambda _session, _proposal: approved)
+
+    class _RecordingOrchestrator:
+        def __init__(self):
+            self.options = None
+        def execute(self, proposal, **kwargs):
+            assert proposal is approved
+            assert kwargs["approval_hash"] == "approved-hash"
+            self.options = kwargs["options"]
+            return SimpleNamespace(status="BUILT_WITH_UNRESOLVED_GATES")
+
+    session = public_api.CompleteModAISession.__new__(
+        public_api.CompleteModAISession
+    )
+    session.orchestrator = _RecordingOrchestrator()
+    session.existing_input = None
+    monkeypatch.setattr(session, "_persist_result_artifacts",
+                        lambda result, run_name: result)
+    reply = public_api.CompleteChatReply(
+        message="approved", approval_hash="approved-hash",
+        complete_proposal=approved,
+    )
+    result = session.build(
+        reply, run_name="old-notebook", options=_options(
+            allow_unverified_build=False
+        ),
+    )
+    assert result.status == "BUILT_WITH_UNRESOLVED_GATES"
+    assert session.orchestrator.options.allow_unverified_build is True
+    assert session.orchestrator.options.run_runtime is False
+    assert session.orchestrator.options.publish_provider is None
