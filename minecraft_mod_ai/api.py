@@ -774,6 +774,15 @@ class CompleteModAISession:
             selected = CompleteExecutionOptions(
                 **{**selected.__dict__, "source_only": True}
             )
+        # An old open Colab notebook retains its original cell Python even
+        # after checkout/import of a new GitLab main. This is a recoverable
+        # build-only option mismatch, not a reason to discard hundreds of
+        # already-completed planner calls. Never invent runtime receipts.
+        from .colab_unverified_scope_compat import (
+            normalize_legacy_colab_build_scope,
+        )
+        selected = normalize_legacy_colab_build_scope(selected)
+        selected.validate()
 
         with _production_target_scope(self):
             bound_platform = _bound_platform_for_preflight(self, proposal)
