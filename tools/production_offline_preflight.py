@@ -59,7 +59,9 @@ def run_offline_production_preflight(
         finished = subprocess.run(
             command, cwd=root, capture_output=True, text=True,
             timeout=timeout_seconds, check=False,
-            env={**os.environ, "PYTHONUTF8": "1"},
+            env={**os.environ, "PYTHONUTF8": "1",
+                 "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
+                 "PYTEST_ADDOPTS": ""},
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise RuntimeError(
@@ -72,9 +74,15 @@ def run_offline_production_preflight(
             "PRODUCTION_OFFLINE_TESTS_FAILED: exit="
             + str(finished.returncode) + "\n" + detail
         )
+    summary = next(
+        (line.strip() for line in reversed(finished.stdout.splitlines())
+         if " passed" in line or " failed" in line),
+        "pytest_exit_0",
+    )[:160]
     print(
         "PRODUCTION_OFFLINE_PREFLIGHT: status=PASS "
         + "test_modules=" + str(len(test_paths))
+        + " result=" + summary
         + " (not Minecraft E2E or gameplay certification)", flush=True,
     )
 
