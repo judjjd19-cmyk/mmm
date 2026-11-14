@@ -187,9 +187,14 @@ class JournaledConstructionRouter:
         return getattr(self.router, name)
 
     def generate_structured_data(self, role, messages, *, data_name, parameters, **kwargs):
+        # The journal is a durable acceptance boundary even if its backend is
+        # replaced by a mock, another adapter, or a future model implementation.
+        # Never persist unchecked JSON merely because it has a response object.
+        from .fixed_template_generation import _validate_native_arguments
         return self.generate_validated_structured_data(
             role, messages, data_name=data_name, parameters=parameters,
-            validate=lambda value: value, **kwargs)
+            validate=lambda value: dict(_validate_native_arguments(value, parameters)),
+            **kwargs)
 
     def generate_validated_structured_data(
         self, role, messages, *, data_name, parameters, validate, infer=None, **kwargs,

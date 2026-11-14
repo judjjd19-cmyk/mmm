@@ -150,3 +150,31 @@ def test_metadata_key_order_after_reload_does_not_change_member_request_identity
     assert second.generate_java_source("coder", [{"role": "user", "content": json.dumps(reloaded)}],
         data_name="ping_body", source_frame=FRAME) == expected
     assert backend.calls == 0
+
+
+def test_structured_journal_never_persists_schema_invalid_model_response(tmp_path):
+    class BadThenGood:
+        def __init__(self):
+            self.calls = 0
+
+        def generate_structured_data(self, *args, **kwargs):
+            self.calls += 1
+            return ({"value": "not-an-integer"} if self.calls == 1
+                    else {"value": 42})
+
+    params = {
+        "type": "object", "properties": {"value": {"type": "integer"}},
+        "required": ["value"], "additionalProperties": False,
+    }
+    backend = BadThenGood()
+    current = journal(tmp_path, backend)
+    with pytest.raises(Exception):
+        current.generate_structured_data("coder", MESSAGES, data_name="checked", parameters=params)
+    assert current.rows == []
+    assert current.position == 0
+    accepted = current.generate_structured_data(
+        "coder", MESSAGES, data_name="checked", parameters=params,
+    )
+    assert accepted == {"value": 42}
+    assert len(current.rows) == 1
+    assert backend.calls == 2
