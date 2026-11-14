@@ -816,6 +816,55 @@ def feedback_run_context(current_open: Any) -> Any:
     return open_run
 
 
+def runtime_gameplay_failure_feedback(error: BaseException) -> dict[str, Any] | None:
+    """Promote only a real negative observed transition with an explicit owner.
+
+    No owner guess from filenames, an LLM decision, or a generic runtime crash.
+    """
+    from .runtime_gameplay_feedback import RuntimeGameplayFailure
+
+    if not isinstance(error, RuntimeGameplayFailure):
+        return None
+    evidence = error.observation
+    before, after = evidence.get("precondition"), evidence.get("result")
+    if (not error.module_id or not error.acceptance_test
+            or not isinstance(before, Mapping)
+            or not isinstance(after, Mapping)
+            or before.get("matched") is not False
+            or after.get("matched") is not False
+            or before.get("type") != after.get("type")):
+        return None
+    condition = evidence.get("condition")
+    if not isinstance(condition, (str, Mapping)):
+        return None
+    diagnostic = {
+        "path": "",
+        "code": "GAMEPLAY_ASSERTION_UNMET",
+        "message": "Observed gameplay outcome did not change after a real interaction: "
+                   + error.acceptance_test,
+    }
+    return {
+        "schema_version": "mmm/execution-validation-feedback-v1",
+        "checkpoint_id": "runtime-playtest",
+        "failure_scope": "runtime_gameplay_observation",
+        "repairable": True,
+        "module_ids": [error.module_id],
+        "acceptance_test": error.acceptance_test,
+        "runtime_observation": evidence,
+        "diagnostics": [diagnostic],
+    }
+
+
+def _persist_runtime_gameplay_observation(ledger: Any, evidence: Mapping[str, Any]) -> None:
+    """Append the failure itself before any bounded repair decision."""
+    target = Path(ledger.path).resolve().parent / "runtime-gameplay-observations.jsonl"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    record = {"observation": dict(evidence), "observation_sha256": _sha(evidence)}
+    with target.open("a", encoding="utf-8", newline="\\n") as stream:
+        stream.write(json.dumps(record, ensure_ascii=False, sort_keys=True,
+                                separators=(",", ":"), default=str) + "\\n")
+
+
 def execution_feedback_scoped(current_execute: Any) -> Any:
     """Run one production execution with bounded semantic feedback re-entry."""
 
@@ -860,9 +909,41 @@ def execution_feedback_scoped(current_execute: Any) -> Any:
                             ledger, "invalidate_execution_feedback"
                         ):
                             raise
-                        feedback = _latest_failed_feedback(ledger)
-                        if not isinstance(feedback, Mapping):
-                            raise
+                        from .runtime_gameplay_feedback import RuntimeGameplayFailure
+                        gameplay_failure = isinstance(exc, RuntimeGameplayFailure)
+                        if gameplay_failure:
+                            _persist_runtime_gameplay_observation(ledger, exc.observation)
+                            feedback = runtime_gameplay_failure_feedback(exc)
+                            # Runtime source repair must never run without
+                            # an observed, owner-bound and approved assertion.
+                            if feedback is None or len([
+                                value for value in seen
+                                if isinstance(value, str) and value.startswith("gameplay:")
+                            ]) >= 3:
+                                raise
+                            # Only the actual approved plan can authorize a
+                            # module owner and this acceptance test.
+                            planned = getattr(self, "_mmm_feedback_plan", None)
+                            approved = (
+                                args[0] if args else call_kwargs.get("proposal")
+                            )
+                            if isinstance(approved, Mapping):
+                                try:
+                                    from .complete_spec import CompleteProposal
+                                    approved = CompleteProposal.from_dict(dict(approved))
+                                except (ValueError, TypeError, KeyError):
+                                    raise exc
+                            if (feedback["acceptance_test"] not in
+                                    getattr(approved, "acceptance_tests", ())
+                                    or feedback["module_ids"][0] not in {
+                                        str(item.module_id) for item in
+                                        getattr(approved, "modules", ())
+                                    } or planned is None):
+                                raise
+                        else:
+                            feedback = _latest_failed_feedback(ledger)
+                            if not isinstance(feedback, Mapping):
+                                raise
 
                         _abort_verifier_infrastructure_retry(feedback, seen, exc)
                         receipt = ledger.invalidate_execution_feedback(feedback)
@@ -879,6 +960,8 @@ def execution_feedback_scoped(current_execute: Any) -> Any:
                                 "fingerprint": fingerprint,
                             },
                         )
+                        if gameplay_failure:
+                            fingerprint = "gameplay:" + fingerprint
                         if (
                             receipt.get("global_replan_required") is True
                             or not receipt.get("impacted_generation_node_ids")
@@ -972,6 +1055,7 @@ __all__ = [
     "_verifier_infrastructure_failure",
     "execution_feedback_scoped",
     "feedback_run_context",
+    "runtime_gameplay_failure_feedback",
     "invalidate_execution_feedback",
     "semantic_execution_observation",
 ]
