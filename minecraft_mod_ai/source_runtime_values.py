@@ -46,6 +46,19 @@ _LIVE_SCHEMA = {
 }
 
 
+def require_source_runtime_binding(bindings, source_name: str):
+    """A source-owned producer cannot mint its own missing planning authority."""
+    if not isinstance(bindings, Mapping):
+        raise ValueError("SOURCE_RUNTIME_BINDINGS_REQUIRED")
+    row = bindings.get(source_name)
+    if (not isinstance(row, Mapping)
+            or row.get("binding") != "world_state"
+            or not isinstance(row.get("semantic_status"), str)
+            or not row["semantic_status"].strip()):
+        raise ValueError("SOURCE_RUNTIME_VALUE_BINDING_REQUIRED: " + source_name)
+    return row
+
+
 def runtime_value_method(behavior_id: str, source_name: str) -> str:
     from .feature_source_work_graph import _id
     return "produceRuntime" + _id(

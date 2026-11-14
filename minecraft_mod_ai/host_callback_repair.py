@@ -76,7 +76,9 @@ def repair_callback_body(router, *, raw, node, original, frame, diagnostic,
                 _text(raw, parameter.child_by_field_name("name")),
             ))
     if value_producer:
-        from .source_runtime_values import plan_runtime_value
+        from .source_runtime_values import (
+            plan_runtime_value, require_source_runtime_binding,
+        )
         from .construction_source_repair import validate_generated_java_source
 
         callback_params = [{"type": kind, "name": param_name}
@@ -88,10 +90,12 @@ def repair_callback_body(router, *, raw, node, original, frame, diagnostic,
             raise ValueError(
                 "SOURCE_RUNTIME_VALUE_REPAIR_ORIGINAL_PLAN_REQUIRED: "
                 + observed_source)
+        binding = require_source_runtime_binding(
+            dict(runtime_state_bindings), observed_source)
         planned = plan_runtime_value(
             router, behavior=selected, source_name=observed_source,
             callback_params=callback_params,
-            binding=dict(runtime_state_bindings).get(observed_source),
+            binding=binding,
             source_records=[
                 *(json.loads(source_platform_records)
                   if isinstance(source_platform_records, str)

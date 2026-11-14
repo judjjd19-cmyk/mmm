@@ -683,6 +683,7 @@ def compose_first_pass_java(
                             )
                             from .source_runtime_values import (
                                 plan_runtime_value, runtime_value_local,
+                                require_source_runtime_binding,
                             )
                             failures = [{"name": name, "reason": "no_inspected_semantic_source"}
                                         for name in missing]
@@ -699,10 +700,12 @@ def compose_first_pass_java(
                                 bindings.get("owned_runtime_records_json") or "[]")
                             for slot in planned_slots:
                                 name = slot["source_name"]
+                                producer_binding = require_source_runtime_binding(
+                                    runtime_bindings, name)
                                 producer = plan_runtime_value(
                                     router, behavior=row, source_name=name,
                                     callback_params=callback_parameter_metadata(event),
-                                    binding=runtime_bindings.get(name),
+                                    binding=producer_binding,
                                     source_records=[*source_records, *owned_records],
                                     symbols=symbol_index,
                                 )

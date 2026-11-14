@@ -841,3 +841,24 @@ def test_materialized_runtime_source_must_preserve_original_bytes_on_repair():
             DataRouter(), **{**args, "source_records": [edited]},
             required_java_type="java.util.Map", prior_plan=prior,
         )
+
+
+@pytest.mark.parametrize("bindings", [
+    None, {}, {"assigned_table": {}},
+    {"assigned_table": {"binding": "canonical_state"}},
+    {"assigned_table": {"binding": "world_state"}},
+    {"assigned_table": {"binding": "world_state", "semantic_status": ""}},
+])
+def test_missing_runtime_binding_cannot_be_inferred_or_replayed(bindings):
+    from minecraft_mod_ai.source_runtime_values import require_source_runtime_binding
+    with pytest.raises(ValueError, match="SOURCE_RUNTIME_"):
+        require_source_runtime_binding(bindings, "assigned_table")
+
+
+def test_source_runtime_binding_must_explicitly_own_the_world_read():
+    from minecraft_mod_ai.source_runtime_values import require_source_runtime_binding
+    row = {"binding": "world_state",
+           "semantic_status": "host_classified_unbound_read",
+           "observation": "assigned_table"}
+    assert require_source_runtime_binding(
+        {"assigned_table": row}, "assigned_table") == row
