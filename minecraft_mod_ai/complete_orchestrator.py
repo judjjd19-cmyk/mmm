@@ -2005,22 +2005,16 @@ class CompleteProductionOrchestrator:
                         "project_root": project_root, "base_dir": project_root,
                         "resolved_version_context": spec.platform.version_context.to_dict(),
                     }
-                    feedback_context = getattr(
-                        self, "_mmm_execution_feedback_context", None)
-                    if isinstance(feedback_context, Mapping):
-                        runtime_feedback = feedback_context.get("feedback")
-                        if (isinstance(runtime_feedback, Mapping)
-                                and runtime_feedback.get("failure_scope")
-                                    == "runtime_gameplay_observation"):
-                            repair_owners = set(runtime_feedback.get("module_ids") or ())
-                            generation_context["_runtime_repair_feedback_by_owner"] = {
-                                owner: {
-                                    "acceptance_test": runtime_feedback.get("acceptance_test"),
-                                    "runtime_observation": runtime_feedback.get("runtime_observation"),
-                                }
-                                for owner in {module.module_id for module in members}
-                                if owner in repair_owners
-                            }
+                    # Durable owner-scoped gameplay feedback survives a resume.
+                    # The approved work ledger binds this file to one plan/graph.
+                    from .runtime_gameplay_feedback import load_runtime_repair_intents
+                    repair_intents = load_runtime_repair_intents(ledger)
+                    if repair_intents:
+                        generation_context["_runtime_repair_feedback_by_owner"] = {
+                            owner: repair_intents[owner]
+                            for owner in {module.module_id for module in members}
+                            if owner in repair_intents
+                        }
                     # Dynamic prerequisites are certified by completed current
                     # WorkNodes, separately from the approved consumer contract.
                     planned_nodes = {item.node_id: item for item in work_plan.nodes}

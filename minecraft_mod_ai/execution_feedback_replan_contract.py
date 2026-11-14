@@ -860,9 +860,9 @@ def _persist_runtime_gameplay_observation(ledger: Any, evidence: Mapping[str, An
     target = Path(ledger.path).resolve().parent / "runtime-gameplay-observations.jsonl"
     target.parent.mkdir(parents=True, exist_ok=True)
     record = {"observation": dict(evidence), "observation_sha256": _sha(evidence)}
-    with target.open("a", encoding="utf-8", newline="\\n") as stream:
+    with target.open("a", encoding="utf-8", newline="\n") as stream:
         stream.write(json.dumps(record, ensure_ascii=False, sort_keys=True,
-                                separators=(",", ":"), default=str) + "\\n")
+                                separators=(",", ":"), default=str) + "\n")
 
 
 def execution_feedback_scoped(current_execute: Any) -> Any:
@@ -982,6 +982,9 @@ def execution_feedback_scoped(current_execute: Any) -> Any:
                             )
                             raise
                         seen.add(fingerprint)
+                        if gameplay_failure:
+                            from .runtime_gameplay_feedback import save_runtime_repair_intent
+                            save_runtime_repair_intent(ledger, feedback)
                         self._mmm_execution_feedback_context = {
                             "feedback": dict(feedback),
                             "invalidation_receipt": dict(receipt),
