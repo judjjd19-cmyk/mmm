@@ -15,6 +15,9 @@ from .construction_state import PROTOCOL_VERSION
 from .model_concurrency import model_execution_publication
 
 _LOCK = RLock()
+# Serialize inference for the same durable binding only. Unrelated class/member
+# journals retain their existing model parallelism.
+_BINDING_LOCKS: dict[str, RLock] = {}
 
 
 def _json(value):
@@ -112,9 +115,21 @@ class JournaledConstructionRouter:
         self.path = root / ".mmm" / "construction_inference" / (self.binding + ".json")
         self.position = 0
         with _LOCK:
+            self._binding_lock = _BINDING_LOCKS.setdefault(str(self.path), RLock())
+        self.rows = []
+        self._refresh()
+
+    def _refresh(self):
+        """Synchronize the local cursor with disk under this binding's lock.
+
+        Another generator instance may have committed a row while this one was
+        constructed. It must replay that row, not infer and overwrite it.
+        """
+        with _LOCK:
             if self.path.exists():
                 envelope = json.loads(self.path.read_text(encoding="utf-8"))
-                if envelope.get("binding") != self.binding or not isinstance(envelope.get("rows"), list):
+                if (envelope.get("binding") != self.binding
+                        or not isinstance(envelope.get("rows"), list)):
                     raise ValueError("CONSTRUCTION_INFERENCE_JOURNAL_INVALID")
                 rows = envelope["rows"]
                 if envelope.get("digest") != _sha(rows):
@@ -122,6 +137,8 @@ class JournaledConstructionRouter:
                 self.rows = rows
             else:
                 self.rows = []
+            if self.position > len(self.rows):
+                raise ValueError("CONSTRUCTION_INFERENCE_JOURNAL_REWOUND")
 
     def __getattr__(self, name):
         return getattr(self.router, name)
@@ -132,6 +149,16 @@ class JournaledConstructionRouter:
             validate=lambda value: value, **kwargs)
 
     def generate_validated_structured_data(
+        self, role, messages, *, data_name, parameters, validate, infer=None, **kwargs,
+    ):
+        with self._binding_lock:
+            self._refresh()
+            return self._generate_validated_structured_data(
+                role, messages, data_name=data_name, parameters=parameters,
+                validate=validate, infer=infer, **kwargs,
+            )
+
+    def _generate_validated_structured_data(
         self, role, messages, *, data_name, parameters, validate, infer=None, **kwargs,
     ):
         """Publish one accepted answer, including when inference needs correction.
@@ -175,13 +202,32 @@ class JournaledConstructionRouter:
         try:
             tmp.write_text(_json(envelope), encoding="utf-8")
             with model_execution_publication():
-                tmp.replace(self.path)
+                with _LOCK:
+                    # A second process may have written since our last disk
+                    # read. Never replace another committed inference record.
+                    if self.path.exists():
+                        current = json.loads(self.path.read_text(encoding="utf-8"))
+                        if (current.get("binding") != self.binding
+                                or current.get("digest") != _sha(current.get("rows"))
+                                or current.get("rows") != self.rows):
+                            raise ValueError("CONSTRUCTION_INFERENCE_CONCURRENT_CONFLICT")
+                    elif self.rows:
+                        raise ValueError("CONSTRUCTION_INFERENCE_JOURNAL_REWOUND")
+                    tmp.replace(self.path)
         finally:
             tmp.unlink(missing_ok=True)
         self.rows = rows
         self.position += 1
 
     def generate_java_source(self, role, messages, *, data_name, source_frame, **kwargs):
+        with self._binding_lock:
+            self._refresh()
+            return self._generate_java_source(
+                role, messages, data_name=data_name,
+                source_frame=source_frame, **kwargs,
+            )
+
+    def _generate_java_source(self, role, messages, *, data_name, source_frame, **kwargs):
         """Replay a previously validated declaration without consuming another LLM call.
 
         A source frame, prompt, or project change changes the identity and cannot
