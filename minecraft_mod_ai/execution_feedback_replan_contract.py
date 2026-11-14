@@ -985,6 +985,17 @@ def execution_feedback_scoped(current_execute: Any) -> Any:
                         if gameplay_failure:
                             from .runtime_gameplay_feedback import save_runtime_repair_intent
                             save_runtime_repair_intent(ledger, feedback)
+                            print("RUNTIME_GAMEPLAY_REPAIR: " + json.dumps({
+                                "status": "REGENERATING_UNVERIFIED",
+                                "module_id": feedback["module_ids"][0],
+                                "acceptance_test": feedback["acceptance_test"],
+                                "attempt": sum(
+                                    value.startswith("gameplay:")
+                                    for value in seen
+                                ),
+                                "observation_sha256": _sha(
+                                    feedback["runtime_observation"]),
+                            }, ensure_ascii=False), flush=True)
                         self._mmm_execution_feedback_context = {
                             "feedback": dict(feedback),
                             "invalidation_receipt": dict(receipt),
