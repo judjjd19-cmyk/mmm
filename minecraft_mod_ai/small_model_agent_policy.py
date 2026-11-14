@@ -120,22 +120,17 @@ def _disk_rows(limit: int=128) -> list[dict[str, Any]]:
     return rows
 
 def _matches(features: Sequence[str], limit: int=3) -> list[dict[str, Any]]:
-    with _LOCK:
-        session_rows = list(_SESSION)
-    rows = [*session_rows, *_disk_rows()]
-    ranked: list[tuple[float, str, dict[str, Any]]] = []
-    seen: set[str] = set()
-    for row in rows:
-        identity = str(row.get('workflow_id', ''))
-        row_features = row.get('features')
-        if not identity or identity in seen or (not isinstance(row_features, list)):
-            continue
-        seen.add(identity)
-        score = _similarity(features, [str(item) for item in row_features])
-        if score > 0:
-            ranked.append((score, identity, row))
-    ranked.sort(key=lambda item: (-item[0], item[1]))
-    return [{'similarity': round(score, 6), 'strategy_modules': list(row.get('strategy_modules', ()))[:8], 'recovered_from': list(row.get('recovered_from', ()))[:4]} for score, _identity, row in ranked[:limit]]
+    """Do not trust planner-only memory as independent gameplay evidence.
+
+    Previous versions wrote verified_success=True after successful JSON
+    planning. Even legacy rows with that flag have no proof of an actual
+    Minecraft effect or build. No entry in this format authenticates an
+    independent runtime receipt, so all must remain diagnostic-only until
+    such evidence is attached and verified outside the planner.
+    """
+    del features, limit
+    return []
+
 
 def _strategies(features: Sequence[str], memory: Sequence[Mapping[str, Any]]) -> tuple[str, ...]:
     chosen = ['contract_first', 'dependency_first', 'observable_completion']
@@ -173,7 +168,7 @@ def _failure(exc: BaseException) -> str:
 def _policy(strategies: Sequence[str], memory: Sequence[Mapping[str, Any]], failure: str, attempt: int) -> str:
     lines = ['HOST SMALL-MODEL PLANNING POLICY:', 'Selected checks: ' + ', '.join(strategies) + '.', 'Validate exact contract, dependencies, and observable completion before finishing.', 'When breadth is too large, emit fewer complete records and continue with the cursor.']
     if memory:
-        lines.append(f"A verified workflow with similar structure exists (similarity={memory[0].get('similarity', 0)}); reuse its procedure, not its identifiers.")
+        lines.append(f"An earlier independently verified workflow with similar structure exists (similarity={memory[0].get('similarity', 0)}); reuse its procedure, not its identifiers.")
     if failure:
         recovery = _RECOVERY.get(failure, _RECOVERY['other'])
         lines.extend((f'Previous attempt failed with observed class={failure}.', 'Change procedure using: ' + ', '.join(recovery) + '.', f'Recovery attempt={attempt}.'))
@@ -187,7 +182,7 @@ def _outcome(page: Mapping[str, Any]) -> dict[str, Any]:
     return {'fields': sorted(str(key) for key in page), 'modules': count('modules'), 'assets': count('assets'), 'tests': count('acceptance_tests'), 'completed': count('completed_deliverables'), 'complete': page.get('complete') if type(page.get('complete')) is bool else None}
 
 def _record(features: Sequence[str], strategies: Sequence[str], failures: Sequence[str], page: Mapping[str, Any]) -> None:
-    row: dict[str, Any] = {'schema_version': 'mmm/small-agent-workflow-v1', 'features': list(features), 'strategy_modules': list(strategies), 'recovered_from': list(dict.fromkeys(failures))[:8], 'outcome': _outcome(page), 'verified_success': True}
+    row: dict[str, Any] = {'schema_version': 'mmm/small-agent-workflow-v1', 'features': list(features), 'strategy_modules': list(strategies), 'recovered_from': list(dict.fromkeys(failures))[:8], 'outcome': _outcome(page), 'verified_success': False, 'evidence_class': 'planner_schema_accepted_unverified'}
     encoded = json.dumps(row, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
     row['workflow_id'] = 'sha256:' + hashlib.sha256(encoded.encode('utf-8')).hexdigest()
     with _LOCK:
@@ -215,7 +210,7 @@ def _record(features: Sequence[str], strategies: Sequence[str], failures: Sequen
             _DISK_CACHE[path, 128] = (fingerprint, tuple(recent), frozenset(existing))
 
 def planner_search_width_hint(request: Mapping[str, Any] | str, stage: str, *, maximum: int) -> int | None:
-    """Estimate useful Best-of-N breadth from prior host-verified workflows.
+    """Estimate breadth only from independently verified workflow evidence.
 
     Recovery-heavy matches raise breadth; several strong clean matches suppress
     redundant decoding. Ambiguous history returns ``None`` so the deterministic risk
