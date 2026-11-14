@@ -53,7 +53,36 @@ def verify_candidate_content(job, resolved, context, spec, source=None):
     if candidate["target_path"] != spec["target_path"]:
         raise ValueError("RUNTIME_CANDIDATE_TARGET_MISMATCH")
     if source is not None and compute_content_hash(source.encode()) != candidate["output_sha256"]:
-        raise ValueError("RUNTIME_OUTPUT_NOT_EVIDENCED")
+        # A prior admitted candidate proves the original output only. A
+        # gameplay-driven correction is a NEW, still-unverified candidate.
+        # It must be linked to an actual observed failed wait_for and will
+        # undergo fresh source, JDT, Gradle and runtime verification.
+        repair_by_owner = context.get("_runtime_repair_feedback_by_owner") or {}
+        repair = (repair_by_owner.get(job.owner_module)
+                  if isinstance(repair_by_owner, dict) else None)
+        observation = (
+            repair.get("runtime_observation")
+            if isinstance(repair, dict) else None
+        )
+        if not isinstance(observation, dict):
+            raise ValueError("RUNTIME_OUTPUT_NOT_EVIDENCED")
+        before, after = observation.get("precondition"), observation.get("result")
+        if (not isinstance(before, dict) or not isinstance(after, dict)
+                or before.get("matched") is not False
+                or after.get("matched") is not False
+                or before.get("type") != after.get("type")
+                or not isinstance(repair.get("acceptance_test"), str)
+                or not repair["acceptance_test"]
+                or observation.get("module_id") != job.owner_module
+                or observation.get("acceptance_test") != repair["acceptance_test"]):
+            raise ValueError("RUNTIME_REPAIR_CANDIDATE_PROVENANCE_INVALID")
+        # The original source-hash admission is intentionally not inherited.
+        # The new output has no runtime proof until the next observed test.
+        return {
+            "status": "UNVERIFIED_RUNTIME_REPAIR_CANDIDATE",
+            "prior_candidate_sha256": candidate["output_sha256"],
+            "new_source_sha256": compute_content_hash(source.encode()),
+        }
 
 
 def validate_canonical_output(job, source, *, resolved, context, authority, target_path, anchor):
@@ -241,6 +270,15 @@ def execute_generator_job(job, *, context, router, port_registry=None, base_dir=
             project_root=base_dir, target_path=spec["target_path"], source_context=source_context,
         )
     validations = []
+    if repair_feedback is not None:
+        from .runtime_gameplay_feedback import _digest as _runtime_evidence_digest
+        validations.append({
+            "validator": "observed_runtime_repair_origin",
+            "status": "CONTEXT",
+            "owner_module": job.owner_module,
+            "observation_sha256": _runtime_evidence_digest(repair_feedback),
+            "runtime_verified": False,
+        })
     if manifest.get("resource_contract"):
         from .canonical_resource_contract import validate_resource_artifact
 
