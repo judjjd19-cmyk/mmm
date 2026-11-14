@@ -195,7 +195,11 @@ def _exact_materialized_configuration(source_records, source_name, behavior):
     verify the authored design itself.
     """
     owner = behavior.get("requirement_id")
-    matches = []
+    if not isinstance(owner, str) or not owner.strip():
+        # A source-less, model-authored summary cannot authorize a data table
+        # against a different requirement or an arbitrary record catalog.
+        return None
+    matches = {}
     for entry in source_records:
         if not isinstance(entry, Mapping):
             continue
@@ -204,17 +208,19 @@ def _exact_materialized_configuration(source_records, source_name, behavior):
             continue
         if (record.get("name") != source_name
                 or record.get("source_kind") != "authored_configuration"
-                or "value" not in record):
-            continue
-        if owner and record.get("source_requirement_id") != owner:
+                or "value" not in record
+                or record.get("source_requirement_id") != owner):
             continue
         reference = entry.get("record_ref")
-        if not isinstance(reference, str) or not reference:
+        if not isinstance(reference, str) or not reference.strip():
             continue
-        matches.append((reference, record))
+        prior = matches.get(reference)
+        if prior is not None and prior != record:
+            raise ValueError("SOURCE_RUNTIME_CONFIGURATION_SOURCE_CONFLICT: " + source_name)
+        matches[reference] = record
     if len(matches) > 1:
         raise ValueError("SOURCE_RUNTIME_CONFIGURATION_SOURCE_AMBIGUOUS: " + source_name)
-    return matches[0] if matches else None
+    return next(iter(matches.items())) if matches else None
 
 
 def _materialized_configuration_plan(record, reference, source_name, required_java_type):

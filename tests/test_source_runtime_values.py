@@ -862,3 +862,28 @@ def test_source_runtime_binding_must_explicitly_own_the_world_read():
            "observation": "assigned_table"}
     assert require_source_runtime_binding(
         {"assigned_table": row}, "assigned_table") == row
+
+
+def test_exact_configuration_duplicate_catalog_entry_is_deduplicated():
+    from minecraft_mod_ai.source_runtime_values import _exact_materialized_configuration
+    record = {"name": "assigned_table", "source_kind": "authored_configuration",
+              "source_requirement_id": "r1", "value": {"a": 1}}
+    entry = {"record_ref": "catalog[1]", "record": record}
+    result = _exact_materialized_configuration([entry, dict(entry)],
+                                               "assigned_table",
+                                               {"requirement_id": "r1"})
+    assert result == ("catalog[1]", record)
+    with pytest.raises(ValueError, match="SOURCE_CONFLICT"):
+        _exact_materialized_configuration(
+            [entry, {**entry, "record": {**record, "value": {"a": 2}}}],
+            "assigned_table", {"requirement_id": "r1"})
+
+
+def test_exact_configuration_rejects_cross_requirement_or_missing_owner():
+    from minecraft_mod_ai.source_runtime_values import _exact_materialized_configuration
+    record = {"name": "assigned_table", "source_kind": "authored_configuration",
+              "source_requirement_id": "r1", "value": {"a": 1}}
+    entries = [{"record_ref": "catalog[1]", "record": record}]
+    assert _exact_materialized_configuration(entries, "assigned_table", {}) is None
+    assert _exact_materialized_configuration(entries, "assigned_table",
+                                             {"requirement_id": "r2"}) is None
