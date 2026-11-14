@@ -45,6 +45,7 @@ _PRODUCTION_SMOKE_TESTS = (
     "tests/test_root_cause_observability.py",
     "tests/test_construction_journal_concurrent_replay.py",
     "tests/test_small_model_agent_policy_verification.py",
+    "tests/test_verifier_receipt_truth_contract.py",
 )
 
 
