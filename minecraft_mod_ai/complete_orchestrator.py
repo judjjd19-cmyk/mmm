@@ -333,13 +333,14 @@ class CompleteExecutionOptions:
             raise CompleteProductionError('allow_unverified_build must be boolean.')
         if self.allow_unverified_build and self.publish_provider:
             raise CompleteProductionError('Unverified build artifacts cannot be published.')
-        if self.allow_unverified_build and any((
-            self.run_runtime, self.run_client, self.run_mineflayer,
-            self.run_visual_review,
-        )):
+        if self.allow_unverified_build and (
+            self.run_client or self.run_visual_review
+            or self.run_runtime != self.run_mineflayer
+        ):
             raise CompleteProductionError(
-                'allow_unverified_build requires all external runtime checks disabled; '
-                'use the fully verified execution path when requesting runtime checks.'
+                'allow_unverified_build permits either build-only or real '
+                'server+Mineflayer observation, without client/visual certification. '
+                'For a verified release use the full runtime execution path.'
             )
         if self.gradle_heap_mb is not None and self.gradle_heap_mb < 512:
             raise CompleteProductionError('gradle_heap_mb must be at least 512 when supplied.')

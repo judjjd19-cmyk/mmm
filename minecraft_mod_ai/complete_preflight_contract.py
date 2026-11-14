@@ -200,14 +200,15 @@ def validate_external_execution_preflight(
     # This is only an execution-mode exception. Keep the approved proposal's
     # external_runtime_required=True and preserve unresolved release gates.
     unverified_build = getattr(options, "allow_unverified_build", False) is True
-    if unverified_build and any((
-        getattr(options, "run_runtime", False),
-        getattr(options, "run_client", False),
-        getattr(options, "run_mineflayer", False),
-        getattr(options, "run_visual_review", False),
-    )):
+    if unverified_build and (
+        getattr(options, "run_client", False)
+        or getattr(options, "run_visual_review", False)
+        or bool(getattr(options, "run_runtime", False))
+           != bool(getattr(options, "run_mineflayer", False))
+    ):
         raise CompleteProductionError(
-            "Unverified build scope cannot be combined with external runtime checks."
+            "Unverified build scope permits build-only or server+Mineflayer "
+            "gameplay observation; never partial visual/client certification."
         )
     if unverified_build and getattr(options, "publish_provider", None):
         raise CompleteProductionError(

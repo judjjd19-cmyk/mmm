@@ -78,7 +78,7 @@ def test_notebook_scope_selected_and_checked_before_model_calls():
     assert "UNVERIFIED_BUILD_SCOPE_CONFLICT" in settings
     assert "RUNTIME_EVIDENCE_PREFLIGHT" in settings
     assert "allow_unverified_build=ALLOW_UNVERIFIED_BUILD" in build
-    assert "UNVERIFIED_BUILD_ONLY explicitly selected" in build
+    assert "SERVER_MINEFLAYER_OBSERVATION" in build
 
 
 def test_production_status_preserves_unverified_evidence_and_release_gate():
@@ -88,3 +88,22 @@ def test_production_status_preserves_unverified_evidence_and_release_gate():
     assert "not normalized_unresolved" in source
     assert "if options.publish_provider and (not release_ready):" in source
     assert "status='VERIFIED' if release_ready else 'BUILT_WITH_UNRESOLVED_GATES'" in source
+
+
+def test_server_plus_mineflayer_can_observe_without_client_or_visual(tmp_path):
+    launcher = tmp_path / "fabric-server-launch.jar"
+    launcher.write_bytes(b"test-launcher")
+    proposal = SimpleNamespace(external_runtime_required=True, modules=(),
+                               acceptance_tests=())
+    options = _options(
+        run_runtime=True, run_mineflayer=True, eula_accepted=True,
+        server_launcher=str(launcher),
+        playtest_actions=({"action": "wait_for", "params": {
+            "condition": {"type": "inventory_contains", "item": "demo:test"}}},),
+    )
+    options.validate()
+    validate_external_execution_preflight(proposal, options)
+    assert not runtime_verification_passed(
+        required=True, runtime_receipt=None, playtest_receipt=None,
+        visual_receipt=None,
+    )
