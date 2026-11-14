@@ -307,6 +307,8 @@ class CompleteExecutionOptions:
     run_client: bool = True
     run_mineflayer: bool = True
     run_visual_review: bool = True
+    # Build artifact without runtime evidence; never a certified release.
+    allow_unverified_build: bool = False
     cleanup_runtime: bool = True
     eula_accepted: bool = False
     server_launcher: str | None = None
@@ -327,6 +329,18 @@ class CompleteExecutionOptions:
             raise CompleteProductionError('publish_project_id is required when publishing.')
         if self.source_only and self.publish_provider:
             raise CompleteProductionError('Source-only execution cannot publish a binary release.')
+        if type(self.allow_unverified_build) is not bool:
+            raise CompleteProductionError('allow_unverified_build must be boolean.')
+        if self.allow_unverified_build and self.publish_provider:
+            raise CompleteProductionError('Unverified build artifacts cannot be published.')
+        if self.allow_unverified_build and any((
+            self.run_runtime, self.run_client, self.run_mineflayer,
+            self.run_visual_review,
+        )):
+            raise CompleteProductionError(
+                'allow_unverified_build requires all external runtime checks disabled; '
+                'use the fully verified execution path when requesting runtime checks.'
+            )
         if self.gradle_heap_mb is not None and self.gradle_heap_mb < 512:
             raise CompleteProductionError('gradle_heap_mb must be at least 512 when supplied.')
         if self.server_memory_mb is not None and self.server_memory_mb < 1024:
