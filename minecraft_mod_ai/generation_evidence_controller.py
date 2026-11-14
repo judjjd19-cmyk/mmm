@@ -513,6 +513,18 @@ def _api_hit_exists(value: Any, *, target_path: str | None) -> bool:
     hits = value.get("hits")
     if not isinstance(hits, Sequence) or isinstance(hits, (str, bytes, bytearray)):
         return False
+    receipt = value.get("receipt")
+    if not isinstance(receipt, Mapping):
+        return False
+    count = receipt.get("result_count")
+    if type(count) is not int or count < 1 or count != len(hits):
+        return False
+    provider = value.get("source_backend")
+    if provider == "current_project_source":
+        if receipt.get("status") != "FOUND":
+            return False
+    elif receipt.get("schema_version") != "mmm/rag-search-receipt-v1":
+        return False
 
     def safe_path(raw):
         if not isinstance(raw, str) or not raw.strip():
@@ -532,6 +544,19 @@ def _api_hit_exists(value: Any, *, target_path: str | None) -> bool:
             continue
         path = safe_path(hit.get("source_path") or hit.get("path"))
         if not path or (target and path == target):
+            continue
+        metadata = hit.get("metadata")
+        if not isinstance(metadata, Mapping):
+            continue
+        required = ("minecraft_version", "loader", "mapping_namespace", "java_version")
+        if any(not isinstance(metadata.get(key), str) or not metadata[key].strip()
+               for key in required):
+            continue
+        source_digest = hit.get("sha256")
+        chunk_identity = hit.get("chunk_id")
+        fingerprint = source_digest if source_digest is not None else chunk_identity
+        if (not isinstance(fingerprint, str)
+                or re.fullmatch(r"(?:sha256:)?[0-9a-f]{64}", fingerprint) is None):
             continue
         if any(_QUALIFIED_API_RE.search(text) for text in _text_fields(hit)):
             return True

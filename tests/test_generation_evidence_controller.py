@@ -585,9 +585,14 @@ def test_code_rag_source_hit_requires_distinct_attributable_source():
     target = "src/main/java/example/Target.java"
     genuine = {
         "schema_version": "mmm/code-rag-result-v1",
+        "source_backend": "current_project_source",
+        "receipt": {"status": "FOUND", "result_count": 1},
         "hits": [{
             "source_path": "src/main/java/example/Reference.java",
             "text": "import net.minecraft.world.item.Item;",
+            "sha256": "a" * 64,
+            "metadata": {"minecraft_version": "26.2", "loader": "fabric",
+                         "mapping_namespace": "official", "java_version": "21"},
         }],
     }
     assert controller.authoritative_java_evidence(genuine, target_path=target)
@@ -613,10 +618,55 @@ def test_code_rag_receipt_warnings_block_even_source_looking_hits():
     value = {
         "schema_version": "mmm/code-rag-result-v1",
         "hits": [{"source_path": "src/main/java/example/Reference.java",
-                  "text": "import net.minecraft.world.item.Item;"}],
+                  "text": "import net.minecraft.world.item.Item;",
+                  "chunk_id": "sha256:" + "f" * 64,
+                  "metadata": {"minecraft_version": "26.2", "loader": "fabric",
+                               "mapping_namespace": "official", "java_version": "21"}}],
         "receipt": {"schema_version": "mmm/rag-search-receipt-v1",
-                    "warnings": ["insufficient_coverage"]},
+                    "result_count": 1, "warnings": ["insufficient_coverage"]},
     }
     diagnostic = controller.authoritative_java_evidence_diagnostic(value)
     assert not diagnostic["accepted"]
     assert diagnostic["reason"] == "QUALITY_WARNING"
+
+
+def test_unattributed_code_rag_hit_cannot_become_version_api_authority():
+    hit = {"source_path": "src/main/java/example/Example.java",
+           "text": "import net.minecraft.world.item.Item;",
+           "metadata": {"minecraft_version": "26.2", "loader": "fabric",
+                        "mapping_namespace": "official", "java_version": "21"}}
+    base = {"schema_version": "mmm/code-rag-result-v1",
+            "source_backend": "current_project_source",
+            "receipt": {"status": "FOUND", "result_count": 1}}
+    for modified in (
+        hit, {**hit, "sha256": "invalid"},
+        {**hit, "sha256": "a" * 64, "metadata": {}},
+    ):
+        assert not controller.authoritative_java_evidence(
+            {**base, "hits": [modified]},
+        )
+    assert not controller.authoritative_java_evidence({
+        **base, "receipt": {"status": "FOUND", "result_count": 999},
+        "hits": [{**hit, "sha256": "a" * 64}],
+    })
+
+
+def test_indexed_versioned_api_hit_requires_search_receipt():
+    hit = {
+        "source_path": "reference/Source.java",
+        "text": "import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;",
+        "chunk_id": "sha256:" + "a" * 64,
+        "metadata": {"minecraft_version": "26.2", "loader": "fabric",
+                     "mapping_namespace": "official", "java_version": "21",
+                     "source_commit": "my-verified-source", "license": "project-local"},
+    }
+    payload = {
+        "schema_version": "mmm/code-rag-result-v1",
+        "hits": [hit],
+        "receipt": {"schema_version": "mmm/rag-search-receipt-v1",
+                    "result_count": 1, "warnings": []},
+    }
+    assert controller.authoritative_java_evidence(payload)
+    assert not controller.authoritative_java_evidence({
+        **payload, "receipt": {"result_count": 1, "warnings": []},
+    })
