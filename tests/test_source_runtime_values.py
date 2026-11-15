@@ -28,6 +28,8 @@ class DataRouter:
         self.calls.append((data_name, messages, parameters))
         if data_name.startswith("runtime_value_kind_"):
             return {"source_kind": self.source_kind}
+        if data_name.startswith("runtime_value_format_"):
+            return {"format": "json_data"}
         if data_name.startswith("runtime_value_config_"):
             return {"json_value": self.payload}
         if data_name.startswith("runtime_value_live_"):
@@ -759,6 +761,8 @@ def test_symbolic_resource_fallback_authors_bounded_flat_data_and_replays(tmp_pa
             self.calls.append((data_name, messages, parameters))
             if data_name.startswith("runtime_value_kind_"):
                 return {"source_kind": "authored_configuration"}
+            if data_name.startswith("runtime_value_format_"):
+                return {"format": "json_data"}
             if data_name.startswith("runtime_value_config_") and sum(
                 name.startswith("runtime_value_config_") for name, *_ in self.calls) == 1:
                 return {"json_value": "registry_identifier"}
@@ -822,6 +826,8 @@ def test_repeated_rejected_runtime_data_cannot_consume_long_retry_sequence():
             self.calls.append((data_name, messages, parameters))
             if data_name.startswith("runtime_value_kind_"):
                 return {"source_kind": "authored_configuration"}
+            if data_name.startswith("runtime_value_format_"):
+                return {"format": "json_data"}
             return {"json_value": "same_registry_identifier"}
 
     router = AlwaysBadData()

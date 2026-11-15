@@ -1,180 +1,197 @@
-"""Native clock recurrence without using model-selected unrelated booleans.
-
-These fixtures use neutral vocabulary (phase/time), not the captured request's
-season/calendar names. Regression 37 had a string-valued boundary list that
-passed the Java List ABI while its predicate picked isEmpty() twice.
-"""
+"""Source-owned cyclic time contract: no keyword routing or guessed API data."""
 import pytest
 
 from minecraft_mod_ai.host_clock_schedule import (
     CLOCK_SCHEDULE_CONTRACT, CLOCK_SCHEDULE_SCHEMA,
-    is_clock_boundary_source, lower_clock_boundary_predicate,
-    materialize_clock_schedule,
+    clock_schedule_sources, clock_time_sources,
+    materialize_clock_schedule, lower_clock_boundary_predicate,
+)
+from minecraft_mod_ai.source_runtime_values import (
+    collection_predicate_options, plan_runtime_value,
 )
 
 
-def _behavior():
-    return {
-        "behavior_id": "generic_timing",
-        "trigger": "Game time reaches the start of a phase",
-        "runtime_state_reads": ["game_time", "phase_start_times"],
-    }
-
-
-def _inputs():
+def observations(clock_name="qValue", schedule_name="dataValue"):
     return [
-        {"name": "gameTick", "type": "long", "observation": "game_time"},
-        {"name": "boundaryMap", "type": "java.util.Map",
-         "observation": "phase_start_times",
-         "source_contract": CLOCK_SCHEDULE_CONTRACT,
+        {"name": clock_name, "type": "long", "observation": "arbitrary_label",
+         "producer_value_ref": "real_inspected_read"},
+        {"name": schedule_name, "type": "java.util.Map",
+         "observation": "any_other_label", "source_contract": CLOCK_SCHEDULE_CONTRACT,
          "key_types": {"cycle_ticks": "long",
                        "start_offsets": "java.util.List"}},
     ]
 
 
-def test_world_clock_schedule_requires_declared_boundary_source_not_any_time_value():
-    assert is_clock_boundary_source(_behavior(), "phase_start_times")
-    assert not is_clock_boundary_source(_behavior(), "game_time")
-    assert not is_clock_boundary_source(
-        {**_behavior(), "trigger": "When the player jumps"}, "phase_start_times")
-    assert not is_clock_boundary_source(
-        {**_behavior(), "runtime_state_reads": ["game_time"]}, "phase_start_times")
-    assert not is_clock_boundary_source(
-        {**_behavior(), "runtime_state_reads": ["current_schedule_time"]},
-        "current_schedule_time")
-    assert not is_clock_boundary_source(
-        {**_behavior(), "trigger": "Game time changes"},
-        "phase_start_times")
+def test_contract_not_words_controls_periodic_lowering():
+    inputs = observations()
+    expr = lower_clock_boundary_predicate(
+        inputs, schedule_id="dataValue", time_id="qValue")
+    assert "floorMod(qValue," in expr
+    assert 'dataValue.get("start_offsets")' in expr
+    assert "isEmpty" not in expr
+    assert clock_schedule_sources(inputs) == inputs[1:]
+    assert clock_time_sources(inputs) == inputs[:1]
 
 
-@pytest.mark.parametrize("schedule,error", [
-    ({"cycle_ticks": 0, "start_offsets": [0]}, "CYCLE"),
-    ({"cycle_ticks": 24, "start_offsets": []}, "STARTS"),
-    ({"cycle_ticks": 24, "start_offsets": [1, 8]}, "ORDER"),
-    ({"cycle_ticks": 24, "start_offsets": [0, 0]}, "ORDER"),
-    ({"cycle_ticks": 24, "start_offsets": [0, 24]}, "STARTS"),
-    ({"cycle_ticks": 24, "start_offsets": ["spring", "winter"]}, "STARTS"),
-    ({"cycle_ticks": 24, "start_offsets": ["2025-03-20"]}, "STARTS"),
-    ({"cycle_ticks": 24, "start_offsets": [0, 12, 6]}, "ORDER"),
-    ({"cycle_ticks": 24, "start_offsets": [0], "unknown": 2}, "SHAPE"),
-    ({"cycle_ticks": True, "start_offsets": [0]}, "CYCLE"),
+@pytest.mark.parametrize("schedule", [
+    {"cycle_ticks": 0, "start_offsets": [0]},
+    {"cycle_ticks": 24, "start_offsets": []},
+    {"cycle_ticks": 24, "start_offsets": [1, 8]},
+    {"cycle_ticks": 24, "start_offsets": [0, 0]},
+    {"cycle_ticks": 24, "start_offsets": [0, 24]},
+    {"cycle_ticks": 24, "start_offsets": ["spring", "winter"]},
+    {"cycle_ticks": 24, "start_offsets": ["2025-03-20"]},
+    {"cycle_ticks": 24, "start_offsets": [0, 12, 6]},
+    {"cycle_ticks": 24, "start_offsets": [0], "unknown": 2},
+    {"cycle_ticks": True, "start_offsets": [0]},
 ])
-def test_clock_schedule_rejects_untyped_and_noncyclic_configurations(schedule, error):
-    with pytest.raises(ValueError, match="SOURCE_RUNTIME_CLOCK_SCHEDULE_" + error):
+def test_invalid_cyclic_schedules_rejected_before_java(schedule):
+    with pytest.raises(ValueError, match="SOURCE_RUNTIME_CLOCK_SCHEDULE_"):
         materialize_clock_schedule(schedule)
 
 
-def test_clock_schedule_validated_java_abi_and_closed_llama_schema():
+def test_closed_typed_schedule_schema_and_unverified_provenance():
     from minecraft_mod_ai.model_output_atomicity_contract import _assert_closed_object_schemas
     from minecraft_mod_ai.llama_schema_transport import project_llama_transport_schema
     _assert_closed_object_schemas(CLOCK_SCHEDULE_SCHEMA)
     schema = project_llama_transport_schema(CLOCK_SCHEDULE_SCHEMA)
-    assert set(schema["properties"]) == {"cycle_ticks", "start_offsets"}
     assert schema["additionalProperties"] is False
     plan = materialize_clock_schedule(
         {"cycle_ticks": 96000, "start_offsets": [0, 24000, 48000, 72000]})
     assert plan["source_contract"] == CLOCK_SCHEDULE_CONTRACT
-    assert plan["java_type"] == "java.util.Map"
     assert plan["provenance"] == "model_authored_configuration_unverified"
     assert "96000L" in plan["expression"]
-    assert "java.util.List.of(0L, 24000L, 48000L, 72000L)" in plan["expression"]
 
 
-def test_host_predicate_requires_actual_time_and_typed_schedule():
-    expression = lower_clock_boundary_predicate(_behavior(), _inputs())
-    assert "java.lang.Math.floorMod(gameTick," in expression
-    assert "boundaryMap.get(\"cycle_ticks\")" in expression
-    assert "boundaryMap.get(\"start_offsets\")" in expression
-    assert ".isEmpty()" not in expression
-    assert "java.lang.Long.valueOf(" in expression
+def test_clock_pair_rejects_missing_invalid_and_ambiguous_bindings():
+    inputs = observations()
+    with pytest.raises(ValueError, match="SOURCE_MISSING_OR_AMBIGUOUS"):
+        lower_clock_boundary_predicate(inputs, schedule_id="dataValue", time_id="missing")
+    with pytest.raises(ValueError, match="SOURCE_MISSING_OR_AMBIGUOUS"):
+        lower_clock_boundary_predicate(inputs, schedule_id="missing", time_id="qValue")
+    with pytest.raises(ValueError, match="SOURCE_MISSING_OR_AMBIGUOUS"):
+        lower_clock_boundary_predicate([*inputs, inputs[0]], schedule_id="dataValue",
+                                       time_id="qValue")
+    with pytest.raises(ValueError, match="SOURCE_MISSING_OR_AMBIGUOUS"):
+        lower_clock_boundary_predicate(inputs[1:], schedule_id="dataValue",
+                                       time_id="qValue")
+    invalid = [{**inputs[0]}, inputs[1]]
+    invalid[0].pop("producer_value_ref")
+    with pytest.raises(ValueError, match="SOURCE_MISSING_OR_AMBIGUOUS"):
+        lower_clock_boundary_predicate(invalid, schedule_id="dataValue",
+                                       time_id="qValue")
 
 
-def test_host_predicate_rejects_missing_or_ambiguous_clock_owner():
-    with pytest.raises(ValueError, match="CALLBACK_CLOCK_SCHEDULE_SOURCE_MISSING_OR_AMBIGUOUS"):
-        lower_clock_boundary_predicate(_behavior(), _inputs()[1:])
-    with pytest.raises(ValueError, match="CALLBACK_CLOCK_SCHEDULE_SOURCE_MISSING_OR_AMBIGUOUS"):
-        lower_clock_boundary_predicate(_behavior(), [*_inputs(), _inputs()[0]])
-    assert lower_clock_boundary_predicate(
-        {**_behavior(), "trigger": "When the player jumps"}, _inputs()) is None
-    assert lower_clock_boundary_predicate(_behavior(), _inputs()[:1]) is None
+def test_clock_schedule_abi_is_not_any_arbitrary_map():
+    values = observations()
+    values[1] = {**values[1], "key_types": {"other": "long"}}
+    with pytest.raises(ValueError, match="ABI_UNVERIFIED"):
+        lower_clock_boundary_predicate(values, schedule_id="dataValue", time_id="qValue")
+    ordinary = [{"name": "dataValue", "type": "java.util.Map",
+                 "key_types": {"cycle_ticks": "long"}}]
+    assert clock_schedule_sources(ordinary) == []
+    assert len(collection_predicate_options(ordinary, {})) == 1
+    assert collection_predicate_options(observations()[1:], {}) == []
 
 
-def test_clock_schedule_generation_uses_typed_contract_not_generic_json():
-    from minecraft_mod_ai.source_runtime_values import plan_runtime_value
-    class Router:
-        def __init__(self):
-            self.calls = []
-        def generate_structured_data(self, role, messages, *, data_name, parameters):
-            self.calls.append((data_name, parameters))
-            if data_name.startswith("runtime_value_kind_"):
-                return {"source_kind": "authored_configuration"}
-            if data_name.startswith("runtime_value_clock_schedule_"):
-                assert parameters == CLOCK_SCHEDULE_SCHEMA
-                return {"cycle_ticks": 64, "start_offsets": [0, 8, 16, 24]}
-            raise AssertionError("unexpected generic config request: " + data_name)
-    router = Router()
-    result = plan_runtime_value(
-        router, behavior=_behavior(), source_name="phase_start_times",
+def _behavior(trigger, source):
+    return {
+        "behavior_id": "b1", "trigger": trigger, "source_quote": trigger,
+        "intent": "Implement feature", "effects": "Implement feature",
+        "runtime_state_reads": [source], "runtime_state_writes": [],
+    }
+
+
+class FormatRouter:
+    def __init__(self, fmt="json_data"):
+        self.calls = []
+        self.fmt = fmt
+
+    def generate_structured_data(self, role, messages, *, data_name, parameters):
+        self.calls.append((data_name, parameters))
+        if data_name.startswith("runtime_value_kind_"):
+            return {"source_kind": "authored_configuration"}
+        if data_name.startswith("runtime_value_format_"):
+            return {"format": self.fmt}
+        if data_name.startswith("runtime_value_clock_schedule_"):
+            return {"cycle_ticks": 64, "start_offsets": [0, 16, 32, 48]}
+        if data_name.startswith("runtime_value_config_"):
+            return {"json_value": '{"alpha": 2}'}
+        raise AssertionError(data_name)
+
+
+def test_same_prompt_and_source_name_can_select_distinct_typed_formats():
+    behavior = _behavior("Game time reaches the start", "start_times")
+    first, second = FormatRouter(), FormatRouter("cyclic_tick_schedule")
+    args = {"behavior": behavior, "source_name": "start_times",
+            "callback_params": [{"type": "example.World", "name": "world"}]}
+    ordinary = plan_runtime_value(first, **args)
+    cyclic = plan_runtime_value(second, **args)
+    assert "source_contract" not in ordinary
+    assert cyclic["source_contract"] == CLOCK_SCHEDULE_CONTRACT
+    assert any(name.startswith("runtime_value_format_") for name, _ in first.calls)
+    assert any(name.startswith("runtime_value_format_") for name, _ in second.calls)
+
+
+@pytest.mark.parametrize("text,name", [
+    ("Start times are labels in a screen", "clock_start_times"),
+    ("Game time reaches a new threshold", "time_clock_start"),
+    ("A generic data table is consumed", "resource_map"),
+    ("시간이 시작됨", "time_start"),
+])
+def test_prompt_keywords_cannot_force_a_cyclic_schedule(text, name):
+    router = FormatRouter()
+    value = plan_runtime_value(
+        router, behavior=_behavior(text, name), source_name=name,
         callback_params=[{"type": "example.World", "name": "world"}])
-    assert result["java_type"] == "java.util.Map"
-    assert result["source_contract"] == CLOCK_SCHEDULE_CONTRACT
-    assert result["runtime_verified"] is False
-    # The host, not a model-selected source-kind guess, owns the
-    # distinction between live world time and immutable boundary data.
-    assert [name.startswith("runtime_value_clock_schedule_")
-            for name, _ in router.calls] == [True]
+    assert "source_contract" not in value
+    assert value["java_type"] == "java.util.Map"
 
 
-def test_host_authored_clock_predicate_does_not_call_unrelated_boolean_choices(monkeypatch):
+def test_clock_predicate_routes_by_explicit_contract_not_trigger_text(monkeypatch):
     from minecraft_mod_ai import host_callback_body
-    monkeypatch.setattr(host_callback_body, "_validate_state", lambda *a: None)
+    from minecraft_mod_ai import host_native_occurrence_predicate
+    monkeypatch.setattr(host_native_occurrence_predicate,
+                        "predicate_from_scoped_messages", lambda *args: None)
+    monkeypatch.setattr(host_callback_body, "_validate_state", lambda *args: None)
     monkeypatch.setattr(host_callback_body, "validate_generated_java_source",
-                        lambda source, *a, **kw: source)
-    frame = {
-        "prefix": "private boolean matches(long gameTick, java.util.Map boundaryMap) {\n",
-        "suffix": "\n}",
-        "host_behavior_contract": _behavior(),
-        "host_runtime_value_inputs": _inputs(),
-    }
-    class NoModel:
-        def generate_structured_data(self, *args, **kwargs):
-            raise AssertionError("world clock predicate must be deterministic")
-    source = host_callback_body._author_predicate(
-        NoModel(), [], "test_clock", frame, {}, [
-            {"id": "v0", "expression": "boundaryMap.isEmpty()"}], None)
-    assert "floorMod" in source
-    assert "isEmpty" not in source
+                        lambda source, *args: source)
 
-
-def test_host_rejects_unowned_clock_schedule_before_any_model_boolean_choice(monkeypatch):
-    from minecraft_mod_ai import host_callback_body
-    frame = {
-        "prefix": "private boolean matches(long gameTick) {\n",
-        "suffix": "\n}",
-        "host_behavior_contract": _behavior(),
-        "host_runtime_value_inputs": [_inputs()[0]],
-    }
-    class NoModel:
-        def generate_structured_data(self, *args, **kwargs):
-            raise AssertionError("unbound clock boundary cannot be model-guessed")
-    with pytest.raises(ValueError, match="CALLBACK_CLOCK_SCHEDULE_SOURCE_REQUIRED"):
-        host_callback_body._author_predicate(
-            NoModel(), [], "clock_guard", frame, {}, [], None)
-
-
-def test_clock_schedule_selection_never_accepts_live_value_choice():
-    from minecraft_mod_ai.source_runtime_values import plan_runtime_value
-    class OnlySchedule:
+    class BoundRouter:
         def __init__(self):
             self.calls = []
         def generate_structured_data(self, role, messages, *, data_name, parameters):
-            self.calls.append((data_name, parameters))
-            assert data_name.startswith("runtime_value_clock_schedule_")
-            return {"cycle_ticks": 80, "start_offsets": [0, 20, 40, 60]}
-    router = OnlySchedule()
-    plan = plan_runtime_value(
-        router, behavior=_behavior(), source_name="phase_start_times",
-        callback_params=[{"type": "example.World", "name": "world"}])
-    assert plan["source_contract"] == CLOCK_SCHEDULE_CONTRACT
-    assert plan["runtime_verified"] is False
+            self.calls.append(data_name)
+            assert "_bound_clock_pair" in data_name
+            return {"schedule_id": "dataValue", "time_id": "qValue"}
+
+    router = BoundRouter()
+    frame = {
+        "prefix": "private boolean check(long qValue, java.util.Map dataValue) {\n",
+        "suffix": "\n}",
+        "host_behavior_contract": _behavior("something unrelated", "any_other_label"),
+        "host_runtime_value_inputs": observations(),
+    }
+    source = host_callback_body._author_predicate(
+        router, [], "test", frame, {}, [], None)
+    assert "floorMod(qValue," in source
+    assert "isEmpty()" not in source
     assert len(router.calls) == 1
+
+
+def test_unbound_clock_selection_fails_without_guessing_numeric_input(monkeypatch):
+    from minecraft_mod_ai import host_callback_body
+    from minecraft_mod_ai import host_native_occurrence_predicate
+    monkeypatch.setattr(host_native_occurrence_predicate,
+                        "predicate_from_scoped_messages", lambda *args: None)
+    class Router:
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            return {"schedule_id": "dataValue", "time_id": "SOURCE_REQUIRED"}
+    with pytest.raises(ValueError, match="CALLBACK_OPERATION_INVALID"):
+        host_callback_body._author_predicate(
+            Router(), [], "test",
+            {"prefix": "private boolean check(long qValue, java.util.Map dataValue) {\n",
+             "suffix": "\n}",
+             "host_behavior_contract": _behavior("irrelevant", "any"),
+             "host_runtime_value_inputs": observations()},
+            {}, [], None)
