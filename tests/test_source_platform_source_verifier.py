@@ -127,3 +127,27 @@ def test_lifecycle_cannot_claim_source_work_after_unconditional_exit(exit_statem
                              exit_statement + " this." + name + "();")
     with pytest.raises(ValueError, match="SOURCE_PLATFORM_REQUIRED_MEMBER_NOT_CALLED"):
         verify_source_platform_source(altered, spec)
+
+
+def test_source_record_content_change_invalidates_old_method_proof():
+    source, spec, original_name = _source_and_spec()
+    records = json.loads(spec["bindings"]["source_platform_records_json"])
+    records[0]["record"]["purpose"] = "A different requested effect"
+    changed_spec = {**spec, "bindings": {
+        **spec["bindings"], "source_platform_records_json": json.dumps(records),
+    }}
+    changed_name = source_platform_units(records, side="COMMON")[0]["name"]
+    assert changed_name != original_name
+    with pytest.raises(ValueError, match="SOURCE_PLATFORM_REQUIRED_MEMBER_MISSING"):
+        verify_source_platform_source(source, changed_spec)
+
+
+def test_source_record_key_order_does_not_change_method_identity():
+    records = [{"record_ref": "resources_and_ui.data_resources[1]",
+                "record": {"purpose": "record", "kind": "free text",
+                           "source_requirement_id": "r"}}]
+    rearranged = [{"record": {
+        "source_requirement_id": "r", "kind": "free text", "purpose": "record",
+    }, "record_ref": "resources_and_ui.data_resources[1]"}]
+    assert source_platform_units(records, side="COMMON")[0]["name"] == (
+        source_platform_units(rearranged, side="COMMON")[0]["name"])

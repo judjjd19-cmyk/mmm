@@ -31,7 +31,16 @@ def source_platform_units(encoded, *, side):
         observed.add(name)
         if name.startswith("resources_and_ui.displayed_state[") and str(side).upper() != "CLIENT":
             raise ValueError("SOURCE_PLATFORM_UNIT_SIDE_MISMATCH: " + name)
-        method = "linkSourceRecord" + hashlib.sha256(name.encode()).hexdigest()[:20]
+        # The original source record, not merely its row number, owns the
+        # method identity. A changed requirement must invalidate stale Java
+        # members even if the record index remains the same.
+        canonical = json.dumps(
+            {"record_ref": name, "record": dict(record)},
+            ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+            allow_nan=False,
+        )
+        method = "linkSourceRecord" + hashlib.sha256(
+            canonical.encode("utf-8")).hexdigest()[:20]
         units.append({
             "kind": "method",
             "name": method,
