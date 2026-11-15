@@ -17,6 +17,27 @@ from typing import Any
 
 _STATE_IDENTIFIER_PATTERN = r"^[A-Za-z_][A-Za-z0-9_]*$"
 _STATE_SCALAR_TYPES = ("boolean", "int", "long", "double", "string")
+# Only these ownership scopes can be materialized from host-verified callback
+# input types. A UI name, Java class, team or entity ID is *not* by itself
+# an instance identity for a state write. Canonical stored designs may retain
+# custom owners, but automatic small-model authoring cannot invent one.
+CALLBACK_STATE_SCOPE_CHOICES = ("server", "world", "dimension", "player")
+CALLBACK_STATE_GLOBAL_SCOPES = frozenset({"server", "global", "system"})
+CALLBACK_STATE_REACHABLE_SCOPES = frozenset(CALLBACK_STATE_SCOPE_CHOICES) | CALLBACK_STATE_GLOBAL_SCOPES
+
+
+def model_callback_state_owner_schema(schema):
+    """Limit automatic planner choices to scopes the host can actually bind."""
+    result = deepcopy(dict(schema))
+    result["type"] = "string"
+    result["enum"] = list(CALLBACK_STATE_SCOPE_CHOICES)
+    result["description"] = (
+        "Persistent owner ID scope, NOT a screen/menu/window/controller class. "
+        "server is global, world/dimension require an actual world receiver, "
+        "player requires a verified player receiver. An unrelated custom "
+        "entity owner requires a separately verified identity producer."
+    )
+    return result
 _STATE_INTEGER_PATTERN = r"[-+]?[0-9]+"
 _STATE_NUMBER_PATTERN = r"[-+]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][-+]?[0-9]+)?"
 _STATE_EXECUTABLE_FIELDS = {

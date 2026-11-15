@@ -176,6 +176,9 @@ def _state_scalar_schema(
     """Narrow scalar state fields from already-fixed host context when possible."""
 
     result = deepcopy(dict(schema))
+    if concern == "variables" and field == "owner":
+        from .structured_state_runtime import model_callback_state_owner_schema
+        return model_callback_state_owner_schema(result)
     if concern == "variables" and field == "default":
         family = str(current_row.get("type") or "").strip().casefold()
         return state_variable_default_schema(family)

@@ -429,3 +429,130 @@ def reconcile_behavior_state(router, plan):
     }), flush=True)
     return replace(plan, request_scope=scope, structured_sections=sections,
                    typed_plan_ir=typed_plan)
+
+
+def rebind_unreachable_callback_state_owners(router, plan):
+    """Resolve stale model-authored UI/custom state scopes BEFORE Java jobs exist.
+
+    This is an explicit semantic design decision, not an invented accessor or
+    a silent conversion to server-global storage. A custom entity identity can
+    be selected as a required source obligation, in which case we stop before
+    an hours-long build instead of converting it to another entity.
+    """
+    from .structured_state_runtime import (
+        CALLBACK_STATE_REACHABLE_SCOPES, CALLBACK_STATE_SCOPE_CHOICES,
+    )
+
+    scope = deepcopy(plan.request_scope)
+    behaviors = tuple(scope.get("behavior_requirements") or ())
+    if not behaviors:
+        return plan
+    references = {}
+    for b in behaviors:
+        if not isinstance(b, dict):
+            continue
+        for field in ("state_reads", "state_writes"):
+            for name in b.get(field) or ():
+                references.setdefault(name, []).append({
+                    "access": field,
+                    "intent": b.get("intent", ""),
+                    "trigger": b.get("trigger", ""),
+                    "effects": b.get("effects", ""),
+                    "source_quote": b.get("source_quote", ""),
+                })
+    if not references:
+        return plan
+
+    sections = deepcopy(plan.structured_sections)
+    specification = (sections.get("state_model") or {}).get("specification")
+    if not isinstance(specification, dict):
+        raise ValueError("CALLBACK_STATE_SCOPE_CANONICAL_SPECIFICATION_REQUIRED")
+    variables = specification.get("variables")
+    if not isinstance(variables, list):
+        raise ValueError("CALLBACK_STATE_SCOPE_CANONICAL_VARIABLES_REQUIRED")
+    unresolved = [
+        row for row in variables
+        if isinstance(row, dict) and row.get("name") in references
+        and row.get("owner") not in CALLBACK_STATE_REACHABLE_SCOPES
+    ]
+    if not unresolved:
+        return plan
+
+    # A complete model-authored state variable can have a valid *identifier*
+    # for its owner while lacking any callable owner instance. Source
+    # generation cannot repair this after the state-store ABI is frozen.
+    from .construction_behavior_checkpoint import BehaviorPlanningCheckpoint
+
+    checkpoint = BehaviorPlanningCheckpoint(scope, router)
+    identity = _digest({
+        "schema": "mmm/callback-state-scope-design-v1",
+        "variables": variables, "behaviors": behaviors,
+        "request": plan.requested_prompt,
+    })
+    path = (checkpoint.root / "state-owner-scopes" / (identity + ".json")
+            if checkpoint.enabled else None)
+    evidence = {}
+    with checkpoint.claim():
+        stored = _read_checkpoint(path, identity) if path is not None else {}
+        accepted = {key: json.loads(value) for key, value in stored.items()}
+        for row in unresolved:
+            name = row["name"]
+            record = accepted.get(name)
+            if record is None:
+                context = {
+                    "original_user_request": plan.requested_prompt,
+                    "canonical_state_variable": row,
+                    "original_owner_label": row["owner"],
+                    "required_callback_uses": references[name],
+                    "verified_scope_choices": list(CALLBACK_STATE_SCOPE_CHOICES),
+                    "custom_identity_option": "requires_runtime_owner",
+                }
+                chosen = _choose(router, "owner", {
+                    "type": "string",
+                    "enum": [*CALLBACK_STATE_SCOPE_CHOICES, "requires_runtime_owner"],
+                }, context)
+                record = {
+                    "name": name,
+                    "original_owner": row["owner"],
+                    "resolved_scope": chosen,
+                    "semantic_status": "model_authored_owner_rebinding_unverified",
+                }
+                accepted[name] = record
+                if path is not None:
+                    _save_checkpoint(path, identity, {
+                        key: json.dumps(value, ensure_ascii=False, sort_keys=True)
+                        for key, value in accepted.items()
+                    })
+            if (not isinstance(record, dict) or record.get("name") != name
+                    or record.get("original_owner") != row["owner"]
+                    or record.get("resolved_scope") not in (
+                        *CALLBACK_STATE_SCOPE_CHOICES, "requires_runtime_owner")):
+                raise ValueError("CALLBACK_STATE_SCOPE_REPLAY_DRIFT: " + name)
+            chosen = record["resolved_scope"]
+            if chosen == "requires_runtime_owner":
+                raise ValueError(
+                    "CALLBACK_CUSTOM_STATE_IDENTITY_SOURCE_REQUIRED: " + name
+                    + " (" + str(row["owner"]) + ")"
+                )
+            evidence[name] = record
+
+    for row in unresolved:
+        row["owner"] = evidence[row["name"]]["resolved_scope"]
+    for key, binding in (scope.get("behavior_state_bindings") or {}).items():
+        if not isinstance(binding, dict):
+            continue
+        target = binding.get("state_name")
+        if target in evidence and binding.get("binding") == "new_scalar_state":
+            existing = binding.get("variable")
+            if not isinstance(existing, dict):
+                raise ValueError("CALLBACK_STATE_SCOPE_SCALAR_BINDING_INVALID: " + key)
+            existing["owner"] = evidence[target]["resolved_scope"]
+    specification["variables"] = variables
+    validate_structured_state_section(specification)
+    scope["callback_state_owner_rebindings"] = {
+        **scope.get("callback_state_owner_rebindings", {}), **evidence
+    }
+    return replace(
+        plan, structured_sections=sections, request_scope=scope,
+        typed_plan_ir=_rebind_state_stores(plan, sections),
+    )
