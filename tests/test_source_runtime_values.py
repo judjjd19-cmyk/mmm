@@ -831,3 +831,19 @@ def test_symbolic_reference_is_not_accepted_as_data():
     with pytest.raises(ValueError, match="REFERENCE_NOT_VALUE"):
         _configuration_value("named_resource_only", "some_missing_data", None)
 
+def test_closed_tree_output_schema_respects_model_atomicity_and_llama_projection():
+    from minecraft_mod_ai.source_runtime_values import _CONFIG_DOCUMENT_REPAIR_SCHEMA
+    from minecraft_mod_ai.model_output_atomicity_contract import (
+        _assert_closed_object_schemas,
+        _assert_no_host_only_model_constraints,
+    )
+    from minecraft_mod_ai.llama_schema_transport import project_llama_transport_schema
+    schema = _CONFIG_DOCUMENT_REPAIR_SCHEMA
+    _assert_closed_object_schemas(schema)
+    _assert_no_host_only_model_constraints(schema, surface="runtime_value_repair")
+    projection = project_llama_transport_schema(schema)
+    assert projection["properties"]["nodes"]["items"]["additionalProperties"] is False
+    assert set(projection["properties"]["nodes"]["items"]["properties"]) == {
+        "path", "kind", "text",
+    }
+
