@@ -1124,6 +1124,11 @@ def build_authored_design_coverage_receipt(
 
                     assert_canonical_java_target(source_text, specification)
                     continue
+                # Artifact replay can bypass construction-time checks. Re-prove
+                # exact source-platform members against the CURRENT approved
+                # record ledger before accepting even a hash-valid Java artifact.
+                from .source_platform_member_units import verify_source_platform_source
+                verify_source_platform_source(source_text, specification)
                 authorship = json.loads(_authored_source_path(project_root, relative).read_text(encoding='utf-8'))
                 coverage = json.loads(_coverage_path(project_root, requirements[0]).read_text(encoding='utf-8'))
                 source_sha = hashlib.sha256(source.read_bytes()).hexdigest()
