@@ -48,6 +48,21 @@ def source_platform_units(encoded, *, side):
     return units
 
 
+def required_source_platform_units(spec, *, host_mode):
+    """Include every bound source job, independent of direct/repair engine."""
+    if not host_mode:
+        return []
+    bindings = spec.get("bindings") or {}
+    if not isinstance(bindings, Mapping):
+        raise ValueError("SOURCE_PLATFORM_UNIT_BINDINGS_INVALID")
+    if not (bindings.get("request_feature_entrypoint")
+            and bindings.get("source_platform_records_json")):
+        return []
+    return source_platform_units(
+        bindings["source_platform_records_json"], side=spec.get("side"),
+    )
+
+
 def verify_source_platform_source(source, spec):
     """Verify exact assigned source-unit ownership against generated Java AST.
 

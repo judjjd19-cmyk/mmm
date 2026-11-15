@@ -829,15 +829,10 @@ def compose_first_pass_java(
                 "host_behavior_handler": handler,
                 "verified_event_callback": bound_events.get(behavior_id),
             })
-    if (host_mode and bindings.get("request_feature_entrypoint")
-            and bindings.get("source_platform_records_json")):
-        from .source_platform_member_units import source_platform_units
-        # The existing content producer may supply an item/entity class, but
-        # that does not install this feature's registry/data hookup. Give each
-        # source-owned worksheet record its own fixed-signature task.
-        units.extend(source_platform_units(
-            bindings["source_platform_records_json"], side=spec.get("side"),
-        ))
+    from .source_platform_member_units import required_source_platform_units
+    # Source work is mandatory in both direct-source and host-member modes;
+    # neither an LLM-chosen plan nor a repaired Java AST can drop these units.
+    units.extend(required_source_platform_units(spec, host_mode=host_mode))
     if source_work_graph is not None:
         state = (construction_context or {}).get("incremental_state")
         if not isinstance(state, dict):

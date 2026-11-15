@@ -275,3 +275,21 @@ def test_empty_symbol_index_retains_world_mutation_and_observer_duties():
         behaviors, {"world_physics": {"binding": "world_state"}},
         {}, [], source_platform_records=binding)
     assert replay == graph
+
+
+def test_source_platform_contract_is_engine_independent_and_not_optional():
+    from minecraft_mod_ai.source_platform_member_units import required_source_platform_units
+    import json
+    records = [{"record_ref": "resources_and_ui.data_resources[0]",
+                "record": {"kind": "任意", "purpose": "any real source hookup"}}]
+    spec = {"side": "COMMON", "bindings": {
+        "request_feature_entrypoint": "example.NewFeature",
+        "source_platform_records_json": json.dumps(records),
+    }}
+    required = required_source_platform_units(spec, host_mode=True)
+    assert len(required) == 1
+    assert required[0]["source_platform_record_ref"] == records[0]["record_ref"]
+    assert required_source_platform_units(spec, host_mode=False) == []
+    assert required_source_platform_units(
+        {**spec, "bindings": {"request_feature_entrypoint": "example.NewFeature"}},
+        host_mode=True) == []
