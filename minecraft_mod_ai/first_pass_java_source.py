@@ -448,6 +448,13 @@ def compose_first_pass_java(
     source_owned = bool(host_mode and (construction_context or {}).get("host_source_owned"))
     source_work_graph = ((construction_context or {}).get("source_owned_work_graph")
                          if source_owned else None)
+    if (source_work_graph is not None
+            and not isinstance((construction_context or {}).get("incremental_state"), dict)):
+        # A source-owned graph MUST have an external mutable owner for its
+        # producer manifest and the original graph evidence. Reject before
+        # hook selection or model calls; a temporary fallback would silently
+        # discard work obligations during resume/repair.
+        raise ValueError("SOURCE_RUNTIME_VALUE_WORK_MANIFEST_OWNER_REQUIRED")
     if host_mode and bindings.get("request_feature_entrypoint") and not direct_feature:
         from .host_fabric_callback_abi import callback_interfaces
         from .source_ui_callback_authoring import source_owned_ui_work

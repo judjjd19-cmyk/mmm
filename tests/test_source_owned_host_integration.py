@@ -108,6 +108,7 @@ def test_source_owned_runtime_producer_work_reaches_typed_handler(monkeypatch, m
     context = {
         "symbols": symbols, "host_source_owned": True,
         "source_owned_work_graph": graph, "authoring_contract": {},
+        "incremental_state": {},
         "host_state_access": [{"owner": "example.AuthoredStateModel", "methods": [
             {"name": "writeState_section", "signature": "public static void writeState_section(int value);"},
         ]}],
@@ -134,3 +135,26 @@ def test_source_owned_runtime_producer_work_reaches_typed_handler(monkeypatch, m
         assert "return __mmmRuntime0 >= __mmmRuntime1;" in source
     assert "example.AuthoredStateModel.writeState_section(__mmmRuntime0);" in source
     assert graph["completion_verified"] is False
+
+
+def test_missing_external_source_work_manifest_fails_before_any_model_call():
+    """Source-owned obligations must never be stored in an ephemeral fallback."""
+    behavior = {"behavior_id": "opaque", "intent": "Read a verified value",
+                "trigger": "An observable condition becomes true",
+                "effects": "Perform a state update", "runtime_state_reads": ["value"]}
+    graph = build_source_work_graph([behavior], inspected_hooks=[])
+    spec = {"language": "java", "side": "COMMON",
+            "target_path": "src/main/java/example/Proof.java",
+            "bindings": {"package_name": "example", "class_name": "Proof",
+                         "request_feature_entrypoint": True}}
+
+    class NoModelCalls:
+        def generate_structured_data(self, *args, **kwargs):
+            raise AssertionError("owner validation must precede model inference")
+
+    with pytest.raises(ValueError, match="SOURCE_RUNTIME_VALUE_WORK_MANIFEST_OWNER_REQUIRED"):
+        compose_first_pass_java(
+            NoModelCalls(), spec, [],
+            construction_context={"host_source_owned": True,
+                                  "source_owned_work_graph": graph, "symbols": {}},
+            behaviors=[behavior])
