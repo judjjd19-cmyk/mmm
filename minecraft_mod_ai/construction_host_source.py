@@ -309,19 +309,25 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                 source = pending["source"]
             else:
                 from .host_verified_entity_type import verified_entity_type_source
-                source = verified_entity_type_source(
-                    effective_spec, contract, prompt["inspected_target_api"],
-                    package=package, name=name, behaviors=behavior_rows,
-                )
-                if source is None:
-                    from .host_verified_entity_registry import (
-                        verified_entity_registry_source,
-                    )
-                    source = verified_entity_registry_source(
+                # Early entity templates implement a single specialized owner;
+                # they do not execute independent source-platform record jobs.
+                # Those jobs require multi-member source construction and a
+                # separate exact-record receipt, even if a template compiles.
+                source = None
+                if not spec.get("bindings", {}).get("source_platform_records_json"):
+                    source = verified_entity_type_source(
                         effective_spec, contract, prompt["inspected_target_api"],
-                        context.get("symbols") or {},
                         package=package, name=name, behaviors=behavior_rows,
                     )
+                    if source is None:
+                        from .host_verified_entity_registry import (
+                            verified_entity_registry_source,
+                        )
+                        source = verified_entity_registry_source(
+                            effective_spec, contract, prompt["inspected_target_api"],
+                            context.get("symbols") or {},
+                            package=package, name=name, behaviors=behavior_rows,
+                        )
                 # Use a host-rendered semantic rule before opening the
                 # per-Java-operand model loop, but only for exact, inspected
                 # event bindings with no overlapping state/UI ownership.
