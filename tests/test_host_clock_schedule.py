@@ -195,3 +195,58 @@ def test_unbound_clock_selection_fails_without_guessing_numeric_input(monkeypatc
              "host_behavior_contract": _behavior("irrelevant", "any"),
              "host_runtime_value_inputs": observations()},
             {}, [], None)
+
+
+def test_generic_map_lowerer_rejects_typed_schedule_directly():
+    from minecraft_mod_ai.source_runtime_values import lower_collection_predicate
+    with pytest.raises(ValueError, match="SOURCE_RUNTIME_COLLECTION_TYPED_CONTRACT_MISMATCH"):
+        lower_collection_predicate(
+            {"map_id": "dataValue", "key": "cycle_ticks", "present": True},
+            observations(), {})
+
+
+def test_event_only_true_cannot_short_circuit_materialized_schedule(monkeypatch):
+    from minecraft_mod_ai import host_callback_body
+    from minecraft_mod_ai import host_native_occurrence_predicate
+    monkeypatch.setattr(host_native_occurrence_predicate,
+                        "predicate_from_scoped_messages", lambda *args: "true")
+    monkeypatch.setattr(host_callback_body, "_validate_state", lambda *args: None)
+    monkeypatch.setattr(host_callback_body, "validate_generated_java_source",
+                        lambda source, *args: source)
+
+    class PairRouter:
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            assert "_bound_clock_pair" in data_name
+            return {"schedule_id": "dataValue", "time_id": "qValue"}
+
+    frame = {
+        "prefix": "private boolean test(long qValue, java.util.Map dataValue) {\n",
+        "suffix": "\n}",
+        "host_behavior_contract": _behavior("run a task", "dataValue"),
+        "host_runtime_value_inputs": observations(),
+    }
+    source = host_callback_body._author_predicate(
+        PairRouter(), [], "event_guard", frame, {}, [], None)
+    assert "floorMod(" in source
+    assert "return true;" not in source
+
+
+def test_ordinary_event_predicate_remains_independent_of_typed_schedules(monkeypatch):
+    from minecraft_mod_ai import host_callback_body
+    from minecraft_mod_ai import host_native_occurrence_predicate
+    monkeypatch.setattr(host_native_occurrence_predicate,
+                        "predicate_from_scoped_messages", lambda *args: "true")
+    monkeypatch.setattr(host_callback_body, "_validate_state", lambda *args: None)
+    monkeypatch.setattr(host_callback_body, "validate_generated_java_source",
+                        lambda source, *args: source)
+
+    class NoRouter:
+        def generate_structured_data(self, *args, **kwargs):
+            raise AssertionError("an event-only predicate requires no cyclic choices")
+    frame = {
+        "prefix": "private boolean test() {\n", "suffix": "\n}",
+        "host_behavior_contract": _behavior("normal event", "payload"),
+        "host_runtime_value_inputs": [],
+    }
+    assert "return true;" in host_callback_body._author_predicate(
+        NoRouter(), [], "native_guard", frame, {}, [], None)
