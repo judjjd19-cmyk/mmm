@@ -750,6 +750,11 @@ def lower_collection_predicate(row, runtime_inputs, numeric_sources):
                    and r.get("type") == "java.util.Map"), None)
     if source is None:
         raise ValueError("SOURCE_RUNTIME_COLLECTION_MAP_UNBOUND")
+    from .host_clock_schedule import CLOCK_SCHEDULE_CONTRACT
+    if source.get("source_contract") == CLOCK_SCHEDULE_CONTRACT:
+        # A known cyclic schedule must be consumed by its typed recurrence
+        # operator, never generalized into Map.containsKey/isEmpty queries.
+        raise ValueError("SOURCE_RUNTIME_COLLECTION_TYPED_CONTRACT_MISMATCH")
     key = row["key"]
     kinds = source.get("key_types") or {}
     if key not in kinds:
