@@ -561,6 +561,18 @@ def plan_runtime_value(
     allowed = ["live_runtime_read"]
     if not writable and not native and prior_plan is None:
         allowed.append("authored_configuration")
+    # A clock boundary is immutable design data, not a live getter. The
+    # selected callback owns the live time; the host owns the schedule ABI.
+    # Make that distinction structural so a small model cannot select the
+    # wrong runtime source kind before the typed schedule schema is applied.
+    from .host_clock_schedule import is_clock_boundary_source
+    clock_boundary = (
+        "authored_configuration" in allowed
+        and is_clock_boundary_source(behavior, source_name)
+        and not (isinstance(binding, Mapping) and binding.get("verified_symbol_ref"))
+    )
+    if clock_boundary:
+        allowed = ["authored_configuration"]
     evidence = {
         "behavior": {key: behavior.get(key) for key in (
             "behavior_id", "intent", "trigger", "effects", "source_quote",
@@ -608,7 +620,7 @@ def plan_runtime_value(
             CLOCK_SCHEDULE_SCHEMA, is_clock_boundary_source,
             materialize_clock_schedule,
         )
-        if is_clock_boundary_source(behavior, source_name):
+        if clock_boundary:
             value_plan = _request(
                 router, CLOCK_SCHEDULE_SCHEMA, config_task,
                 name="runtime_value_clock_schedule_" + request_id,

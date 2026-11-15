@@ -68,7 +68,7 @@ def test_clock_schedule_validated_java_abi_and_closed_llama_schema():
         {"cycle_ticks": 96000, "start_offsets": [0, 24000, 48000, 72000]})
     assert plan["source_contract"] == CLOCK_SCHEDULE_CONTRACT
     assert plan["java_type"] == "java.util.Map"
-    assert plan["runtime_verified"] is False if "runtime_verified" in plan else True
+    assert plan["provenance"] == "model_authored_configuration_unverified"
     assert "96000L" in plan["expression"]
     assert "java.util.List.of(0L, 24000L, 48000L, 72000L)" in plan["expression"]
 
@@ -112,8 +112,10 @@ def test_clock_schedule_generation_uses_typed_contract_not_generic_json():
     assert result["java_type"] == "java.util.Map"
     assert result["source_contract"] == CLOCK_SCHEDULE_CONTRACT
     assert result["runtime_verified"] is False
+    # The host, not a model-selected source-kind guess, owns the
+    # distinction between live world time and immutable boundary data.
     assert [name.startswith("runtime_value_clock_schedule_")
-            for name, _ in router.calls] == [False, True]
+            for name, _ in router.calls] == [True]
 
 
 def test_host_authored_clock_predicate_does_not_call_unrelated_boolean_choices(monkeypatch):
@@ -135,3 +137,37 @@ def test_host_authored_clock_predicate_does_not_call_unrelated_boolean_choices(m
             {"id": "v0", "expression": "boundaryMap.isEmpty()"}], None)
     assert "floorMod" in source
     assert "isEmpty" not in source
+
+
+def test_host_rejects_unowned_clock_schedule_before_any_model_boolean_choice(monkeypatch):
+    from minecraft_mod_ai import host_callback_body
+    frame = {
+        "prefix": "private boolean matches(long gameTick) {\n",
+        "suffix": "\n}",
+        "host_behavior_contract": _behavior(),
+        "host_runtime_value_inputs": [_inputs()[0]],
+    }
+    class NoModel:
+        def generate_structured_data(self, *args, **kwargs):
+            raise AssertionError("unbound clock boundary cannot be model-guessed")
+    with pytest.raises(ValueError, match="CALLBACK_CLOCK_SCHEDULE_SOURCE_REQUIRED"):
+        host_callback_body._author_predicate(
+            NoModel(), [], "clock_guard", frame, {}, [], None)
+
+
+def test_clock_schedule_selection_never_accepts_live_value_choice():
+    from minecraft_mod_ai.source_runtime_values import plan_runtime_value
+    class OnlySchedule:
+        def __init__(self):
+            self.calls = []
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            self.calls.append((data_name, parameters))
+            assert data_name.startswith("runtime_value_clock_schedule_")
+            return {"cycle_ticks": 80, "start_offsets": [0, 20, 40, 60]}
+    router = OnlySchedule()
+    plan = plan_runtime_value(
+        router, behavior=_behavior(), source_name="phase_start_times",
+        callback_params=[{"type": "example.World", "name": "world"}])
+    assert plan["source_contract"] == CLOCK_SCHEDULE_CONTRACT
+    assert plan["runtime_verified"] is False
+    assert len(router.calls) == 1
