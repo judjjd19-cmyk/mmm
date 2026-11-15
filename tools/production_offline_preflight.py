@@ -105,7 +105,7 @@ def run_offline_production_preflight(
             str(path), quiet=2, force=False,
         ):
             raise RuntimeError("PRODUCTION_OFFLINE_SYNTAX_FAILED: " + folder)
-with tempfile.TemporaryDirectory(prefix="mmm-offline-pytest-") as reports_dir:
+    with tempfile.TemporaryDirectory(prefix="mmm-offline-pytest-") as reports_dir:
         junit = Path(reports_dir) / "results.xml"
         command = [
             python_executable, "-m", "pytest", "--noconftest",
