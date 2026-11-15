@@ -617,8 +617,7 @@ def plan_runtime_value(
             "materialized_records": evidence["available_source_records"][:6],
         }
         from .host_clock_schedule import (
-            CLOCK_SCHEDULE_SCHEMA, is_clock_boundary_source,
-            materialize_clock_schedule,
+            CLOCK_SCHEDULE_SCHEMA, materialize_clock_schedule,
         )
         if clock_boundary:
             value_plan = _request(
@@ -643,25 +642,25 @@ def plan_runtime_value(
         else:
             value_plan = _request(
                 router, _CONFIG_SCHEMA, config_task,
-            name="runtime_value_config_" + request_id,
-            instruction=(
-                "Generate the actual JSON VALUE for requested_value_name, "
-                "not a copy of the JSON input or its planner fields. "
-                "Use original_requirement and materialized_records as the "
-                "authority for identifiers, units and data; preserve their "
-                "meaning rather than fabricating extra mechanics. A map is "
-                "an object of actual data keys to values, a list is actual "
-                "data elements. Return only json_value; no Java, metadata, "
-                "source records, nullable placeholder fields, or explanations. "
-                "Never use empty maps/lists, invented sentinels, or a Boolean "
-                "instead of the requested data. If evidence is insufficient, "
-                "do not claim gameplay verification."
-            ),
-            lower=lambda row: _configuration_value(
-                row["json_value"], source_name, required_java_type,
-                task=config_task),
-            repair_attempts=1,
-            reference_repair_schema=_CONFIG_ENTRIES_REPAIR_SCHEMA,
+                name="runtime_value_config_" + request_id,
+                instruction=(
+                    "Generate the actual JSON VALUE for requested_value_name, "
+                    "not a copy of the JSON input or its planner fields. "
+                    "Use original_requirement and materialized_records as the "
+                    "authority for identifiers, units and data; preserve their "
+                    "meaning rather than fabricating extra mechanics. A map is "
+                    "an object of actual data keys to values, a list is actual "
+                    "data elements. Return only json_value; no Java, metadata, "
+                    "source records, nullable placeholder fields, or explanations. "
+                    "Never use empty maps/lists, invented sentinels, or a Boolean "
+                    "instead of the requested data. If evidence is insufficient, "
+                    "do not claim gameplay verification."
+                ),
+                lower=lambda row: _configuration_value(
+                    row["json_value"], source_name, required_java_type,
+                    task=config_task),
+                repair_attempts=1,
+                reference_repair_schema=_CONFIG_ENTRIES_REPAIR_SCHEMA,
             )
     else:
         value_plan = _request(

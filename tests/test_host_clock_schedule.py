@@ -54,6 +54,7 @@ def test_world_clock_schedule_requires_declared_boundary_source_not_any_time_val
     ({"cycle_ticks": 24, "start_offsets": [0, 0]}, "ORDER"),
     ({"cycle_ticks": 24, "start_offsets": [0, 24]}, "STARTS"),
     ({"cycle_ticks": 24, "start_offsets": ["spring", "winter"]}, "STARTS"),
+    ({"cycle_ticks": 24, "start_offsets": ["2025-03-20"]}, "STARTS"),
     ({"cycle_ticks": 24, "start_offsets": [0, 12, 6]}, "ORDER"),
     ({"cycle_ticks": 24, "start_offsets": [0], "unknown": 2}, "SHAPE"),
     ({"cycle_ticks": True, "start_offsets": [0]}, "CYCLE"),
