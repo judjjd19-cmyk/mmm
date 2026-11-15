@@ -74,8 +74,11 @@ def test_logging_local_or_unreachable_code_does_not_prove_effect(replacement):
 def test_duplicate_member_cannot_fake_exact_ownership():
     source, spec, name = _source_and_spec()
     extra = "private void " + name + "() { Registry.register(\"y\", new Object()); }"
+    # Insert a second method only at the class-body tail. Replacing every
+    # brace would corrupt Java syntax and test the parser instead of ownership.
+    duplicated = source.rsplit("}\n", 1)[0] + extra + "\n}\n"
     with pytest.raises(ValueError, match="SOURCE_PLATFORM_REQUIRED_MEMBER_MISSING"):
-        verify_source_platform_source(source.replace("}\n", extra + "}\n"), spec)
+        verify_source_platform_source(duplicated, spec)
 
 
 def test_helpers_in_an_unrelated_nested_owner_do_not_prove_source_work():
