@@ -581,7 +581,11 @@ def _author_predicate(router, scoped, name, frame, correction, verified, rejecte
     from .host_native_occurrence_predicate import predicate_from_scoped_messages
     # An event's occurrence is not proof that a separate required value
     # exists. A source-owned observer must actually inspect the named data.
-    native = (None if frame.get("host_observed_source_name")
+    from .host_clock_schedule import clock_schedule_sources
+    # A native event does not discharge a separately authored data predicate.
+    # An explicit typed schedule must be consumed by the condition first.
+    native = (None if (frame.get("host_observed_source_name")
+                       or clock_schedule_sources(frame.get("host_runtime_value_inputs") or ()))
               else predicate_from_scoped_messages(scoped, frame))
     if native is not None:
         source = frame["prefix"] + "return " + native + ";" + frame["suffix"]
@@ -633,8 +637,6 @@ def _author_predicate(router, scoped, name, frame, correction, verified, rejecte
             source, frame, frame["prefix"], frame["suffix"])
     from .host_typed_state_values import callback_value_sources, lower_typed_java_value, typed_value_schema
     from .host_callback_state_context import render_callback_state_context
-    from .host_rule_provenance import observation_words
-
     runtime_inputs = frame.get("host_runtime_value_inputs", ())
     by_id = {row["id"]: row["expression"] for row in verified}
     options = ([_object({"verified_call_id": {"type": "string", "enum": list(by_id)}})]
