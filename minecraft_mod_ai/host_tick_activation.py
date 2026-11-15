@@ -34,10 +34,12 @@ def select_sampled_activation(router, behavior, selected_event, runtime_inputs):
     if not ticks or not runtime_inputs:
         # An event callback without sampled data has ordinary event semantics.
         return "while_true"
-    # A typed cyclic boundary has one-shot crossing semantics by contract.
+    # A cyclic schedule specifies DISTINCT tick offsets. Adjacent offsets
+    # remain separate events even when the boolean predicate never goes false.
+    # Deduplicate by exact sampled tick ID, not by false->true transitions.
     if any(row.get("source_contract") == CLOCK_SCHEDULE_CONTRACT
            for row in runtime_inputs):
-        return "on_rising_edge"
+        return "once_per_sample_value"
 
     if any(not isinstance(row.get("name"), str)
            or not row.get("name") or not isinstance(row.get("type"), str)

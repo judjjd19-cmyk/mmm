@@ -617,6 +617,7 @@ def compose_first_pass_java(
     callback_values = {}
     value_producers = {}
     clock_histories = {}
+    bound_cycle_time_by_behavior = {}
     for index, item in enumerate(plan["units"], 1):
         unit = dict(item)
         if entrypoint_interface and not direct_feature:
@@ -765,10 +766,11 @@ def compose_first_pass_java(
                             "verified_event_callback": event,
                         })
                 from .host_tick_activation import select_sampled_activation
-                if select_sampled_activation(router, row, event, runtime_inputs) == "on_rising_edge":
+                sampling = select_sampled_activation(router, row, event, runtime_inputs)
+                if sampling in {"on_rising_edge", "once_per_sample_value"}:
                     clock_histories[behavior_id] = (
                         "activeCondition" + condition.removeprefix("matchesBehavior"),
-                        event["parameters"][0],
+                        event["parameters"][0], sampling,
                     )
                 units.extend([
                     {"kind": "method", "name": condition,
@@ -1038,15 +1040,28 @@ def compose_first_pass_java(
             setup = setup + "\n".join(source_calls) + ("\n" if source_calls else "")
             history = clock_histories.get(host_unit["host_handler_behavior"])
             if history:
-                field, _ = history
+                field, _, sampling = history
                 world = inputs[0]
                 active = f"this.{condition}({arguments})"
-                statement = (
-                    f"if (!({active})) {{\n"
-                    f"    this.{field}.remove({world});\n    return;\n}}\n"
-                    f"if (!this.{field}.contains({world}) && this.{effect}({arguments})) {{\n"
-                    f"    this.{field}.add({world});\n}}"
-                )
+                if sampling == "once_per_sample_value":
+                    tick = bound_cycle_time_by_behavior.get(
+                        host_unit["host_handler_behavior"])
+                    if tick not in inputs:
+                        raise ValueError("CALLBACK_CYCLIC_TIME_BINDING_NOT_IN_HANDLER")
+                    statement = (
+                        f"if (!({active})) return;\n"
+                        f"if (this.{field}.containsKey({world}) "
+                        f"&& this.{field}.get({world}).longValue() == {tick}) return;\n"
+                        f"if (this.{effect}({arguments})) {{\n"
+                        f"    this.{field}.put({world}, java.lang.Long.valueOf({tick}));\n}}"
+                    )
+                else:
+                    statement = (
+                        f"if (!({active})) {{\n"
+                        f"    this.{field}.remove({world});\n    return;\n}}\n"
+                        f"if (!this.{field}.contains({world}) && this.{effect}({arguments})) {{\n"
+                        f"    this.{field}.add({world});\n}}"
+                    )
             else:
                 statement = render_callback_dispatch(
                     condition, effect, arguments, results,
@@ -1202,6 +1217,8 @@ def compose_first_pass_java(
                 effect_receipt=bool(selected_host_unit.get("host_effect_behavior")),
                 state_owners=state_owners(json.loads(bindings.get("shared_state_contract_json") or "{}")),
             )
+            if selected_host_unit.get("host_condition_behavior") and frame.get("host_clock_time_binding"):
+                bound_cycle_time_by_behavior[owned_behavior_id] = frame["host_clock_time_binding"]
         else:
             parts["source"] = router.generate_java_source("coder", java_body_messages(body_messages, frame),
                 data_name=action, source_frame=frame)
@@ -1210,9 +1227,14 @@ def compose_first_pass_java(
         implement(kind, member_name, parts, owner=class_name,
                   action=f"submit_java_implementation_{index}", purpose=unit["purpose"])
         finished.append(render_declaration(kind, member_name, parts, owner=class_name))
-    for name, world_type in clock_histories.values():
-        finished.append(f"private final java.util.Set<{world_type}> {name} = "
-                        "java.util.Collections.newSetFromMap(new java.util.WeakHashMap<>());")
+    for name, world_type, sampling in clock_histories.values():
+        if sampling == "once_per_sample_value":
+            finished.append(
+                f"private final java.util.Map<{world_type}, java.lang.Long> {name} = "
+                "new java.util.WeakHashMap<>();")
+        else:
+            finished.append(f"private final java.util.Set<{world_type}> {name} = "
+                            "java.util.Collections.newSetFromMap(new java.util.WeakHashMap<>());")
     if callback_values or value_producers:
         from .host_source_callback_values import verify_callback_value_uses
         for behavior in behaviors:

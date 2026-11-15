@@ -610,6 +610,13 @@ def _author_predicate(router, scoped, name, frame, correction, verified, rejecte
                 *[r["name"] for r in times], "SOURCE_REQUIRED",
             ]},
         })
+        def lower_bound_pair(row):
+            expr = lower_clock_boundary_predicate(
+                runtime_values, schedule_id=row["schedule_id"],
+                time_id=row["time_id"])
+            frame["host_clock_time_binding"] = row["time_id"]
+            return expr
+
         scheduled = _ask(
             router, scoped, name=name + "_bound_clock_pair",
             schema=schema,
@@ -625,9 +632,7 @@ def _author_predicate(router, scoped, name, frame, correction, verified, rejecte
                     "counters are available. Do not invent getters or Java code."
                 ),
             },
-            lower=lambda row: lower_clock_boundary_predicate(
-                runtime_values, schedule_id=row["schedule_id"],
-                time_id=row["time_id"]),
+            lower=lower_bound_pair,
         )
         source = frame["prefix"] + "return " + scheduled + ";" + frame["suffix"]
         if rejected is not None and _same_compiled_member(source, rejected):

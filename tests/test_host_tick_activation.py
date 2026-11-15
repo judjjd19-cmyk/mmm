@@ -54,7 +54,7 @@ def test_unknown_sampled_activation_does_not_guess_fallback():
         }, event(), runtime())
 
 
-def test_typed_cycle_has_deterministic_rising_edge_and_no_model_reclassification():
+def test_typed_cycle_uses_sample_value_dedup_and_no_model_reclassification():
     class Never:
         def generate_structured_data(self, *args, **kwargs):
             raise AssertionError("cycle contract already fixes crossing semantics")
@@ -62,7 +62,7 @@ def test_typed_cycle_has_deterministic_rising_edge_and_no_model_reclassification
         "name": "schedule", "type": "java.util.Map", "observation": "data",
         "source_contract": "mmm/cyclic-clock-boundaries-v1",
     }]
-    assert select_sampled_activation(Never(), {"behavior_id": "b1"}, event(), typed) == "on_rising_edge"
+    assert select_sampled_activation(Never(), {"behavior_id": "b1"}, event(), typed) == "once_per_sample_value"
 
 
 def test_without_sampled_input_or_real_tick_listener_no_mode_is_invented():

@@ -176,6 +176,7 @@ def test_clock_predicate_routes_by_explicit_contract_not_trigger_text(monkeypatc
         router, [], "test", frame, {}, [], None)
     assert "floorMod(qValue," in source
     assert "isEmpty()" not in source
+    assert frame["host_clock_time_binding"] == "qValue"
     assert len(router.calls) == 1
 
 
