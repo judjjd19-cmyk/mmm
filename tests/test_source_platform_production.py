@@ -42,7 +42,14 @@ def _plan(*, extra_asset=None):
     })
 
 
-def test_bound_candidate_projects_all_owned_resource_rows_into_production(monkeypatch, tmp_path):
+@pytest.mark.parametrize("unconstrained_kind", [
+    "pressure_registry",
+    "registry + authored UI contract",
+    "사용자 정의 데이터와 UI 복합 구조",
+])
+def test_bound_candidate_projects_all_owned_resource_rows_into_production(
+    monkeypatch, tmp_path, unconstrained_kind,
+):
     from minecraft_mod_ai.artifact_job import canonical_client_entrypoints, parse_artifact_jobs, validate_artifact_job_graph
     from minecraft_mod_ai.platform_resolver import PlatformSelection
     from minecraft_mod_ai.task_template_catalog import canonical_specification_input
@@ -63,7 +70,10 @@ def test_bound_candidate_projects_all_owned_resource_rows_into_production(monkey
     router = SimpleNamespace(_mmm_target_adapter=adapter, _mmm_production_platform_selection=PlatformSelection(
         adapter, "pinned", "test locked target", explicit_version=True, explicit_loader=True,
     ))
-    proposal = CompleteGameDesignPlanner(router).compile_for_production(_plan())
+    authored = _plan()
+    authored.structured_sections["resources_and_ui"]["specification"][
+        "data_resources"][0]["kind"] = unconstrained_kind
+    proposal = CompleteGameDesignPlanner(router).compile_for_production(authored)
     jobs = parse_artifact_jobs(proposal.game_design["_artifact_jobs"])
     validate_artifact_job_graph(jobs, module_ids=[module.module_id for module in proposal.modules])
     assert len(canonical_client_entrypoints(jobs)) == 1
@@ -95,7 +105,7 @@ def test_bound_candidate_projects_all_owned_resource_rows_into_production(monkey
             assert "host_screen_capability" not in spec["bindings"]
             assert spec["slots"]
     assert len(jobs) == 2
-    expected = _plan().structured_sections["resources_and_ui"]["specification"]
+    expected = authored.structured_sections["resources_and_ui"]["specification"]
     assert records == {
         f"resources_and_ui.{concern}[0]": (side, expected[concern][0])
         for concern, side in (("assets", "COMMON"), ("data_resources", "COMMON"),
