@@ -125,8 +125,8 @@ def test_zero_exit_with_malformed_junit_does_not_certify(tmp_path, monkeypatch):
 
 def test_preflight_failure_preserves_each_junit_error_not_only_last_trace(tmp_path):
     root = _fixture_repo(tmp_path, (
-        "def test_first():\\n    assert 0 == 1\\n"
-        "def test_second():\\n    raise RuntimeError('other failure')\\n"
+        "def test_first():\n    assert 0 == 1\n"
+        "def test_second():\n    raise RuntimeError('other failure')\n"
     ))
     with pytest.raises(RuntimeError, match="PRODUCTION_OFFLINE_TESTS_FAILED") as failure:
         run_offline_production_preflight(

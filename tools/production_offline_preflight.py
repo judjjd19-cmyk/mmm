@@ -105,14 +105,14 @@ def _pytest_failure_summary(junit: Path, *, limit: int = 12000) -> str:
             continue
         name = str(case.get("classname") or "") + "::" + str(case.get("name") or "")
         # The END of a Python traceback contains the actual exception.
-        detail = "\\n".join(
-            str(row.get("message") or "") + "\\n" + str(row.text or "")[-1800:]
+        detail = "\n".join(
+            str(row.get("message") or "") + "\n" + str(row.text or "")[-1800:]
             for row in failed
         )
-        failures.append(name + "\\n" + detail)
+        failures.append(name + "\n" + detail)
     if not failures:
         return "JUnit reported no test failures"
-    result = "FAILURE_CASES=" + str(len(failures)) + "\\n" + "\\n".join(
+    result = "FAILURE_CASES=" + str(len(failures)) + "\n" + "\n".join(
         item[:2500] for item in failures)
     return result[:limit]
 
