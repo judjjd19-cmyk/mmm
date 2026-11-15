@@ -27,6 +27,8 @@ _PRODUCTION_SMOKE_TESTS = (
     "tests/test_source_owned_hook.py",
     "tests/test_source_owned_runtime_producers.py",
     "tests/test_source_owned_host_integration.py",
+    "tests/test_source_platform_source_verifier.py",
+    "tests/test_source_platform_production.py",
     "tests/test_callback_state_scope_provenance.py",
     "tests/test_runtime_gameplay_feedback_loop.py",
     "tests/test_colab_main_freshness.py",
