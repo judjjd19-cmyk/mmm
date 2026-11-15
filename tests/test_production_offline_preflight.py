@@ -121,3 +121,18 @@ def test_zero_exit_with_malformed_junit_does_not_certify(tmp_path, monkeypatch):
     with pytest.raises(RuntimeError, match="JUNIT_INVALID"):
         run_offline_production_preflight(root, test_paths=("tests/test_real.py",))
 
+
+
+def test_preflight_failure_preserves_each_junit_error_not_only_last_trace(tmp_path):
+    root = _fixture_repo(tmp_path, (
+        "def test_first():\\n    assert 0 == 1\\n"
+        "def test_second():\\n    raise RuntimeError('other failure')\\n"
+    ))
+    with pytest.raises(RuntimeError, match="PRODUCTION_OFFLINE_TESTS_FAILED") as failure:
+        run_offline_production_preflight(
+            root, test_paths=("tests/test_real.py",), timeout_seconds=30,
+        )
+    report = str(failure.value)
+    assert "FAILURE_CASES=2" in report
+    assert "test_first" in report and "test_second" in report
+    assert "AssertionError" in report and "RuntimeError" in report
