@@ -118,22 +118,19 @@ def _relevant_current_api(evidence: Mapping[str, Any], owners: set[str],
             ) if k in evidence},
             "class_members": scoped_body_api_records(evidence),
         }
-    behavior = current.get("assigned_behavior") or {}
-    words = set()
-    if isinstance(behavior, Mapping):
-        words = {
-            w.casefold() for key in ("intent", "trigger", "effects")
-            for w in re.findall(r"[A-Za-z]{4,}", str(behavior.get(key) or ""))
-        }
+    # Restrict by actual type/receiver evidence, never by overlap with the
+    # behavior's English words. A matching class name is not API reachability,
+    # and an unrelated API must not displace the real callback inventory.
     def relevant(row):
         if not isinstance(row, Mapping):
             return False
         owner = str(row.get("owner") or row.get("verified_class") or "")
-        return (owner in owners or any(
-            word.casefold() in words for word in
-            re.findall(r"[A-Z]?[a-z]+", owner.rsplit(".", 1)[-1])
-            if len(word) >= 4
-        ))
+        if owner in owners:
+            return True
+        bridge = row.get("verified_receiver_path")
+        return (isinstance(bridge, Mapping)
+                and bridge.get("source_type") in owners
+                and bridge.get("destination_type") == owner)
     return {
         "target_api": [dict(row) for row in evidence.get("target_api", ())
                        if relevant(row)],

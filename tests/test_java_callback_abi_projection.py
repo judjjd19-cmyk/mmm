@@ -155,3 +155,63 @@ def test_scoped_member_keeps_plan_gap_provenance_for_correction():
     messages = [{"role": "user", "content": json.dumps(task)}]
     scoped = scoped_java_member_messages(messages, frame)
     assert json.loads(scoped[-1]["content"])["host_state_work_order_scope"] == gap
+
+
+def test_callback_api_projection_cannot_promote_a_matching_prompt_word():
+    """A fabricated lexical match cannot bypass actual receiver ownership."""
+    from minecraft_mod_ai.construction_java_context import _relevant_current_api
+
+    evidence = {
+        "target_api": [
+            {"owner": "javax.tools.FarmingLocation", "name": "locationFor"},
+            {"owner": "net.minecraft.world.level.Level", "name": "getGameTime"},
+        ],
+        "typed_input_producers": [
+            {"required_type": "net.minecraft.world.level.Level", "producer": "world"}
+        ],
+        "class_members": [
+            {"verified_class": "javax.tools.FarmingLocation", "members": [
+                {"owner": "javax.tools.FarmingLocation", "name": "locationFor",
+                 "parameters": [], "return_type": "java.lang.String"}]},
+            {"verified_class": "net.minecraft.world.level.Level", "members": [
+                {"owner": "net.minecraft.world.level.Level", "name": "getGameTime",
+                 "parameters": [], "return_type": "long"}]},
+        ],
+    }
+    projected = _relevant_current_api(
+        evidence, {"net.minecraft.world.level.Level"},
+        {"assigned_behavior": {
+            "intent": "Find a farming location", "trigger": "Location changed",
+            "effects": "Update the player's location",
+        }},
+    )
+    assert [row["name"] for row in projected["target_api"]] == ["getGameTime"]
+    assert [row["verified_class"] for row in projected["class_members"]] == [
+        "net.minecraft.world.level.Level"
+    ]
+    assert len(projected["typed_input_producers"]) == 1
+
+
+def test_structurally_verified_receiver_bridge_survives_without_word_similarity():
+    from minecraft_mod_ai.construction_java_context import _relevant_current_api
+
+    bridge = {
+        "source_type": "sample.IEvent",
+        "destination_type": "sample.EntirelyDifferentType",
+        "symbol_refs": ["verified_GetBridge"],
+    }
+    evidence = {
+        "target_api": [{"owner": "sample.EntirelyDifferentType", "name": "readState",
+                        "verified_receiver_path": bridge}],
+        "class_members": [{"verified_class": "sample.EntirelyDifferentType",
+                           "verified_receiver_path": bridge, "members": [
+                               {"owner": "sample.EntirelyDifferentType", "name": "readState",
+                                "parameters": [], "return_type": "int"}]}],
+    }
+    result = _relevant_current_api(
+        evidence, {"sample.IEvent"},
+        {"assigned_behavior": {"intent": "arbitrary nonmatching words"}},
+    )
+    assert len(result["target_api"]) == 1
+    assert len(result["class_members"]) == 1
+    assert result["class_members"][0]["verified_receiver_path"] == bridge
