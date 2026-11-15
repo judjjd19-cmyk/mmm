@@ -8,7 +8,8 @@ from __future__ import annotations
 
 import compileall
 import os
-import re
+import tempfile
+import xml.etree.ElementTree as ET
 import subprocess
 import sys
 from pathlib import Path
@@ -43,6 +44,42 @@ _PRODUCTION_SMOKE_TESTS = (
 )
 
 
+def _verified_pytest_results(junit: Path) -> tuple[int, int, int]:
+    """Count executed passing tests from pytest JUnit, never console formatting."""
+    if not junit.is_file():
+        raise RuntimeError("PRODUCTION_OFFLINE_TESTS_JUNIT_MISSING: no pytest evidence")
+    try:
+        root = ET.parse(junit).getroot()
+    except (OSError, ET.ParseError) as exc:
+        raise RuntimeError(
+            "PRODUCTION_OFFLINE_TESTS_JUNIT_INVALID: " + type(exc).__name__
+        ) from exc
+
+    def tag_name(node: ET.Element) -> str:
+        return node.tag.rsplit("}", 1)[-1]
+
+    if tag_name(root) not in {"testsuites", "testsuite"}:
+        raise RuntimeError("PRODUCTION_OFFLINE_TESTS_JUNIT_INVALID: unexpected root")
+    cases = [node for node in root.iter() if tag_name(node) == "testcase"]
+    skipped = failed = 0
+    for case in cases:
+        outcome = {tag_name(child) for child in case}
+        skipped += "skipped" in outcome
+        failed += bool(outcome & {"failure", "error"})
+    passed = len(cases) - skipped - failed
+    if failed:
+        raise RuntimeError(
+            "PRODUCTION_OFFLINE_TESTS_JUNIT_INCONSISTENT: pytest exit=0 "
+            + "but " + str(failed) + " failed/error case(s)"
+        )
+    if passed < 1:
+        raise RuntimeError(
+            "PRODUCTION_OFFLINE_TESTS_NO_PASS: pytest exit=0 but JUnit has "
+            + f"{len(cases)} test(s), {skipped} skipped, 0 passed"
+        )
+    return passed, skipped, len(cases)
+
+
 def run_offline_production_preflight(
     repository: str | Path,
     *,
@@ -68,40 +105,36 @@ def run_offline_production_preflight(
             str(path), quiet=2, force=False,
         ):
             raise RuntimeError("PRODUCTION_OFFLINE_SYNTAX_FAILED: " + folder)
-    command = [
-        python_executable, "-m", "pytest", "--noconftest", "-q",
-        *test_paths,
-    ]
-    try:
-        finished = subprocess.run(
-            command, cwd=root, capture_output=True, text=True,
-            timeout=timeout_seconds, check=False,
-            env={**os.environ, "PYTHONUTF8": "1",
-                 "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
-                 "PYTEST_ADDOPTS": ""},
-        )
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        raise RuntimeError(
-            "PRODUCTION_OFFLINE_TESTS_UNAVAILABLE_OR_TIMED_OUT: "
-            + type(exc).__name__
-        ) from exc
-    if finished.returncode:
-        detail = (finished.stdout + "\n" + finished.stderr)[-5000:]
-        raise RuntimeError(
-            "PRODUCTION_OFFLINE_TESTS_FAILED: exit="
-            + str(finished.returncode) + "\n" + detail
-        )
-    if re.search(r"\b[1-9][0-9]* passed\b", finished.stdout) is None:
-        raise RuntimeError("PRODUCTION_OFFLINE_TESTS_NO_PASS: actual pytest executed no passing tests")
-    summary = next(
-        (line.strip() for line in reversed(finished.stdout.splitlines())
-         if " passed" in line or " failed" in line),
-        "pytest_exit_0",
-    )[:160]
+with tempfile.TemporaryDirectory(prefix="mmm-offline-pytest-") as reports_dir:
+        junit = Path(reports_dir) / "results.xml"
+        command = [
+            python_executable, "-m", "pytest", "--noconftest",
+            "-o", "addopts=", "-q", "--junitxml", str(junit), *test_paths,
+        ]
+        try:
+            finished = subprocess.run(
+                command, cwd=root, capture_output=True, text=True,
+                timeout=timeout_seconds, check=False,
+                env={**os.environ, "PYTHONUTF8": "1",
+                     "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
+                     "PYTEST_ADDOPTS": ""},
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise RuntimeError(
+                "PRODUCTION_OFFLINE_TESTS_UNAVAILABLE_OR_TIMED_OUT: "
+                + type(exc).__name__
+            ) from exc
+        if finished.returncode:
+            detail = (finished.stdout + "\n" + finished.stderr)[-5000:]
+            raise RuntimeError(
+                "PRODUCTION_OFFLINE_TESTS_FAILED: exit="
+                + str(finished.returncode) + "\n" + detail
+            )
+        passed, skipped, total = _verified_pytest_results(junit)
     print(
         "PRODUCTION_OFFLINE_PREFLIGHT: status=PASS "
         + "test_modules=" + str(len(test_paths))
-        + " result=" + summary
+        + f" result={passed} passed, {skipped} skipped ({total} cases)"
         + " (not Minecraft E2E or gameplay certification)", flush=True,
     )
 

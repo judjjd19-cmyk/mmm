@@ -13,6 +13,11 @@ from tools.production_offline_preflight import run_offline_production_preflight
 def _fixture_repo(tmp_path, code="def test_real():\n    assert 1 + 1 == 2\n"):
     for folder in ("minecraft_mod_ai", "tools", "tests"):
         (tmp_path / folder).mkdir(exist_ok=True)
+    # The real project's implicit -q used to combine with the launcher -q,
+    # producing -qq, which suppresses the text-based passing-test summary.
+    (tmp_path / "pyproject.toml").write_text(
+        '[tool.pytest.ini_options]\naddopts = "-q"\n', encoding="utf-8",
+    )
     (tmp_path / "minecraft_mod_ai" / "engine.py").write_text(
         "def engine():\n    return 42\n", encoding="utf-8",
     )
@@ -75,3 +80,44 @@ def test_all_skipped_pytests_are_not_reported_as_verified(tmp_path):
     root = _fixture_repo(tmp_path, "import pytest\n@pytest.mark.skip(reason='no execution')\ndef test_real():\n    assert True\n")
     with pytest.raises(RuntimeError, match="OFFLINE_TESTS_NO_PASS"):
         run_offline_production_preflight(root, test_paths=("tests/test_real.py",), timeout_seconds=30)
+
+
+def test_zero_exit_without_junit_does_not_certify(tmp_path, monkeypatch):
+    root = _fixture_repo(tmp_path)
+    monkeypatch.setattr(
+        "tools.production_offline_preflight.subprocess.run",
+        lambda *args, **kwargs: subprocess.CompletedProcess([], 0, ".", ""),
+    )
+    with pytest.raises(RuntimeError, match="JUNIT_MISSING"):
+        run_offline_production_preflight(root, test_paths=("tests/test_real.py",))
+
+
+def test_zero_exit_with_failing_junit_does_not_certify(tmp_path, monkeypatch):
+    root = _fixture_repo(tmp_path)
+
+    def fake_run(command, **kwargs):
+        Path(command[command.index("--junitxml") + 1]).write_text(
+            '<testsuites><testsuite tests="1" failures="1">'
+            '<testcase name="bad"><failure message="failed"/></testcase>'
+            '</testsuite></testsuites>', encoding="utf-8",
+        )
+        return subprocess.CompletedProcess(command, 0, ".", "")
+
+    monkeypatch.setattr("tools.production_offline_preflight.subprocess.run", fake_run)
+    with pytest.raises(RuntimeError, match="JUNIT_INCONSISTENT"):
+        run_offline_production_preflight(root, test_paths=("tests/test_real.py",))
+
+
+def test_zero_exit_with_malformed_junit_does_not_certify(tmp_path, monkeypatch):
+    root = _fixture_repo(tmp_path)
+
+    def fake_run(command, **kwargs):
+        Path(command[command.index("--junitxml") + 1]).write_text(
+            "<testsuite>", encoding="utf-8",
+        )
+        return subprocess.CompletedProcess(command, 0, ".", "")
+
+    monkeypatch.setattr("tools.production_offline_preflight.subprocess.run", fake_run)
+    with pytest.raises(RuntimeError, match="JUNIT_INVALID"):
+        run_offline_production_preflight(root, test_paths=("tests/test_real.py",))
+
