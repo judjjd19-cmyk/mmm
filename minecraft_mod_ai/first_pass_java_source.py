@@ -764,15 +764,12 @@ def compose_first_pass_java(
                             "host_value_plan": producer,
                             "verified_event_callback": event,
                         })
-                from .host_clock_schedule import CLOCK_SCHEDULE_CONTRACT
-                if any(r.get("source_contract") == CLOCK_SCHEDULE_CONTRACT
-                       for r in runtime_inputs):
-                    from .host_rule_observation import inspected_state_ticks
-                    if inspected_state_ticks([event]).get("world_state"):
-                        clock_histories[behavior_id] = (
-                            "activeClock" + condition.removeprefix("matchesBehavior"),
-                            event["parameters"][0],
-                        )
+                from .host_tick_activation import select_sampled_activation
+                if select_sampled_activation(router, row, event, runtime_inputs) == "on_rising_edge":
+                    clock_histories[behavior_id] = (
+                        "activeCondition" + condition.removeprefix("matchesBehavior"),
+                        event["parameters"][0],
+                    )
                 units.extend([
                     {"kind": "method", "name": condition,
                      "purpose": "Test only the original trigger and preconditions: "

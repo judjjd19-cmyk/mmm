@@ -90,9 +90,13 @@ def test_first_pass_materializes_source_values_before_authoring_consumers(tmp_pa
             task = json.loads(messages[-1]["content"])
             if data_name.startswith("runtime_value_kind_"):
                 return {"source_kind": "authored_configuration"}
+            if data_name.startswith("runtime_value_format_"):
+                return {"format": "json_data"}
             if data_name.startswith("runtime_value_config_"):
                 return {"json_value": ('{"limit": 7}' if task["missing_value"] == "threshold_table"
                                        else '["selected"]')}
+            if data_name.startswith("source_sampled_activation_"):
+                return {"activation": "on_rising_edge"}
             if "_predicate_" in data_name:
                 runtime = {row["observation"]: row for row in task["runtime_values"]}
                 time = next(key for key, (_, expression) in task["numeric_sources"].items()

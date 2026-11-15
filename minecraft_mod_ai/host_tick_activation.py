@@ -1,0 +1,87 @@
+"""Determine sampling activation semantics from typed callback evidence.
+
+The original requirement decides whether a sampled predicate means a rising
+edge (once per false->true change) or a level (repeat on every true sample).
+Neither method names nor prompt keywords are hard-coded into this decision.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+
+from .fixed_template_generation import _validate_native_arguments
+from .host_clock_schedule import CLOCK_SCHEDULE_CONTRACT
+from .host_rule_observation import inspected_state_ticks
+
+
+_ACTIVATION_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "activation": {
+            "type": "string",
+            "enum": ["on_rising_edge", "while_true", "SOURCE_UNRESOLVED"],
+        },
+    },
+    "required": ["activation"], "additionalProperties": False,
+}
+
+
+def select_sampled_activation(router, behavior, selected_event, runtime_inputs):
+    """Return a structurally bound mode without guessing from trigger words."""
+    if not isinstance(selected_event, dict):
+        raise ValueError("CALLBACK_SAMPLED_EVENT_UNVERIFIED")
+    ticks = inspected_state_ticks([selected_event])
+    if not ticks or not runtime_inputs:
+        # An event callback without sampled data has ordinary event semantics.
+        return "while_true"
+    # A typed cyclic boundary has one-shot crossing semantics by contract.
+    if any(row.get("source_contract") == CLOCK_SCHEDULE_CONTRACT
+           for row in runtime_inputs):
+        return "on_rising_edge"
+
+    if any(not isinstance(row.get("name"), str)
+           or not row.get("name") or not isinstance(row.get("type"), str)
+           or not row.get("type") for row in runtime_inputs):
+        raise ValueError("CALLBACK_SAMPLED_RUNTIME_INPUT_ABI_REQUIRED")
+    context = {
+        "original_source": behavior.get("source_quote"),
+        "original_trigger": behavior.get("trigger"),
+        "intended_effect": behavior.get("effects"),
+        "verified_callback": {
+            key: selected_event.get(key) for key in (
+                "event_id", "event_field", "parameters", "return_type",
+            )
+        },
+        "typed_runtime_inputs": [{
+            key: row.get(key) for key in (
+                "name", "type", "observation", "producer_value_ref",
+                "source_contract",
+            )
+        } for row in runtime_inputs],
+    }
+    identity = hashlib.sha256(json.dumps(
+        {"behavior_id": behavior.get("behavior_id"),
+         "callback": selected_event.get("event_id"),
+         "observations": context["typed_runtime_inputs"]},
+        sort_keys=True, ensure_ascii=False,
+    ).encode()).hexdigest()[:16]
+    response = router.generate_structured_data(
+        "planner", [
+            {"role": "system", "content": (
+                "Choose the activation semantics of ONE verified sampled "
+                "boolean condition. on_rising_edge executes only on the first "
+                "false->true observation and rearms after false; while_true "
+                "executes on every sampled true state. Preserve the original "
+                "effect's repetition requirement, not any keyword or name "
+                "heuristic. If neither can represent the original effect, "
+                "choose SOURCE_UNRESOLVED; never invent a default mode."
+            )},
+            {"role": "user", "content": json.dumps(context, ensure_ascii=False)},
+        ],
+        data_name="source_sampled_activation_" + identity,
+        parameters=_ACTIVATION_SCHEMA,
+    )
+    mode = _validate_native_arguments(response, _ACTIVATION_SCHEMA)["activation"]
+    if mode == "SOURCE_UNRESOLVED":
+        raise ValueError("CALLBACK_SAMPLED_ACTIVATION_SEMANTICS_REQUIRED")
+    return mode
