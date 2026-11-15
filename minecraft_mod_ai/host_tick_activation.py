@@ -62,8 +62,11 @@ def select_sampled_activation(router, behavior, selected_event, runtime_inputs):
     identity = hashlib.sha256(json.dumps(
         {"behavior_id": behavior.get("behavior_id"),
          "callback": selected_event.get("event_id"),
-         "observations": context["typed_runtime_inputs"]},
-        sort_keys=True, ensure_ascii=False,
+         "observations": context["typed_runtime_inputs"],
+         "original_source": context["original_source"],
+         "original_trigger": context["original_trigger"],
+         "intended_effect": context["intended_effect"]},
+        sort_keys=True, ensure_ascii=False, allow_nan=False,
     ).encode()).hexdigest()[:16]
     response = router.generate_structured_data(
         "planner", [

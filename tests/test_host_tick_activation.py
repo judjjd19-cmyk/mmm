@@ -72,3 +72,18 @@ def test_without_sampled_input_or_real_tick_listener_no_mode_is_invented():
     assert select_sampled_activation(Never(), {"behavior_id": "b1"}, event(), []) == "while_true"
     assert select_sampled_activation(Never(), {"behavior_id": "b1"},
         {**event(), "event_owner": "example.OtherEvent"}, runtime()) == "while_true"
+
+
+def test_activation_checkpoint_identity_changes_with_effect_and_trigger():
+    class NamingRouter(Choices):
+        pass
+    router = NamingRouter("while_true")
+    b = {"behavior_id": "stable-id", "trigger": "Initial occurrence",
+         "source_quote": "Same origin", "effects": "run exactly once"}
+    select_sampled_activation(router, b, event(), runtime())
+    b = {**b, "effects": "run each sample"}
+    select_sampled_activation(router, b, event(), runtime())
+    b = {**b, "trigger": "A different source condition"}
+    select_sampled_activation(router, b, event(), runtime())
+    names = [call[2] for call in router.calls]
+    assert len(names) == len(set(names)) == 3

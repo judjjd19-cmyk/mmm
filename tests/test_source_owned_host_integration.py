@@ -77,6 +77,8 @@ def test_source_owned_runtime_producer_work_reaches_typed_handler(monkeypatch, m
                 assert role == "planner"
                 return {"event_id": event["event_id"]}
             assert materialized
+            if data_name.startswith("source_sampled_activation_"):
+                return {"activation": "while_true"}
             if data_name == "rule_value_operation":
                 return {"operation": next(self.operations)}
             if data_name == "rule_binary_operator":
