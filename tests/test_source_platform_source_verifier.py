@@ -1,0 +1,97 @@
+"""Exact source-platform execution duties are re-proven from Java AST."""
+import json
+
+import pytest
+
+from minecraft_mod_ai.source_platform_member_units import (
+    source_platform_units, verify_source_platform_source,
+)
+
+
+def _source_and_spec(*, kind="arbitrary model data"):
+    records = [{
+        "record_ref": "resources_and_ui.data_resources[0]",
+        "record": {"kind": kind, "purpose": "Store a live value",
+                   "source_requirement_id": "request-1"},
+    }]
+    specs = {
+        "side": "COMMON",
+        "bindings": {
+            "request_feature_entrypoint": "test.SourceOwner",
+            "class_name": "SourceOwner",
+            "source_platform_records_json": json.dumps(records),
+        },
+    }
+    name = source_platform_units(records, side="COMMON")[0]["name"]
+    source = (
+        "package test;\n"
+        "public final class SourceOwner {\n"
+        " public void onInitialize() { this." + name + "(); }\n"
+        " private void " + name + "() { Registry.register(\"x\", new Object()); }\n"
+        "}\n"
+    )
+    return source, specs, name
+
+
+@pytest.mark.parametrize("kind", [
+    "custom data format", "registry + UI + record", "외부 데이터 연결",
+])
+def test_exact_record_and_initializer_path_produces_source_only_receipt(kind):
+    source, spec, name = _source_and_spec(kind=kind)
+    result = verify_source_platform_source(source, spec)
+    assert result["schema_version"] == "mmm/source-platform-member-proof-v1"
+    assert result["records"][0]["method"] == name
+    assert result["records"][0]["lifecycle_called"] is True
+    assert result["runtime_verified"] is False
+
+
+def test_absent_or_renamed_member_fails_even_if_java_parses():
+    source, spec, name = _source_and_spec()
+    with pytest.raises(ValueError, match="SOURCE_PLATFORM_REQUIRED_MEMBER_MISSING"):
+        verify_source_platform_source(
+            source.replace("private void " + name, "private void unrelated"), spec)
+
+
+def test_unconnected_member_fails_even_if_it_contains_effectful_java():
+    source, spec, name = _source_and_spec()
+    with pytest.raises(ValueError, match="SOURCE_PLATFORM_REQUIRED_MEMBER_NOT_CALLED"):
+        verify_source_platform_source(
+            source.replace("this." + name + "();", "System.out.println(\"startup\");"), spec)
+
+
+@pytest.mark.parametrize("replacement", [
+    "System.out.println(\"installed\");",
+    "int local = 7;",
+    "if (false) { Registry.register(\"x\", new Object()); }",
+])
+def test_logging_local_or_unreachable_code_does_not_prove_effect(replacement):
+    source, spec, _ = _source_and_spec()
+    with pytest.raises(ValueError, match="SOURCE_PLATFORM_REQUIRED_MEMBER_NO_EFFECT"):
+        verify_source_platform_source(
+            source.replace('Registry.register("x", new Object());', replacement), spec)
+
+
+def test_duplicate_member_cannot_fake_exact_ownership():
+    source, spec, name = _source_and_spec()
+    extra = "private void " + name + "() { Registry.register(\"y\", new Object()); }"
+    with pytest.raises(ValueError, match="SOURCE_PLATFORM_REQUIRED_MEMBER_MISSING"):
+        verify_source_platform_source(source.replace("}\n", extra + "}\n"), spec)
+
+
+def test_helpers_in_an_unrelated_nested_owner_do_not_prove_source_work():
+    source, spec, name = _source_and_spec()
+    nested = "private static class Inner { private void " + name + "() {} }"
+    tampered = source.replace(
+        "private void " + name + "() { Registry.register(\"x\", new Object()); }",
+        nested,
+    )
+    with pytest.raises(ValueError, match="SOURCE_PLATFORM_REQUIRED_MEMBER_MISSING"):
+        verify_source_platform_source(tampered, spec)
+
+
+def test_other_work_categories_do_not_receive_incorrect_platform_receipt():
+    source, spec, _ = _source_and_spec()
+    spec = {**spec, "side": "CLIENT"}
+    assert verify_source_platform_source(source, spec) is None
+    spec = {**spec, "bindings": {**spec["bindings"], "source_platform_records_json": "[]"}}
+    assert verify_source_platform_source(source, spec) is None

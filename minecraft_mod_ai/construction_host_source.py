@@ -134,6 +134,7 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
     proof_path = root / ".mmm" / "construction_host_mutations" / (identifier + ".json")
     data_proof_path = root / ".mmm" / "construction_host_runtime_values" / (identifier + ".json")
     work_proof_path = root / ".mmm" / "construction_host_source_work" / (identifier + ".json")
+    platform_proof_path = root / ".mmm" / "construction_host_platform" / (identifier + ".json")
     from .runtime_mutation_author import verify_native_runtime_mutation_coverage
     from .incremental_java_work_order import native_mutation_receipts_required
     # The source-owned route for newly requested features now emits native
@@ -153,6 +154,13 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
             try:
                 _verify_full_source(saved["source"], spec, context,
                     package=package, name=name, source_context=source_context)
+                from .source_platform_member_units import verify_source_platform_source
+                saved_platform = verify_source_platform_source(saved["source"], spec)
+                if saved_platform is not None:
+                    saved_platform["compilation_verified"] = True
+                    previous = _read_checkpoint(platform_proof_path, identifier).get("proof_json")
+                    if not isinstance(previous, str) or json.loads(previous) != saved_platform:
+                        raise ValueError("SOURCE_PLATFORM_CHECKPOINT_PROOF_MISSING_OR_DRIFTED")
                 if required_native:
                     saved_proof = _read_checkpoint(proof_path, identifier)
                     if saved_proof.get("source_sha256") != hashlib.sha256(
@@ -387,6 +395,7 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
             repair_router = router.router if isinstance(router, JournaledConstructionRouter) else router
             incremental_author = direct_feature and incremental_state.get("engine") != "host_members"
             repair_switch_attempt = None
+            platform_proof = None
             for attempt in compile_attempts(incremental_author, budget):
                 try:
                     _verify_full_source(source, spec, context, package=package,
@@ -461,6 +470,13 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                         source = repair_compiler_member(
                             repair_router, source, str(compiler_error), **repair_context)
                 else:
+                    # Source-job membership is not implementation proof.
+                    # Verify exact generated members and initializer reachability
+                    # for every assigned source record, including compiler repairs.
+                    from .source_platform_member_units import verify_source_platform_source
+                    platform_proof = verify_source_platform_source(source, spec)
+                    if platform_proof is not None:
+                        platform_proof["compilation_verified"] = True
                     # A compiler-valid edit may still delete a mandatory
                     # checked mutation. Re-prove final source after every
                     # repair and fail closed if a receipt's call disappeared.
@@ -506,6 +522,11 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                 "source_sha256": hashlib.sha256(source.encode()).hexdigest(),
                 "receipts_json": json.dumps(
                     mutation_receipts, ensure_ascii=False, sort_keys=True),
+            })
+        if platform_proof is not None:
+            _save_checkpoint(platform_proof_path, identifier, {
+                "proof_json": json.dumps(
+                    platform_proof, ensure_ascii=False, sort_keys=True),
             })
         # Every compiler-valid source, even one with no missing producer,
         # is paired with a hash-bound evidence receipt. No source can inherit

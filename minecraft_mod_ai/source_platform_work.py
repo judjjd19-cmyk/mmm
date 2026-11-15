@@ -130,16 +130,20 @@ def source_platform_work(plan, adapter, *, deterministic_kinds=None) -> tuple[So
 
 def fully_routed_source_platform_refs(plan, work) -> frozenset[str]:
     """Exclude a concern from Typed IR only when every row has a producer."""
-    if not work:
-        return frozenset()
     from .authored_content_contract import materialized_data_resource_indices
 
     rows = active_concern_records(plan.structured_sections, "resources_and_ui")
     routed = {row.record_ref for row in work}
-    routed.update(f"resources_and_ui.data_resources[{i}]" for i in
-                  materialized_data_resource_indices(rows.get("data_resources", []), plan.content_design))
+    proven = materialized_data_resource_indices(
+        rows.get("data_resources", []),
+        plan.content_design if isinstance(plan.content_design, Mapping) else {},
+    )
+    routed.update(f"resources_and_ui.data_resources[{i}]" for i in proven)
+    candidates = {row.concern_ref for row in work}
+    if rows.get("data_resources") and proven:
+        candidates.add("resources_and_ui.data_resources")
     return frozenset(
-        ref for ref in {row.concern_ref for row in work}
+        ref for ref in candidates
         if all(f"{ref}[{index}]" in routed for index in range(len(rows[ref.partition(".")[2]])))
     )
 

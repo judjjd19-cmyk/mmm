@@ -46,3 +46,85 @@ def source_platform_units(encoded, *, side):
             ),
         })
     return units
+
+
+def verify_source_platform_source(source, spec):
+    """Verify exact assigned source-unit ownership against generated Java AST.
+
+    This is source-level structural proof, NOT evidence of Minecraft runtime
+    behavior. Each bound source record must be a live helper that is invoked
+    by the host lifecycle. A syntactically valid unconnected method, log, or
+    empty helper cannot discharge a record. No free-text kind classification
+    participates in this proof.
+    """
+    from collections import defaultdict
+
+    from .java_region_parser import _name, _parse, _text
+    from .host_java_statement_author import _executable_effect
+
+    bindings = spec.get("bindings") or {}
+    if (not isinstance(bindings, Mapping)
+            or str(spec.get("side") or "").upper() != "COMMON"
+            or not bindings.get("request_feature_entrypoint")
+            or not bindings.get("source_platform_records_json")):
+        return None
+    required = source_platform_units(
+        bindings["source_platform_records_json"], side=spec["side"])
+    if not required:
+        return None
+
+    raw, root = _parse(source)
+    expected_class = str(bindings.get("class_name") or "").strip()
+    classes = [
+        node for node in root.named_children
+        if node.type == "class_declaration" and _name(node, raw) == expected_class
+    ]
+    if len(classes) != 1:
+        raise ValueError("SOURCE_PLATFORM_CLASS_OWNER_MISSING")
+    body = classes[0].child_by_field_name("body")
+    declarations = defaultdict(list)
+    for node in body.named_children:
+        if node.type == "method_declaration":
+            declarations[_name(node, raw)].append(node)
+    init = declarations.get("onInitialize", ())
+    if len(init) != 1:
+        raise ValueError("SOURCE_PLATFORM_LIFECYCLE_REQUIRED")
+    init_body = init[0].child_by_field_name("body")
+    invoked = defaultdict(int)
+    pending = [init_body]
+    while pending:
+        node = pending.pop()
+        if node is None:
+            continue
+        if node.type == "method_invocation":
+            owner = node.child_by_field_name("object")
+            arguments = node.child_by_field_name("arguments")
+            if ((owner is None or _text(raw, owner) == "this")
+                    and (arguments is None or not arguments.named_children)):
+                invoked[_name(node, raw)] += 1
+        pending.extend(node.named_children)
+
+    proof = []
+    for unit in required:
+        name = unit["name"]
+        member = declarations.get(name, ())
+        if len(member) != 1:
+            raise ValueError("SOURCE_PLATFORM_REQUIRED_MEMBER_MISSING: " + name)
+        if invoked[name] != 1:
+            raise ValueError("SOURCE_PLATFORM_REQUIRED_MEMBER_NOT_CALLED: " + name)
+        method_body = member[0].child_by_field_name("body")
+        if method_body is None or not _executable_effect(_text(raw, method_body)):
+            raise ValueError("SOURCE_PLATFORM_REQUIRED_MEMBER_NO_EFFECT: " + name)
+        proof.append({
+            "record_ref": unit["source_platform_record_ref"],
+            "method": name,
+            "source_present": True,
+            "lifecycle_called": True,
+            "effect_structurally_present": True,
+        })
+    return {
+        "schema_version": "mmm/source-platform-member-proof-v1",
+        "source_sha256": hashlib.sha256(source.encode("utf-8")).hexdigest(),
+        "records": proof,
+        "runtime_verified": False,
+    }

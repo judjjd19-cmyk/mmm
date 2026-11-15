@@ -166,6 +166,14 @@ def test_data_concern_combines_source_job_with_an_exact_artifact_fact():
     stored["source_clause"] = data_resource_source_json(tag)
     stored["value"]["members"] = []
     assert "resources_and_ui.data_resources" not in fully_routed_source_platform_refs(plan, work)
+    # All records implemented as genuine resource facts need no Java jobs.
+    # A valid empty source-work set must not discard their proof.
+    stored["value"]["members"] = ["minecraft:copper_ingot"]
+    plan.structured_sections["resources_and_ui"]["specification"]["data_resources"] = [tag]
+    plan.content_design["_content_entities"][0]["source_resource_record_index"] = 0
+    assert "resources_and_ui.data_resources" in fully_routed_source_platform_refs(plan, ())
+    stored["source_clause"] = "corrupted"
+    assert "resources_and_ui.data_resources" not in fully_routed_source_platform_refs(plan, ())
 
 
 def test_presentation_candidate_requires_live_rendered_value():
