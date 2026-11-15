@@ -7,7 +7,6 @@ actual hook and cancellation/ordering semantics; they never fall back to ticks.
 from __future__ import annotations
 
 import json
-import re
 
 from .fixed_template_generation import _validate_native_arguments
 
@@ -16,16 +15,6 @@ PAGE_SIZE = 12
 _TICKS = "net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents"
 _WORLD_INPUTS = {"net.minecraft.server.level.ServerLevel", "net.minecraft.server.world.ServerWorld"}
 _SERVER_INPUT = "net.minecraft.server.MinecraftServer"
-_WORLD_CLOCK_TRIGGER = re.compile(
-    r"^(?:(?:when|whenever|once|after)\s+)?(?:the\s+)?"
-    r"(?:game|in-game|world|minecraft)\s+(?:time|clock)\s+"
-    r"(?:reaches?|crosses?|equals?|passes?|advances?|changes?|hits?|is\s+at)\b"
-    r"|^(?:게임(?:\s*내)?|월드|마인크래프트)\s*(?:시간|시계)(?:이|가)?.{0,50}"
-    r"(?:도달|넘|지나|바뀌|변하)", re.I,
-)
-_ALTERNATIVE_TRIGGER = re.compile(r"\bor\b|또는|거나", re.I)
-
-
 def choose_rule_data(router, name, context, properties, instruction):
     schema = {"type": "object", "properties": properties,
               "required": list(properties), "additionalProperties": False}
@@ -34,18 +23,6 @@ def choose_rule_data(router, name, context, properties, instruction):
                   {"role": "user", "content": json.dumps(context, ensure_ascii=False)}],
         data_name=name, parameters=schema)
     return _validate_native_arguments(response, schema)
-
-
-def is_world_clock_trigger(behavior):
-    trigger = str(behavior.get("trigger") or "").strip()
-    return bool(_WORLD_CLOCK_TRIGGER.search(trigger) and not _ALTERNATIVE_TRIGGER.search(trigger))
-
-
-def is_world_clock_crossing(behavior):
-    if not is_world_clock_trigger(behavior):
-        return False
-    trigger = str(behavior.get("trigger") or "")
-    return bool(re.search(r"\b(?:reaches?|crosses?|passes?|hits?)\b|(?:도달|넘|지나)", trigger, re.I))
 
 
 def inspected_state_ticks(candidates):
@@ -71,8 +48,7 @@ def bind_rule_observation(router, behavior, candidates):
             raise ValueError("RULE_UNINSPECTED_EVENT: " + str(explicit))
         return {"mode": "native_event", "event": by_id[explicit]}
     ticks = inspected_state_ticks(candidates)
-    if is_world_clock_trigger(behavior) and "world_state" in ticks:
-        return {"mode": "world_state", "event": ticks["world_state"]}
+    # Observation selection is limited by inspected event ABI, not wording.
     options = [name for name in ("world_state", "server_state") if name in ticks]
     options.append("native_event")
     context = {"behavior": {key: behavior[key] for key in (

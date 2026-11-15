@@ -591,23 +591,40 @@ def _author_predicate(router, scoped, name, frame, correction, verified, rejecte
         return validate_generated_java_source(
             source, frame, frame["prefix"], frame["suffix"])
     from .host_clock_schedule import (
-        CLOCK_SCHEDULE_CONTRACT, is_clock_boundary_source,
-        lower_clock_boundary_predicate,
+        clock_schedule_sources, clock_time_sources, lower_clock_boundary_predicate,
     )
     behavior = frame.get("host_behavior_contract") or {}
     runtime_values = frame.get("host_runtime_value_inputs", ())
-    if (any(is_clock_boundary_source(behavior, source)
-            for source in behavior.get("runtime_state_reads", ()))
-            and not any(row.get("source_contract") == CLOCK_SCHEDULE_CONTRACT
-                        for row in runtime_values)):
-        # Never replace an unmaterialized clock schedule with a List.isEmpty,
-        # Map.containsKey, arbitrary boolean getter or guessed literal.
-        raise ValueError("CALLBACK_CLOCK_SCHEDULE_SOURCE_REQUIRED")
-    scheduled = lower_clock_boundary_predicate(behavior, runtime_values)
-    if scheduled is not None:
-        # The generated source was compiled from a validated cyclic schedule
-        # and the checked clock receiver. No small-model boolean choice can
-        # replace a real time boundary with Map/List.isEmpty().
+    schedules = clock_schedule_sources(runtime_values)
+    if schedules:
+        times = clock_time_sources(runtime_values)
+        if not times:
+            raise ValueError("CALLBACK_CLOCK_SCHEDULE_SOURCE_MISSING_OR_AMBIGUOUS")
+        schema = _object({
+            "schedule_id": {"type": "string", "enum": [r["name"] for r in schedules]},
+            "time_id": {"type": "string", "enum": [
+                *[r["name"] for r in times], "SOURCE_REQUIRED",
+            ]},
+        })
+        scheduled = _ask(
+            router, scoped, name=name + "_bound_clock_pair",
+            schema=schema,
+            context={
+                **correction,
+                "original_occurrence": behavior.get("trigger"),
+                "source_requirement": behavior.get("source_quote"),
+                "typed_schedule_inputs": schedules,
+                "materialized_numeric_inputs": times,
+                "instruction": (
+                    "Choose an inspected long-valued game clock value for the "
+                    "typed cyclic schedule. SOURCE_REQUIRED when only unrelated "
+                    "counters are available. Do not invent getters or Java code."
+                ),
+            },
+            lower=lambda row: lower_clock_boundary_predicate(
+                runtime_values, schedule_id=row["schedule_id"],
+                time_id=row["time_id"]),
+        )
         source = frame["prefix"] + "return " + scheduled + ";" + frame["suffix"]
         if rejected is not None and _same_compiled_member(source, rejected):
             raise ValueError("CALLBACK_COMPILER_REJECTED_MEMBER_REPEATED")
@@ -616,7 +633,6 @@ def _author_predicate(router, scoped, name, frame, correction, verified, rejecte
             source, frame, frame["prefix"], frame["suffix"])
     from .host_typed_state_values import callback_value_sources, lower_typed_java_value, typed_value_schema
     from .host_callback_state_context import render_callback_state_context
-    from .host_rule_observation import is_world_clock_trigger
     from .host_rule_provenance import observation_words
 
     runtime_inputs = frame.get("host_runtime_value_inputs", ())
@@ -639,13 +655,6 @@ def _author_predicate(router, scoped, name, frame, correction, verified, rejecte
         }))
     observed = {row["name"] for row in runtime_inputs}
     producer_by_input = {row["name"]: row.get("producer_value_ref", row["name"]) for row in runtime_inputs}
-    behavior = frame.get("host_behavior_contract") or {}
-    clock = bool(observed and is_world_clock_trigger(behavior))
-    trigger_words = observation_words(behavior.get("trigger"))
-    required_clock_sources = {
-        row["name"] for row in runtime_inputs
-        if clock and (words := observation_words(row["observation"])) and words <= trigger_words
-    }
     observed_numbers = {key: value for key, value in numbers.items()
                         if value[1] in observed or ".readState_" in value[1]}
     if observed_numbers and len(numbers) > 1:
@@ -675,22 +684,8 @@ def _author_predicate(router, scoped, name, frame, correction, verified, rejecte
             "operator": {"type": "string", "enum": ["==", "!="]},
             "value": typed_value_schema("String")["properties"]["value"],
         }))
-    if len(required_clock_sources) == 2:
-        clock_pair = {key: value for key, value in numbers.items() if value[1] in required_clock_sources}
-        if len(clock_pair) == 2:
-            left_id, right_id = clock_pair
-            numbers = clock_pair
-            # Both operands are in the original trigger. Let the model choose
-            # the relation without offering unrelated getters or constants.
-            options = [_object({
-                "left_id": {"type": "string", "enum": [left_id]},
-                "operator": {"type": "string", "enum": relations},
-                "right_id": {"type": "string", "enum": [right_id]},
-            })]
-    sampled_numbers = {value for _, value in numbers.values() if value in observed}
     from .source_runtime_values import collection_predicate_options
-    collection_numbers = ({key: value for key, value in numbers.items() if value[1] in sampled_numbers}
-                          if clock else numbers)
+    collection_numbers = numbers
     collection_options = collection_predicate_options(runtime_inputs, collection_numbers)
     options.extend(collection_options)
     if frame.get("host_callback_api") and (
@@ -728,12 +723,6 @@ def _author_predicate(router, scoped, name, frame, correction, verified, rejecte
             expression = f"{source} {row['operator']} {value}"
         else:
             expression = parse_expression(row["expression"], predicate=True)
-        if clock:
-            import re
-            references = set(re.findall(r"[A-Za-z_$][A-Za-z0-9_$]*", expression))
-            if (not (sampled_numbers or observed) & references
-                    or not required_clock_sources <= references):
-                raise ValueError("CALLBACK_CLOCK_PREDICATE_REQUIRES_RUNTIME_VALUE")
         if not runtime_inputs:
             validate_runtime_observation_predicate(scoped, expression)
         setup = "\n".join(context_code) + "\n" if context_code and state_context in expression else ""

@@ -1,61 +1,19 @@
-"""Verified cyclic clock-boundary source contract, independent of any game domain.
-
-This controls type, period and unit semantics for scheduled game-time
-occurrences. The authored schedule is still gameplay-unverified; it may only
-be used with a separately bound actual world-clock receiver. No world-time
-literals, implicit seasons, or schema-shaped data are fabricated by the host.
-"""
+"""Compile typed cyclic time contracts without parsing prompt terminology."""
 from __future__ import annotations
-
 from collections.abc import Mapping
-
-from .host_rule_observation import is_world_clock_trigger
-from .host_rule_provenance import observation_words
 
 CLOCK_SCHEDULE_CONTRACT = "mmm/cyclic-clock-boundaries-v1"
 MAX_CLOCK_TICKS = 2**63 - 1
-
 CLOCK_SCHEDULE_SCHEMA = {
     "type": "object",
     "properties": {
-        "cycle_ticks": {
-            "type": "integer", "minimum": 1, "maximum": MAX_CLOCK_TICKS,
-        },
-        "start_offsets": {
-            "type": "array", "minItems": 1, "maxItems": 32,
-            "items": {
-                "type": "integer", "minimum": 0, "maximum": MAX_CLOCK_TICKS,
-            },
-        },
+        "cycle_ticks": {"type": "integer", "minimum": 1, "maximum": MAX_CLOCK_TICKS},
+        "start_offsets": {"type": "array", "minItems": 1, "maxItems": 32,
+            "items": {"type": "integer", "minimum": 0, "maximum": MAX_CLOCK_TICKS}},
     },
     "required": ["cycle_ticks", "start_offsets"],
     "additionalProperties": False,
 }
-
-
-def _concept_words(value):
-    words = observation_words(value)
-    # Identifier plurals are not distinct semantic clock units.
-    return {word[:-1] if word.endswith("s") and len(word) > 3 else word
-            for word in words}
-
-
-def is_clock_boundary_source(behavior, source_name):
-    """Select only a declared, authored boundary schedule for a clock trigger."""
-    if not is_world_clock_trigger(behavior):
-        return False
-    if source_name not in (behavior.get("runtime_state_reads") or ()):
-        return False
-    source = _concept_words(source_name)
-    trigger = _concept_words(behavior.get("trigger", ""))
-    # A named schedule/time source is not necessarily a transition
-    # boundary. Only use the recurrence contract when BOTH the source
-    # and original occurrence specifically identify a start/crossing.
-    boundary = {"start", "boundary", "begin", "offset"}
-    return (bool(source & {"time", "tick", "clock"})
-            and bool(source & boundary)
-            and bool(trigger & boundary))
-
 
 def materialize_clock_schedule(row, required_java_type=None):
     """Validate a complete tick-cycle policy before giving it a Java ABI."""
@@ -88,32 +46,39 @@ def materialize_clock_schedule(row, required_java_type=None):
     }
 
 
-def lower_clock_boundary_predicate(behavior, runtime_inputs):
-    """Compile a recurrence from exactly one world time and one typed schedule.
+def clock_schedule_sources(runtime_inputs):
+    """Recognize a typed producer contract, never an identifier or trigger."""
+    return [row for row in runtime_inputs
+            if row.get("source_contract") == CLOCK_SCHEDULE_CONTRACT]
 
-    Every source must be connected to a generated/inspected callback input.
-    A generic boolean call, arbitrary time threshold or list nonemptiness
-    cannot stand in for the original scheduled occurrence.
-    """
-    if not is_world_clock_trigger(behavior):
-        return None
-    schedules = [row for row in runtime_inputs
-                 if row.get("source_contract") == CLOCK_SCHEDULE_CONTRACT]
-    if not schedules:
-        return None
-    times = [row for row in runtime_inputs
-             if row.get("type") == "long"
-             and {"time"} <= _concept_words(row.get("observation", ""))
-             and _concept_words(row.get("observation", ""))
-             <= _concept_words(behavior.get("trigger", ""))]
-    if (len(schedules) != 1 or len(times) != 1
-            or schedules[0].get("type") != "java.util.Map"
-            or not all(isinstance(row.get("name"), str) and
-                       row["name"].isidentifier() for row in [*schedules, *times])):
+
+def clock_time_sources(runtime_inputs):
+    """The runtime producer must expose one actual sampled long value."""
+    return [row for row in runtime_inputs
+            if row.get("type") == "long"
+            and isinstance(row.get("name"), str)
+            and row["name"].isidentifier()
+            and isinstance(row.get("producer_value_ref"), str)
+            and row["producer_value_ref"]]
+
+
+def lower_clock_boundary_predicate(runtime_inputs, *, schedule_id, time_id):
+    """Compile a model-selected, exact typed pair, refusing unbound values."""
+    schedules = clock_schedule_sources(runtime_inputs)
+    times = clock_time_sources(runtime_inputs)
+    if (len([row for row in schedules if row.get("name") == schedule_id]) != 1
+            or len([row for row in times if row.get("name") == time_id]) != 1
+            or not isinstance(schedule_id, str) or not schedule_id.isidentifier()
+            or not isinstance(time_id, str) or not time_id.isidentifier()
+            or schedule_id == time_id):
         raise ValueError("CALLBACK_CLOCK_SCHEDULE_SOURCE_MISSING_OR_AMBIGUOUS")
-    schedule = schedules[0]["name"]
-    now = times[0]["name"]
-    period = "((java.lang.Number) " + schedule + '.get("cycle_ticks")).longValue()'
-    starts = "((java.util.List<?>) " + schedule + '.get("start_offsets"))'
-    phase = "java.lang.Math.floorMod(" + now + ", " + period + ")"
+    selected = next(row for row in schedules if row["name"] == schedule_id)
+    if (selected.get("type") != "java.util.Map"
+            or selected.get("key_types") != {
+                "cycle_ticks": "long", "start_offsets": "java.util.List"
+            }):
+        raise ValueError("CALLBACK_CLOCK_SCHEDULE_ABI_UNVERIFIED")
+    period = "((java.lang.Number) " + schedule_id + '.get("cycle_ticks")).longValue()'
+    starts = "((java.util.List<?>) " + schedule_id + '.get("start_offsets"))'
+    phase = "java.lang.Math.floorMod(" + time_id + ", " + period + ")"
     return starts + ".contains(java.lang.Long.valueOf(" + phase + "))"

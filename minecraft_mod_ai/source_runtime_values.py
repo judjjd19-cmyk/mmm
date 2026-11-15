@@ -561,18 +561,6 @@ def plan_runtime_value(
     allowed = ["live_runtime_read"]
     if not writable and not native and prior_plan is None:
         allowed.append("authored_configuration")
-    # A clock boundary is immutable design data, not a live getter. The
-    # selected callback owns the live time; the host owns the schedule ABI.
-    # Make that distinction structural so a small model cannot select the
-    # wrong runtime source kind before the typed schedule schema is applied.
-    from .host_clock_schedule import is_clock_boundary_source
-    clock_boundary = (
-        "authored_configuration" in allowed
-        and is_clock_boundary_source(behavior, source_name)
-        and not (isinstance(binding, Mapping) and binding.get("verified_symbol_ref"))
-    )
-    if clock_boundary:
-        allowed = ["authored_configuration"]
     evidence = {
         "behavior": {key: behavior.get(key) for key in (
             "behavior_id", "intent", "trigger", "effects", "source_quote",
@@ -619,7 +607,28 @@ def plan_runtime_value(
         from .host_clock_schedule import (
             CLOCK_SCHEDULE_SCHEMA, materialize_clock_schedule,
         )
-        if clock_boundary:
+        formats = ["json_data"]
+        if required_java_type in (None, "java.util.Map"):
+            formats.append("cyclic_tick_schedule")
+        format_schema = {
+            "type": "object",
+            "properties": {"format": {"type": "string", "enum": formats}},
+            "required": ["format"], "additionalProperties": False,
+        }
+        selected_format = _request(
+            router, format_schema, config_task,
+            name="runtime_value_format_" + request_id,
+            instruction=(
+                "Choose the authored source data's actual representation using "
+                "the original requirement and materialized data records. "
+                "cyclic_tick_schedule is exclusively a periodic game-tick "
+                "boundary table; other data uses json_data. Do not infer a "
+                "format from a variable name, invent gameplay timing or claim "
+                "unverified values are runtime evidence."
+            ),
+            lower=lambda row: row["format"],
+        )
+        if selected_format == "cyclic_tick_schedule":
             value_plan = _request(
                 router, CLOCK_SCHEDULE_SCHEMA, config_task,
                 name="runtime_value_clock_schedule_" + request_id,
@@ -694,8 +703,10 @@ def collection_predicate_options(runtime_inputs, numeric_sources):
     options = []
     numeric = [key for key, (kind, _) in numeric_sources.items()
                if kind in {"int", "long", "double"}]
+    from .host_clock_schedule import CLOCK_SCHEDULE_CONTRACT
     for source in runtime_inputs:
-        if source.get("type") != "java.util.Map":
+        if (source.get("type") != "java.util.Map"
+                or source.get("source_contract") == CLOCK_SCHEDULE_CONTRACT):
             continue
         name = source["name"]
         typed = source.get("key_types")
