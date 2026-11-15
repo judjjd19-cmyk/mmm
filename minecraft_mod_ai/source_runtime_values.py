@@ -604,8 +604,33 @@ def plan_runtime_value(
             "required_java_type": required_java_type,
             "materialized_records": evidence["available_source_records"][:6],
         }
-        value_plan = _request(
-            router, _CONFIG_SCHEMA, config_task,
+        from .host_clock_schedule import (
+            CLOCK_SCHEDULE_SCHEMA, is_clock_boundary_source,
+            materialize_clock_schedule,
+        )
+        if is_clock_boundary_source(behavior, source_name):
+            value_plan = _request(
+                router, CLOCK_SCHEDULE_SCHEMA, config_task,
+                name="runtime_value_clock_schedule_" + request_id,
+                instruction=(
+                    "Author exactly one CYCLIC GAME CLOCK BOUNDARY schedule. "
+                    "cycle_ticks is a positive integer number of in-game ticks "
+                    "per full repetition. start_offsets are strictly increasing "
+                    "zero-based in-game tick offsets inside that cycle, with "
+                    "0 as the first boundary. Preserve the original behavior "
+                    "and the materialized source records; author any unspecified "
+                    "duration as an explicit UNVERIFIED design decision. "
+                    "Never return season names, ISO/calendar dates, a resource "
+                    "identifier, schema keys, or Java code instead of tick "
+                    "numbers. These values are not runtime observation proof."
+                ),
+                lower=lambda row: materialize_clock_schedule(
+                    row, required_java_type),
+                repair_attempts=1,
+            )
+        else:
+            value_plan = _request(
+                router, _CONFIG_SCHEMA, config_task,
             name="runtime_value_config_" + request_id,
             instruction=(
                 "Generate the actual JSON VALUE for requested_value_name, "
@@ -625,7 +650,7 @@ def plan_runtime_value(
                 task=config_task),
             repair_attempts=1,
             reference_repair_schema=_CONFIG_ENTRIES_REPAIR_SCHEMA,
-        )
+            )
     else:
         value_plan = _request(
             router, _LIVE_SCHEMA, evidence,

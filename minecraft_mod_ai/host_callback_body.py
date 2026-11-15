@@ -590,6 +590,21 @@ def _author_predicate(router, scoped, name, frame, correction, verified, rejecte
         _validate_state(source, frame)
         return validate_generated_java_source(
             source, frame, frame["prefix"], frame["suffix"])
+    from .host_clock_schedule import lower_clock_boundary_predicate
+    scheduled = lower_clock_boundary_predicate(
+        frame.get("host_behavior_contract") or {},
+        frame.get("host_runtime_value_inputs", ()),
+    )
+    if scheduled is not None:
+        # The generated source was compiled from a validated cyclic schedule
+        # and the checked clock receiver. No small-model boolean choice can
+        # replace a real time boundary with Map/List.isEmpty().
+        source = frame["prefix"] + "return " + scheduled + ";" + frame["suffix"]
+        if rejected is not None and _same_compiled_member(source, rejected):
+            raise ValueError("CALLBACK_COMPILER_REJECTED_MEMBER_REPEATED")
+        _validate_state(source, frame)
+        return validate_generated_java_source(
+            source, frame, frame["prefix"], frame["suffix"])
     from .host_typed_state_values import callback_value_sources, lower_typed_java_value, typed_value_schema
     from .host_callback_state_context import render_callback_state_context
     from .host_rule_observation import is_world_clock_trigger

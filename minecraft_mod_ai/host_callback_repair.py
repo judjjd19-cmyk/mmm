@@ -127,7 +127,7 @@ def repair_callback_body(router, *, raw, node, original, frame, diagnostic,
     for value in runtime_inputs:
         producer_plan = plans.get(value["observation"]) or {}
         if value["name"].startswith("__mmmRuntimeValue"):
-            for field in ("key_types", "item_types"):
+            for field in ("key_types", "item_types", "source_contract"):
                 if field in producer_plan:
                     value[field] = producer_plan[field]
     frame["host_runtime_value_inputs"] = runtime_inputs
