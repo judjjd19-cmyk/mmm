@@ -748,3 +748,64 @@ def test_replay_34_host_rejects_echo_even_if_nested_null_is_removed():
     }
     with pytest.raises(ValueError, match="SOURCE_RUNTIME_DATA_PROMPT_ECHO"):
         _configuration_value(json.dumps(fake_model_response), "value_1", None)
+
+
+def test_native_json_values_are_materialized_without_double_encoding():
+    from minecraft_mod_ai.source_runtime_values import _configuration_value
+    map_data = {"alpha": [1, 2], "beta": {"active": True}}
+    plan = _configuration_value(map_data, "any_table", None)
+    assert plan["java_type"] == "java.util.Map"
+    assert '"alpha"' in plan["expression"]
+    assert "java.util.List.of(1L, 2L)" in plan["expression"]
+    array_plan = _configuration_value(["north", "south"], "regions", None)
+    assert array_plan["java_type"] == "java.util.List"
+    assert 'java.util.List.of("north", "south")' == array_plan["expression"]
+    # Legacy journal data is still accepted for safe deterministic replay.
+    assert _configuration_value('{"alpha":[1,2]}', "any_table", None)["java_type"] == "java.util.Map"
+
+
+def test_native_json_null_empty_and_malformed_values_fail_closed():
+    from minecraft_mod_ai.source_runtime_values import _configuration_value
+    for value in ([], {}, {"null": None}, [float("nan")]):
+        with pytest.raises(ValueError, match="SOURCE_RUNTIME_DATA"):
+            _configuration_value(value, "any_data", None)
+    for alias in ("registry_resource", "schema.name", "source/alias"):
+        with pytest.raises(ValueError, match="REFERENCE_NOT_VALUE"):
+            _configuration_value(alias, "any_data", None)
+
+
+def test_symbolic_reference_is_forced_to_concrete_data_on_repair():
+    class SymbolThenDataRouter(DataRouter):
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            if data_name.startswith("runtime_value_kind_"):
+                return {"source_kind": "authored_configuration"}
+            if data_name.startswith("runtime_value_config_"):
+                self.calls.append((data_name, messages, parameters))
+                if len(self.calls) == 1:
+                    return {"json_value": "registry_alias"}
+                assert parameters["properties"]["json_value"] == {
+                    "anyOf": [
+                        {"type": "object", "minProperties": 1},
+                        {"type": "array", "minItems": 1},
+                    ],
+                }
+                return {"json_value": {"north": [1, 2], "south": [3, 4]}}
+            raise AssertionError(data_name)
+
+    router = SymbolThenDataRouter()
+    accepted = plan_runtime_value(
+        router, behavior=behavior(), source_name="any_data",
+        callback_params=[{"name": "world", "type": "example.World"}],
+    )
+    assert accepted["java_type"] == "java.util.Map"
+    assert len(router.calls) == 2
+    assert accepted["runtime_verified"] is False
+
+
+def test_repeated_symbolic_reference_stays_rejected_not_certified():
+    from minecraft_mod_ai.source_runtime_values import _configuration_value
+    with pytest.raises(ValueError, match="REFERENCE_NOT_VALUE"):
+        _configuration_value("data_registry", "any_data", None)
+    with pytest.raises(ValueError, match="REPAIR_TYPE_MISMATCH"):
+        _configuration_value({"alpha": [1]}, "any_data", "java.util.List")
+

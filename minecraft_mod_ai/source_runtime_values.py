@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 from collections.abc import Mapping
 
 from .fixed_template_generation import _validate_native_arguments
@@ -31,7 +32,29 @@ _KIND_SCHEMA = {
 _CONFIG_SCHEMA = {
     "type": "object",
     "properties": {
-        "json_value": {"type": "string", "minLength": 1, "maxLength": 8192},
+        # The JSON value is native JSON, not a JSON document inside a string.
+        # The string alternative only retains compatibility with older saved
+        # draft/replay records, which _configuration_value still decodes.
+        "json_value": {"anyOf": [
+            {"type": "object", "minProperties": 1},
+            {"type": "array", "minItems": 1},
+            {"type": "string", "minLength": 1, "maxLength": 8192},
+            {"type": "number"},
+            {"type": "boolean"},
+        ]},
+    },
+    "required": ["json_value"],
+    "additionalProperties": False,
+}
+_CONFIG_CONCRETE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        # After a rejected symbolic reference, constrained decoding must
+        # produce actual collection data instead of renaming the reference.
+        "json_value": {"anyOf": [
+            {"type": "object", "minProperties": 1},
+            {"type": "array", "minItems": 1},
+        ]},
     },
     "required": ["json_value"],
     "additionalProperties": False,
@@ -59,7 +82,7 @@ def runtime_value_local(behavior_id: str, source_name: str) -> str:
 
 
 def _request(router, schema, task, *, name: str, instruction: str, lower,
-             repair_attempts: int = 0):
+             repair_attempts: int = 0, reference_repair_schema=None):
     """Validate before journaling, and retry only bounded rejected model drafts."""
     messages = [
         {"role": "system", "content": instruction},
@@ -89,8 +112,18 @@ def _request(router, schema, task, *, name: str, instruction: str, lower,
                     "source-record envelopes or unknown/null defaults. Keep the "
                     "original requirement and materialized evidence authoritative."
                 )}]
+            # A model sometimes returns only the *name* of a missing data
+            # resource. Changing the prose prompt does not fix constrained
+            # decoding that still permits strings. Narrow the type on repair.
+            attempt_schema = (
+                reference_repair_schema
+                if failure is not None
+                and str(failure).startswith("SOURCE_RUNTIME_DATA_REFERENCE_NOT_VALUE")
+                and reference_repair_schema is not None
+                else schema
+            )
             result = delegate.generate_structured_data(
-                "coder", attempt_messages, data_name=name, parameters=schema)
+                "coder", attempt_messages, data_name=name, parameters=attempt_schema)
             try:
                 return result, validate(result)
             except (ValueError, StructuredOutputValidationError) as error:
@@ -256,8 +289,20 @@ def _reject_configuration_prompt_echo(value, task):
 
 def _configuration_value(payload, source_name, required_java_type, *, task=None):
     try:
-        value = JsonResource.parse(payload).value
+        if isinstance(payload, str):
+            # Historic journal entries store the complete JSON literal as text.
+            value = JsonResource.parse(payload).value
+        else:
+            # New inference emits the actual JSON value (dict/list/scalar).
+            resource = JsonResource(payload)
+            resource.validate()
+            value = resource.value
     except (ValueError, TypeError) as exc:
+        if (isinstance(payload, str)
+                and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_./:-]*", payload)):
+            raise ValueError(
+                "SOURCE_RUNTIME_DATA_REFERENCE_NOT_VALUE: " + source_name
+            ) from exc
         raise ValueError("SOURCE_RUNTIME_DATA_INVALID_JSON: " + source_name) from exc
     _reject_configuration_prompt_echo(value, task or {})
     result_type = _java_type(value)
@@ -505,9 +550,12 @@ def plan_runtime_value(
                 "authority for identifiers, units and data; preserve their "
                 "meaning rather than fabricating extra mechanics. A map is "
                 "an object of actual data keys to values, a list is actual "
-                "data elements. Return only json_value; no Java, metadata, "
-                "source records, nullable placeholder fields, or explanations. "
-                "Never use empty maps/lists, invented sentinels, or a Boolean "
+                "data elements. Return the NATIVE JSON value in json_value: "
+                "an object or array directly, without serializing it as a "
+                "quoted JSON document or returning its registry identifier. "
+                "No Java, metadata, source records, nullable placeholder "
+                "fields, or explanations. Never use empty maps/lists, "
+                "invented sentinels, or a Boolean "
                 "instead of the requested data. If evidence is insufficient, "
                 "do not claim gameplay verification."
             ),
@@ -515,6 +563,7 @@ def plan_runtime_value(
                 row["json_value"], source_name, required_java_type,
                 task=config_task),
             repair_attempts=2,
+            reference_repair_schema=_CONFIG_CONCRETE_SCHEMA,
         )
     else:
         value_plan = _request(
