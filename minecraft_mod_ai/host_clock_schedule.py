@@ -47,8 +47,14 @@ def is_clock_boundary_source(behavior, source_name):
     if source_name not in (behavior.get("runtime_state_reads") or ()):
         return False
     source = _concept_words(source_name)
+    trigger = _concept_words(behavior.get("trigger", ""))
+    # A named schedule/time source is not necessarily a transition
+    # boundary. Only use the recurrence contract when BOTH the source
+    # and original occurrence specifically identify a start/crossing.
+    boundary = {"start", "boundary", "begin", "offset"}
     return (bool(source & {"time", "tick", "clock"})
-            and bool(source & {"start", "boundary", "schedule", "offset"}))
+            and bool(source & boundary)
+            and bool(trigger & boundary))
 
 
 def materialize_clock_schedule(row, required_java_type=None):

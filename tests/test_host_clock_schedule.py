@@ -39,6 +39,12 @@ def test_world_clock_schedule_requires_declared_boundary_source_not_any_time_val
         {**_behavior(), "trigger": "When the player jumps"}, "phase_start_times")
     assert not is_clock_boundary_source(
         {**_behavior(), "runtime_state_reads": ["game_time"]}, "phase_start_times")
+    assert not is_clock_boundary_source(
+        {**_behavior(), "runtime_state_reads": ["current_schedule_time"]},
+        "current_schedule_time")
+    assert not is_clock_boundary_source(
+        {**_behavior(), "trigger": "Game time changes"},
+        "phase_start_times")
 
 
 @pytest.mark.parametrize("schedule,error", [
