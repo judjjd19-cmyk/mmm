@@ -251,3 +251,27 @@ def test_direct_feature_source_platform_units_are_always_host_owned():
     units = source_platform_units(rows, side="COMMON")
     assert len(units) == 1
     assert units[0]["source_platform_record_ref"] == rows[0]["record_ref"]
+
+
+def test_empty_symbol_index_retains_world_mutation_and_observer_duties():
+    """Source records must never cause missing gameplay data to be dropped."""
+    binding = [{"record_ref": "resources_and_ui.registries[0]",
+                "record": {"kind": "custom", "purpose": "new server data holder"}}]
+    behaviors = [{"behavior_id": "b1", "trigger": "new source event",
+                  "runtime_state_reads": ["world_physics"],
+                  "runtime_state_writes": ["authoritative_field"],
+                  "effects": "Change the world"}]
+    graph = host_member_route_for_missing_producers(
+        behaviors, {"world_physics": {"binding": "world_state"}},
+        {}, [], source_platform_records=binding)
+    kinds = {r["kind"] for r in graph["tasks"]}
+    assert {"runtime_producer", "runtime_mutation", "custom_event_source"} <= kinds
+    assert any(r["name"] == "world_physics"
+               for r in graph["tasks"] if r["kind"] == "runtime_producer")
+    assert any(r["name"] == "authoritative_field"
+               for r in graph["tasks"] if r["kind"] == "runtime_mutation")
+    from minecraft_mod_ai.incremental_java_work_order import build_host_member_source_graph
+    replay = build_host_member_source_graph(
+        behaviors, {"world_physics": {"binding": "world_state"}},
+        {}, [], source_platform_records=binding)
+    assert replay == graph

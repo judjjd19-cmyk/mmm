@@ -155,16 +155,12 @@ def host_member_route_for_missing_producers(
     """
     from .feature_source_work_graph import build_source_work_graph
 
-    if not symbols or not _has_inspected_platform_inventory(symbols):
-        if not source_platform_records:
-            return None
-        # Missing API inventory cannot certify that the feature is unsupported.
-        # Source-owned records are independent obligations, even if the model
-        # has not yet materialized a callable owner or observer.
-        return build_source_work_graph(
-            behaviors, producer_obligations=[], inspected_hooks=callbacks,
-            verified_behavior_ids=[],
-        )
+    if (not source_platform_records
+            and (not symbols or not _has_inspected_platform_inventory(symbols))):
+        return None
+    # Even with an empty symbol index, retain every original runtime-read,
+    # mutation, and occurrence obligation. An empty producer list would erase
+    # required writes and make the source graph invalid or falsely complete.
     from .feature_execution_route import select_feature_execution_route
 
     route = select_feature_execution_route(
@@ -200,14 +196,9 @@ def build_host_member_source_graph(
     behaviors, runtime_bindings, symbols, callbacks, *, source_platform_records=(),
 ):
     """Recover the exact host-owned authoring route on resume."""
-    if not symbols or not _has_inspected_platform_inventory(symbols):
-        if not source_platform_records:
-            return None
-        from .feature_source_work_graph import build_source_work_graph
-        return build_source_work_graph(
-            behaviors, producer_obligations=[], inspected_hooks=callbacks,
-            verified_behavior_ids=[],
-        )
+    if (not source_platform_records
+            and (not symbols or not _has_inspected_platform_inventory(symbols))):
+        return None
     from .feature_execution_route import select_feature_execution_route
     from .feature_source_work_graph import build_source_work_graph
 
