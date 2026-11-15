@@ -1173,6 +1173,11 @@ def compile_authored_design(
             .get("specification", {}).get("variables", ())
         )
         plan = reconcile_behavior_state(router, plan)
+        # A model's "FarmPlotScreen"-like UI label is not a runtime owner ID.
+        # Re-author only the unreachable owner binding, with a closed choice
+        # and a provenance ledger, before Java, Gradle or any source work.
+        from .construction_behavior_state import rebind_unreachable_callback_state_owners
+        plan = rebind_unreachable_callback_state_owners(router, plan)
         new_state = (
             plan.structured_sections.get("state_model", {})
             .get("specification", {}).get("variables", ())

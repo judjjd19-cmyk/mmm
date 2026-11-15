@@ -436,6 +436,9 @@ def worksheet_chunk_schema(
                 ),
             }
         if key == "state_model" and concern == "variables":
+            if "owner" in field_schemas:
+                from .structured_state_runtime import model_callback_state_owner_schema
+                field_schemas["owner"] = model_callback_state_owner_schema(field_schemas["owner"])
             if "name" in field_schemas:
                 field_schemas["name"]["description"] = (
                     "One independently mutable state value. Split compound objects into "

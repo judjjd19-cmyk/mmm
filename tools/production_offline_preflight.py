@@ -22,6 +22,7 @@ _PRODUCTION_SMOKE_TESTS = (
     "tests/test_canonical_generator_scope_preflight.py",
     "tests/test_source_runtime_values.py",
     "tests/test_host_clock_schedule.py",
+    "tests/test_callback_state_scope_provenance.py",
     "tests/test_runtime_gameplay_feedback_loop.py",
     "tests/test_colab_main_freshness.py",
     "tests/test_production_offline_preflight.py",

@@ -13,7 +13,7 @@ verify_downstream_source_integrity:
     - python -m pip install --disable-pip-version-check -e ".[dev]"
   script:
     - python -m compileall -q minecraft_mod_ai tests
-    - python -m pytest --noconftest -q tests/test_feature_registration_proof.py tests/test_artifact_checkpoint_concurrency.py tests/test_artifact_graph_executor.py tests/test_release_stale_target_safety.py tests/test_complete_final_validation_contract.py tests/test_clean_room_symlink_cleanup.py tests/test_jdtls_bootstrap.py tests/test_structured_output.py tests/test_authored_gameplay_gui_floor.py tests/test_source_runtime_values.py tests/test_host_clock_schedule.py tests/test_host_java_statement_author.py tests/test_default_runtime_attestation.py tests/test_runner_parallel_validation_contract.py
+    - python -m pytest --noconftest -q tests/test_feature_registration_proof.py tests/test_artifact_checkpoint_concurrency.py tests/test_artifact_graph_executor.py tests/test_release_stale_target_safety.py tests/test_complete_final_validation_contract.py tests/test_clean_room_symlink_cleanup.py tests/test_jdtls_bootstrap.py tests/test_structured_output.py tests/test_authored_gameplay_gui_floor.py tests/test_source_runtime_values.py tests/test_host_clock_schedule.py tests/test_callback_state_scope_provenance.py tests/test_host_java_statement_author.py tests/test_default_runtime_attestation.py tests/test_runner_parallel_validation_contract.py
   rules:
     - if: '$CI_PIPELINE_SOURCE == "api" || $CI_PIPELINE_SOURCE == "web"'
 
