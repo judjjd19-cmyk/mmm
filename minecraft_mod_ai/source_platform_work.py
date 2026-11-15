@@ -66,6 +66,10 @@ def _source_feature_ids(plan) -> set[str]:
 
 
 def _source_side(concern: str, row: Mapping) -> str | None:
+    # A data obligation is classified by the canonical worksheet concern,
+    # never by a free-text kind supplied by a small model.
+    if concern == "data_resources":
+        return "COMMON"
     if concern == "registries":
         return "COMMON"
     if concern == "displayed_state":
@@ -94,6 +98,12 @@ def source_platform_work(plan, adapter, *, deterministic_kinds=None) -> tuple[So
     if not eligible:
         return ()
     kinds = deterministic_backend_capabilities(adapter) if deterministic_kinds is None else deterministic_kinds
+    from .authored_content_contract import materialized_data_resource_indices
+    # Do not duplicate a source-hash-bound artifact that already owns this row.
+    proven_data = materialized_data_resource_indices(
+        rows.get("data_resources", []),
+        plan.content_design if isinstance(plan.content_design, Mapping) else {},
+    )
     source_jobs = {}
     work = []
     for concern in ("assets", "data_resources", "displayed_state", "registries"):
@@ -104,6 +114,8 @@ def source_platform_work(plan, adapter, *, deterministic_kinds=None) -> tuple[So
         ):
             continue
         for index, row in enumerate(rows[concern]):
+            if concern == "data_resources" and index in proven_data:
+                continue
             owner = row.get("source_requirement_id")
             side = _source_side(concern, row)
             if owner not in eligible or side is None:

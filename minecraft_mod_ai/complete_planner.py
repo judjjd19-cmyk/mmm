@@ -383,8 +383,15 @@ class CompleteGameDesignPlanner:
         # to host-only kinds before the real target selection could run.
         auto_allowed_platform_kinds: frozenset[str] | None = None
         planning_plan = replace(planning_plan, content_design=content_design)
-        # Source-owned records are routed to required ArtifactJobs at proposal
-        # compilation. This is planned work, not target backend admission.
+        # Content authoring can produce a real resource artifact after source
+        # work was provisionally routed. Reconcile that ownership before Typed
+        # IR so candidate Java and resource artifacts are never double-owned.
+        source_work = source_platform_work(
+            planning_plan, target_adapter, deterministic_kinds=effective_kinds,
+        )
+        # Work assignment is not proof of successful implementation. Actual
+        # artifact jobs, Java compilation, resource validation and runtime
+        # checks still own acceptance.
         external_content_refs |= fully_routed_source_platform_refs(planning_plan, source_work)
 
         with planner_operation("author_typed_plan_ir"):

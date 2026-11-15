@@ -228,3 +228,35 @@ def test_incremental_writer_can_read_every_source_record_without_expanding_each_
             break
         page = context.lookup("@source_platform", page["next_offset"])
     assert recovered == records
+
+
+@pytest.mark.parametrize("model_kind", [
+    "registry + authored UI contract",
+    "experimental data document",
+    "게임 내 새 데이터와 상태 연결",
+    "recipe_registry_bundle_live_state",
+])
+def test_source_data_obligations_are_not_routed_by_model_kind_words(model_kind):
+    """Attempt independently verified source construction for any data kind."""
+    from minecraft_mod_ai.source_platform_work import (
+        source_platform_work, fully_routed_source_platform_refs,
+    )
+    plan = _plan()
+    record = plan.structured_sections["resources_and_ui"]["specification"]["data_resources"][0]
+    record["kind"] = model_kind
+    attempt = source_platform_work(plan, host_target("26.2"), deterministic_kinds=())
+    data = [row for row in attempt
+            if row.concern_ref == "resources_and_ui.data_resources"]
+    assert len(data) == 1
+    assert data[0].side == "COMMON"
+    assert data[0].record == record
+    assert "resources_and_ui.data_resources" in fully_routed_source_platform_refs(
+        plan, attempt)
+
+
+def test_unknown_texture_not_misreported_as_generated_source():
+    from minecraft_mod_ai.source_platform_work import source_platform_work
+    plan = _plan(extra_asset={"kind": "free_form_texture",
+                              "purpose": "New texture", "production_owner": "tank"})
+    work = source_platform_work(plan, host_target("26.2"), deterministic_kinds=())
+    assert not any(row.record_ref == "resources_and_ui.assets[1]" for row in work)
