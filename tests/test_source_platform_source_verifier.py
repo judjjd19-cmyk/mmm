@@ -98,3 +98,23 @@ def test_other_work_categories_do_not_receive_incorrect_platform_receipt():
     assert verify_source_platform_source(source, spec) is None
     spec = {**spec, "bindings": {**spec["bindings"], "source_platform_records_json": "[]"}}
     assert verify_source_platform_source(source, spec) is None
+
+
+@pytest.mark.parametrize("prefix", [
+    "if (false) ",
+    "if (true) ",
+    "while (false) ",
+])
+def test_guarded_lifecycle_call_is_not_independent_source_registration(prefix):
+    source, spec, name = _source_and_spec()
+    altered = source.replace("this." + name + "();", prefix + "this." + name + "();")
+    with pytest.raises(ValueError, match="SOURCE_PLATFORM_REQUIRED_MEMBER_NOT_CALLED"):
+        verify_source_platform_source(altered, spec)
+
+
+def test_duplicate_lifecycle_calls_cannot_prove_exactly_once_registration():
+    source, spec, name = _source_and_spec()
+    altered = source.replace("this." + name + "();",
+                             "this." + name + "(); this." + name + "();")
+    with pytest.raises(ValueError, match="SOURCE_PLATFORM_REQUIRED_MEMBER_NOT_CALLED"):
+        verify_source_platform_source(altered, spec)

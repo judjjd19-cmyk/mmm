@@ -90,19 +90,27 @@ def verify_source_platform_source(source, spec):
     if len(init) != 1:
         raise ValueError("SOURCE_PLATFORM_LIFECYCLE_REQUIRED")
     init_body = init[0].child_by_field_name("body")
+    if init_body is None:
+        raise ValueError("SOURCE_PLATFORM_LIFECYCLE_REQUIRED")
     invoked = defaultdict(int)
-    pending = [init_body]
-    while pending:
-        node = pending.pop()
-        if node is None:
+    for statement in init_body.named_children:
+        # Only a top-level, unconditional host-owned lifecycle statement
+        # proves registration. Calls under if(false), loops, lambdas or
+        # unreachable helper methods must never count.
+        if statement.type != "expression_statement":
             continue
-        if node.type == "method_invocation":
-            owner = node.child_by_field_name("object")
-            arguments = node.child_by_field_name("arguments")
-            if ((owner is None or _text(raw, owner) == "this")
-                    and (arguments is None or not arguments.named_children)):
-                invoked[_name(node, raw)] += 1
-        pending.extend(node.named_children)
+        calls = [
+            node for node in statement.named_children
+            if node.type == "method_invocation"
+        ]
+        if len(calls) != 1:
+            continue
+        node = calls[0]
+        owner = node.child_by_field_name("object")
+        arguments = node.child_by_field_name("arguments")
+        if ((owner is None or _text(raw, owner) == "this")
+                and (arguments is None or not arguments.named_children)):
+            invoked[_name(node, raw)] += 1
 
     proof = []
     for unit in required:
