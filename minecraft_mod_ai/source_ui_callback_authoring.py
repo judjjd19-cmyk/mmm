@@ -6,7 +6,6 @@ import re
 from copy import deepcopy
 from collections import Counter
 
-from .host_rule_observation import is_world_clock_trigger
 from .incremental_java_model import method_metadata
 from .request_record_ownership import same_action_source, source_trigger_identity
 from .source_ui_actions import source_ui_callback
@@ -45,7 +44,7 @@ def validated_source_ui_callbacks(bindings, *, default_package):
 
 
 def _independent_occurrence(original, callback):
-    return bool(occurrence_family(original) or is_world_clock_trigger(original)
+    return bool(occurrence_family(original)
                 or (original.get("event_binding") and original["event_binding"] != callback["event_id"]))
 
 

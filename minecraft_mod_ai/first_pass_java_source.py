@@ -450,7 +450,6 @@ def compose_first_pass_java(
                          if source_owned else None)
     if host_mode and bindings.get("request_feature_entrypoint") and not direct_feature:
         from .host_fabric_callback_abi import callback_interfaces
-        from .host_rule_observation import is_world_clock_trigger
         from .source_ui_callback_authoring import source_owned_ui_work
 
         symbol_index = (construction_context or {}).get("symbols") or {}
@@ -499,7 +498,7 @@ def compose_first_pass_java(
                               or site_bindings.get(behavior_id))
                 from .source_occurrence_integrity import occurrence_family
                 if (not source_ref and not behavior.get("event_binding")
-                        and occurrence_family(behavior) is None and not is_world_clock_trigger(behavior)):
+                        and occurrence_family(behavior) is None):
                     from .host_action_occurrence import author_project_player_occurrence
                     target = (construction_context or {}).get("target") or {}
                     produced = author_project_player_occurrence(
@@ -656,10 +655,8 @@ def compose_first_pass_java(
             if event:
                 condition = "matchesBehavior" + hashlib.sha256(behavior_id.encode()).hexdigest()[:20]
                 effect = "applyBehavior" + hashlib.sha256(behavior_id.encode()).hexdigest()[:20]
-                from .host_rule_observation import inspected_state_ticks, is_world_clock_crossing
-                if is_world_clock_crossing(row) and inspected_state_ticks([event]).get("world_state"):
-                    clock_histories[behavior_id] = ("activeClock" + condition.removeprefix("matchesBehavior"),
-                                                    event["parameters"][0])
+                # Edge suppression is derived from an explicit typed source
+                # contract, never a guessed natural-language trigger.
                 runtime_inputs = []
                 value_slots = []
                 if row.get("runtime_state_reads"):
@@ -767,6 +764,15 @@ def compose_first_pass_java(
                             "host_value_plan": producer,
                             "verified_event_callback": event,
                         })
+                from .host_clock_schedule import CLOCK_SCHEDULE_CONTRACT
+                if any(r.get("source_contract") == CLOCK_SCHEDULE_CONTRACT
+                       for r in runtime_inputs):
+                    from .host_rule_observation import inspected_state_ticks
+                    if inspected_state_ticks([event]).get("world_state"):
+                        clock_histories[behavior_id] = (
+                            "activeClock" + condition.removeprefix("matchesBehavior"),
+                            event["parameters"][0],
+                        )
                 units.extend([
                     {"kind": "method", "name": condition,
                      "purpose": "Test only the original trigger and preconditions: "
