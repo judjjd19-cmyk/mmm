@@ -109,6 +109,10 @@ def verify_source_platform_source(source, spec):
         raise ValueError("SOURCE_PLATFORM_LIFECYCLE_REQUIRED")
     invoked = defaultdict(int)
     for statement in init_body.named_children:
+        # An unconditional exit makes every following statement unreachable,
+        # even when it is a syntactically correct helper invocation.
+        if statement.type in {"return_statement", "throw_statement"}:
+            break
         # Only a top-level, unconditional host-owned lifecycle statement
         # proves registration. Calls under if(false), loops, lambdas or
         # unreachable helper methods must never count.

@@ -118,3 +118,12 @@ def test_duplicate_lifecycle_calls_cannot_prove_exactly_once_registration():
                              "this." + name + "(); this." + name + "();")
     with pytest.raises(ValueError, match="SOURCE_PLATFORM_REQUIRED_MEMBER_NOT_CALLED"):
         verify_source_platform_source(altered, spec)
+
+
+@pytest.mark.parametrize("exit_statement", ["return;", "throw new RuntimeException();"])
+def test_lifecycle_cannot_claim_source_work_after_unconditional_exit(exit_statement):
+    source, spec, name = _source_and_spec()
+    altered = source.replace("this." + name + "();",
+                             exit_statement + " this." + name + "();")
+    with pytest.raises(ValueError, match="SOURCE_PLATFORM_REQUIRED_MEMBER_NOT_CALLED"):
+        verify_source_platform_source(altered, spec)
