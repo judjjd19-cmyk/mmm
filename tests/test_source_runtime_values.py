@@ -792,7 +792,7 @@ def test_production_symbolic_value_retries_with_closed_tree_and_preserves_replay
 @pytest.mark.parametrize("nodes,expected", [
     ([{"path": "", "kind": "object", "text": ""},
       {"path": "/a", "kind": "string", "text": "x"},
-      {"path": "/a", "kind": "string", "text": "y"}], "KEY_INVALID"),
+      {"path": "/a", "kind": "string", "text": "y"}], "PATH_INVALID"),
     ([{"path": "", "kind": "array", "text": ""},
       {"path": "/1", "kind": "number", "text": "1"}], "ARRAY_ORDER_INVALID"),
     ([{"path": "", "kind": "object", "text": ""},
