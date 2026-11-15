@@ -541,6 +541,12 @@ def plan_runtime_value(
         raise ValueError("SOURCE_RUNTIME_VALUE_IDENTITY_REQUIRED")
     from .construction_behavior_state import _runtime_owned_state_reference
     if prior_plan is not None:
+        if (isinstance(prior_plan, Mapping)
+                and isinstance(binding, Mapping)
+                and (binding.get("binding") == "world_state"
+                     or binding.get("verified_symbol_ref"))
+                and prior_plan.get("provenance") == "model_authored_configuration_unverified"):
+            raise ValueError("SOURCE_RUNTIME_VALUE_REPAIR_RUNTIME_OWNER_AS_CONFIGURATION")
         if (not isinstance(prior_plan, Mapping)
                 or prior_plan.get("name") != runtime_value_method(
                     behavior_id, source_name)
@@ -558,8 +564,15 @@ def plan_runtime_value(
             return dict(prior_plan)
     writable = source_name in (behavior.get("runtime_state_writes") or ())
     native = _runtime_owned_state_reference(source_name)
+    if binding is not None and not isinstance(binding, Mapping):
+        raise ValueError("SOURCE_RUNTIME_VALUE_SEMANTIC_BINDING_INVALID")
+    runtime_owned = bool(
+        isinstance(binding, Mapping)
+        and (binding.get("binding") == "world_state"
+             or binding.get("verified_symbol_ref"))
+    )
     allowed = ["live_runtime_read"]
-    if not writable and not native and prior_plan is None:
+    if not writable and not native and not runtime_owned and prior_plan is None:
         allowed.append("authored_configuration")
     evidence = {
         "behavior": {key: behavior.get(key) for key in (

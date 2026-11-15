@@ -691,8 +691,14 @@ def compose_first_pass_java(
                             )
                             failures = [{"name": name, "reason": "no_inspected_semantic_source"}
                                         for name in missing]
-                            if any((runtime_bindings.get(name) or {}).get("verified_symbol_ref")
-                                   for name in missing):
+                            # A missing accessor for an explicitly owned
+                            # runtime value is not permission to fabricate
+                            # static data. Enforce the upstream state contract.
+                            if any(
+                                (runtime_bindings.get(name) or {}).get("verified_symbol_ref")
+                                or (runtime_bindings.get(name) or {}).get("binding") == "world_state"
+                                for name in missing
+                            ):
                                 raise RuleMissingRuntimeProducer(behavior_id, failures)
                             source_work_graph = require_selected_callback_runtime_producers(
                                 source_work_graph, behavior_id, missing,

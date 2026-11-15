@@ -847,3 +847,28 @@ def test_production_36_recursive_tree_echo_is_not_a_valid_repair_answer():
                     for i in range(511))
     with pytest.raises((StructuredOutputValidationError, ValueError)):
         _validate_native_arguments({"nodes": repeated}, _CONFIG_ENTRIES_REPAIR_SCHEMA)
+
+
+def test_explicit_world_state_read_cannot_be_recast_as_author_configuration():
+    """An existing runtime owner wins over the model's guessed data kind."""
+    router = DataRouter(source_kind="authored_configuration")
+    with pytest.raises(ValueError, match="SOURCE_RUNTIME_VALUE_SEMANTIC_UNVERIFIED"):
+        plan_runtime_value(
+            router, behavior=behavior(reads=("assigned_table",)),
+            source_name="assigned_table", binding={"binding": "world_state"},
+            callback_params=[{"name": "world", "type": "example.World"}],
+            symbols={})
+    assert len(router.calls) == 1
+    assert router.calls[0][0].startswith("runtime_value_live_")
+
+
+def test_saved_static_data_cannot_replace_explicit_world_state_owner():
+    source = plan_runtime_value(
+        DataRouter(), behavior=behavior(), source_name="assigned_table",
+        callback_params=[{"name": "world", "type": "example.World"}])
+    with pytest.raises(ValueError, match="REPAIR_RUNTIME_OWNER_AS_CONFIGURATION"):
+        plan_runtime_value(
+            DataRouter(), behavior=behavior(), source_name="assigned_table",
+            callback_params=[{"name": "world", "type": "example.World"}],
+            binding={"binding": "world_state"},
+            required_java_type=source["java_type"], prior_plan=source)

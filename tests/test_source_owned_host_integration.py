@@ -103,7 +103,9 @@ def test_source_owned_runtime_producer_work_reaches_typed_handler(monkeypatch, m
         "target_path": "src/main/java/example/Feature.java",
         "requirement": behavior["source_quote"],
         "bindings": {"package_name": "example", "class_name": "Feature",
-                     "request_feature_entrypoint": True},
+                     "request_feature_entrypoint": True,
+                     "runtime_state_bindings_json": json.dumps({
+                         "required_limit": {"binding": "world_state"}})},
     }
     context = {
         "symbols": symbols, "host_source_owned": True,
@@ -142,7 +144,8 @@ def test_missing_external_source_work_manifest_fails_before_any_model_call():
     behavior = {"behavior_id": "opaque", "intent": "Read a verified value",
                 "trigger": "An observable condition becomes true",
                 "effects": "Perform a state update", "runtime_state_reads": ["value"]}
-    graph = build_source_work_graph([behavior], inspected_hooks=[])
+    graph = build_source_work_graph(
+        [behavior], producer_obligations=[], inspected_hooks=[])
     spec = {"language": "java", "side": "COMMON",
             "target_path": "src/main/java/example/Proof.java",
             "bindings": {"package_name": "example", "class_name": "Proof",

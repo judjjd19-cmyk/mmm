@@ -93,7 +93,8 @@ def test_first_pass_materializes_source_values_before_authoring_consumers(tmp_pa
             if data_name.startswith("runtime_value_format_"):
                 return {"format": "json_data"}
             if data_name.startswith("runtime_value_config_"):
-                return {"json_value": ('{"limit": 7}' if task["missing_value"] == "threshold_table"
+                assert "requested_value_name" in task
+                return {"json_value": ('{"limit": 7}' if task["requested_value_name"] == "threshold_table"
                                        else '["selected"]')}
             if data_name.startswith("source_sampled_activation_"):
                 return {"activation": "on_rising_edge"}
