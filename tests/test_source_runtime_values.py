@@ -750,62 +750,84 @@ def test_replay_34_host_rejects_echo_even_if_nested_null_is_removed():
         _configuration_value(json.dumps(fake_model_response), "value_1", None)
 
 
-def test_native_json_values_are_materialized_without_double_encoding():
-    from minecraft_mod_ai.source_runtime_values import _configuration_value
-    map_data = {"alpha": [1, 2], "beta": {"active": True}}
-    plan = _configuration_value(map_data, "any_table", None)
-    assert plan["java_type"] == "java.util.Map"
-    assert '"alpha"' in plan["expression"]
-    assert "java.util.List.of(1L, 2L)" in plan["expression"]
-    array_plan = _configuration_value(["north", "south"], "regions", None)
-    assert array_plan["java_type"] == "java.util.List"
-    assert 'java.util.List.of("north", "south")' == array_plan["expression"]
-    # Legacy journal data is still accepted for safe deterministic replay.
-    assert _configuration_value('{"alpha":[1,2]}', "any_table", None)["java_type"] == "java.util.Map"
+def test_production_symbolic_value_retries_with_closed_tree_and_preserves_replay(tmp_path):
+    from minecraft_mod_ai.construction_journal import JournaledConstructionRouter
 
-
-def test_native_json_null_empty_and_malformed_values_fail_closed():
-    from minecraft_mod_ai.source_runtime_values import _configuration_value
-    for value in ([], {}, {"null": None}, [float("nan")]):
-        with pytest.raises(ValueError, match="SOURCE_RUNTIME_DATA"):
-            _configuration_value(value, "any_data", None)
-    for alias in ("registry_resource", "schema.name", "source/alias"):
-        with pytest.raises(ValueError, match="REFERENCE_NOT_VALUE"):
-            _configuration_value(alias, "any_data", None)
-
-
-def test_symbolic_reference_is_forced_to_concrete_data_on_repair():
-    class SymbolThenDataRouter(DataRouter):
+    class SymbolicThenMaterialized(DataRouter):
         def generate_structured_data(self, role, messages, *, data_name, parameters):
+            self.calls.append((data_name, messages, parameters))
             if data_name.startswith("runtime_value_kind_"):
                 return {"source_kind": "authored_configuration"}
-            if data_name.startswith("runtime_value_config_"):
-                self.calls.append((data_name, messages, parameters))
-                if len(self.calls) == 1:
-                    return {"json_value": "registry_alias"}
-                assert parameters["properties"]["json_value"] == {
-                    "anyOf": [
-                        {"type": "object", "minProperties": 1},
-                        {"type": "array", "minItems": 1},
-                    ],
-                }
-                return {"json_value": {"north": [1, 2], "south": [3, 4]}}
-            raise AssertionError(data_name)
+            if data_name.startswith("runtime_value_config_") and sum(
+                    name.startswith("runtime_value_config_") for name, *_ in self.calls) == 1:
+                return {"json_value": "some_named_resource"}
+            assert "nodes" in parameters["properties"]
+            assert parameters["properties"]["nodes"]["items"]["additionalProperties"] is False
+            return {"nodes": [
+                {"path": "", "kind": "object", "text": ""},
+                {"path": "/season", "kind": "object", "text": ""},
+                {"path": "/season/available", "kind": "array", "text": ""},
+                {"path": "/season/available/0", "kind": "string", "text": "crop"},
+                {"path": "/season/count", "kind": "number", "text": "1"},
+            ]}
 
-    router = SymbolThenDataRouter()
-    accepted = plan_runtime_value(
-        router, behavior=behavior(), source_name="any_data",
-        callback_params=[{"name": "world", "type": "example.World"}],
-    )
-    assert accepted["java_type"] == "java.util.Map"
-    assert len(router.calls) == 2
-    assert accepted["runtime_verified"] is False
+    spec = {"language": "java", "target_path": "src/main/java/example/Foo.java"}
+    context = {"target": {"minecraft": "26.2"}, "prerequisite_hashes": {}}
+    args = {"behavior": behavior(), "source_name": "authored_data",
+            "callback_params": [{"name": "world", "type": "example.World"}]}
+    router = SymbolicThenMaterialized()
+    result = plan_runtime_value(
+        JournaledConstructionRouter(router, tmp_path, spec, context), **args)
+    assert result["java_type"] == "java.util.Map"
+    assert "java.util.List.of" in result["expression"]
+    assert result["runtime_verified"] is False
+    assert sum(n.startswith("runtime_value_config_") for n, *_ in router.calls) == 2
+    replay = DataRouter(payload="unused")
+    again = plan_runtime_value(
+        JournaledConstructionRouter(replay, tmp_path, spec, context), **args)
+    assert result == again
+    assert replay.calls == []
 
 
-def test_repeated_symbolic_reference_stays_rejected_not_certified():
+@pytest.mark.parametrize("nodes,expected", [
+    ([{"path": "", "kind": "object", "text": ""},
+      {"path": "/a", "kind": "string", "text": "x"},
+      {"path": "/a", "kind": "string", "text": "y"}], "KEY_INVALID"),
+    ([{"path": "", "kind": "array", "text": ""},
+      {"path": "/1", "kind": "number", "text": "1"}], "ARRAY_ORDER_INVALID"),
+    ([{"path": "", "kind": "object", "text": ""},
+      {"path": "/a~2b", "kind": "string", "text": "x"}], "ESCAPE_INVALID"),
+    ([{"path": "", "kind": "object", "text": ""},
+      {"path": "/a/b", "kind": "string", "text": "x"}], "PARENT_MISSING"),
+    ([{"path": "", "kind": "object", "text": ""},
+      {"path": "/a", "kind": "number", "text": "NaN"}], "NUMBER_INVALID"),
+    ([{"path": "", "kind": "object", "text": ""},
+      {"path": "/a", "kind": "boolean", "text": "yes"}], "BOOLEAN_INVALID"),
+    ([{"path": "", "kind": "object", "text": ""},
+      {"path": "/a", "kind": "object", "text": "some_resource"}], "CONTAINER_TEXT"),
+    ([{"path": "", "kind": "string", "text": "symbol"},
+      {"path": "/a", "kind": "string", "text": "crop"}], "ROOT_INVALID"),
+])
+def test_closed_tree_rejects_invalid_or_fabricated_structural_receipts(nodes, expected):
+    from minecraft_mod_ai.source_runtime_values import _configuration_document_from_nodes
+    with pytest.raises(ValueError, match="SOURCE_RUNTIME_DATA_TREE_" + expected):
+        _configuration_document_from_nodes(nodes)
+
+
+def test_closed_tree_encodes_json_pointer_escapes_and_nested_values():
+    from minecraft_mod_ai.source_runtime_values import _configuration_document_from_nodes
+    value = _configuration_document_from_nodes([
+        {"path": "", "kind": "object", "text": ""},
+        {"path": "/a~1b", "kind": "array", "text": ""},
+        {"path": "/a~1b/0", "kind": "string", "text": "north"},
+        {"path": "/a~1b/1", "kind": "boolean", "text": "true"},
+        {"path": "/t~0k", "kind": "number", "text": "-12.5"},
+    ])
+    assert value == {"a/b": ["north", True], "t~k": -12.5}
+
+
+def test_symbolic_reference_is_not_accepted_as_data():
     from minecraft_mod_ai.source_runtime_values import _configuration_value
     with pytest.raises(ValueError, match="REFERENCE_NOT_VALUE"):
-        _configuration_value("data_registry", "any_data", None)
-    with pytest.raises(ValueError, match="REPAIR_TYPE_MISMATCH"):
-        _configuration_value({"alpha": [1]}, "any_data", "java.util.List")
+        _configuration_value("named_resource_only", "some_missing_data", None)
 
