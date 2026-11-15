@@ -46,107 +46,63 @@ _LIVE_SCHEMA = {
     "additionalProperties": False,
 }
 
-# A repair-only, fully closed JSON tree: the model emits data in rows rather
-# than an arbitrary-key object or a double-escaped JSON document. The host
-# alone reconstructs object keys, array indices, and typed primitive values.
-_CONFIG_DOCUMENT_REPAIR_SCHEMA = {
+# The model must never construct a recursive JSON syntax tree.
+# A bounded flat table has no parent relationships and its closed schema
+# cannot invite recursive schema reflection (production failure 36).
+_CONFIG_ENTRIES_REPAIR_SCHEMA = {
     "type": "object",
     "properties": {
-        "nodes": {
-            "type": "array", "minItems": 2, "maxItems": 512,
+        "container": {"type": "string", "enum": ["map", "list"]},
+        "entries": {
+            "type": "array", "minItems": 1, "maxItems": 32,
             "items": {
                 "type": "object",
                 "properties": {
-                    "path": {"type": "string", "maxLength": 1024},
-                    "kind": {"type": "string", "enum": [
-                        "object", "array", "string", "number", "boolean",
-                    ]},
-                    "text": {"type": "string", "maxLength": 2048},
+                    "key": {"type": "string", "minLength": 1, "maxLength": 128},
+                    "value_json": {"type": "string", "minLength": 1, "maxLength": 2048},
                 },
-                "required": ["path", "kind", "text"],
+                "required": ["key", "value_json"],
                 "additionalProperties": False,
             },
         },
     },
-    "required": ["nodes"],
+    "required": ["container", "entries"],
     "additionalProperties": False,
 }
 
 
-def _configuration_document_from_nodes(nodes):
-    """Decode an ordered, closed-schema JSON tree without inventing content."""
-    if not isinstance(nodes, list) or not 2 <= len(nodes) <= 512:
-        raise ValueError("SOURCE_RUNTIME_DATA_TREE_SIZE_INVALID")
-    indexed = {}
-    result = None
-    for index, row in enumerate(nodes):
-        if not isinstance(row, Mapping) or set(row) != {"path", "kind", "text"}:
-            raise ValueError("SOURCE_RUNTIME_DATA_TREE_ROW_INVALID")
-        path, kind, raw = row["path"], row["kind"], row["text"]
-        if (not isinstance(path, str) or len(path) > 1024
-                or not isinstance(raw, str) or len(raw) > 2048
-                or path in indexed):
-            raise ValueError("SOURCE_RUNTIME_DATA_TREE_PATH_INVALID")
-        if kind in {"object", "array"}:
-            if raw:
-                raise ValueError("SOURCE_RUNTIME_DATA_TREE_CONTAINER_TEXT")
-            value = {} if kind == "object" else []
-        elif kind == "string":
-            value = raw
-        elif kind == "boolean":
-            if raw not in {"true", "false"}:
-                raise ValueError("SOURCE_RUNTIME_DATA_TREE_BOOLEAN_INVALID")
-            value = raw == "true"
-        elif kind == "number":
-            if not re.fullmatch(
-                r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?",
-                raw,
-            ):
-                raise ValueError("SOURCE_RUNTIME_DATA_TREE_NUMBER_INVALID")
-            try:
-                value = json.loads(raw)
-            except ValueError as exc:
-                raise ValueError("SOURCE_RUNTIME_DATA_TREE_NUMBER_INVALID") from exc
-            if isinstance(value, float) and not math.isfinite(value):
-                raise ValueError("SOURCE_RUNTIME_DATA_TREE_NUMBER_NONFINITE")
+def _configuration_data_from_entries(rows, container):
+    """Host materializes a bounded flat map/list, never model-authored syntax."""
+    if container not in {"map", "list"}:
+        raise ValueError("SOURCE_RUNTIME_DATA_ENTRIES_KIND_INVALID")
+    if (not isinstance(rows, list) or not 1 <= len(rows) <= 32):
+        raise ValueError("SOURCE_RUNTIME_DATA_ENTRIES_SIZE_INVALID")
+    result = {} if container == "map" else []
+    for index, row in enumerate(rows):
+        if (not isinstance(row, Mapping)
+                or set(row) != {"key", "value_json"}):
+            raise ValueError("SOURCE_RUNTIME_DATA_ENTRIES_ROW_INVALID")
+        key, payload = row["key"], row["value_json"]
+        if (not isinstance(key, str) or not 1 <= len(key) <= 128
+                or not key.strip() or not isinstance(payload, str)
+                or not 1 <= len(payload) <= 2048):
+            raise ValueError("SOURCE_RUNTIME_DATA_ENTRIES_FIELD_INVALID")
+        try:
+            value = JsonResource.parse(payload).value
+        except (ValueError, TypeError) as exc:
+            raise ValueError("SOURCE_RUNTIME_DATA_ENTRIES_VALUE_INVALID") from exc
+        # Enforce the same non-null / nonempty / bounded Java ABI for every
+        # child, even if the parent collection passes its JSON schema.
+        _java_literal(value)
+        if container == "map":
+            if key in result:
+                raise ValueError("SOURCE_RUNTIME_DATA_ENTRIES_DUPLICATE_KEY")
+            result[key] = value
         else:
-            raise ValueError("SOURCE_RUNTIME_DATA_TREE_KIND_INVALID")
-        if index == 0:
-            if path != "" or not isinstance(value, (dict, list)):
-                raise ValueError("SOURCE_RUNTIME_DATA_TREE_ROOT_INVALID")
-            result = value
-            indexed[path] = value
-            continue
-        if not path.startswith("/"):
-            raise ValueError("SOURCE_RUNTIME_DATA_TREE_PATH_INVALID")
-        raw_parts = path[1:].split("/")
-        parts = []
-        for part in raw_parts:
-            decoded = part.replace("~1", "/").replace("~0", "~")
-            if decoded.replace("~", "~0").replace("/", "~1") != part:
-                raise ValueError("SOURCE_RUNTIME_DATA_TREE_ESCAPE_INVALID")
-            parts.append(decoded)
-        if len(parts) > 10:
-            raise ValueError("SOURCE_RUNTIME_DATA_REQUIRES_DECOMPOSITION")
-        parent_path = (
-            "/" + "/".join(raw_parts[:-1]) if len(raw_parts) > 1 else ""
-        )
-        parent = indexed.get(parent_path)
-        if isinstance(parent, dict):
-            key = parts[-1]
-            if not key or key in parent:
-                raise ValueError("SOURCE_RUNTIME_DATA_TREE_KEY_INVALID")
-            parent[key] = value
-        elif isinstance(parent, list):
-            if parts[-1] != str(len(parent)):
-                raise ValueError("SOURCE_RUNTIME_DATA_TREE_ARRAY_ORDER_INVALID")
-            parent.append(value)
-        else:
-            raise ValueError("SOURCE_RUNTIME_DATA_TREE_PARENT_MISSING")
-        indexed[path] = value
-    # A collection of names without values is not verified by this parser;
-    # downstream authored-data, ABI, and gameplay checks remain mandatory.
-    JsonResource(result).validate()
+            if key != str(index):
+                raise ValueError("SOURCE_RUNTIME_DATA_ENTRIES_INDEX_INVALID")
+            result.append(value)
+    _java_literal(result)
     return result
 
 
@@ -180,6 +136,7 @@ def _request(router, schema, task, *, name: str, instruction: str, lower,
     def infer(delegate):
         failure = None
         document_repair = False
+        rejected_payloads = set()
         for attempt in range(repair_attempts + 1):
             if (reference_repair_schema is not None and failure is not None
                     and str(failure).startswith("SOURCE_RUNTIME_DATA_REFERENCE_NOT_VALUE")):
@@ -203,30 +160,42 @@ def _request(router, schema, task, *, name: str, instruction: str, lower,
             if document_repair:
                 attempt_messages = [*attempt_messages, {
                     "role": "system", "content": (
-                        "The previous answer named a resource but did not provide "
-                        "its data. Return a complete ordered JSON tree: first node "
-                        "path='' kind=object or array with empty text; child paths "
-                        "use JSON Pointer (/key or /0), container text is empty, "
-                        "primitive node text is its actual string, decimal number, "
-                        "or true/false value. Include all required child values; "
-                        "never use a symbolic reference in place of the tree."
+                        "The prior result was only a symbolic resource identifier, "
+                        "not executable game data. Produce a bounded FLAT collection "
+                        "of entries, not a JSON schema, syntax tree, or registry name. "
+                        "Each entry key is a real data key (or zero-based list index); "
+                        "value_json is the corresponding JSON value serialized once. "
+                        "Use only the original requirement and source-owned design "
+                        "facts. Do not duplicate prompt or schema field names. "
+                        "Do not fabricate a supposedly verified runtime read."
                     ),
                 }]
             result = delegate.generate_structured_data(
                 "coder", attempt_messages, data_name=name,
                 parameters=attempt_schema)
+            fingerprint = json.dumps(
+                result, ensure_ascii=False, sort_keys=True, default=str)
+            if fingerprint in rejected_payloads:
+                # Preserve the actual validation diagnostic for owner repair
+                # and existing callers; mark repeat separately without
+                # replacing the cause with a generic stagnation code.
+                raise ValueError(
+                    str(failure) + " (identical rejected model response)"
+                ) from failure
             try:
                 if document_repair:
                     checked = _validate_native_arguments(result, attempt_schema)
-                    materialized = _configuration_document_from_nodes(checked["nodes"])
-                    # Publish the original contract so existing journal replay
-                    # and accepted semantic plans retain their exact identity.
+                    materialized = _configuration_data_from_entries(
+                        checked["entries"], checked["container"])
+                    # Publish only the canonical original contract.  Replaying
+                    # accepted work never depends on the transient repair ABI.
                     result = {"json_value": json.dumps(
                         materialized, ensure_ascii=False, allow_nan=False,
                         separators=(",", ":"),
                     )}
                 return result, validate(result)
             except (ValueError, StructuredOutputValidationError) as error:
+                rejected_payloads.add(fingerprint)
                 failure = error
                 if attempt == repair_attempts:
                     raise
@@ -654,8 +623,8 @@ def plan_runtime_value(
             lower=lambda row: _configuration_value(
                 row["json_value"], source_name, required_java_type,
                 task=config_task),
-            repair_attempts=2,
-            reference_repair_schema=_CONFIG_DOCUMENT_REPAIR_SCHEMA,
+            repair_attempts=1,
+            reference_repair_schema=_CONFIG_ENTRIES_REPAIR_SCHEMA,
         )
     else:
         value_plan = _request(
