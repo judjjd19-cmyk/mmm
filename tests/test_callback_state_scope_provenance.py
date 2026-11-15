@@ -8,7 +8,9 @@ from minecraft_mod_ai.planner_state_authoring import _state_scalar_schema
 from minecraft_mod_ai.structured_state_runtime import (
     CALLBACK_STATE_SCOPE_CHOICES, model_callback_state_owner_schema,
 )
-from minecraft_mod_ai.worksheet_atomic_chunker import worksheet_chunk_schema
+from minecraft_mod_ai.worksheet_atomic_chunker import (
+    WorksheetConcernChunk, worksheet_chunk_schema,
+)
 from minecraft_mod_ai.construction_behavior_state import (
     rebind_unreachable_callback_state_owners,
 )
@@ -56,7 +58,8 @@ def test_planner_owner_schema_is_finite_before_model_generation():
     scalar = _state_scalar_schema("variables", "owner", {"type": "string"}, {})
     assert scalar["enum"] == schema["enum"]
     worksheet = worksheet_chunk_schema(
-        "state_model", ("variables:owner",),
+        "state_model",
+        WorksheetConcernChunk(("variables",), {"variables": ("owner",)}),
         record_counts={"variables": 1},
     )
     assert worksheet["properties"]["variables"]["items"]["properties"]["owner"]["enum"] == schema["enum"]
