@@ -273,6 +273,8 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                 recovered_graph = build_host_member_source_graph(
                     behavior_rows, prompt["runtime_state_bindings"],
                     context.get("symbols") or {}, prompt["available_fabric_callbacks"],
+                    source_platform_records=json.loads(
+                        bindings.get("source_platform_records_json") or "[]"),
                 )
                 if recovered_graph is None:
                     raise HostJavaConstructionError(
@@ -376,6 +378,8 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                     recovered_graph = build_host_member_source_graph(
                         behavior_rows, prompt["runtime_state_bindings"],
                         context.get("symbols") or {}, prompt["available_fabric_callbacks"],
+                        source_platform_records=json.loads(
+                            bindings.get("source_platform_records_json") or "[]"),
                     )
                     if recovered_graph is None:
                         raise HostJavaConstructionError(

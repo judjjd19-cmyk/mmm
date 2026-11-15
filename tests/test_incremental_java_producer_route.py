@@ -224,3 +224,30 @@ def test_source_owned_candidate_persists_strategy_choice_across_restart():
     assert state["required_runtime_value_producers"] == {"b1": []}
     graph = build_host_member_source_graph(rows, {}, _symbols(), [])
     assert graph and graph["tasks"]
+
+
+def test_source_records_do_not_disappear_when_inspected_api_inventory_is_empty():
+    """A missing symbol index is not proof that a new source owner is impossible."""
+    binding = [{"record_ref": "resources_and_ui.data_resources[0]",
+                "record": {"kind": "arbitrary", "purpose": "Implement a source owner"}}]
+    behavior = [{"behavior_id": "b1", "trigger": "A new action",
+                 "effects": "Apply the source-owned behavior"}]
+    route = host_member_route_for_missing_producers(
+        behavior, {}, {}, [], source_platform_records=binding)
+    assert route is not None and route["tasks"]
+    assert host_member_route_for_missing_producers(behavior, {}, {}, []) is None
+    from minecraft_mod_ai.incremental_java_work_order import build_host_member_source_graph
+    replay = build_host_member_source_graph(
+        behavior, {}, {}, [], source_platform_records=binding)
+    assert replay == route
+
+
+def test_direct_feature_source_platform_units_are_always_host_owned():
+    from minecraft_mod_ai.source_platform_member_units import source_platform_units
+    rows = [{"record_ref": "resources_and_ui.data_resources[0]",
+             "record": {"kind": "任意の形式", "purpose": "Store real data"}}]
+    # The registered source unit contract does not depend on whether the
+    # request-feature implementation uses direct or host-member compilation.
+    units = source_platform_units(rows, side="COMMON")
+    assert len(units) == 1
+    assert units[0]["source_platform_record_ref"] == rows[0]["record_ref"]

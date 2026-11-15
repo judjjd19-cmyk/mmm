@@ -829,8 +829,7 @@ def compose_first_pass_java(
                 "host_behavior_handler": handler,
                 "verified_event_callback": bound_events.get(behavior_id),
             })
-    if (host_mode and not direct_feature
-            and bindings.get("request_feature_entrypoint")
+    if (host_mode and bindings.get("request_feature_entrypoint")
             and bindings.get("source_platform_records_json")):
         from .source_platform_member_units import source_platform_units
         # The existing content producer may supply an item/entity class, but

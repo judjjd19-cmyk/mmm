@@ -153,10 +153,19 @@ def host_member_route_for_missing_producers(
     an unrelated player-join/tick hook. This selects an *authoring* mechanism,
     not an implementation success status.
     """
-    if not symbols or not _has_inspected_platform_inventory(symbols):
-        return None
-    from .feature_execution_route import select_feature_execution_route
     from .feature_source_work_graph import build_source_work_graph
+
+    if not symbols or not _has_inspected_platform_inventory(symbols):
+        if not source_platform_records:
+            return None
+        # Missing API inventory cannot certify that the feature is unsupported.
+        # Source-owned records are independent obligations, even if the model
+        # has not yet materialized a callable owner or observer.
+        return build_source_work_graph(
+            behaviors, producer_obligations=[], inspected_hooks=callbacks,
+            verified_behavior_ids=[],
+        )
+    from .feature_execution_route import select_feature_execution_route
 
     route = select_feature_execution_route(
         behaviors, runtime_bindings, symbols, callbacks,
@@ -168,9 +177,6 @@ def host_member_route_for_missing_producers(
         verified_behavior_ids=route["verified_behavior_ids"],
     )
     kinds = {"custom_event_source", "runtime_producer", "runtime_mutation"}
-    # Registry/data/UI source records are independent executable work, not
-    # evidence that a model has implemented a consumer. A single registrar
-    # cannot author both a resource owner and its gameplay activation.
     return graph if (source_platform_records or any(
         row["kind"] in kinds for row in graph["tasks"]
     )) else None
@@ -190,10 +196,18 @@ def native_mutation_receipts_required(direct_feature, behaviors, symbols):
     ))
 
 
-def build_host_member_source_graph(behaviors, runtime_bindings, symbols, callbacks):
-    """Recover host-owned member obligations on resume without model inference."""
+def build_host_member_source_graph(
+    behaviors, runtime_bindings, symbols, callbacks, *, source_platform_records=(),
+):
+    """Recover the exact host-owned authoring route on resume."""
     if not symbols or not _has_inspected_platform_inventory(symbols):
-        return None
+        if not source_platform_records:
+            return None
+        from .feature_source_work_graph import build_source_work_graph
+        return build_source_work_graph(
+            behaviors, producer_obligations=[], inspected_hooks=callbacks,
+            verified_behavior_ids=[],
+        )
     from .feature_execution_route import select_feature_execution_route
     from .feature_source_work_graph import build_source_work_graph
 
