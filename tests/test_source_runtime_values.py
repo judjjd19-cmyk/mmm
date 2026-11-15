@@ -674,7 +674,8 @@ def test_runtime_configuration_recovery_is_bounded_and_does_not_save_invalid_dat
             JournaledConstructionRouter(router, tmp_path, spec, context),
             behavior=behavior(), source_name="assigned_table",
             callback_params=[{"name": "world", "type": "example.World"}])
-    assert sum(name.startswith("runtime_value_config_") for name, *_ in router.calls) == 3
+    # Repeated invalid data must terminate after the bounded first retry.
+    assert sum(name.startswith("runtime_value_config_") for name, *_ in router.calls) == 2
 
 
 def test_runtime_configuration_accepts_legitimate_event_data_but_not_copied_record_batch():
@@ -824,7 +825,7 @@ def test_repeated_rejected_runtime_data_cannot_consume_long_retry_sequence():
             return {"json_value": "same_registry_identifier"}
 
     router = AlwaysBadData()
-    with pytest.raises(ValueError, match="SOURCE_RUNTIME_DATA_(?:REPEATED_REJECTED_RESPONSE|ENTRIES_)"):
+    with pytest.raises(ValueError, match="SOURCE_RUNTIME_DATA_REFERENCE_NOT_VALUE"):
         plan_runtime_value(
             router, behavior=behavior(), source_name="some_data",
             callback_params=[{"name": "world", "type": "example.World"}])

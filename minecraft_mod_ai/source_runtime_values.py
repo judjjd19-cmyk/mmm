@@ -176,7 +176,12 @@ def _request(router, schema, task, *, name: str, instruction: str, lower,
             fingerprint = json.dumps(
                 result, ensure_ascii=False, sort_keys=True, default=str)
             if fingerprint in rejected_payloads:
-                raise ValueError("SOURCE_RUNTIME_DATA_REPEATED_REJECTED_RESPONSE")
+                # Preserve the actual validation diagnostic for owner repair
+                # and existing callers; mark repeat separately without
+                # replacing the cause with a generic stagnation code.
+                raise ValueError(
+                    str(failure) + " (identical rejected model response)"
+                ) from failure
             try:
                 if document_repair:
                     checked = _validate_native_arguments(result, attempt_schema)
