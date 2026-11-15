@@ -8,7 +8,6 @@ and effect generation. Real compilation and runtime verification still follow.
 from __future__ import annotations
 
 import json
-import re
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -31,30 +30,10 @@ def _event_candidates_for_occurrence(behavior, candidates):
     family = occurrence_family(behavior)
     if family is not None:
         return compatible_inspected_events(behavior, candidates)
-    trigger = str(behavior.get("trigger") or "").casefold()
-    transition = bool(re.search(
-        r"\b(?:reach(?:es|ed)?|arriv(?:es|ed|ing)?|enter(?:s|ed|ing)?|"
-        r"travel(?:s|ed|ing)?|chang(?:es|ed|ing)?|switch(?:es|ed|ing)?)\b"
-        r".{0,96}\b(?:planet|dimension|world|level|location)\b",
-        trigger,
-    ))
-    if not transition:
-        return list(candidates)
-    relevant = []
-    for row in candidates:
-        event = str(row.get("event_id") or "").casefold().replace("_", "")
-        parameters = tuple(str(p) for p in row.get("parameters", ()) or ())
-        has_player = any(
-            p.endswith(("ServerPlayer", "ServerPlayerEntity"))
-            for p in parameters
-        )
-        if (has_player and ("afterplayerchangelevel" in event
-                            or "afterplayerchangeworld" in event
-                            or "playerchangedimension" in event)):
-            relevant.append(row)
-    # No matching event is evidence that we need an original occurrence
-    # source, not permission to use a damage/respawn/sleep callback.
-    return relevant
+    # Unknown occurrences stay open over the inspected callback inventory.
+    # A second keyword recognizer here previously overrode the canonical
+    # occurrence binding and misrouted unrelated feature wording.
+    return list(candidates)
 
 
 def choose_source_hook(
