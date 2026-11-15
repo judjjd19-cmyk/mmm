@@ -753,6 +753,8 @@ def compose_first_pass_java(
                             "producer_value_ref": slot["task_id"],
                             "key_types": producer.get("key_types", {}),
                             "item_types": producer.get("item_types", []),
+                            **({"source_contract": producer["source_contract"]}
+                               if producer.get("source_contract") else {}),
                         })
                         units.append({
                             "kind": "method", "name": producer["name"],

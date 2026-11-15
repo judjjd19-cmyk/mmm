@@ -590,6 +590,30 @@ def _author_predicate(router, scoped, name, frame, correction, verified, rejecte
         _validate_state(source, frame)
         return validate_generated_java_source(
             source, frame, frame["prefix"], frame["suffix"])
+    from .host_clock_schedule import (
+        CLOCK_SCHEDULE_CONTRACT, is_clock_boundary_source,
+        lower_clock_boundary_predicate,
+    )
+    behavior = frame.get("host_behavior_contract") or {}
+    runtime_values = frame.get("host_runtime_value_inputs", ())
+    if (any(is_clock_boundary_source(behavior, source)
+            for source in behavior.get("runtime_state_reads", ()))
+            and not any(row.get("source_contract") == CLOCK_SCHEDULE_CONTRACT
+                        for row in runtime_values)):
+        # Never replace an unmaterialized clock schedule with a List.isEmpty,
+        # Map.containsKey, arbitrary boolean getter or guessed literal.
+        raise ValueError("CALLBACK_CLOCK_SCHEDULE_SOURCE_REQUIRED")
+    scheduled = lower_clock_boundary_predicate(behavior, runtime_values)
+    if scheduled is not None:
+        # The generated source was compiled from a validated cyclic schedule
+        # and the checked clock receiver. No small-model boolean choice can
+        # replace a real time boundary with Map/List.isEmpty().
+        source = frame["prefix"] + "return " + scheduled + ";" + frame["suffix"]
+        if rejected is not None and _same_compiled_member(source, rejected):
+            raise ValueError("CALLBACK_COMPILER_REJECTED_MEMBER_REPEATED")
+        _validate_state(source, frame)
+        return validate_generated_java_source(
+            source, frame, frame["prefix"], frame["suffix"])
     from .host_typed_state_values import callback_value_sources, lower_typed_java_value, typed_value_schema
     from .host_callback_state_context import render_callback_state_context
     from .host_rule_observation import is_world_clock_trigger
