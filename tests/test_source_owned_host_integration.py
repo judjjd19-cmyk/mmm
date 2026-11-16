@@ -73,9 +73,16 @@ def test_source_owned_runtime_producer_work_reaches_typed_handler(monkeypatch, m
         operands = iter(["v1", "v2", "v1", "v3", "v4", "v5", "v6"])
 
         def generate_structured_data(self, role, messages, *, data_name, parameters):
+            if data_name == "source_observation_kind":
+                # A sampled runtime predicate with a real server tick no
+                # longer asks the generic source-site picker to select a
+                # source method that does not exist in a fresh mod project.
+                assert role == "coder"
+                assert parameters["properties"]["observation"]["enum"][0] == "server_state"
+                return {"observation": "server_state"}
             if data_name == "select_source_owned_observation_hook":
-                assert role == "planner"
-                return {"event_id": event["event_id"]}
+                raise AssertionError(
+                    "verified sampled tick must not fall back to unrelated source hook")
             if not materialized and data_name.startswith("runtime_value_live_"):
                 # An explicit runtime owner still has to supply a checked
                 # symbol. Never substitute an authored constant or Boolean.
