@@ -169,10 +169,10 @@ def _infer_source_set_and_env(path_str: str) -> tuple[str, str]:
     p = path_str.replace("\\", "/")
     env = "common"
     source_set = "main"
-    if "src/client/" in p or "client" in p.lower():
+    if p.startswith("src/client/"):
         env = "client"
         source_set = "main"
-    elif "src/server/" in p or "server" in p.lower():
+    elif p.startswith("src/server/"):
         env = "server"
         source_set = "main"
     elif "src/test/" in p:
@@ -193,11 +193,7 @@ def _infer_namespace_and_logical_id(
     norm = rel_path.replace("\\", "/").strip("/")
     low = norm.lower()
 
-    env = "common"
-    if "client" in low:
-        env = "client"
-    elif "server" in low or "dedicated" in low:
-        env = "server"
+    _, env = _infer_source_set_and_env(norm)
 
     match = re.search(r"(?:assets|data)/([a-zA-Z0-9_.-]+)/(.+)", norm)
     if match:
@@ -213,7 +209,7 @@ def _infer_namespace_and_logical_id(
 
     if kind in {ArtifactKind.JAVA_SOURCE, ArtifactKind.KOTLIN_SOURCE}:
         cleaned = re.sub(
-            r"^src/(?:main|test|datagen)/(?:java|kotlin)/",
+            r"^src/(?:main|client|server|test|gametest|datagen)/(?:java|kotlin)/",
             "",
             norm,
         )
@@ -296,6 +292,8 @@ class ArtifactDependencyGraph:
         namespace are mandatory and therefore fail final assembly when unresolved.
         """
 
+        if edge.relation == "artifact_parse":
+            return True  # Invalid resource content must never certify closure.
         target = str(edge.requested_target or "").strip()
         if not target:
             return False
@@ -524,6 +522,12 @@ class ArtifactDependencyGraph:
                 )
             )
 
+        json_kinds = {
+            ArtifactKind.MODEL_JSON, ArtifactKind.BLOCKSTATE_JSON,
+            ArtifactKind.LOOT_TABLE_JSON, ArtifactKind.RECIPE_JSON,
+            ArtifactKind.TAG_JSON, ArtifactKind.MOD_METADATA,
+            ArtifactKind.MIXIN_CONFIG,
+        }
         for rel_path, content in files.items():
             text = (
                 content
@@ -532,6 +536,18 @@ class ArtifactDependencyGraph:
             )
             source_id = rel_path
             kind = graph.nodes[source_id].kind
+            decoded = None
+            if kind in json_kinds:
+                try:
+                    decoded = json.loads(text)
+                except (ValueError, TypeError):
+                    pass
+                if not isinstance(decoded, dict):
+                    graph.unresolved_edges.append(UnresolvedArtifactEdge(
+                        source_id=source_id, requested_target=source_id,
+                        relation="artifact_parse", reason="INVALID_JSON",
+                    ))
+                    continue
 
             if kind in {ArtifactKind.JAVA_SOURCE, ArtifactKind.KOTLIN_SOURCE}:
                 for imported in re.findall(
@@ -563,38 +579,20 @@ class ArtifactDependencyGraph:
                             graph.add_edge(source_id, target)
 
             elif kind == ArtifactKind.MODEL_JSON:
-                try:
-                    data = json.loads(text)
-                    if isinstance(data, dict):
-                        if isinstance(data.get("parent"), str):
+                if isinstance(decoded.get("parent"), str):
+                    resolve_and_link(
+                        source_id, decoded["parent"], "model_parent")
+                textures = decoded.get("textures")
+                if isinstance(textures, dict):
+                    for texture in textures.values():
+                        if isinstance(texture, str) and not texture.startswith("#"):
                             resolve_and_link(
-                                source_id,
-                                data["parent"],
-                                "model_parent",
-                            )
-                        textures = data.get("textures")
-                        if isinstance(textures, dict):
-                            for texture in textures.values():
-                                if isinstance(texture, str) and not texture.startswith("#"):
-                                    resolve_and_link(
-                                        source_id,
-                                        texture,
-                                        "texture_ref",
-                                    )
-                except Exception:
-                    pass
+                                source_id, texture, "texture_ref")
 
             elif kind == ArtifactKind.BLOCKSTATE_JSON:
-                try:
-                    json.loads(text)
-                    for model_ref in re.findall(r'"model":\s*"([^"]+)"', text):
-                        resolve_and_link(
-                            source_id,
-                            model_ref,
-                            "blockstate_model",
-                        )
-                except Exception:
-                    pass
+                for model_ref in re.findall(r'"model":\s*"([^"]+)"', text):
+                    resolve_and_link(
+                        source_id, model_ref, "blockstate_model")
 
             elif kind in {
                 ArtifactKind.LOOT_TABLE_JSON,
