@@ -149,3 +149,58 @@ def test_no_callback_keeps_all_runtime_read_producer_dependencies():
             if row["kind"] == "runtime_producer"} == {
         "game_time", "crop_registry",
     }
+
+
+def test_mixed_inspected_runtime_and_authored_table_keep_real_tick_callback():
+    from minecraft_mod_ai.feature_source_work_graph import build_source_work_graph
+
+    level = "example.World"
+    symbols = {
+        level: {"kind": "CLASS", "owner": level, "access": 1},
+        "worldGameTimeGetter": {
+            "kind": "METHOD", "owner": level, "name": "getGameTime",
+            "access": 1, "parameters": [], "return_type": "long",
+        },
+    }
+    behavior = {
+        "behavior_id": "mixed-data", "trigger": "On a real recurring world event",
+        "runtime_state_reads": ["world_game_time", "authored_table"],
+    }
+    bindings = {
+        "authored_table": {
+            "binding": "world_state", "original_name": "authored_table",
+            "semantic_status": "host_classified_unbound_read",
+        },
+        "world_game_time": {
+            "binding": "world_state", "original_name": "world_game_time",
+            "semantic_status": "host_classified_unbound_read",
+        },
+    }
+    routed = select_feature_execution_route(
+        [behavior], bindings, symbols, _callbacks())
+    assert routed["route"] == "source_owned_java"
+    assert routed["verified_behavior_ids"] == []
+    assert [row["name"] for row in routed["producer_obligations"]] == [
+        "authored_table"]
+    graph = build_source_work_graph(
+        [behavior], producer_obligations=routed["producer_obligations"],
+        inspected_hooks=_callbacks())
+    assert [row["name"] for row in graph["tasks"]
+            if row["kind"] == "runtime_producer"] == ["authored_table"]
+
+
+def test_runtime_read_that_is_also_mutated_cannot_become_immutable_authored_data():
+    behavior = {
+        "behavior_id": "writable-data",
+        "trigger": "Original observable action",
+        "runtime_state_reads": ["modifiable_resource"],
+        "runtime_state_writes": ["modifiable_resource"],
+    }
+    result = select_feature_execution_route([behavior], {}, {
+        "example.World": {"kind": "CLASS", "owner": "example.World", "access": 1},
+    }, _callbacks())
+    assert result["route"] == "source_owned_java"
+    names = {row["name"] for row in result["producer_obligations"]}
+    assert names == {"modifiable_resource"}
+    assert all("read-only configuration" not in str(row.get("required_action"))
+               for row in result["producer_obligations"])
