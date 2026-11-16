@@ -274,3 +274,15 @@ def test_cpu_coalescer_refuses_missing_worker():
     with pytest.raises(RuntimeError, match="CPU_RETRIEVAL_WORKER_UNAVAILABLE"):
         batcher.submit(cpu_perf._BatchRequest(
             key=("same",), adapter=None, payload="x", future=Future()))
+
+
+def test_cpu_coalescing_never_crosses_distinct_loaded_adapter_instances():
+    from types import SimpleNamespace
+    config = SimpleNamespace(
+        model_id="same-model", torch_dtype="float32",
+        extra={"device": "cpu", "revision": "same"},
+    )
+    first = SimpleNamespace(config=config)
+    second = SimpleNamespace(config=config)
+    assert cpu_perf._adapter_key(first) == cpu_perf._adapter_key(first)
+    assert cpu_perf._adapter_key(first) != cpu_perf._adapter_key(second)

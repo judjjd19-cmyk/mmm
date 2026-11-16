@@ -109,6 +109,10 @@ class _CoalescingBatcher:
 def _adapter_key(adapter: Any) -> tuple[Any, ...]:
     config = adapter.config
     return (
+        # Equal model identifiers do not prove that two different adapters
+        # share a resident model instance, tokenizer or mutable preprocessing
+        # state. Coalesce only requests executed by the same loaded adapter.
+        id(adapter),
         str(config.model_id),
         str(config.extra.get("device", "cpu")),
         str(getattr(config, "torch_dtype", "")),

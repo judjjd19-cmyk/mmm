@@ -243,7 +243,12 @@ def test_source_snapshot_reads_after_transaction_and_binds_exact_same_bytes(
             "content": "class Counter { int updated; }",
         }])
         assert entered.wait(timeout=5)
-        read_future = pool.submit(patcher.snapshot, ["src/main/java/Counter.java"])
+        reader_started = Event()
+        def read_snapshot():
+            reader_started.set()
+            return patcher.snapshot(["src/main/java/Counter.java"])
+        read_future = pool.submit(read_snapshot)
+        assert reader_started.wait(timeout=5)
         try:
             assert not read_future.done(), "snapshot must share the writer lock"
         finally:
