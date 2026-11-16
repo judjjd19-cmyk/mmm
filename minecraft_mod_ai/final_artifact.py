@@ -18,6 +18,8 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
+from .validation_report_integrity import validation_findings_pass
+
 
 _AUXILIARY_JAR = re.compile(
     r"-(?:sources?|dev|development|javadoc|docs?|api)\.jar$", re.IGNORECASE
@@ -650,12 +652,7 @@ def build_debug_fixture_coverage_receipt(
         and source_validation.get("status") == "PASS"
         and isinstance(source_validation.get("checks_run"), int)
         and source_validation.get("checks_run", 0) > 0
-        and isinstance(source_validation.get("findings"), list)
-        and not any(
-            isinstance(item, Mapping)
-            and str(item.get("severity") or "").casefold() in {"error", "fatal"}
-            for item in source_validation.get("findings", [])
-        )
+        and validation_findings_pass(source_validation.get("findings"))
     )
     build_passed = bool(
         isinstance(build_report, Mapping)
@@ -666,12 +663,7 @@ def build_debug_fixture_coverage_receipt(
         and jar_validation.get("status") == "PASS"
         and isinstance(jar_validation.get("checks_run"), int)
         and jar_validation.get("checks_run", 0) > 0
-        and isinstance(jar_validation.get("findings"), list)
-        and not any(
-            isinstance(item, Mapping)
-            and str(item.get("severity") or "").casefold() in {"error", "fatal"}
-            for item in jar_validation.get("findings", [])
-        )
+        and validation_findings_pass(jar_validation.get("findings"))
     )
     observable_passed = bool(
         isinstance(observable_acceptance, Mapping)
@@ -1186,12 +1178,7 @@ def build_authored_design_coverage_receipt(
         and source_validation.get("status") == "PASS"
         and isinstance(source_validation.get("checks_run"), int)
         and source_validation.get("checks_run", 0) > 0
-        and isinstance(source_validation.get("findings"), list)
-        and not any(
-            isinstance(item, Mapping)
-            and str(item.get("severity") or "").casefold() in {"error", "fatal"}
-            for item in source_validation.get("findings", [])
-        )
+        and validation_findings_pass(source_validation.get("findings"))
     )
     build_passed = bool(
         isinstance(build_report, Mapping)
@@ -1202,12 +1189,7 @@ def build_authored_design_coverage_receipt(
         and jar_validation.get("status") == "PASS"
         and isinstance(jar_validation.get("checks_run"), int)
         and jar_validation.get("checks_run", 0) > 0
-        and isinstance(jar_validation.get("findings"), list)
-        and not any(
-            isinstance(item, Mapping)
-            and str(item.get("severity") or "").casefold() in {"error", "fatal"}
-            for item in jar_validation.get("findings", [])
-        )
+        and validation_findings_pass(jar_validation.get("findings"))
     )
     binding_passed = not findings
     passed = bool(

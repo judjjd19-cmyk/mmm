@@ -17,6 +17,7 @@ from .production_contract import (
 )
 from .acceptance_contracts import public_acceptance_values
 from .complete_runtime_evidence import playtest_evidence_passed
+from .validation_report_integrity import validation_findings_pass
 
 _SHA256 = re.compile('^(?:sha256:)?[0-9a-f]{64}$')
 _FORBIDDEN_COMPLETION_FIELDS = {'all_passed', 'complete', 'completion', 'overall_status'}
@@ -129,7 +130,7 @@ def _source_validation_evidence(value: Mapping[str, Any] | None) -> EvidenceResu
     findings = value.get('findings')
     if checks is None or checks <= 0 or (not _is_sequence(findings)):
         return None
-    if any(isinstance(item, Mapping) and str(item.get('severity', '')).casefold() in {'error', 'fatal'} for item in findings):
+    if not validation_findings_pass(findings):
         return None
     facts = {'status': 'PASS', 'checks_run': checks, 'finding_count': len(findings)}
     return ([_evidence_ref('source-validation', facts)], [value])
@@ -206,7 +207,7 @@ def _jar_evidence(build: Mapping[str, Any] | None, validation: Mapping[str, Any]
     findings = validation.get('findings')
     if checks is None or checks <= 0 or (not _is_sequence(findings)):
         return None
-    if any(isinstance(item, Mapping) and str(item.get('severity', '')).casefold() in {'error', 'fatal'} for item in findings):
+    if not validation_findings_pass(findings):
         return None
     raw_path = build.get('jar_path')
     if not isinstance(raw_path, str) or not raw_path.strip():
@@ -542,7 +543,11 @@ def _commands(value: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     commands = value.get('commands')
     if not _is_sequence(commands):
         return []
-    return [item for item in commands if isinstance(item, Mapping)]
+    # Dropping malformed command entries could turn a failed/missing process
+    # into a PASS just because another valid command remained.
+    if any(not isinstance(item, Mapping) for item in commands):
+        return []
+    return list(commands)
 
 def _command_passed(value: Mapping[str, Any]) -> bool:
     return _nonnegative_int(value.get('exit_code')) == 0 and value.get('timed_out', False) is False

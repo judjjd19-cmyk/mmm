@@ -492,3 +492,44 @@ def test_runtime_quality_requires_actual_interaction_and_bound_assertion(tmp_pat
     assert _runtime_evidence(
         runtime, fake_acceptance, ("mining actually grants ore",)
     ) is None
+
+@pytest.mark.parametrize("bad_findings", [
+    ["an unparsed validator error"], [False], [{}],
+    [{"severity": "critical", "code": "UNSAFE"}],
+    [{"severity": "error", "code": "FAIL"}],
+    [{"severity": "unknown", "code": "UNCHECKED"}],
+])
+def test_validation_receipts_reject_malformed_or_blocking_findings(tmp_path, bad_findings):
+    design = _research_design()
+    compiled = _compile(design)
+    inputs = _baseline_inputs(tmp_path)
+
+    inputs["source_validation"]["findings"] = bad_findings
+    source_evidence = _compile_call(compiled, design, inputs)
+    assert "correctness" not in source_evidence
+
+    inputs = _baseline_inputs(tmp_path)
+    inputs["jar_validation"]["findings"] = bad_findings
+    jar_evidence = _compile_call(compiled, design, inputs)
+    assert "build" not in jar_evidence
+
+
+def test_validation_receipts_preserve_nonblocking_warning(tmp_path):
+    design = _research_design()
+    compiled = _compile(design)
+    inputs = _baseline_inputs(tmp_path)
+    inputs["source_validation"]["findings"] = [
+        {"code": "DEPRECATED_API", "severity": "warning", "path": "src", "message": "API warning"},
+    ]
+    evidence = _compile_call(compiled, design, inputs)
+    assert "correctness" in evidence
+
+
+def test_quality_does_not_ignore_malformed_build_commands(tmp_path):
+    design = _research_design()
+    compiled = _compile(design)
+    inputs = _baseline_inputs(tmp_path)
+    inputs["build_report"]["commands"].append("unparsed failed command")
+    evidence = _compile_call(compiled, design, inputs)
+    assert "correctness" not in evidence
+    assert "build" not in evidence
