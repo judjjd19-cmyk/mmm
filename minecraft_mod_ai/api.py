@@ -279,7 +279,6 @@ def _proposal_message(proposal: CompleteProposal | AuthoredPlan) -> str:
         game_design=proposal.game_design,
         modules=proposal.modules,
         acceptance_tests=proposal.acceptance_tests,
-        quality_contract=proposal.quality_contract,
     )
 
 
