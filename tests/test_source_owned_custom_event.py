@@ -403,7 +403,7 @@ def test_receipt_conflict_cannot_register_unowned_mixin(tmp_path):
     manifest.write_text(original)
     source = _plan()
     digest = hashlib.sha256(
-        ("buy_module" + "\\0" + "opaqueMethod" + "\\0" + "HEAD").encode()
+        ("buy_module" + "\0" + "opaqueMethod" + "\0" + "HEAD").encode()
     ).hexdigest()[:16]
     receipt = tmp_path / ".mmm/source-producers" / (digest + ".json")
     receipt.parent.mkdir(parents=True)
