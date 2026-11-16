@@ -236,7 +236,7 @@ def test_repeated_runtime_reads_and_writes_create_single_owned_source_task():
             "kind": "CLASS", "owner": "example.World", "access": 1,
         }}, _callbacks())
     assert [row["name"] for row in result["producer_obligations"]] == [
-        "mod_table", "changed_resource", "changed_resource",
+        "mod_table", "changed_resource",
     ]
     graph = build_source_work_graph(
         [behavior], producer_obligations=result["producer_obligations"],
