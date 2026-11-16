@@ -622,6 +622,16 @@ def compose_first_pass_java(
                                         router, behavior, owner_compatible)
                                     if observation.get("event") is not None:
                                         selected_event = observation["event"]
+                                    elif observation.get("mode") == "source_required":
+                                        # This classification explicitly found
+                                        # no valid native observation. Do not
+                                        # ask a second picker to override the
+                                        # refusal with an unrelated callback.
+                                        raise SourceHookUnavailable(
+                                            behavior_id,
+                                            reason="custom_runtime_hook_needed",
+                                            inspected=len(owner_compatible),
+                                        )
                         if selected_event is None:
                             selected_event = choose_source_hook(
                                 router, behavior, compatible,
