@@ -121,7 +121,17 @@ def reconcile_cross_scope_state_dependencies(router, plan):
         return plan
     variable_by_name = {row["name"]: row for row in variables
                         if isinstance(row, dict) and row.get("name")}
-    existing = dict(scope.get("cross_scope_dataflow_decisions") or {})
+    # An absent decision ledger and an empty ledger are the same UNCHANGED
+    # state. Never materialize an empty metadata key merely because potential
+    # cross-owner edges were inspected: doing so changes the plan hash and
+    # breaks checkpoint/idempotency guarantees on protected player state.
+    prior_decisions = scope.get("cross_scope_dataflow_decisions")
+    if prior_decisions is None:
+        existing = {}
+    elif isinstance(prior_decisions, dict):
+        existing = dict(prior_decisions)
+    else:
+        raise ValueError("CROSS_SCOPE_DATAFLOW_DECISIONS_INVALID")
     changed = {}
     from .construction_behavior_state import (
         _rebind_state_stores, _audit_saved_bindings,
@@ -210,7 +220,11 @@ def reconcile_cross_scope_state_dependencies(router, plan):
             # player occurrence/explicit reducer must satisfy this join.
             continue
     if not changed:
-        if existing != scope.get("cross_scope_dataflow_decisions"):
+        # Only a genuinely new nonempty decision changes the plan. In
+        # particular respawn-protected or already-bound player identities
+        # must return the exact original object, not an otherwise identical
+        # plan containing a newly injected empty dictionary.
+        if existing and existing != (prior_decisions or {}):
             scope["cross_scope_dataflow_decisions"] = existing
             return replace(plan, request_scope=scope)
         return plan
