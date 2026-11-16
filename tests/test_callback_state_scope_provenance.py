@@ -239,3 +239,75 @@ def test_inspected_scope_rebinding_never_silently_globalizes_custom_identity(mon
     with pytest.raises(ValueError, match="CALLBACK_CUSTOM_STATE_IDENTITY_SOURCE_REQUIRED"):
         rebind_unreachable_callback_state_owners(RouterRequiringOwner(), pinned)
     assert pinned.structured_sections["state_model"]["specification"]["variables"][0]["owner"] == "player"
+
+
+def test_joint_owner_scope_intersects_every_behavior_using_the_variable(monkeypatch):
+    import minecraft_mod_ai.construction_behavior_state as mod
+    from dataclasses import replace
+    monkeypatch.setattr(mod, "_rebind_state_stores", lambda plan, sections: plan.typed_plan_ir)
+    server = "net.minecraft.server.MinecraftServer"
+    player = "net.minecraft.server.level.ServerPlayer"
+    uuid = "java.util.UUID"
+    server_id, player_id = "x.Events#SERVER", "x.Events#PLAYER"
+
+    class Router:
+        _mmm_callback_abi_preflight = {
+            "events": [
+                {"event_id": server_id, "parameters": [server]},
+                {"event_id": player_id, "parameters": [player]},
+            ],
+            "symbols": {
+                server: {"kind": "CLASS", "owner": server, "access": 1},
+                player: {"kind": "CLASS", "owner": player, "access": 1},
+                uuid: {"kind": "CLASS", "owner": uuid, "access": 1},
+                player + "#getUUID": {
+                    "kind": "METHOD", "owner": player,
+                    "name": "getUUID", "access": 1,
+                    "parameters": [], "return_type": uuid,
+                },
+            },
+        }
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            assert data_name == "resolve_behavior_state_owner"
+            # A player identity available on only ONE of two consumers does
+            # not certify shared player state for the other server callback.
+            assert parameters["properties"]["owner"]["enum"] == [
+                "server", "requires_runtime_owner",
+            ]
+            return {"owner": "server"}
+
+    plan = _plan([_variable("current_phase", "player")])
+    scope = copy.deepcopy(plan.request_scope)
+    first = scope["behavior_requirements"][0]
+    first["event_binding"] = player_id
+    second = {
+        **first, "behavior_id": "b2", "event_binding": server_id,
+    }
+    scope["behavior_requirements"].append(second)
+    repaired = rebind_unreachable_callback_state_owners(
+        Router(), replace(plan, request_scope=scope))
+    assert repaired.structured_sections["state_model"]["specification"]["variables"][0]["owner"] == "server"
+
+
+def test_explicit_source_required_does_not_forge_an_event_or_owner(monkeypatch):
+    from dataclasses import replace
+    import minecraft_mod_ai.construction_behavior_state as mod
+    monkeypatch.setattr(mod, "_rebind_state_stores", lambda plan, sections: plan.typed_plan_ir)
+
+    class DeclinesHook:
+        _mmm_callback_abi_preflight = {
+            "events": [{
+                "event_id": "x.Events#TICK", "parameters": ["example.Server"],
+            }],
+            "symbols": {"example.Server": {
+                "kind": "CLASS", "owner": "example.Server", "access": 1,
+            }},
+        }
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            assert data_name == "select_source_owned_observation_hook"
+            return {"event_id": "SOURCE_REQUIRED"}
+
+    plan = _plan([_variable("current_phase", "player")])
+    unchanged = mod.bind_inspected_behavior_occurrences(DeclinesHook(), plan)
+    assert unchanged is plan
+    assert "event_binding" not in unchanged.request_scope["behavior_requirements"][0]
