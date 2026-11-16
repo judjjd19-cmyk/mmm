@@ -459,6 +459,7 @@ def bind_inspected_behavior_occurrences(router, plan):
     for behavior in behaviors:
         if (not isinstance(behavior, dict) or behavior.get("event_binding")
                 or behavior.get("source_site_ref")
+                or behavior.get("source_status") == "source_preserved_unresolved"
                 or not str(behavior.get("trigger") or "").strip()):
             continue
         if (occurrence_family(behavior) is None
