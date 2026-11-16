@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import threading
 import time
 from collections.abc import Iterable, Iterator
@@ -40,7 +41,7 @@ def project_write_lock(
         if isinstance(timeout_seconds, bool):
             raise ValueError("project write lock timeout must be a positive number")
         timeout_value = float(timeout_seconds)
-        if timeout_value <= 0.0 or timeout_value != timeout_value:
+        if not math.isfinite(timeout_value) or timeout_value <= 0.0:
             raise ValueError("project write lock timeout must be a positive finite number")
         deadline = time.monotonic() + timeout_value
     else:

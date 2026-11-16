@@ -440,23 +440,28 @@ class TransactionalSourcePatcher:
 
     def snapshot(self, relative_paths: Iterable[str]) -> dict[str, Any]:
         files: list[dict[str, Any]] = []
+        paths = tuple(relative_paths)
         validated_parents: set[Path] = {self.project_root}
-        for relative in relative_paths:
-            path = self._path(
-                relative,
-                allow_missing=False,
-                validated_parents=validated_parents,
-            )
-            if not path.is_file() or path.is_symlink():
-                raise SourcePatchError(f"Snapshot target is not a regular file: {relative}")
-            text = path.read_text(encoding="utf-8")
-            files.append(
-                {
-                    "path": relative,
-                    "sha256": sha256_file(path),
-                    "content": text,
-                }
-            )
+        if paths:
+            # Hold the *same* path locks used by apply() across the full
+            # snapshot. Otherwise a concurrent patch can replace Java between
+            # read_text and the independent sha256_file read and hand the small
+            # model an impossible (content,hash) pair.
+            with mutation_owner(self.project_root).transaction(paths):
+                for relative in paths:
+                    path = self._path(
+                        relative, allow_missing=False,
+                        validated_parents=validated_parents,
+                    )
+                    if not path.is_file() or path.is_symlink():
+                        raise SourcePatchError(
+                            f"Snapshot target is not a regular file: {relative}")
+                    body = path.read_bytes()
+                    files.append({
+                        "path": relative,
+                        "sha256": sha256_bytes(body),
+                        "content": body.decode("utf-8"),
+                    })
         return {
             "schema_version": "mmm/source-snapshot-v1",
             "project_root": str(self.project_root),

@@ -210,3 +210,46 @@ def test_multi_path_transactions_use_deadlock_free_canonical_lock_order(
 
     assert a.read_text(encoding="utf-8") == "a2"
     assert b.read_text(encoding="utf-8") == "b2"
+
+
+def test_source_snapshot_reads_after_transaction_and_binds_exact_same_bytes(
+    tmp_path, monkeypatch
+):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from minecraft_mod_ai.source_patch import TransactionalSourcePatcher, sha256_bytes
+    from minecraft_mod_ai import source_patch as patch_module
+
+    path = tmp_path / "src/main/java/Counter.java"
+    path.parent.mkdir(parents=True)
+    path.write_text("class Counter {}")
+    original = path.read_bytes()
+    patcher = TransactionalSourcePatcher(tmp_path)
+    entered, release = Event(), Event()
+    original_commit = patch_module._commit_staged_path
+
+    def held_commit(p, content):
+        entered.set()
+        assert release.wait(timeout=5), "release patch writer in regression"
+        return original_commit(p, content)
+
+    monkeypatch.setattr(patch_module, "_commit_staged_path", held_commit)
+    monkeypatch.setenv("MMM_SOURCE_PATCH_WORKERS", "1")
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        edit_future = pool.submit(patcher.apply, [{
+            "operation": "replace",
+            "path": "src/main/java/Counter.java",
+            "expected_sha256": sha256_bytes(original),
+            "content": "class Counter { int updated; }",
+        }])
+        assert entered.wait(timeout=5)
+        read_future = pool.submit(patcher.snapshot, ["src/main/java/Counter.java"])
+        try:
+            assert not read_future.done(), "snapshot must share the writer lock"
+        finally:
+            release.set()
+        edit_future.result(timeout=5)
+        snapshot = read_future.result(timeout=5)
+    assert snapshot["files"][0]["content"] == "class Counter { int updated; }"
+    assert snapshot["files"][0]["sha256"] == sha256_bytes(
+        snapshot["files"][0]["content"].encode("utf-8"))

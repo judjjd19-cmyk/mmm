@@ -282,3 +282,12 @@ def test_shared_initializer_edits_merge_atomically_under_parallel_generation(tmp
     assert 'import example.geckolib.GeneratedGeckoEntities;' in text
     assert '// MMM:extended:content' in text
     assert '// MMM:geckolib:entities' in text
+
+
+def test_project_write_lock_rejects_infinite_timeout(tmp_path):
+    import pytest
+    from minecraft_mod_ai.project_write_lock import project_write_lock
+    for invalid in (float("inf"), float("-inf"), float("nan"), 0):
+        with pytest.raises(ValueError, match="positive finite"):
+            with project_write_lock(tmp_path, timeout_seconds=invalid):
+                pytest.fail("invalid lock deadline was admitted")
