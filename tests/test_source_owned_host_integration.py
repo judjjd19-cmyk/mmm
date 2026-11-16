@@ -76,6 +76,10 @@ def test_source_owned_runtime_producer_work_reaches_typed_handler(monkeypatch, m
             if data_name == "select_source_owned_observation_hook":
                 assert role == "planner"
                 return {"event_id": event["event_id"]}
+            if not materialized and data_name.startswith("runtime_value_live_"):
+                # An explicit runtime owner still has to supply a checked
+                # symbol. Never substitute an authored constant or Boolean.
+                return {"expression": "minecraftServer.getRequiredLimit()"}
             assert materialized
             if data_name.startswith("source_sampled_activation_"):
                 return {"activation": "while_true"}
@@ -116,8 +120,7 @@ def test_source_owned_runtime_producer_work_reaches_typed_handler(monkeypatch, m
         ]}],
     }
     if not materialized:
-        from minecraft_mod_ai.host_rule_provenance import RuleMissingRuntimeProducer
-        with pytest.raises(RuleMissingRuntimeProducer, match="required_limit"):
+        with pytest.raises(ValueError, match="SOURCE_RUNTIME_LIVE_TYPE_NOT_INSPECTED"):
             compose_first_pass_java(Router(), spec, [], construction_context=context, behaviors=[behavior])
         return
     source = compose_first_pass_java(Router(), spec, [], construction_context=context, behaviors=[behavior])
