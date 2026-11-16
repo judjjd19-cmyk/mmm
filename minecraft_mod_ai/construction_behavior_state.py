@@ -531,13 +531,40 @@ def bind_inspected_behavior_occurrences(router, plan):
             scoped = _verified_callback_owner_scopes(
                 {**row, "event_binding": event["event_id"]}, inventory, api)
             return scoped is not None and required_scopes <= scoped
-        try:
-            chosen = choose_source_hook(
-                router, behavior, inventory["events"],
-                contract_check=preserves_state_owners if required_scopes else None,
-            )
-        except SourceHookUnavailable:
+        # A runtime value that changes over time is not, by itself, a
+        # Fabric event. Resolve its observation kind first, then attach the
+        # real inspected tick ABI; event-specific occurrences still use the
+        # original source-owned callback picker. All candidates are scoped
+        # to the EXISTING state owners before either decision.
+        from .source_owned_hook import _event_candidates_for_occurrence
+        candidate_events = [
+            event for event in _event_candidates_for_occurrence(
+                behavior, inventory["events"])
+            if preserves_state_owners(event)
+        ]
+        if not candidate_events:
             continue
+        if (occurrence_family(behavior) is None
+                and behavior.get("runtime_state_reads")):
+            from .host_rule_observation import select_source_observation
+            observation = select_source_observation(
+                router, behavior, candidate_events)
+            if observation["mode"] == "source_required":
+                continue
+            if observation["event"] is not None:
+                chosen = observation["event"]
+            else:
+                try:
+                    chosen = choose_source_hook(
+                        router, behavior, candidate_events)
+                except SourceHookUnavailable:
+                    continue
+        else:
+            try:
+                chosen = choose_source_hook(
+                    router, behavior, candidate_events)
+            except SourceHookUnavailable:
+                continue
         behavior["event_binding"] = chosen["event_id"]
         changed = True
     if changed:

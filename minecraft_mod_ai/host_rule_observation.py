@@ -40,6 +40,42 @@ def inspected_state_ticks(candidates):
     return ticks
 
 
+def select_source_observation(router, behavior, candidates):
+    """Bind a state observation to a real inspected tick, or demand a real event.
+
+    A changing value or a time boundary is not itself a Fabric event. Unlike
+    selecting an arbitrary callback by name, this classification makes the
+    model choose the observation *kind*. The host then supplies exactly the
+    inspected level/server tick ABI. Native interactions retain their original
+    occurrence choice, and unresolved occurrences remain source work.
+    """
+    ticks = inspected_state_ticks(candidates)
+    modes = [mode for mode in ("world_state", "server_state") if mode in ticks]
+    modes.extend(("native_event", "source_required"))
+    # No unbounded Fabric event index is included in this model decision.
+    answer = choose_rule_data(
+        router, "source_observation_kind", {
+            "original_behavior": {key: behavior.get(key) for key in (
+                "behavior_id", "source_quote", "intent", "trigger", "effects",
+                "runtime_state_reads", "runtime_state_writes"
+            )},
+            "verified_polling_modes": modes[:-2],
+        }, {"observation": {"type": "string", "enum": modes}},
+        "Classify the ORIGINAL runtime occurrence, not the Minecraft feature "
+        "theme. world_state means a predicate/change sampled for each real "
+        "ServerLevel; server_state means a predicate/change sampled once for "
+        "MinecraftServer. Time boundaries and state transitions are sampled "
+        "conditions, not a newly invented native event. native_event requires "
+        "an actual event-specific interaction, ordering, cancellation, or "
+        "lifecycle occurrence. If none of these verifiably preserves the "
+        "original trigger, use source_required. Do not choose a global server "
+        "poll when a per-world owner is required. No Java code.",
+    )["observation"]
+    if answer in ticks:
+        return {"mode": answer, "event": ticks[answer]}
+    return {"mode": answer, "event": None}
+
+
 def bind_rule_observation(router, behavior, candidates):
     by_id = {row["event_id"]: row for row in candidates}
     explicit = behavior.get("event_binding")
