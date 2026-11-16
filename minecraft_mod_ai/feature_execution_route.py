@@ -10,6 +10,24 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 
+def _validated_runtime_names(value, *, access):
+    """Never let a malformed small-model list become string characters or
+    an unhashable entry before the capability/work graph can check it."""
+    if value is None:
+        return ()
+    if not isinstance(value, (tuple, list)):
+        raise ValueError("FEATURE_EXECUTION_RUNTIME_" + access + "_NAMES_INVALID")
+    names = []
+    seen = set()
+    for name in value:
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("FEATURE_EXECUTION_RUNTIME_" + access + "_NAME_INVALID")
+        if name not in seen:
+            names.append(name)
+            seen.add(name)
+    return tuple(names)
+
+
 def select_feature_execution_route(
     behaviors: Sequence[Mapping[str, Any]],
     runtime_bindings: Mapping[str, Any],
@@ -59,11 +77,16 @@ def select_feature_execution_route(
         # requested world/entity/item mutation was emitted. Route the whole
         # behavior to the host-owned mutation compiler instead of silently
         # accepting a rule that merely logs or reads the target.
-        read_names = tuple(dict.fromkeys(behavior.get("runtime_state_reads") or ()))
-        if any(not isinstance(name, str) or not name.strip()
-               for name in read_names):
-            raise ValueError("FEATURE_EXECUTION_RUNTIME_READ_NAME_INVALID")
-        live_reads = required_live_runtime_reads(behavior, runtime_bindings)
+        read_names = _validated_runtime_names(
+            behavior.get("runtime_state_reads"), access="READ")
+        write_names = _validated_runtime_names(
+            behavior.get("runtime_state_writes"), access="WRITE")
+        checked_behavior = {
+            **behavior, "runtime_state_reads": read_names,
+            "runtime_state_writes": write_names,
+        }
+        live_reads = required_live_runtime_reads(
+            checked_behavior, runtime_bindings)
         live_set = set(live_reads)
         authored_reads = tuple(name for name in read_names if name not in live_set)
         for name in authored_reads:
@@ -79,9 +102,7 @@ def select_feature_execution_route(
                     "the real callback; never invent a live API or scalar"
                 ),
             })
-        for state_name in dict.fromkeys(behavior.get("runtime_state_writes") or ()):
-            if not isinstance(state_name, str) or not state_name.strip():
-                raise ValueError("FEATURE_EXECUTION_RUNTIME_WRITE_NAME_INVALID")
+        for state_name in write_names:
             obligations.append({
                 "behavior_id": behavior_id,
                 "name": state_name,
@@ -128,7 +149,7 @@ def select_feature_execution_route(
             missing_sources_without_callback(behavior_id, live_reads)
             continue
         try:
-            live_requirement = {**behavior, "runtime_state_reads": live_reads}
+            live_requirement = {**checked_behavior, "runtime_state_reads": live_reads}
             eligible, _ = bind_runtime_sources(
                 live_requirement, runtime_bindings, planner, occurrence_callbacks,
             )
