@@ -464,8 +464,28 @@ def compose_first_pass_java(
         )
 
     def callback_contract_check(event, behavior):
-        return (state_identity_api is None or not callback_state_owner_conflicts(
-            event, behavior, canonical_state_owners, state_identity_api))
+        # A checked owner identity and a checked changing-value producer are
+        # independent obligations, and both must hold on ONE callback.
+        if (state_identity_api is not None and callback_state_owner_conflicts(
+                event, behavior, canonical_state_owners, state_identity_api)):
+            return False
+        from .construction_behavior_state import _runtime_owned_state_reference
+        from .source_runtime_values import requires_live_observer_binding
+        from .host_rule_source_plan import RuntimeSourcePlanner
+
+        native_reads = [
+            name for name in dict.fromkeys(behavior.get("runtime_state_reads") or ())
+            if _runtime_owned_state_reference(name)
+            or requires_live_observer_binding(runtime_bindings.get(name))
+        ]
+        if not native_reads:
+            return True
+        nonlocal runtime_source_planner
+        if runtime_source_planner is None:
+            runtime_source_planner = RuntimeSourcePlanner(
+                (construction_context or {}).get("symbols") or {})
+        parameters = event.get("parameters") or ()
+        return all(runtime_source_planner.plans(name, parameters) for name in native_reads)
     # Source-owned features must supply their own real execution producer.
     # The restricted rule path above is allowed to bind only inspected hooks
     # whose observation contract is already proven. Reusing the same hook
@@ -567,8 +587,10 @@ def compose_first_pass_java(
                                     compatible, _ = bind_runtime_sources(
                                         behavior, runtime_bindings, runtime_source_planner, relevant)
                                 except RuleMissingRuntimeProducer:
-                                    # Preserve the original occurrence while the
-                                    # source-work planner resolves its missing inputs.
+                                    # A missing inspected live source is not
+                                    # permission to offer unrelated callbacks.
+                                    # Keep the original occurrence and route to
+                                    # explicit materialized source work below.
                                     compatible = relevant
                         selected_event = choose_source_hook(
                             router, behavior, compatible,
