@@ -601,8 +601,13 @@ def compose_first_pass_java(
                         bound_events[behavior_id] = selected_event
                         continue
                     except SourceHookUnavailable:
-                        # SOURCE_REQUIRED is not a second opportunity to
-                        # substitute a player_join or server_tick callback.
+                        # A user/plan-pinned inspected event is immutable.
+                        # Treating its identity conflict as a reason to choose
+                        # an unrelated source site would erase the original
+                        # occurrence contract. Only an unbound occurrence may
+                        # look for a new inspected source producer.
+                        if behavior.get("event_binding"):
+                            raise
                         pass
                 if not source_ref:
                     from .source_owned_site_choice import choose_verified_source_site
