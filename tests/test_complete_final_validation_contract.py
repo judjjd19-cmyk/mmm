@@ -1690,3 +1690,41 @@ def test_download_cache_rejects_symlink_parent_directory(tmp_path):
     assert not CompleteProductionOrchestrator._cached_download_bundle_exists({
         **manifest, "path": str(alias),
     })
+
+
+def test_release_rejects_conflicting_gradle_build_command_receipts():
+    from minecraft_mod_ai.complete_orchestrator import CompleteProductionOrchestrator
+    base = {
+        "name": "incremental_build", "command": ["gradle", "build"],
+        "exit_code": 0, "timed_out": False,
+    }
+    report = {"status": "PASS", "commands": [
+        base, {**base, "exit_code": 1},
+    ]}
+    assert not CompleteProductionOrchestrator._full_gradle_build_receipt_passed(report)
+    report["commands"] = [base, "unparsed command"]
+    assert not CompleteProductionOrchestrator._full_gradle_build_receipt_passed(report)
+    report["commands"] = [{**base, "timed_out": None}]
+    assert not CompleteProductionOrchestrator._full_gradle_build_receipt_passed(report)
+
+
+def test_release_rejects_junit_report_with_inflated_test_count(tmp_path):
+    from minecraft_mod_ai.complete_orchestrator import _gametest_attestation_status
+    report = tmp_path / "gametest-report.xml"
+    report.write_text(
+        '<testsuite tests="2" failures="0" errors="0" skipped="0">'
+        '<testcase name="DemoModGameTests.generatedRegistriesAreLive"/>'
+        '</testsuite>', encoding="utf-8",
+    )
+    build = {
+        "status": "PASS", "gametest_mode": "integrated_build",
+        "gametest_task": "runGameTest",
+        "commands": [{
+            "name": "incremental_build", "command": ["gradle", "build"],
+            "exit_code": 0, "timed_out": False,
+        }],
+        "gametest_report": str(report),
+        "gametest_report_sha256": file_sha256(report),
+    }
+    assert _gametest_attestation_status(
+        build, SimpleNamespace(mod_id="demo"), requested=True) == "NO_EVIDENCE"

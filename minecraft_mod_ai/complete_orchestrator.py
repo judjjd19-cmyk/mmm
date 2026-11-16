@@ -3882,7 +3882,17 @@ class CompleteProductionOrchestrator:
     def _command_receipt_passed(build_report: dict[str, Any] | None, name: str) -> bool:
         if not isinstance(build_report, dict):
             return False
-        return any(isinstance(command, dict) and command.get('name') == name and (command.get('exit_code') == 0) and (command.get('timed_out') is not True) for command in build_report.get('commands', []))
+        commands = build_report.get('commands')
+        if (not isinstance(commands, (list, tuple))
+                or any(not isinstance(command, dict) for command in commands)):
+            return False
+        matches = [command for command in commands if command.get('name') == name]
+        return bool(matches) and all(
+            type(command.get('exit_code')) is int
+            and command['exit_code'] == 0
+            and command.get('timed_out') is False
+            for command in matches
+        )
 
     @staticmethod
     def _full_gradle_build_receipt_passed(
@@ -3896,23 +3906,28 @@ class CompleteProductionOrchestrator:
         """
         if not isinstance(build_report, dict) or build_report.get('status') != 'PASS':
             return False
-        for command in build_report.get('commands', ()):
-            if (
-                not isinstance(command, dict)
-                or command.get('exit_code') != 0
-                or command.get('timed_out') is True
-            ):
-                continue
-            name = str(command.get('name') or '')
-            if name not in {'build', 'clean_build', 'incremental_build'}:
-                continue
+        commands = build_report.get('commands')
+        if (not isinstance(commands, (list, tuple))
+                or any(not isinstance(command, dict) for command in commands)):
+            return False
+        builds = [
+            command for command in commands
+            if command.get('name') in {'build', 'clean_build', 'incremental_build'}
+        ]
+        if not builds:
+            return False
+        # A PASS label cannot conceal a failed sibling/retry of the build task
+        # or a command receipt lacking a real argument vector.
+        for command in builds:
             argv = command.get('command')
-            if not isinstance(argv, (list, tuple)):
-                continue
-            # A passing label does not prove the Gradle build task ran.
-            if any(str(argument) == 'build' for argument in argv):
-                return True
-        return False
+            if (type(command.get('exit_code')) is not int
+                    or command['exit_code'] != 0
+                    or command.get('timed_out') is not False
+                    or not isinstance(argv, (list, tuple))
+                    or not all(isinstance(arg, str) for arg in argv)
+                    or 'build' not in argv):
+                return False
+        return True
 
     @staticmethod
     def _gametest_execution_passed(build_report: dict[str, Any] | None) -> bool:
@@ -3963,6 +3978,12 @@ class CompleteProductionOrchestrator:
         if not report_path.is_file():
             return False
         if file_sha256(report_path) != build_report.get('gametest_report_sha256'):
+            return False
+        # The release and independent quality evaluator must use the SAME
+        # strict JUnit count/failure integrity gate. The old release check
+        # accepted a report claiming two tests but containing one testcase.
+        from .quality_evidence import _passing_gametest_xml
+        if _passing_gametest_xml(report_path) is None:
             return False
         try:
             root = ET.parse(report_path).getroot()
