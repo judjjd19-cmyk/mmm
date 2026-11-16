@@ -453,3 +453,30 @@ def test_runtime_source_guards_initial_and_nested_receivers():
     receiver_ref = p.checker.nodes[guards[1]]["input_refs"][0]
     assert "getControls()" in p.values[receiver_ref]["initializer"]
     assert p.source(receiver_ref) in second and "null" in second
+
+
+def test_inspected_noun_receiver_connects_typed_terminal_value():
+    from minecraft_mod_ai.host_rule_source_plan import RuntimeSourcePlanner
+    symbols = {
+        "example.Server": {"kind": "CLASS", "owner": "example.Server", "access": 1},
+        "example.Context": {"kind": "CLASS", "owner": "example.Context", "access": 1},
+        "example.Other": {"kind": "CLASS", "owner": "example.Other", "access": 1},
+        "context": {"kind": "METHOD", "owner": "example.Server",
+                    "name": "activeContext", "access": 1,
+                    "parameters": [], "return_type": "example.Context"},
+        "counter": {"kind": "METHOD", "owner": "example.Context",
+                    "name": "getFrameCount", "access": 1,
+                    "parameters": [], "return_type": "long"},
+        "unrelated": {"kind": "METHOD", "owner": "example.Server",
+                      "name": "otherContext", "access": 1,
+                      "parameters": [], "return_type": "example.Other"},
+        "noise": {"kind": "METHOD", "owner": "example.Other",
+                  "name": "getUnrelatedCount", "access": 1,
+                  "parameters": [], "return_type": "long"},
+    }
+    planner = RuntimeSourcePlanner(symbols)
+    assert planner.plans("frame_count", ["example.Server"]) == [{
+        "input_index": 0, "symbol_refs": ["context", "counter"],
+        "return_type": "long",
+    }]
+    assert planner.plans("missing_event", ["example.Server"]) == []

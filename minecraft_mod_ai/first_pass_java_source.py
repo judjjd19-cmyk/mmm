@@ -694,12 +694,12 @@ def compose_first_pass_java(
                             # A missing accessor for an explicitly owned
                             # runtime value is not permission to fabricate
                             # static data. Enforce the upstream state contract.
-                            if any(
-                                (runtime_bindings.get(name) or {}).get("verified_symbol_ref")
-                                or (runtime_bindings.get(name) or {}).get("binding") == "world_state"
-                                for name in missing
-                            ):
-                                raise RuleMissingRuntimeProducer(behavior_id, failures)
+                            # A missing native source is real SOURCE WORK, not
+                            # a reason to abort before the checked producer
+                            # materializer runs. The downstream source planner
+                            # requires an actual inspected receiver for live
+                            # values and forbids replacing them with constants.
+                            # Immutable authored data has its own typed path.
                             source_work_graph = require_selected_callback_runtime_producers(
                                 source_work_graph, behavior_id, missing,
                             )

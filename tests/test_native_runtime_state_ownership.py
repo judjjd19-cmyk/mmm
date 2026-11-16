@@ -88,3 +88,14 @@ def test_saved_native_scalar_migration_rejects_unrelated_declaration():
     }}
     with pytest.raises(ValueError, match="BEHAVIOR_STATE_NATIVE_SCALAR_MIGRATION_UNSAFE"):
         reconcile_behavior_state(BindingRouter(), original)
+
+
+def test_native_clock_is_never_detached_configuration():
+    from minecraft_mod_ai.construction_behavior_state import (
+        _runtime_owned_state_reference,
+    )
+    for name in ("game_time", "world_time", "server_tick_count",
+                 "current_game_ticks", "level_time"):
+        assert _runtime_owned_state_reference(name), name
+    for name in ("season_start_times", "configured_schedule", "custom_clock_table"):
+        assert not _runtime_owned_state_reference(name), name

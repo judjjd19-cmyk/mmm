@@ -25,6 +25,7 @@ class RuntimeSourcePlanner:
     def __init__(self, symbols):
         self.symbols = symbols
         self.members = defaultdict(list)
+        self.navigation = defaultdict(list)
         self.materialized_producers = []
         self._ancestors = {}
         self._plans = {}
@@ -42,6 +43,22 @@ class RuntimeSourcePlanner:
             if kind == "METHOD" and not (
                     str(row.get("name") or "").startswith(("get", "is", "has", "can", "read", "peek"))
                     or row.get("name") in {"size", "length", "count"}):
+                # A real callback receiver can expose an intermediate owner
+                # through a noun-named zero-argument method (not necessarily
+                # getX). Keep it as navigation only: it cannot satisfy a
+                # runtime observation unless a checked terminal accessor on
+                # its returned type supplies the complete semantic value.
+                output = row.get("return_type")
+                if (not (row.get("static") or int(row.get("access", 0)) & 8)
+                        and not parameter_types(row)
+                        and isinstance(output, str)
+                        and output not in PRIMITIVES
+                        and output in symbols
+                        and symbols[output].get("kind") in {"CLASS", "INTERFACE"}
+                        and output != "java.lang.Class"
+                        and not output.startswith((
+                            "java.lang.reflect.", "java.lang.invoke."))):
+                    self.navigation[row["owner"]].append((ref, row))
                 continue
             if row.get("static") or int(row.get("access", 0)) & 8:
                 if (row.get("provenance") in {"materialized_source", "materialized_prerequisite_declaration"}
@@ -100,6 +117,31 @@ class RuntimeSourcePlanner:
                             if output.startswith(("java.lang.reflect.", "java.lang.invoke.")) or output == "java.lang.Class":
                                 continue
                             queue.append((output, next_steps, semantic, visited | {output}))
+                # Target-directed, single-hop receiver navigation: only
+                # traverse an inspected noun-style method when an inspected
+                # terminal getter/field on the result can finish this source
+                # request. This avoids searching arbitrary no-arg methods or
+                # treating a receiver alone as proof of the requested value.
+                if len(steps) + 2 <= MAX_OBSERVER_HOPS:
+                    for owner in sorted(self.ancestors(current)):
+                        for ref, row in self.navigation.get(owner, ()):
+                            output = row["return_type"]
+                            if output in visited:
+                                continue
+                            semantic = (words | observation_words(row.get("name"))
+                                        | observation_words(output.rsplit(".", 1)[-1]))
+                            completes = any(
+                                wanted <= (
+                                    semantic | observation_words(member.get("name"))
+                                    | observation_words(str(member.get("return_type") or "").rsplit(".", 1)[-1])
+                                )
+                                for destination in self.ancestors(output)
+                                for _, member in self.members.get(destination, ())
+                            )
+                            if not completes:
+                                continue
+                            queue.append((output, (*steps, ref), semantic,
+                                          visited | {output}))
         # A source content type + inspected world enumeration is a complete
         # executable producer even though no getter has the planning label.
         for index, kind in enumerate(input_types):

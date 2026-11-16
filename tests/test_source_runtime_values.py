@@ -7,6 +7,7 @@ from minecraft_mod_ai.host_source_callback_values import callback_repair_inputs
 from minecraft_mod_ai.source_runtime_values import (
     _java_literal,
     plan_runtime_value,
+    requires_live_observer_binding,
     render_runtime_value_dispatch,
     runtime_value_local,
     runtime_value_method,
@@ -872,3 +873,101 @@ def test_saved_static_data_cannot_replace_explicit_world_state_owner():
             callback_params=[{"name": "world", "type": "example.World"}],
             binding={"binding": "world_state"},
             required_java_type=source["java_type"], prior_plan=source)
+
+
+def test_provisional_unbound_read_can_materialize_typed_authored_data():
+    binding = {
+        "original_name": "season_boundaries",
+        "binding": "world_state",
+        "observation": "season_boundaries",
+        "semantic_status": "host_classified_unbound_read",
+    }
+    assert requires_live_observer_binding(binding) is False
+    router = DataRouter(payload='{"first": 0, "second": 24000}')
+    authored = plan_runtime_value(
+        router, behavior=behavior(reads=("season_boundaries",)),
+        source_name="season_boundaries", binding=binding,
+        callback_params=[{"name": "server", "type": "example.Server"}],
+    )
+    assert authored["provenance"] == "model_authored_configuration_unverified"
+    assert authored["java_type"] == "java.util.Map"
+    assert any(name.startswith("runtime_value_kind_") for name, *_ in router.calls)
+    replay = plan_runtime_value(
+        DataRouter(), behavior=behavior(reads=("season_boundaries",)),
+        source_name="season_boundaries", binding=binding,
+        callback_params=[{"name": "server", "type": "example.Server"}],
+        prior_plan=authored, required_java_type="java.util.Map",
+    )
+    assert replay == authored
+
+
+@pytest.mark.parametrize("binding", [
+    {"binding": "world_state", "semantic_status": "host_native_runtime_owner"},
+    {"binding": "world_state", "semantic_status": "model_authored_unverified"},
+    {"binding": "world_state"},
+    {"verified_symbol_ref": "example.World#getWorldTime"},
+])
+def test_actual_runtime_owner_does_not_fall_back_to_authored_data(binding):
+    assert requires_live_observer_binding(binding) is True
+    router = DataRouter(source_kind="authored_configuration")
+    with pytest.raises(ValueError, match="SOURCE_RUNTIME_VALUE_"):
+        plan_runtime_value(
+            router, behavior=behavior(reads=("assigned_table",)),
+            source_name="assigned_table", binding=binding,
+            callback_params=[{"name": "world", "type": "example.World"}],
+        )
+    assert [name for name, *_ in router.calls if name.startswith(
+        "runtime_value_kind_") or name.startswith("runtime_value_config_")] == []
+
+
+def test_native_clock_with_legacy_provisional_binding_cannot_be_authored_constant():
+    binding = {
+        "original_name": "game_time", "binding": "world_state",
+        "observation": "game_time",
+        "semantic_status": "host_classified_unbound_read",
+    }
+    assert requires_live_observer_binding(binding)
+    router = DataRouter(source_kind="authored_configuration",
+                        expression="server.overworld().getGameTime()")
+    symbols = {
+        "example.Server": {"kind": "CLASS", "owner": "example.Server"},
+        "example.World": {"kind": "CLASS", "owner": "example.World"},
+        "world": {"kind": "METHOD", "owner": "example.Server",
+                  "name": "overworld", "access": 1,
+                  "parameters": [], "return_type": "example.World"},
+        "clock": {"kind": "METHOD", "owner": "example.World",
+                  "name": "getGameTime", "access": 1,
+                  "parameters": [], "return_type": "long"},
+    }
+    result = plan_runtime_value(
+        router, behavior=behavior(reads=("game_time",)),
+        source_name="game_time", binding=binding,
+        callback_params=[{"name": "server", "type": "example.Server"}],
+        symbols=symbols,
+    )
+    assert result["provenance"] == "checked_callback_member_type_unverified"
+    assert result["java_type"] == "long"
+    assert result["expression"] == "server.overworld().getGameTime()"
+    assert not any(name.startswith("runtime_value_kind_")
+                   or name.startswith("runtime_value_config_")
+                   for name, *_ in router.calls)
+
+
+@pytest.mark.parametrize(("source_name", "writes"), [
+    ("game_time", ()),
+    ("assigned_table", ("assigned_table",)),
+])
+def test_repair_cannot_replay_authored_data_as_native_or_writable_state(source_name, writes):
+    original = {
+        "name": runtime_value_method("b1", source_name),
+        "source_name": source_name,
+        "java_type": "java.util.Map",
+        "provenance": "model_authored_configuration_unverified",
+    }
+    with pytest.raises(ValueError, match="REPAIR_RUNTIME_OWNER_AS_CONFIGURATION"):
+        plan_runtime_value(
+            DataRouter(), behavior=behavior(reads=(source_name,), writes=writes),
+            source_name=source_name,
+            callback_params=[{"name": "world", "type": "example.World"}],
+            prior_plan=original, required_java_type="java.util.Map",
+        )
