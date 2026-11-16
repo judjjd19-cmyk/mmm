@@ -399,3 +399,15 @@ def test_verified_respawn_transfer_cannot_be_rebound_to_global_server(monkeypatc
     with pytest.raises(ValueError, match="CALLBACK_PLAYER_TRANSFER_OWNER_OCCURRENCE_INCOMPATIBLE"):
         mod.rebind_unreachable_callback_state_owners(
             Router(), replace(scoped, request_scope=b))
+
+
+def test_only_verified_respawn_event_family_constrains_per_player_transfer():
+    from minecraft_mod_ai.construction_behavior_state import _respawn_transfer_state_names
+
+    sections = {"persistence": {"specification": {"transfers": [
+        {"event": "respawn", "transfer_state_names": ["health"]},
+        {"event": "player_respawn", "transfer_state_names": ["inventory"]},
+        {"event": "dimension_change", "transfer_state_names": ["world_region"]},
+        {"event": "world_save", "transfer_state_names": ["world_timers"]},
+    ]}}}
+    assert _respawn_transfer_state_names(sections) == {"health", "inventory"}

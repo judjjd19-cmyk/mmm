@@ -437,12 +437,21 @@ def reconcile_behavior_state(router, plan):
 
 
 def _respawn_transfer_state_names(sections):
-    """Preserve player-owned transfer obligations when changing callback scope."""
+    """Keep only player-respawn transfer obligations, not other transfers.
+
+    The same Fabric-native event set is authoritative for persistence and
+    callback planning. A transfer worksheet field alone cannot turn a
+    world/entity transfer into a per-player respawn requirement.
+    """
+    from .persistence_transfer_semantics import _NATIVE_PLAYER_RESPAWN_EVENTS
+
     persistence = (sections.get("persistence") or {}).get("specification") or {}
     return {
         str(name)
         for transfer in persistence.get("transfers") or ()
         if isinstance(transfer, dict)
+        and str(transfer.get("event") or "").strip().casefold()
+            in _NATIVE_PLAYER_RESPAWN_EVENTS
         for name in (transfer.get("transfer_state_names") or ())
         if isinstance(name, str) and name.strip()
     }
@@ -715,6 +724,10 @@ def rebind_unreachable_callback_state_owners(router, plan):
             existing["owner"] = evidence[target]["resolved_scope"]
     specification["variables"] = variables
     validate_structured_state_section(specification)
+    # Re-authored ownership must still satisfy every checkpointed canonical
+    # state reference, including owner-qualified names. Previously a scope
+    # conversion could pass schema validation but fail on the next resumed run.
+    _audit_saved_bindings(scope, variables)
     scope["callback_state_owner_rebindings"] = {
         **scope.get("callback_state_owner_rebindings", {}), **evidence
     }
