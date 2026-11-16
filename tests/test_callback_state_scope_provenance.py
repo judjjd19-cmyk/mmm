@@ -115,3 +115,127 @@ def test_saved_scope_repair_rejects_wrong_identity_without_invoking_model(monkey
     assert repaired.request_scope["callback_state_owner_rebindings"]["current_phase"]["resolved_scope"] == "player"
     assert all(x.get("owner") == "player" for x in
                repaired.structured_sections["state_model"]["specification"]["variables"])
+
+
+def test_inspected_server_callback_reconciles_unreachable_player_owner_before_java(monkeypatch):
+    """Owner scope is checked against the chosen callback, not its name alone."""
+    import minecraft_mod_ai.construction_behavior_state as mod
+    monkeypatch.setattr(mod, "_rebind_state_stores", lambda plan, sections: plan.typed_plan_ir)
+    server = "net.minecraft.server.MinecraftServer"
+    event = {
+        "event_id": "example.Events#SERVER_STEP",
+        "event_owner": "example.Events", "event_field": "SERVER_STEP",
+        "event_interface": "example.Events.Listener", "method": "step",
+        "parameters": [server], "return_type": "void",
+        "throws": [], "type_parameters": [],
+    }
+
+    class PlanningRouter:
+        def __init__(self):
+            self.calls = []
+            self._mmm_callback_abi_preflight = {
+                "events": [event],
+                "symbols": {server: {
+                    "kind": "CLASS", "owner": server, "access": 1,
+                }},
+            }
+
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            self.calls.append((data_name, parameters))
+            if data_name == "select_source_owned_observation_hook":
+                assert event["event_id"] in parameters["properties"]["event_id"]["enum"]
+                return {"event_id": event["event_id"]}
+            if data_name == "resolve_behavior_state_owner":
+                assert parameters["properties"]["owner"]["enum"] == [
+                    "server", "requires_runtime_owner",
+                ]
+                return {"owner": "server"}
+            raise AssertionError(data_name)
+
+    plan = _plan([_variable("current_phase", "player")])
+    baseline = copy.deepcopy(plan.to_dict())
+    router = PlanningRouter()
+    pinned = mod.bind_inspected_behavior_occurrences(router, plan)
+    assert pinned.request_scope["behavior_requirements"][0]["event_binding"] == event["event_id"]
+    repaired = rebind_unreachable_callback_state_owners(router, pinned)
+    state = repaired.structured_sections["state_model"]["specification"]["variables"][0]
+    assert state["name"] == "current_phase"
+    assert state["owner"] == "server"
+    assert plan.to_dict() == baseline
+    assert repaired.request_scope["callback_state_owner_rebindings"]["current_phase"]["original_owner"] == "player"
+    # Replay of the exact verified event/owner contract never invokes the
+    # model a second time or drifts the generated state store.
+    assert rebind_unreachable_callback_state_owners(router, repaired) is repaired
+    assert [name for name, _ in router.calls] == [
+        "select_source_owned_observation_hook", "resolve_behavior_state_owner",
+    ]
+
+
+def test_real_player_receiver_preserves_per_player_scope_without_rebinding(monkeypatch):
+    import minecraft_mod_ai.construction_behavior_state as mod
+    monkeypatch.setattr(mod, "_rebind_state_stores", lambda plan, sections: plan.typed_plan_ir)
+    player = "net.minecraft.server.level.ServerPlayer"
+    uuid = "java.util.UUID"
+    event = {
+        "event_id": "example.Events#PLAYER_ACT",
+        "event_owner": "example.Events", "event_field": "PLAYER_ACT",
+        "event_interface": "example.Events.Listener", "method": "act",
+        "parameters": [player], "return_type": "void",
+        "throws": [], "type_parameters": [],
+    }
+
+    class NoModelRouter:
+        _mmm_callback_abi_preflight = {
+            "events": [event],
+            "symbols": {
+                player: {"kind": "CLASS", "owner": player, "access": 1},
+                uuid: {"kind": "CLASS", "owner": uuid, "access": 1},
+                player + "#getUUID": {
+                    "kind": "METHOD", "owner": player,
+                    "name": "getUUID", "access": 1, "parameters": [],
+                    "return_type": uuid,
+                },
+            },
+        }
+
+        def generate_structured_data(self, *args, **kwargs):
+            raise AssertionError("A verified player owner needs no reauthoring")
+
+    plan = _plan([_variable("current_phase", "player")])
+    scope = copy.deepcopy(plan.request_scope)
+    scope["behavior_requirements"][0]["event_binding"] = event["event_id"]
+    from dataclasses import replace
+    pinned = replace(plan, request_scope=scope)
+    assert rebind_unreachable_callback_state_owners(NoModelRouter(), pinned) is pinned
+
+
+def test_inspected_scope_rebinding_never_silently_globalizes_custom_identity(monkeypatch):
+    import minecraft_mod_ai.construction_behavior_state as mod
+    monkeypatch.setattr(mod, "_rebind_state_stores", lambda plan, sections: plan.typed_plan_ir)
+    server = "net.minecraft.server.MinecraftServer"
+    event_id = "example.Events#SERVER_STEP"
+
+    class RouterRequiringOwner:
+        _mmm_callback_abi_preflight = {
+            "events": [{
+                "event_id": event_id, "parameters": [server],
+            }],
+            "symbols": {
+                server: {"kind": "CLASS", "owner": server, "access": 1},
+            },
+        }
+
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            assert parameters["properties"]["owner"]["enum"] == [
+                "server", "requires_runtime_owner",
+            ]
+            return {"owner": "requires_runtime_owner"}
+
+    from dataclasses import replace
+    plan = _plan([_variable("current_phase", "player")])
+    scope = copy.deepcopy(plan.request_scope)
+    scope["behavior_requirements"][0]["event_binding"] = event_id
+    pinned = replace(plan, request_scope=scope)
+    with pytest.raises(ValueError, match="CALLBACK_CUSTOM_STATE_IDENTITY_SOURCE_REQUIRED"):
+        rebind_unreachable_callback_state_owners(RouterRequiringOwner(), pinned)
+    assert pinned.structured_sections["state_model"]["specification"]["variables"][0]["owner"] == "player"
