@@ -164,3 +164,67 @@ def test_missing_external_source_work_manifest_fails_before_any_model_call():
             construction_context={"host_source_owned": True,
                                   "source_owned_work_graph": graph, "symbols": {}},
             behaviors=[behavior])
+
+
+def test_scoped_writer_with_no_callback_identity_never_enters_java_authoring(monkeypatch):
+    """Impossible state ownership is source planning work, not a late Java retry."""
+    from minecraft_mod_ai.source_occurrence_error import SourceHookUnavailable
+
+    server = "net.minecraft.server.MinecraftServer"
+    event = {
+        "event_id": "test.hooks#TICK", "event_owner": "test.hooks",
+        "event_field": "TICK", "event_interface": "test.Listener",
+        "method": "tick", "parameters": [server],
+        "return_type": "void", "throws": [], "type_parameters": [],
+    }
+    monkeypatch.setattr(
+        "minecraft_mod_ai.host_fabric_callback_abi.callback_interfaces",
+        lambda symbols, side: [event],
+    )
+    behavior = {
+        "behavior_id": "scoped_work",
+        "intent": "Perform one state transition",
+        "trigger": "When the observed state changes",
+        "effects": "Update the scoped state",
+        "source_quote": "Update a scoped value using the original gameplay event",
+        "state_reads": ["owned_value"],
+        "state_writes": ["owned_value"],
+    }
+    from minecraft_mod_ai.feature_source_work_graph import build_source_work_graph
+    graph = build_source_work_graph(
+        [behavior], producer_obligations=[], inspected_hooks=[event])
+    spec = {
+        "language": "java", "side": "COMMON",
+        "target_path": "src/main/java/example/Feature.java",
+        "bindings": {
+            "package_name": "example", "class_name": "Feature",
+            "request_feature_entrypoint": True,
+            "shared_state_contract_json": json.dumps({
+                "specification": {"variables": [
+                    {"name": "owned_value", "owner": "player",
+                     "type": "long", "unit": "count",
+                     "default": "0", "domain": "nonnegative"},
+                ]},
+            }),
+        },
+    }
+
+    class NeverGenerate:
+        def generate_structured_data(self, *args, **kwargs):
+            raise AssertionError("unbound state receiver must not reach the small model")
+        def generate_java_source(self, *args, **kwargs):
+            raise AssertionError("unbound state receiver must not reach Java source generation")
+
+    with pytest.raises(SourceHookUnavailable):
+        compose_first_pass_java(
+            NeverGenerate(), spec, [],
+            construction_context={
+                "host_source_owned": True,
+                "source_owned_work_graph": graph,
+                "incremental_state": {},
+                "symbols": {server: {
+                    "kind": "CLASS", "owner": server, "access": 1,
+                }},
+            },
+            behaviors=[behavior],
+        )
