@@ -358,3 +358,44 @@ def test_event_binding_survives_grounded_behavior_rehydration():
         **scope, "behavior_requirements": [persisted],
     }, router=None)
     assert second[0].to_dict() == persisted
+
+
+def test_verified_respawn_transfer_cannot_be_rebound_to_global_server(monkeypatch):
+    from dataclasses import replace
+    import minecraft_mod_ai.construction_behavior_state as mod
+    monkeypatch.setattr(mod, "_rebind_state_stores", lambda plan, sections: plan.typed_plan_ir)
+    server = "net.minecraft.server.MinecraftServer"
+    event_id = "example.Events#GLOBAL_TICK"
+
+    class Router:
+        _mmm_callback_abi_preflight = {
+            "events": [{
+                "event_id": event_id, "event_owner": "example.Events",
+                "event_field": "GLOBAL_TICK", "event_interface": "example.Events.Listener",
+                "method": "tick", "parameters": [server], "return_type": "void",
+                "type_parameters": [], "throws": [],
+            }],
+            "symbols": {server: {"kind": "CLASS", "owner": server, "access": 1}},
+        }
+        def generate_structured_data(self, *args, **kwargs):
+            raise AssertionError("A proven transfer owner is not a semantic guess")
+
+    plan = _plan([_variable("current_phase", "player")])
+    sections = copy.deepcopy(plan.structured_sections)
+    sections["persistence"] = {
+        "specification": {
+            "transfers": [{
+                "event": "respawn", "transfer_state_names": ["current_phase"],
+            }],
+        },
+    }
+    scoped = replace(plan, structured_sections=sections)
+    # The original event does not carry a player identity. The planner
+    # preserves the outstanding source/adapter obligation, not a global clone.
+    unchanged = mod.bind_inspected_behavior_occurrences(Router(), scoped)
+    assert unchanged is scoped
+    b = copy.deepcopy(scoped.request_scope)
+    b["behavior_requirements"][0]["event_binding"] = event_id
+    with pytest.raises(ValueError, match="CALLBACK_PLAYER_TRANSFER_OWNER_OCCURRENCE_INCOMPATIBLE"):
+        mod.rebind_unreachable_callback_state_owners(
+            Router(), replace(scoped, request_scope=b))
