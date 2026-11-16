@@ -328,3 +328,33 @@ def test_selected_event_is_retained_through_canonical_behavior_materialization()
     assert BehaviorRequirement(**materialized.to_dict()).event_binding == event
     legacy = {key: value for key, value in row.items() if key != "event_binding"}
     assert "event_binding" not in BehaviorRequirement(**legacy).to_dict()
+
+
+def test_event_binding_survives_grounded_behavior_rehydration():
+    """The implementation ledger must not drop the preselected inspected hook."""
+    from minecraft_mod_ai.construction_planner import author_behavior_requirements
+
+    source = "When a server condition changes, update its state"
+    event = "example.Events#TICK"
+    scope = {
+        "requirements": [{
+            "requirement_id": "r1", "statement": source,
+        }],
+        "behavior_requirements": [{
+            "behavior_id": "b1", "requirement_id": "r1",
+            "intent": "Update the observed state",
+            "trigger": "When a server condition changes",
+            "source_quote": source,
+            "effects": "Update its state",
+            "state_reads": [], "state_writes": [],
+            "event_binding": event,
+        }],
+    }
+    first = author_behavior_requirements(scope, router=None)
+    assert first[0].event_binding == event
+    persisted = first[0].to_dict()
+    assert persisted["event_binding"] == event
+    second = author_behavior_requirements({
+        **scope, "behavior_requirements": [persisted],
+    }, router=None)
+    assert second[0].to_dict() == persisted
