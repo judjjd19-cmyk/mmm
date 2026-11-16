@@ -163,3 +163,53 @@ def test_generated_junit_uses_existing_harness_and_same_static_oracle(tmp_path: 
     source = generated.read_text(encoding="utf-8")
     assert "org.junit.jupiter.api.Test" in source
     assert "models/block/widget.json" in source
+
+
+def test_missing_or_malformed_focused_resource_is_a_failed_oracle(tmp_path):
+    from minecraft_mod_ai.generated_counterexample_tests import run_generated_test_spec
+    root = tmp_path / "mod"
+    root.mkdir()
+    focused = "src/main/resources/assets/demo/models/item/thing.json"
+    spec = {
+        "schema_version": "mmm/generated-counterexample-test-v1",
+        "project_namespaces": ["demo"],
+        "focus_paths": [focused],
+        "assertions": [
+            {"kind": "json_parse_focus", "paths": [focused]},
+            {"kind": "model_resource_closure", "paths": [focused]},
+        ],
+    }
+    absent = run_generated_test_spec(root, spec)
+    assert absent["status"] == "FAIL"
+    path = root / focused
+    path.parent.mkdir(parents=True)
+    path.write_text('{"parent":')
+    corrupted = run_generated_test_spec(root, spec)
+    assert corrupted["status"] == "FAIL"
+
+
+def test_counterexample_oracle_fails_closed_on_unknown_assertion_or_missing_verifier(tmp_path):
+    from minecraft_mod_ai.generated_counterexample_tests import run_generated_test_spec
+    spec = {
+        "schema_version": "mmm/generated-counterexample-test-v1",
+        "focus_paths": [], "project_namespaces": [],
+        "assertions": [
+            {"kind": "unsupported_kind"},
+            {"kind": "original_diagnostic_absence", "diagnostics": [{"code": "A"}]},
+            "not-a-test",
+        ],
+    }
+    result = run_generated_test_spec(tmp_path, spec)
+    assert result["status"] == "FAIL"
+    assert len([item for item in result["assertions"] if item["status"] == "FAIL"]) == 3
+
+
+def test_invalid_fabric_mixin_metadata_is_not_absence_of_mixin_errors(tmp_path):
+    from minecraft_mod_ai.generated_counterexample_tests import _mixin_failures
+    root = tmp_path / "mod"
+    manifest = root / "src/main/resources/fabric.mod.json"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text('not-json')
+    assert _mixin_failures(root)
+    manifest.write_text('{"mixins": {"config": "demo.mixins.json"}}')
+    assert "mixins-not-array" in _mixin_failures(root)[0]

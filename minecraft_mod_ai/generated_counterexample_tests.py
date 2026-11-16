@@ -327,6 +327,8 @@ def _entrypoint_failures(root: Path) -> list[str]:
         payload = json.loads(fabric.read_text(encoding="utf-8"))
     except Exception as exc:
         return [f"fabric.mod.json:{type(exc).__name__}"]
+    if not isinstance(payload, Mapping):
+        return ["fabric.mod.json:not-an-object"]
     entrypoints = payload.get("entrypoints", {})
     if not isinstance(entrypoints, Mapping):
         return ["fabric.mod.json:entrypoints-not-object"]
@@ -356,17 +358,17 @@ def _entrypoint_failures(root: Path) -> list[str]:
 
 def _mixin_failures(root: Path) -> list[str]:
     fabric = root / "src/main/resources/fabric.mod.json"
-    if not fabric.is_file():
-        return []
+    if not fabric.is_file() or fabric.is_symlink():
+        return ["fabric.mod.json:missing-or-symlink"]
     try:
         payload = json.loads(fabric.read_text(encoding="utf-8"))
-    except Exception:
-        return []
+    except (OSError, ValueError, TypeError) as exc:
+        return [f"fabric.mod.json:{type(exc).__name__}"]
+    if not isinstance(payload, Mapping):
+        return ["fabric.mod.json:not-an-object"]
     raw_mixins = payload.get("mixins", ())
-    if isinstance(raw_mixins, (str, Mapping)):
-        raw_mixins = [raw_mixins]
-    if not isinstance(raw_mixins, Sequence):
-        return []
+    if not isinstance(raw_mixins, (list, tuple)):
+        return ["fabric.mod.json:mixins-not-array"]
     classes = _class_sources(root)
     failures: list[str] = []
     for item in raw_mixins[:24]:
@@ -376,9 +378,10 @@ def _mixin_failures(root: Path) -> list[str]:
             else (item.get("config") if isinstance(item, Mapping) else None)
         )
         if not isinstance(config_name, str) or not config_name.strip():
+            failures.append("mixin-config:missing-name")
             continue
         config_path = root / "src/main/resources" / config_name
-        if not config_path.is_file():
+        if not config_path.is_file() or config_path.is_symlink():
             failures.append(f"mixin-config:{config_name}")
             continue
         try:
@@ -386,12 +389,14 @@ def _mixin_failures(root: Path) -> list[str]:
         except Exception as exc:
             failures.append(f"mixin-config:{config_name}:{type(exc).__name__}")
             continue
+        if not isinstance(config, Mapping):
+            failures.append(f"mixin-config:{config_name}:not-object")
+            continue
         package = str(config.get("package", "")).strip()
         for key in ("mixins", "client", "server"):
             values = config.get(key, ())
-            if not isinstance(values, Sequence) or isinstance(
-                values, (str, bytes, bytearray)
-            ):
+            if not isinstance(values, (list, tuple)):
+                failures.append(f"mixin-config:{config_name}:{key}-not-array")
                 continue
             for value in values[:64]:
                 name = str(value).strip()
@@ -414,11 +419,16 @@ def _model_failures(
         if not relative.endswith(".json") or "/assets/" not in relative:
             continue
         path = root / relative
-        if not path.is_file():
+        if not path.is_file() or path.is_symlink():
+            failures.append(f"model-focus:{relative}:missing-or-symlink")
             continue
         try:
             payload = json.loads(path.read_text(encoding="utf-8"))
-        except Exception:
+        except (OSError, ValueError, TypeError) as exc:
+            failures.append(f"model-focus:{relative}:{type(exc).__name__}")
+            continue
+        if not isinstance(payload, Mapping):
+            failures.append(f"model-focus:{relative}:not-object")
             continue
 
         def walk(value: Any, key: str = "") -> None:
@@ -478,17 +488,17 @@ def _diagnostic_failures(
     candidate_verifier: Mapping[str, Any] | None,
 ) -> list[str]:
     if not isinstance(candidate_verifier, Mapping):
-        return []
+        return ["original-diagnostic:missing-verifier"]
     observed = candidate_verifier.get("jdt_diagnostics")
     if not isinstance(observed, Sequence) or isinstance(
         observed, (str, bytes, bytearray)
     ):
-        return []
+        return ["original-diagnostic:missing-observations"]
     expected = assertion.get("diagnostics")
     if not isinstance(expected, Sequence) or isinstance(
         expected, (str, bytes, bytearray)
     ):
-        return []
+        return ["original-diagnostic:malformed-original"]
     failures: list[str] = []
     for original in expected:
         if not isinstance(original, Mapping):
@@ -533,17 +543,23 @@ def run_generated_test_spec(
     results: list[dict[str, Any]] = []
     for assertion in spec.get("assertions", ()):
         if not isinstance(assertion, Mapping):
+            results.append({
+                "kind": "invalid-assertion", "status": "FAIL",
+                "failure_count": 1, "failures": ["assertion:not-object"],
+            })
             continue
         kind = str(assertion.get("kind", ""))
         failures: list[str] = []
         if kind == "json_parse_focus":
             for relative in assertion.get("paths", ()):
                 path = root / str(relative)
-                if path.is_file():
-                    try:
-                        json.loads(path.read_text(encoding="utf-8"))
-                    except Exception as exc:
-                        failures.append(f"{relative}:{type(exc).__name__}")
+                if not path.is_file() or path.is_symlink():
+                    failures.append(f"{relative}:missing-or-symlink")
+                    continue
+                try:
+                    json.loads(path.read_text(encoding="utf-8"))
+                except (OSError, ValueError, TypeError) as exc:
+                    failures.append(f"{relative}:{type(exc).__name__}")
         elif kind == "fabric_entrypoint_resolution":
             failures = _entrypoint_failures(root)
         elif kind == "mixin_class_resolution":
@@ -567,6 +583,8 @@ def run_generated_test_spec(
                         failures.append(f"resource:{target}")
         elif kind == "original_diagnostic_absence":
             failures = _diagnostic_failures(assertion, candidate_verifier)
+        else:
+            failures = ["assertion:unsupported-kind:" + kind]
         results.append(
             {
                 "kind": kind,
