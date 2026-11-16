@@ -67,7 +67,7 @@ def reconcile_cross_scope_state_dependencies(router, plan):
     existing = dict(scope.get("cross_scope_dataflow_decisions") or {})
     changed = {}
     from .construction_behavior_state import (
-        _choose, _rebind_state_stores, _audit_saved_bindings,
+        _rebind_state_stores, _audit_saved_bindings,
         _respawn_transfer_state_names,
     )
     from .structured_state_runtime import validate_structured_state_section
@@ -120,12 +120,42 @@ def reconcile_cross_scope_state_dependencies(router, plan):
                     "silent scope conversion."
                 ),
             }
-            resolution = _choose(
-                router, "resolution", {
-                    "type": "string",
-                    "enum": ["same_shared_scope", "independent_player_scope"],
-                }, context,
+            from .fixed_template_generation import _validate_native_arguments
+            import json
+            schema = {
+                "type": "object",
+                "properties": {
+                    "resolution": {
+                        "type": "string",
+                        "enum": ["same_shared_scope", "independent_player_scope"],
+                    },
+                },
+                "required": ["resolution"],
+                "additionalProperties": False,
+            }
+            answer = router.generate_structured_data(
+                "planner", [
+                    {"role": "system", "content": (
+                        "Resolve exactly ONE canonical state ownership dependency "
+                        "using the ORIGINAL user request and every listed consumer. "
+                        "Choose same_shared_scope ONLY when the source state's value "
+                        "is common to that world/dimension, with no independent "
+                        "per-player value required by any behavior; its owner can "
+                        "then become potential_shared_scope without losing meaning. "
+                        "Choose independent_player_scope when each player may have "
+                        "a different value, any behavior requires that individual "
+                        "identity, or evidence is insufficient. The latter requires "
+                        "a real player occurrence or an explicitly designed "
+                        "aggregation for a world write. NEVER choose merely to "
+                        "silence a compiler error or minimize task count. "
+                        "Do not author Java or fabricate a reducer."
+                    )},
+                    {"role": "user", "content": json.dumps(context, ensure_ascii=False)},
+                ],
+                data_name="resolve_cross_scope_dataflow",
+                parameters=schema,
             )
+            resolution = _validate_native_arguments(answer, schema)["resolution"]
             decision = {
                 "original_owner": "player",
                 "source_name": source,
