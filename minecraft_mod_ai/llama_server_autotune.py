@@ -29,6 +29,13 @@ class ServerVariant:
     name: str
     spec_type: str = "none"
     draft_n_max: int = 0
+    # Keep the unpatched bootstrap type compatible with the canonical runtime
+    # tuning type. Qwen tool-safe ownership may be requested before optional
+    # tuning-stage installation has replaced this class.
+    ubatch: int = 0
+    parallel: int = 1
+    cache_reuse: int = 0
+    draft_p_min: float = 0.0
 
 
 @dataclass(frozen=True)

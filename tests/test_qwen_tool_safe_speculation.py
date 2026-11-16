@@ -110,3 +110,17 @@ def test_plain_coder_page_keeps_family_thinking_policy_without_server_mutation(
     assert payload["chat_template_kwargs"] == {"enable_thinking": True}
     assert payload["temperature"] == 0.6
     assert "tools" not in payload
+
+def test_tool_safe_variant_is_constructible_before_runtime_tuning_is_installed() -> None:
+    from minecraft_mod_ai.qwen_agent_family_contract import _tool_safe_variant
+    # Do not require installation to monkeypatch the ServerVariant ABI before
+    # the very first Qwen tool request reaches the model runtime.
+    variant = _tool_safe_variant(
+        SimpleNamespace(ServerVariant=autotune.ServerVariant),
+        {"ubatch": 384, "slots": 2, "cache_reuse": 48},
+    )
+    assert (variant.name, variant.spec_type, variant.draft_n_max) == (
+        "tool-safe", "none", 0
+    )
+    assert (variant.ubatch, variant.parallel, variant.cache_reuse,
+            variant.draft_p_min) == (384, 2, 48, 0.0)
