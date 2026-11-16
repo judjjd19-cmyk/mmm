@@ -296,3 +296,44 @@ def test_owner_contract_rejects_unproven_custom_scope_even_with_real_callback():
     behavior = {"behavior_id": "any", "state_writes": ["stock"]}
     assert callback_state_owner_conflicts(
         {"parameters": [server]}, behavior, {"stock": "guild"}, api) == ("guild",)
+
+
+def test_writer_contract_is_checked_before_small_model_body_generation():
+    from minecraft_mod_ai.construction_file_api_evidence import FileAPIEvidence
+    from minecraft_mod_ai.host_callback_state_context import (
+        require_callback_state_write_accessors,
+    )
+    world = "net.minecraft.server.MinecraftServer"
+    api = FileAPIEvidence(
+        {world: {"kind": "CLASS", "owner": world, "access": 1}},
+        target_path="src/main/java/example/Bridge.java",
+        owner="example.Bridge")
+    event = {"event_id": "e#tick", "parameters": [world]}
+    behavior = {"behavior_id": "b", "state_writes": ["global_counter"]}
+    writer = {
+        "owner": "example.AuthoredStateModel",
+        "methods": [{
+            "name": "writeState_global_counter",
+            "signature": "public static void writeState_global_counter(long value);",
+        }],
+    }
+    slots = require_callback_state_write_accessors(
+        event, behavior, {"global_counter": "server"}, api, [writer])
+    assert slots["global_counter"]["value_type"] == "long"
+    assert not slots["global_counter"]["contextual"]
+    with pytest.raises(ValueError, match="CALLBACK_REQUIRED_STATE_ACCESSOR_UNDECLARED"):
+        require_callback_state_write_accessors(
+            event, behavior, {"global_counter": "server"}, api,
+            [{"owner": writer["owner"], "methods": []}])
+    # Context-only state cannot be written with a fabricated global context.
+    scoped_writer = {
+        **writer, "methods": [{
+            "name": "writeState_global_counter",
+            "signature": "public static void writeState_global_counter("
+                         "long value, java.util.Map<String, Object> context);",
+        }],
+    }
+    with pytest.raises(ValueError, match="CALLBACK_REQUIRED_STATE_OWNER_INPUT_UNBOUND"):
+        require_callback_state_write_accessors(
+            event, behavior, {"global_counter": "player"}, api,
+            [scoped_writer])

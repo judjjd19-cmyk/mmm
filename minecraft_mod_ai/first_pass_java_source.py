@@ -445,6 +445,7 @@ def compose_first_pass_java(
     # the final effect compiler. Global state needs no callback identity.
     from .host_callback_state_context import (
         callback_state_owner_conflicts, require_callback_state_owner_contract,
+        require_callback_state_write_accessors,
         state_owners as read_state_owners,
     )
     canonical_state_owners = read_state_owners(json.loads(
@@ -677,6 +678,21 @@ def compose_first_pass_java(
             if chosen is not None:
                 require_callback_state_owner_contract(
                     chosen, behavior, canonical_state_owners, state_identity_api)
+    state_access_contracts = (construction_context or {}).get("host_state_access")
+    if host_mode and state_access_contracts:
+        for behavior in behaviors:
+            chosen = bound_events.get(str(behavior["behavior_id"]))
+            if chosen is not None and behavior.get("state_writes"):
+                if state_identity_api is None:
+                    from .construction_file_api_evidence import FileAPIEvidence
+                    state_identity_api = FileAPIEvidence(
+                        (construction_context or {}).get("symbols") or {},
+                        target_path=str(spec["target_path"]),
+                        owner=package_name + "." + class_name,
+                    )
+                require_callback_state_write_accessors(
+                    chosen, behavior, canonical_state_owners,
+                    state_identity_api, state_access_contracts)
     if source_work_graph is not None:
         from .feature_source_work_graph import bind_selected_hooks
         source_work_graph = bind_selected_hooks(source_work_graph, bound_events)

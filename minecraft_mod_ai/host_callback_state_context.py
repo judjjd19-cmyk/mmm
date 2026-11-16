@@ -120,6 +120,35 @@ def callback_state_owner_conflicts(event, behavior, owners, api):
     ))
 
 
+def require_callback_state_write_accessors(event, behavior, owners, api, contracts):
+    """Validate the final typed state-writer ABI at event selection time.
+
+    This is the same slot resolver that the effect compiler uses, not a
+    separately inferred accessor signature. Model work cannot make an
+    undeclared writer or missing player/world identity appear.
+    """
+    if not behavior.get("state_writes"):
+        return {}
+    if not contracts:
+        raise ValueError("CALLBACK_REQUIRED_STATE_ACCESS_CONTRACT_MISSING")
+    names = set(behavior.get("state_reads") or ()) | set(behavior.get("state_writes") or ())
+    params = event.get("parameters") or ()
+    inputs = [(kind, "__mmmSourceArg" + str(i)) for i, kind in enumerate(params)]
+    scoped = {owners[name] for name in names if name in owners}
+    contexts = {
+        scope: evidence
+        for scope in sorted(scoped & {"player", "world", "dimension"})
+        if (evidence := _identity(api, inputs, scope)) is not None
+    }
+    from .host_callback_body import _required_state_write_slots
+    return _required_state_write_slots({
+        "host_behavior_contract": behavior,
+        "host_state_access": contracts,
+        "host_callback_state_owners": owners,
+        "host_callback_state_contexts": contexts,
+    })
+
+
 def require_callback_state_owner_contract(event, behavior, owners, api):
     """Enforce the chosen callback's state identity contract before authoring."""
     missing = callback_state_owner_conflicts(event, behavior, owners, api)
