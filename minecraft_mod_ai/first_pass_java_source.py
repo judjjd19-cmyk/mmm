@@ -440,6 +440,32 @@ def compose_first_pass_java(
     pending_ui_source_plans = []
     runtime_source_planner = None
     runtime_bindings = json.loads(bindings.get("runtime_state_bindings_json") or "{}")
+    # State identity is part of the selected callback ABI, not a late
+    # "writeState" repair. One contract is consumed by hook selection and by
+    # the final effect compiler. Global state needs no callback identity.
+    from .host_callback_state_context import (
+        callback_state_owner_conflicts, require_callback_state_owner_contract,
+        state_owners as read_state_owners,
+    )
+    canonical_state_owners = read_state_owners(json.loads(
+        bindings.get("shared_state_contract_json") or "{}"))
+    scoped_state_names = {
+        name for behavior in behaviors
+        for name in (*behavior.get("state_reads", ()), *behavior.get("state_writes", ()))
+        if canonical_state_owners.get(name) not in (None, "server", "global", "system")
+    }
+    state_identity_api = None
+    if host_mode and scoped_state_names:
+        from .construction_file_api_evidence import FileAPIEvidence
+        state_identity_api = FileAPIEvidence(
+            (construction_context or {}).get("symbols") or {},
+            target_path=str(spec["target_path"]),
+            owner=package_name + "." + class_name,
+        )
+
+    def callback_contract_check(event, behavior):
+        return (state_identity_api is None or not callback_state_owner_conflicts(
+            event, behavior, canonical_state_owners, state_identity_api))
     # Source-owned features must supply their own real execution producer.
     # The restricted rule path above is allowed to bind only inspected hooks
     # whose observation contract is already proven. Reusing the same hook
@@ -545,7 +571,8 @@ def compose_first_pass_java(
                                     # source-work planner resolves its missing inputs.
                                     compatible = relevant
                         selected_event = choose_source_hook(
-                            router, behavior, compatible)
+                            router, behavior, compatible,
+                            contract_check=lambda event, row=behavior: callback_contract_check(event, row))
                         from .source_occurrence_integrity import reject_ui_occurrence_substitution
                         if occurrence_family(behavior) is not None:
                             reject_ui_occurrence_substitution(behavior, selected_event)
@@ -614,6 +641,15 @@ def compose_first_pass_java(
                                 "materialized_custom_event_ids", []
                             ).append(produced["callback"]["event_id"])
                             row["evidence"]["source_site_ref"] = str(source_ref)
+    # Validate all selected callbacks, including explicit/custom/UI paths.
+    # A strict source contract must be established before runtime producers,
+    # declaration metadata, and expensive model-authored Java bodies are built.
+    if state_identity_api is not None:
+        for behavior in behaviors:
+            chosen = bound_events.get(str(behavior["behavior_id"]))
+            if chosen is not None:
+                require_callback_state_owner_contract(
+                    chosen, behavior, canonical_state_owners, state_identity_api)
     if source_work_graph is not None:
         from .feature_source_work_graph import bind_selected_hooks
         source_work_graph = bind_selected_hooks(source_work_graph, bound_events)
@@ -1216,13 +1252,12 @@ def compose_first_pass_java(
             # values. The host compiles all statement/control-flow syntax;
             # effects can never emit a callback result or return statement.
             from .host_callback_body import author_indexed_callback_body
-            from .host_callback_state_context import state_owners
             parts["source"] = author_indexed_callback_body(
                 router, body_messages, data_name=action, frame=frame,
                 api_index=callback_api_index, task=body_task,
                 predicate=bool(selected_host_unit.get("host_condition_behavior")),
                 effect_receipt=bool(selected_host_unit.get("host_effect_behavior")),
-                state_owners=state_owners(json.loads(bindings.get("shared_state_contract_json") or "{}")),
+                state_owners=canonical_state_owners,
             )
             if selected_host_unit.get("host_condition_behavior") and frame.get("host_clock_time_binding"):
                 bound_cycle_time_by_behavior[owned_behavior_id] = frame["host_clock_time_binding"]

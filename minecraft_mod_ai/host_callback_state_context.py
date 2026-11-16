@@ -88,6 +88,50 @@ def _identity(api, inputs, scope):
     return (receiver, f"{key[0]}().{identifier[0]}().toString()") if identifier else None
 
 
+def callback_state_owner_conflicts(event, behavior, owners, api):
+    """Validate the entire canonical state identity contract on one inspected SAM.
+
+    A model-selected scope is not proof that a callback can name its owner.
+    Reuse the SAME identity resolver used by Java state access, before event
+    selection and before any Java body/model generation. Never infer a player
+    from a server tick or replace missing ownership with a global map.
+    """
+    if not isinstance(event, dict):
+        raise ValueError("CALLBACK_STATE_EVENT_CONTRACT_REQUIRED")
+    parameters = event.get("parameters")
+    if not isinstance(parameters, (tuple, list)):
+        raise ValueError("CALLBACK_STATE_EVENT_PARAMETERS_REQUIRED")
+    required = set(behavior.get("state_reads") or ()) | set(behavior.get("state_writes") or ())
+    scoped = {
+        owners[name] for name in required if name in owners
+        and owners[name] not in {"server", "global", "system"}
+    }
+    if not scoped:
+        return ()
+    inputs = [(kind, "__mmmSourceArg" + str(index))
+              for index, kind in enumerate(parameters)]
+    # All required scopes must resolve on the SAME callback, not separately
+    # on unrelated events. A custom identity is unbound without its verified
+    # source adapter, even if its label resembles a Minecraft class.
+    return tuple(sorted(
+        scope for scope in scoped
+        if scope not in {"player", "world", "dimension"}
+        or _identity(api, inputs, scope) is None
+    ))
+
+
+def require_callback_state_owner_contract(event, behavior, owners, api):
+    """Enforce the chosen callback's state identity contract before authoring."""
+    missing = callback_state_owner_conflicts(event, behavior, owners, api)
+    if missing:
+        raise ValueError(
+            "CALLBACK_STATE_OWNER_SOURCE_REQUIRED: "
+            + str(behavior.get("behavior_id") or "")
+            + " [" + ", ".join(missing) + "]"
+            + " on " + str(event.get("event_id") or "<unnamed>")
+        )
+
+
 def bind_callback_state_context(frame, api, *, owners=None):
     behavior = frame.get("host_behavior_contract") or {}
     if owners is None:

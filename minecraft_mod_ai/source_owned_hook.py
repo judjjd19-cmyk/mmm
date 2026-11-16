@@ -39,6 +39,8 @@ def _event_candidates_for_occurrence(behavior, candidates):
 def choose_source_hook(
     router: Any, behavior: Mapping[str, Any],
     candidates: Sequence[Mapping[str, Any]],
+    *,
+    contract_check=None,
 ) -> dict[str, Any]:
     behavior_id = str(behavior.get("behavior_id") or "")
     if not behavior_id:
@@ -54,6 +56,11 @@ def choose_source_hook(
                 behavior_id, reason="explicit_hook_cannot_observe_original_occurrence",
                 inspected=1,
             )
+        if contract_check is not None and not contract_check(by_id[explicitly_bound]):
+            raise SourceHookUnavailable(
+                behavior_id, reason="explicit_hook_missing_required_runtime_identity",
+                inspected=1,
+            )
         return by_id[explicitly_bound]
     if not by_id:
         raise SourceHookUnavailable(behavior_id, reason="no_inspected_callback", inspected=0)
@@ -63,6 +70,14 @@ def choose_source_hook(
             behavior_id, reason="no_matching_original_occurrence_callback",
             inspected=len(by_id),
         )
+    if contract_check is not None:
+        compatible = [row for row in relevant if contract_check(row)]
+        if not compatible:
+            raise SourceHookUnavailable(
+                behavior_id, reason="no_inspected_callback_binds_required_runtime_identity",
+                inspected=len(relevant),
+            )
+        relevant = compatible
     by_id = {str(row["event_id"]): dict(row) for row in relevant}
     # A model can decline inspected hooks, but it cannot invent an event owner.
     # Keep the event index compact: no 872K-symbol classpath in the 9B prompt.

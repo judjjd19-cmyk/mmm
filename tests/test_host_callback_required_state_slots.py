@@ -250,3 +250,49 @@ def test_unrelated_owner_context_cannot_authorize_context_only_write():
     }]
     with pytest.raises(ValueError, match="CALLBACK_REQUIRED_STATE_OWNER_INPUT_UNBOUND"):
         _required_state_write_slots(frame)
+
+
+def test_callback_owner_evidence_is_shared_with_final_state_binding():
+    from minecraft_mod_ai.construction_file_api_evidence import FileAPIEvidence
+    from minecraft_mod_ai.host_callback_state_context import (
+        callback_state_owner_conflicts, require_callback_state_owner_contract,
+    )
+
+    server = "net.minecraft.server.MinecraftServer"
+    player = "net.minecraft.server.level.ServerPlayer"
+    uuid = "java.util.UUID"
+    symbols = {
+        server: {"kind": "CLASS", "owner": server, "access": 1},
+        player: {"kind": "CLASS", "owner": player, "access": 1},
+        uuid: {"kind": "CLASS", "owner": uuid, "access": 1},
+        "player_uuid": {"kind": "METHOD", "owner": player, "name": "getUUID",
+                        "access": 1, "return_type": uuid, "parameters": []},
+    }
+    api = FileAPIEvidence(symbols, target_path="src/main/java/example/Test.java",
+                          owner="example.Test")
+    behavior = {"behavior_id": "fixture", "state_reads": ["per_actor"],
+                "state_writes": ["per_actor"]}
+    owners = {"per_actor": "player"}
+    server_event = {"event_id": "server#tick", "parameters": [server]}
+    player_event = {"event_id": "player#action", "parameters": [player]}
+    assert callback_state_owner_conflicts(server_event, behavior, owners, api) == ("player",)
+    assert callback_state_owner_conflicts(player_event, behavior, owners, api) == ()
+    with pytest.raises(ValueError, match="CALLBACK_STATE_OWNER_SOURCE_REQUIRED"):
+        require_callback_state_owner_contract(server_event, behavior, owners, api)
+    require_callback_state_owner_contract(player_event, behavior, owners, api)
+    # Global storage remains legal without fabricating a player identity.
+    assert callback_state_owner_conflicts(
+        server_event, behavior, {"per_actor": "server"}, api) == ()
+
+
+def test_owner_contract_rejects_unproven_custom_scope_even_with_real_callback():
+    from minecraft_mod_ai.construction_file_api_evidence import FileAPIEvidence
+    from minecraft_mod_ai.host_callback_state_context import callback_state_owner_conflicts
+
+    server = "net.minecraft.server.MinecraftServer"
+    api = FileAPIEvidence(
+        {server: {"kind": "CLASS", "owner": server, "access": 1}},
+        target_path="src/main/java/example/Test.java", owner="example.Test")
+    behavior = {"behavior_id": "any", "state_writes": ["stock"]}
+    assert callback_state_owner_conflicts(
+        {"parameters": [server]}, behavior, {"stock": "guild"}, api) == ("guild",)

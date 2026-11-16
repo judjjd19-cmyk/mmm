@@ -174,3 +174,35 @@ def test_explicit_world_transition_cannot_bind_unrelated_damage_abi():
     }
     with pytest.raises(SourceHookUnavailable, match="explicit_hook_cannot_observe_original_occurrence"):
         choose_source_hook(HookPicker("real#AFTER_DAMAGE"), behavior, [bad])
+
+
+def test_owner_contract_filters_candidate_before_small_model_sees_it():
+    server = _hook("verified#server")
+    player = {**_hook("verified#player"),
+              "parameters": ["net.minecraft.server.level.ServerPlayer"]}
+    picker = HookPicker(player["event_id"])
+    result = choose_source_hook(
+        picker, _behavior(), [server, player],
+        contract_check=lambda row: row["event_id"] == player["event_id"],
+    )
+    assert result == player
+    offered = picker.calls[0][2]["properties"]["event_id"]["enum"]
+    assert server["event_id"] not in offered
+    assert player["event_id"] in offered
+
+
+def test_unreachable_state_owner_fails_before_model_hook_selection():
+    picker = HookPicker("verified#server")
+    with pytest.raises(SourceHookUnavailable, match="no_inspected_callback_binds_required_runtime_identity"):
+        choose_source_hook(picker, _behavior(), [_hook("verified#server")],
+                           contract_check=lambda event: False)
+    assert not picker.calls
+
+
+def test_explicit_unreachable_state_owner_cannot_bypass_contract():
+    picker = HookPicker("verified#server")
+    behavior = {**_behavior(), "event_binding": "verified#server"}
+    with pytest.raises(SourceHookUnavailable, match="explicit_hook_missing_required_runtime_identity"):
+        choose_source_hook(picker, behavior, [_hook("verified#server")],
+                           contract_check=lambda event: False)
+    assert not picker.calls
