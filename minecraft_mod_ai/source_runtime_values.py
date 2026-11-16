@@ -563,11 +563,12 @@ def plan_runtime_value(
     if not behavior_id or not source_name:
         raise ValueError("SOURCE_RUNTIME_VALUE_IDENTITY_REQUIRED")
     from .construction_behavior_state import _runtime_owned_state_reference
+    writable = source_name in (behavior.get("runtime_state_writes") or ())
+    native = _runtime_owned_state_reference(source_name)
     if prior_plan is not None:
         if (isinstance(prior_plan, Mapping)
-                and isinstance(binding, Mapping)
-                and requires_live_observer_binding(binding)
-                and prior_plan.get("provenance") == "model_authored_configuration_unverified"):
+                and prior_plan.get("provenance") == "model_authored_configuration_unverified"
+                and (writable or native or requires_live_observer_binding(binding))):
             raise ValueError("SOURCE_RUNTIME_VALUE_REPAIR_RUNTIME_OWNER_AS_CONFIGURATION")
         if (not isinstance(prior_plan, Mapping)
                 or prior_plan.get("name") != runtime_value_method(
@@ -584,8 +585,6 @@ def plan_runtime_value(
             # Preserve the ORIGINAL authored bytes and let the real compiler
             # report a structural error instead of silently changing data.
             return dict(prior_plan)
-    writable = source_name in (behavior.get("runtime_state_writes") or ())
-    native = _runtime_owned_state_reference(source_name)
     if binding is not None and not isinstance(binding, Mapping):
         raise ValueError("SOURCE_RUNTIME_VALUE_SEMANTIC_BINDING_INVALID")
     runtime_owned = requires_live_observer_binding(binding)

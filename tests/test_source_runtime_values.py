@@ -951,3 +951,23 @@ def test_native_clock_with_legacy_provisional_binding_cannot_be_authored_constan
     assert not any(name.startswith("runtime_value_kind_")
                    or name.startswith("runtime_value_config_")
                    for name, *_ in router.calls)
+
+
+@pytest.mark.parametrize(("source_name", "writes"), [
+    ("game_time", ()),
+    ("assigned_table", ("assigned_table",)),
+])
+def test_repair_cannot_replay_authored_data_as_native_or_writable_state(source_name, writes):
+    original = {
+        "name": runtime_value_method("b1", source_name),
+        "source_name": source_name,
+        "java_type": "java.util.Map",
+        "provenance": "model_authored_configuration_unverified",
+    }
+    with pytest.raises(ValueError, match="REPAIR_RUNTIME_OWNER_AS_CONFIGURATION"):
+        plan_runtime_value(
+            DataRouter(), behavior=behavior(reads=(source_name,), writes=writes),
+            source_name=source_name,
+            callback_params=[{"name": "world", "type": "example.World"}],
+            prior_plan=original, required_java_type="java.util.Map",
+        )
