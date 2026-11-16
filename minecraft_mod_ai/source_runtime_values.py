@@ -41,6 +41,24 @@ def requires_live_observer_binding(binding):
     return isinstance(name, str) and _runtime_owned_state_reference(name)
 
 
+def required_live_runtime_reads(behavior, bindings):
+    """Classify read obligations once for event selection and typed lowering.
+
+    Canonical runtime objects and explicitly bound live observations require a
+    checked source. Provisional read-only design values may instead be sourced
+    from authored configuration later; treating those as missing live getters
+    incorrectly eliminates valid inspected callbacks.
+    """
+    from .construction_behavior_state import _runtime_owned_state_reference
+
+    bindings = bindings or {}
+    return tuple(
+        name for name in dict.fromkeys(behavior.get("runtime_state_reads") or ())
+        if _runtime_owned_state_reference(name)
+        or requires_live_observer_binding(bindings.get(name))
+    )
+
+
 _KIND_SCHEMA = {
     "type": "object",
     "properties": {

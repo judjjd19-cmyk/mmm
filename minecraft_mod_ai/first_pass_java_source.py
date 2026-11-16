@@ -470,23 +470,18 @@ def compose_first_pass_java(
         if (state_identity_api is not None and callback_state_owner_conflicts(
                 event, behavior, canonical_state_owners, state_identity_api)):
             return False
-        from .construction_behavior_state import _runtime_owned_state_reference
-        from .source_runtime_values import requires_live_observer_binding
+        from .source_runtime_values import required_live_runtime_reads
         from .host_rule_source_plan import RuntimeSourcePlanner
 
-        native_reads = [
-            name for name in dict.fromkeys(behavior.get("runtime_state_reads") or ())
-            if _runtime_owned_state_reference(name)
-            or requires_live_observer_binding(runtime_bindings.get(name))
-        ]
-        if not native_reads:
+        live_reads = required_live_runtime_reads(behavior, runtime_bindings)
+        if not live_reads:
             return True
         nonlocal runtime_source_planner
         if runtime_source_planner is None:
             runtime_source_planner = RuntimeSourcePlanner(
                 (construction_context or {}).get("symbols") or {})
         parameters = event.get("parameters") or ()
-        return all(runtime_source_planner.plans(name, parameters) for name in native_reads)
+        return all(runtime_source_planner.plans(name, parameters) for name in live_reads)
     # Source-owned features must supply their own real execution producer.
     # The restricted rule path above is allowed to bind only inspected hooks
     # whose observation contract is already proven. Reusing the same hook
@@ -575,24 +570,22 @@ def compose_first_pass_java(
                         continue
                 if event_candidates and not requires_original_producer and not source_ref:
                     try:
-                        compatible = event_candidates
-                        if behavior.get("runtime_state_reads") and not behavior.get("event_binding"):
-                            from .source_owned_hook import _event_candidates_for_occurrence
-                            relevant = _event_candidates_for_occurrence(behavior, event_candidates)
-                            if len(relevant) > 1:
-                                from .host_rule_source_plan import RuntimeSourcePlanner, bind_runtime_sources
-                                from .host_rule_provenance import RuleMissingRuntimeProducer
-                                if runtime_source_planner is None:
-                                    runtime_source_planner = RuntimeSourcePlanner(symbol_index)
-                                try:
-                                    compatible, _ = bind_runtime_sources(
-                                        behavior, runtime_bindings, runtime_source_planner, relevant)
-                                except RuleMissingRuntimeProducer:
-                                    # A missing inspected live source is not
-                                    # permission to offer unrelated callbacks.
-                                    # Keep the original occurrence and route to
-                                    # explicit materialized source work below.
-                                    compatible = relevant
+                        from .source_owned_hook import _event_candidates_for_occurrence
+                        from .source_runtime_values import required_live_runtime_reads
+                        relevant = _event_candidates_for_occurrence(behavior, event_candidates)
+                        compatible = relevant
+                        live_reads = required_live_runtime_reads(behavior, runtime_bindings)
+                        if relevant and live_reads:
+                            from .host_rule_source_plan import RuntimeSourcePlanner, bind_runtime_sources
+                            if runtime_source_planner is None:
+                                runtime_source_planner = RuntimeSourcePlanner(symbol_index)
+                            # Fail with the missing inspected DATA producer. Do not
+                            # reinterpret that as a missing occurrence hook and
+                            # search unrelated Java sites. Source-only settings
+                            # remain valid through their separate authored path.
+                            live_requirement = {**behavior, "runtime_state_reads": live_reads}
+                            compatible, _ = bind_runtime_sources(
+                                live_requirement, runtime_bindings, runtime_source_planner, relevant)
                         selected_event = choose_source_hook(
                             router, behavior, compatible,
                             contract_check=lambda event, row=behavior: callback_contract_check(event, row))

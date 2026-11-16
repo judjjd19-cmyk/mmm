@@ -120,8 +120,14 @@ def test_source_owned_runtime_producer_work_reaches_typed_handler(monkeypatch, m
         ]}],
     }
     if not materialized:
-        with pytest.raises(ValueError, match="SOURCE_RUNTIME_LIVE_TYPE_NOT_INSPECTED"):
+        # A required live producer absent from the inspected ABI is rejected
+        # before the small coder can invent a non-existent receiver method.
+        # This is the SAME source obligation, now detected in planning instead
+        # of after a fabricated expression has been model-authored.
+        from minecraft_mod_ai.host_rule_provenance import RuleMissingRuntimeProducer
+        with pytest.raises(RuleMissingRuntimeProducer, match="RULE_RUNTIME_PRODUCER_REQUIRED") as raised:
             compose_first_pass_java(Router(), spec, [], construction_context=context, behaviors=[behavior])
+        assert any(row["name"] == "required_limit" for row in raised.value.missing)
         return
     source = compose_first_pass_java(Router(), spec, [], construction_context=context, behaviors=[behavior])
     validate_registered_event_sources(source, [behavior], [event])
