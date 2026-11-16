@@ -248,23 +248,16 @@ def materialize_verified_custom_event(
             # A client Mixin registered as a bare string loads on a dedicated
             # server. Reject scope drift *before* creating any source files.
             raise ValueError("SOURCE_SITE_MIXIN_ENVIRONMENT_MISMATCH")
+        # Preflight ALL output paths, the registration scope and the receipt
+        # before writing any part of a multi-file event. Previously a stale
+        # receipt was checked only after the Mixin had already been registered.
         for relative, contents in result["files"].items():
-            path = (root / relative).resolve()
-            if not path.is_relative_to(root) or path.is_symlink():
+            candidate = root / relative
+            path = candidate.resolve()
+            if path != candidate.absolute() or not path.is_relative_to(root):
                 raise ValueError("SOURCE_SITE_PATH_UNSAFE")
             if path.exists() and path.read_text(encoding="utf-8") != contents:
                 raise ValueError("SOURCE_SITE_EXISTING_FILE_CONFLICT: " + relative)
-        for relative, contents in result["files"].items():
-            path = root / relative
-            if not path.exists():
-                _atomic_write(path, contents)
-        if not existing_entries:
-            metadata["mixins"] = [*mixins, manifest_entry]
-            _atomic_write(
-                manifest, json.dumps(metadata, ensure_ascii=False, indent=2) + "\n"
-            )
-        # Proof receipt is written last: it may be trusted only after a
-        # fresh re-render and byte-for-byte check of source + mixin manifest.
         digest = hashlib.sha256(
             (behavior_id + "\0" + source_site_ref + "\0" + at).encode()
         ).hexdigest()[:16]
@@ -276,10 +269,47 @@ def materialize_verified_custom_event(
         }
         receipt_path = root / ".mmm/source-producers" / (digest + ".json")
         expected_receipt = json.dumps(receipt, sort_keys=True, ensure_ascii=False) + "\n"
+        if receipt_path.is_symlink():
+            raise ValueError("SOURCE_SITE_RECEIPT_SYMLINK")
         if receipt_path.exists() and receipt_path.read_text(encoding="utf-8") != expected_receipt:
             raise ValueError("SOURCE_SITE_RECEIPT_CONFLICT")
+
+        # Each replace is atomic, but several replaces are not one
+        # transaction. Roll back only THIS invocation's writes on an ordinary
+        # write failure. Existing identical artifacts are never overwritten.
+        changes = [
+            (root / relative, contents)
+            for relative, contents in result["files"].items()
+            if not (root / relative).exists()
+        ]
+        if not existing_entries:
+            updated_metadata = {**metadata, "mixins": [*mixins, manifest_entry]}
+            changes.append((
+                manifest, json.dumps(updated_metadata, ensure_ascii=False, indent=2) + "\n"
+            ))
+        # The proof receipt is the last write after all source and manifest files.
         if not receipt_path.exists():
-            _atomic_write(receipt_path, expected_receipt)
+            changes.append((receipt_path, expected_receipt))
+        original_manifest = manifest.read_text(encoding="utf-8")
+        completed = []
+        try:
+            for path, contents in changes:
+                _atomic_write(path, contents)
+                completed.append((path, contents))
+        except BaseException:
+            for path, contents in reversed(completed):
+                try:
+                    if path.read_text(encoding="utf-8") != contents:
+                        continue  # Never erase another writer's divergent data.
+                    if path == manifest:
+                        _atomic_write(manifest, original_manifest)
+                    else:
+                        path.unlink()
+                except OSError:
+                    # The original write error is authoritative; a failed
+                    # cleanup is detectable by receipt/source revalidation.
+                    pass
+            raise
         fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
     return result
 

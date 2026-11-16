@@ -394,3 +394,68 @@ def test_duplicate_mixin_registration_never_counts_as_valid_receipt(tmp_path):
             project_root=tmp_path, symbols=SYMBOLS,
             behavior_ids=["buy_module"], package="example.generated",
         )
+
+def test_receipt_conflict_cannot_register_unowned_mixin(tmp_path):
+    import hashlib
+    manifest = tmp_path / "src/main/resources/fabric.mod.json"
+    manifest.parent.mkdir(parents=True)
+    original = json.dumps({"schemaVersion": 1, "id": "custommod"})
+    manifest.write_text(original)
+    source = _plan()
+    digest = hashlib.sha256(
+        ("buy_module" + "\\0" + "opaqueMethod" + "\\0" + "HEAD").encode()
+    ).hexdigest()[:16]
+    receipt = tmp_path / ".mmm/source-producers" / (digest + ".json")
+    receipt.parent.mkdir(parents=True)
+    receipt.write_text('{"stale":"receipt"}')
+    with pytest.raises(ValueError, match="SOURCE_SITE_RECEIPT_CONFLICT"):
+        materialize_verified_custom_event(
+            project_root=tmp_path, symbols=SYMBOLS,
+            source_site_ref="opaqueMethod", behavior_id="buy_module",
+            package="example.generated",
+        )
+    assert manifest.read_text() == original
+    assert all(not (tmp_path / path).exists() for path in source["files"])
+
+
+def test_event_source_registration_is_rolled_back_if_receipt_write_fails(tmp_path, monkeypatch):
+    import minecraft_mod_ai.source_owned_custom_event as impl
+    manifest = tmp_path / "src/main/resources/fabric.mod.json"
+    manifest.parent.mkdir(parents=True)
+    original = '{"schemaVersion":1,"id":"custommod"}'
+    manifest.write_text(original)
+    expected = _plan()
+    atomic = impl._atomic_write
+
+    def fail_at_receipt(path, contents):
+        if "source-producers" in str(path):
+            raise OSError("injected receipt write failure")
+        return atomic(path, contents)
+
+    monkeypatch.setattr(impl, "_atomic_write", fail_at_receipt)
+    with pytest.raises(OSError, match="injected receipt write failure"):
+        materialize_verified_custom_event(
+            project_root=tmp_path, symbols=SYMBOLS,
+            source_site_ref="opaqueMethod", behavior_id="buy_module",
+            package="example.generated",
+        )
+    assert manifest.read_text() == original
+    assert all(not (tmp_path / path).exists() for path in expected["files"])
+
+
+def test_symlink_within_project_is_not_safe_output_location(tmp_path):
+    manifest = tmp_path / "src/main/resources/fabric.mod.json"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text(json.dumps({"schemaVersion": 1, "id": "custommod"}))
+    plan = _plan()
+    path = next(tmp_path / filename for filename in plan["files"] if "/mixin/" in filename)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    target = tmp_path / "existing.java"
+    target.write_text(plan["files"][str(path.relative_to(tmp_path))])
+    path.symlink_to(target)
+    with pytest.raises(ValueError, match="SOURCE_SITE_PATH_UNSAFE"):
+        materialize_verified_custom_event(
+            project_root=tmp_path, symbols=SYMBOLS,
+            source_site_ref="opaqueMethod", behavior_id="buy_module",
+            package="example.generated",
+        )
