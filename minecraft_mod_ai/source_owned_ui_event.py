@@ -379,40 +379,74 @@ def materialize_typed_ui_occurrence(planned, *, project_root, symbols):
             if owner not in existing:
                 entries.append(owner)
         updated_manifest = json.dumps(metadata, ensure_ascii=False, indent=2) + "\n"
-        installed = []
-        removed = []
+        receipt_preexisting = receipt.exists()
         try:
             for path, contents in new_files:
                 _atomic_write(path, contents)
-                installed.append((path, contents))
             _atomic_write(manifest, updated_manifest)
-            installed.append((manifest, updated_manifest))
-            if not receipt.exists():
+            if not receipt_preexisting:
                 _atomic_write(receipt, expected_receipt)
-                installed.append((receipt, expected_receipt))
-            for old_path, original in obsolete_files:
+            for old_path, _original in obsolete_files:
                 old_path.unlink()
-                removed.append((old_path, original))
-        except BaseException:
-            # A partial generation must not leave a new action registered or
-            # destroy its previous working source. Restore removed owned data
-            # first, then undo newly written artifacts in reverse order.
-            for path, original in reversed(removed):
+        except BaseException as write_error:
+            # Atomic replacement and unlink can take effect immediately before
+            # raising. Rollback must inspect EVERY planned path, not only
+            # successful calls appended to an in-memory journal.
+            rollback_errors = []
+            for path, original in reversed(obsolete_files):
                 try:
                     if not path.exists():
                         _atomic_write(path, original)
-                except OSError:
-                    pass
-            for path, contents in reversed(installed):
+                    elif path.read_text(encoding="utf-8") != original:
+                        raise ValueError("old owned producer changed")
+                except BaseException as rollback_error:
+                    rollback_errors.append((str(path), str(rollback_error)))
+            if not receipt_preexisting:
                 try:
-                    if path.read_text(encoding="utf-8") != contents:
-                        continue
-                    if path == manifest:
-                        _atomic_write(manifest, original_manifest)
-                    else:
+                    if receipt.exists() or receipt.is_symlink():
+                        if (receipt.is_symlink()
+                                or receipt.read_text(encoding="utf-8")
+                                != expected_receipt):
+                            raise ValueError("new receipt contains unexpected bytes")
+                        receipt.unlink()
+                except BaseException as rollback_error:
+                    rollback_errors.append((str(receipt), str(rollback_error)))
+            try:
+                current = manifest.read_text(encoding="utf-8")
+                if current == updated_manifest and current != original_manifest:
+                    _atomic_write(manifest, original_manifest)
+                elif current != original_manifest:
+                    raise ValueError("manifest changed to unknown bytes")
+            except BaseException as rollback_error:
+                rollback_errors.append((str(manifest), str(rollback_error)))
+            for path, contents in reversed(new_files):
+                try:
+                    if path.exists() or path.is_symlink():
+                        if path.is_symlink() or path.read_text(encoding="utf-8") != contents:
+                            raise ValueError("new producer source changed")
                         path.unlink()
-                except OSError:
-                    pass
+                except BaseException as rollback_error:
+                    rollback_errors.append((str(path), str(rollback_error)))
+            # Verify the whole owner transaction, including an unlink that
+            # succeeded just before the original exception.
+            expected_after = [(manifest, original_manifest), *obsolete_files]
+            if receipt_preexisting:
+                expected_after.append((receipt, expected_receipt))
+            for path, original in expected_after:
+                try:
+                    if path.is_symlink() or path.read_text(encoding="utf-8") != original:
+                        raise ValueError("rollback differs from prewrite bytes")
+                except BaseException as rollback_error:
+                    rollback_errors.append((str(path), str(rollback_error)))
+            for path, _contents in new_files:
+                if path.exists() or path.is_symlink():
+                    rollback_errors.append((str(path), "new producer file remains"))
+            if not receipt_preexisting and (receipt.exists() or receipt.is_symlink()):
+                rollback_errors.append((str(receipt), "new receipt remains"))
+            if rollback_errors:
+                raise ValueError(
+                    "UI_OCCURRENCE_ROLLBACK_UNCERTAIN: " + repr(rollback_errors)
+                ) from write_error
             raise
     return planned
 

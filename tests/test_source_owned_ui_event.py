@@ -415,3 +415,62 @@ def test_ui_replacement_failure_restores_previous_producer(tmp_path, monkeypatch
     assert manifest.read_text() == baseline_manifest
     assert all((tmp_path / path).read_text() == body for path, body in baseline_files.items())
     assert not (tmp_path / ".mmm/typed-ui-producers" / (second["digest"] + ".json")).exists()
+
+
+def test_ui_install_reverts_manifest_and_receipt_after_post_rename_exception(
+    tmp_path, monkeypatch
+):
+    import minecraft_mod_ai.source_owned_custom_event as writer
+    from minecraft_mod_ai.source_owned_ui_event import materialize_typed_ui_occurrence
+    planned = _plan()
+    manifest = tmp_path / "src/main/resources/fabric.mod.json"
+    manifest.parent.mkdir(parents=True)
+    original = '{"id":"allocation"}'
+    manifest.write_text(original)
+    real = writer._atomic_write
+
+    def injected(path, body):
+        real(path, body)
+        if "typed-ui-producers" in str(path):
+            raise OSError("post-rename UI receipt failure")
+
+    monkeypatch.setattr(writer, "_atomic_write", injected)
+    with pytest.raises(OSError, match="post-rename UI receipt failure"):
+        materialize_typed_ui_occurrence(planned, project_root=tmp_path, symbols=SYMBOLS)
+    assert manifest.read_text() == original
+    assert all(not (tmp_path / path).exists() for path in planned["files"])
+    assert not list((tmp_path / ".mmm/typed-ui-producers").glob("*.json"))
+
+
+def test_ui_replacement_rolls_back_if_old_receipt_unlink_raises_after_delete(
+    tmp_path, monkeypatch
+):
+    import minecraft_mod_ai.source_owned_ui_event as ui
+    from minecraft_mod_ai.source_owned_ui_event import plan_typed_ui_occurrence
+    first = _plan()
+    manifest = tmp_path / "src/main/resources/fabric.mod.json"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text('{"id":"allocation"}')
+    ui.materialize_typed_ui_occurrence(first, project_root=tmp_path, symbols=SYMBOLS)
+    prior_manifest = manifest.read_text()
+    prior_files = {name: (tmp_path / name).read_text() for name in first["files"]}
+    second = plan_typed_ui_occurrence(
+        behavior={**BEHAVIOR, "trigger": "Player selects a plot and confirms allocation again"},
+        action_metadata=METADATA, package="example.generated",
+        mod_id="allocation", minecraft_version="26.2", symbols=SYMBOLS,
+    )
+    original_unlink = __import__("pathlib").Path.unlink
+
+    def fail_after_unlink(path, *args, **kwargs):
+        answer = original_unlink(path, *args, **kwargs)
+        if "typed-ui-producers" in str(path) and first["digest"] in str(path):
+            raise OSError("old receipt removed before error")
+        return answer
+
+    monkeypatch.setattr(__import__("pathlib").Path, "unlink", fail_after_unlink)
+    with pytest.raises(OSError, match="old receipt removed before error"):
+        ui.materialize_typed_ui_occurrence(second, project_root=tmp_path, symbols=SYMBOLS)
+    assert manifest.read_text() == prior_manifest
+    assert all((tmp_path / name).read_text() == content for name, content in prior_files.items())
+    assert (tmp_path / ".mmm/typed-ui-producers" / (first["digest"] + ".json")).exists()
+    assert not (tmp_path / ".mmm/typed-ui-producers" / (second["digest"] + ".json")).exists()
