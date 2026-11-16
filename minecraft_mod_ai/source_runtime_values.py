@@ -18,6 +18,24 @@ from .java_operation_ir import java_literal
 from .structured_output import StructuredOutputValidationError
 from .typed_resources import JsonResource
 
+def requires_live_observer_binding(binding):
+    """Distinguish an actual runtime owner from a provisional read-only label.
+
+    Behavior-state reconciliation marks every undeclared read as world_state,
+    even when it is immutable authored configuration. Only the provisional
+    host_classified_unbound_read status may be resolved by the typed source
+    author; explicit/native owners and inspected symbol pins stay fail-closed.
+    """
+    if not isinstance(binding, Mapping):
+        return False
+    if binding.get("verified_symbol_ref"):
+        return True
+    return (
+        binding.get("binding") == "world_state"
+        and binding.get("semantic_status") != "host_classified_unbound_read"
+    )
+
+
 _KIND_SCHEMA = {
     "type": "object",
     "properties": {
@@ -543,8 +561,7 @@ def plan_runtime_value(
     if prior_plan is not None:
         if (isinstance(prior_plan, Mapping)
                 and isinstance(binding, Mapping)
-                and (binding.get("binding") == "world_state"
-                     or binding.get("verified_symbol_ref"))
+                and requires_live_observer_binding(binding)
                 and prior_plan.get("provenance") == "model_authored_configuration_unverified"):
             raise ValueError("SOURCE_RUNTIME_VALUE_REPAIR_RUNTIME_OWNER_AS_CONFIGURATION")
         if (not isinstance(prior_plan, Mapping)
@@ -566,11 +583,7 @@ def plan_runtime_value(
     native = _runtime_owned_state_reference(source_name)
     if binding is not None and not isinstance(binding, Mapping):
         raise ValueError("SOURCE_RUNTIME_VALUE_SEMANTIC_BINDING_INVALID")
-    runtime_owned = bool(
-        isinstance(binding, Mapping)
-        and (binding.get("binding") == "world_state"
-             or binding.get("verified_symbol_ref"))
-    )
+    runtime_owned = requires_live_observer_binding(binding)
     allowed = ["live_runtime_read"]
     if not writable and not native and not runtime_owned and prior_plan is None:
         allowed.append("authored_configuration")
