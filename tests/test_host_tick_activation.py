@@ -135,3 +135,26 @@ def test_unmarked_custom_mixin_is_not_treated_as_a_tick():
                 "provenance": "verified_source_site_mixin"}
     assert select_sampled_activation(
         Never(), {"behavior_id": "action"}, ordinary, runtime()) == "while_true"
+
+def test_sampled_callback_only_receiver_predicate_does_not_silently_repeat():
+    # Even without a separately materialized scalar, an inspected world
+    # receiver can feed a source-grounded Java condition.
+    router = Choices("on_rising_edge")
+    assert select_sampled_activation(
+        router, {"behavior_id": "season", "trigger": "World predicate becomes true"},
+        event(), []) == "on_rising_edge"
+    assert len(router.calls) == 1
+
+
+def test_invalid_schedule_input_cannot_skip_typed_abi_preflight():
+    class Never:
+        def generate_structured_data(self, *args, **kwargs):
+            raise AssertionError("invalid source ABI must fail before inference")
+    invalid = [*runtime(), {
+        "source_contract": "mmm/cyclic-clock-boundaries-v1",
+        "name": "", "type": "java.util.Map",
+    }]
+    with pytest.raises(ValueError, match="CALLBACK_SAMPLED_RUNTIME_INPUT_ABI_REQUIRED"):
+        select_sampled_activation(Never(), {"behavior_id": "clock"}, event(), invalid)
+    with pytest.raises(ValueError, match="CALLBACK_SAMPLED_RUNTIME_INPUT_ABI_REQUIRED"):
+        select_sampled_activation(Never(), {"behavior_id": "clock"}, event(), "invalid")

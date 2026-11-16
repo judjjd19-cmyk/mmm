@@ -329,3 +329,68 @@ def test_inspected_native_tick_provenance_is_replayable_not_transient():
                             if "/mixin/" in name)
     before_tick = plan_verified_custom_event(**{**supplied, "at": "HEAD"})
     assert "sampled_state_tick" not in before_tick["callback"]
+
+def test_mixin_environment_mismatch_is_rejected_before_source_files_are_written(tmp_path):
+    # A CLIENT mixin registered as an ordinary string loads on a server.
+    source = plan_verified_custom_event(
+        symbols=SYMBOLS, source_site_ref="opaqueMethod",
+        behavior_id="client_purchase", package="example.generated",
+        mod_id="custommod", side="CLIENT",
+    )
+    manifest = tmp_path / "src/main/resources/fabric.mod.json"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text(json.dumps({
+        "schemaVersion": 1, "id": "custommod",
+        "mixins": [source["mixin_config"]],
+    }))
+    with pytest.raises(ValueError, match="SOURCE_SITE_MIXIN_ENVIRONMENT_MISMATCH"):
+        materialize_verified_custom_event(
+            project_root=tmp_path, symbols=SYMBOLS,
+            source_site_ref="opaqueMethod", behavior_id="client_purchase",
+            package="example.generated", side="CLIENT",
+        )
+    assert all(not (tmp_path / name).exists() for name in source["files"])
+
+
+def test_receipt_rejects_mixin_environment_tampering_after_materialization(tmp_path):
+    from minecraft_mod_ai.source_owned_custom_event import read_verified_custom_event_receipts
+    manifest = tmp_path / "src/main/resources/fabric.mod.json"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text(json.dumps({"schemaVersion": 1, "id": "custommod"}))
+    options = dict(project_root=tmp_path, symbols=SYMBOLS,
+                   source_site_ref="opaqueMethod", behavior_id="client_purchase",
+                   package="example.generated", side="CLIENT")
+    produced = materialize_verified_custom_event(**options)
+    assert len(read_verified_custom_event_receipts(
+        project_root=tmp_path, symbols=SYMBOLS,
+        behavior_ids=["client_purchase"], package="example.generated", side="CLIENT",
+    )) == 1
+    manifest.write_text(json.dumps({
+        "schemaVersion": 1, "id": "custommod",
+        "mixins": [produced["mixin_config"]],
+    }))
+    with pytest.raises(ValueError, match="SOURCE_SITE_MIXIN_ENVIRONMENT_MISMATCH"):
+        read_verified_custom_event_receipts(
+            project_root=tmp_path, symbols=SYMBOLS,
+            behavior_ids=["client_purchase"], package="example.generated", side="CLIENT",
+        )
+
+
+def test_duplicate_mixin_registration_never_counts_as_valid_receipt(tmp_path):
+    from minecraft_mod_ai.source_owned_custom_event import read_verified_custom_event_receipts
+    manifest = tmp_path / "src/main/resources/fabric.mod.json"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text(json.dumps({"schemaVersion": 1, "id": "custommod"}))
+    options = dict(project_root=tmp_path, symbols=SYMBOLS,
+                   source_site_ref="opaqueMethod", behavior_id="buy_module",
+                   package="example.generated")
+    produced = materialize_verified_custom_event(**options)
+    manifest.write_text(json.dumps({
+        "schemaVersion": 1, "id": "custommod",
+        "mixins": [produced["mixin_config"], produced["mixin_config"]],
+    }))
+    with pytest.raises(ValueError, match="SOURCE_SITE_MIXIN_ENVIRONMENT_MISMATCH"):
+        read_verified_custom_event_receipts(
+            project_root=tmp_path, symbols=SYMBOLS,
+            behavior_ids=["buy_module"], package="example.generated",
+        )

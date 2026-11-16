@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Mapping
 
 from .fixed_template_generation import _validate_native_arguments
 from .host_clock_schedule import CLOCK_SCHEDULE_CONTRACT
@@ -41,9 +42,25 @@ def select_sampled_activation(router, behavior, selected_event, runtime_inputs):
         and isinstance(selected_event.get("source_site_ref"), str)
         and bool(selected_event["source_site_ref"])
     )
-    if not (ticks or sampled_mixin) or not runtime_inputs:
-        # An event callback without sampled data has ordinary event semantics.
+    if not (ticks or sampled_mixin):
+        # A non-tick occurrence executes each time its actual event fires.
         return "while_true"
+    runtime_inputs = () if runtime_inputs is None else runtime_inputs
+    if (not isinstance(runtime_inputs, (list, tuple))
+            or any(not isinstance(row, Mapping) for row in runtime_inputs)):
+        raise ValueError("CALLBACK_SAMPLED_RUNTIME_INPUT_ABI_REQUIRED")
+    if not runtime_inputs and not str(behavior.get("trigger") or "").strip():
+        # No meaningful sampled predicate was specified.
+        return "while_true"
+    # Check each record BEFORE interpreting the clock contract. Previously an
+    # incomplete schedule could bypass this check and fail later in Java body
+    # authoring instead of at its source-work boundary.
+    if any(not isinstance(row.get("name"), str)
+           or not row.get("name") or not isinstance(row.get("type"), str)
+           or not row.get("type") for row in runtime_inputs):
+        raise ValueError("CALLBACK_SAMPLED_RUNTIME_INPUT_ABI_REQUIRED")
+    # A sampled predicate may use only a verified callback receiver without
+    # separate runtime-value inputs; it still needs explicit edge semantics.
     # A cyclic schedule specifies DISTINCT tick offsets. Adjacent offsets
     # remain separate events even when the boolean predicate never goes false.
     # Deduplicate by exact sampled tick ID, not by false->true transitions.
@@ -51,10 +68,6 @@ def select_sampled_activation(router, behavior, selected_event, runtime_inputs):
            for row in runtime_inputs):
         return "once_per_sample_value"
 
-    if any(not isinstance(row.get("name"), str)
-           or not row.get("name") or not isinstance(row.get("type"), str)
-           or not row.get("type") for row in runtime_inputs):
-        raise ValueError("CALLBACK_SAMPLED_RUNTIME_INPUT_ABI_REQUIRED")
     context = {
         "original_source": behavior.get("source_quote"),
         "original_trigger": behavior.get("trigger"),

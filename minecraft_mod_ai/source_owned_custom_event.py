@@ -237,6 +237,17 @@ def materialize_verified_custom_event(
             behavior_id=behavior_id, package=package, mod_id=metadata["id"],
             at=at, side=side, java_version=java_version,
         )
+        manifest_entry = ({"config": result["mixin_config"], "environment": "client"}
+                          if side == "CLIENT" else result["mixin_config"])
+        existing_entries = [
+            row for row in mixins
+            if (row if isinstance(row, str) else row.get("config")) == result["mixin_config"]
+        ]
+        if existing_entries and (
+                len(existing_entries) != 1 or existing_entries[0] != manifest_entry):
+            # A client Mixin registered as a bare string loads on a dedicated
+            # server. Reject scope drift *before* creating any source files.
+            raise ValueError("SOURCE_SITE_MIXIN_ENVIRONMENT_MISMATCH")
         for relative, contents in result["files"].items():
             path = (root / relative).resolve()
             if not path.is_relative_to(root) or path.is_symlink():
@@ -247,10 +258,7 @@ def materialize_verified_custom_event(
             path = root / relative
             if not path.exists():
                 _atomic_write(path, contents)
-        manifest_entry = ({"config": result["mixin_config"], "environment": "client"}
-                          if side == "CLIENT" else result["mixin_config"])
-        if not any((x if isinstance(x, str) else x.get("config"))
-                   == result["mixin_config"] for x in mixins):
+        if not existing_entries:
             metadata["mixins"] = [*mixins, manifest_entry]
             _atomic_write(
                 manifest, json.dumps(metadata, ensure_ascii=False, indent=2) + "\n"
@@ -297,8 +305,11 @@ def read_verified_custom_event_receipts(
     present = config.get("mixins", [])
     if not isinstance(present, list):
         raise ValueError("SOURCE_SITE_FABRIC_MIXINS_INVALID")
-    names = {row if isinstance(row, str) else row.get("config")
-             for row in present if isinstance(row, (dict, str))}
+    if any(not (isinstance(row, str) or (
+            isinstance(row, dict) and isinstance(row.get("config"), str)
+            and row.get("environment") in {"client", "server", "*"}
+    )) for row in present):
+        raise ValueError("SOURCE_SITE_FABRIC_MIXINS_INVALID")
     allowed = set(behavior_ids)
     folder = root / ".mmm/source-producers"
     if not folder.is_dir():
@@ -321,8 +332,16 @@ def read_verified_custom_event_receipts(
             mod_id=config["id"], at=data["at"], side=side,
             java_version=data["java_version"],
         )
-        if expected["mixin_config"] not in names:
+        manifest_entry = ({"config": expected["mixin_config"], "environment": "client"}
+                          if side == "CLIENT" else expected["mixin_config"])
+        entries = [
+            row for row in present
+            if (row if isinstance(row, str) else row.get("config")) == expected["mixin_config"]
+        ]
+        if not entries:
             raise ValueError("SOURCE_SITE_MIXIN_NOT_REGISTERED")
+        if len(entries) != 1 or entries[0] != manifest_entry:
+            raise ValueError("SOURCE_SITE_MIXIN_ENVIRONMENT_MISMATCH")
         for name, contents in expected["files"].items():
             path = (root / name).resolve()
             if not path.is_relative_to(root) or not path.is_file():
