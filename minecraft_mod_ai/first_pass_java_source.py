@@ -669,9 +669,31 @@ def compose_first_pass_java(
                                 "materialized_custom_event_ids", []
                             ).append(produced["callback"]["event_id"])
                             row["evidence"]["source_site_ref"] = str(source_ref)
+    # Keep planned UI behaviors in the SAME early ABI/state preflight; a
+    # controller action's scoped writer is no more privileged than a native
+    # event's state write. Bind source-work hooks before appending auxiliary UI
+    # work, because those supplementary actions are not in the original graph.
+    if source_work_graph is not None:
+        from .feature_source_work_graph import bind_selected_hooks
+        source_work_graph = bind_selected_hooks(source_work_graph, bound_events)
+    if host_mode and bindings.get("request_feature_entrypoint") and not direct_feature:
+        behaviors = [*behaviors, *additional_ui]
+        bound_events.update({row["behavior_id"]: declared_ui[row["behavior_id"]] for row in additional_ui})
+
     # Validate all selected callbacks, including explicit/custom/UI paths.
     # A strict source contract must be established before runtime producers,
     # declaration metadata, and expensive model-authored Java bodies are built.
+    if host_mode and state_identity_api is None and any(
+        canonical_state_owners.get(name) not in (None, "server", "global", "system")
+        for behavior in behaviors
+        for name in (*behavior.get("state_reads", ()), *behavior.get("state_writes", ()))
+    ):
+        from .construction_file_api_evidence import FileAPIEvidence
+        state_identity_api = FileAPIEvidence(
+            (construction_context or {}).get("symbols") or {},
+            target_path=str(spec["target_path"]),
+            owner=package_name + "." + class_name,
+        )
     if state_identity_api is not None:
         for behavior in behaviors:
             chosen = bound_events.get(str(behavior["behavior_id"]))
@@ -693,12 +715,6 @@ def compose_first_pass_java(
                 require_callback_state_write_accessors(
                     chosen, behavior, canonical_state_owners,
                     state_identity_api, state_access_contracts)
-    if source_work_graph is not None:
-        from .feature_source_work_graph import bind_selected_hooks
-        source_work_graph = bind_selected_hooks(source_work_graph, bound_events)
-    if host_mode and bindings.get("request_feature_entrypoint") and not direct_feature:
-        behaviors = [*behaviors, *additional_ui]
-        bound_events.update({row["behavior_id"]: declared_ui[row["behavior_id"]] for row in additional_ui})
     units = []
     callback_values = {}
     value_producers = {}
