@@ -570,3 +570,141 @@ def test_cross_scope_invalid_saved_decision_ledger_is_rejected_before_model():
 
     with pytest.raises(ValueError, match="CROSS_SCOPE_DATAFLOW_DECISIONS_INVALID"):
         reconcile_cross_scope_state_dependencies(NoModel(), corrupted)
+
+
+def test_world_writer_uses_inspected_tick_before_canonical_owner_join(monkeypatch):
+    """A real per-world producer is bound before its state owners are frozen."""
+    from dataclasses import replace
+    from minecraft_mod_ai.construction_scope_join import (
+        reconcile_cross_scope_state_dependencies,
+    )
+    import minecraft_mod_ai.construction_behavior_state as state_module
+    monkeypatch.setattr(
+        state_module, "_rebind_state_stores", lambda plan, sections: plan.typed_plan_ir)
+    world_event = {
+        "event_id": "net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents#END_LEVEL_TICK",
+        "event_owner": "net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents",
+        "event_field": "END_LEVEL_TICK",
+        "parameters": ["net.minecraft.server.level.ServerLevel"],
+        "return_type": "void",
+    }
+
+    class RouterWithActualWorldTick:
+        _mmm_callback_abi_preflight = {"events": [world_event]}
+
+        def __init__(self):
+            self.actions = []
+
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            self.actions.append(data_name)
+            # This is one independent, bounded classification of the original
+            # occurrence against a real inspected ABI, not a forced owner label.
+            assert data_name == "source_observation_kind"
+            assert parameters["properties"]["observation"]["enum"] == [
+                "world_state", "native_event", "source_required",
+            ]
+            return {"observation": "world_state"}
+
+    plan = _plan([
+        _variable("current_phase", "player"),
+        _variable("world_stock", "world"),
+    ])
+    scope = copy.deepcopy(plan.request_scope)
+    behavior = scope["behavior_requirements"][0]
+    behavior["state_reads"] = ["current_phase"]
+    behavior["state_writes"] = ["current_phase", "world_stock"]
+    source = replace(plan, request_scope=scope)
+    original_hash = source.calculate_hash()
+    router = RouterWithActualWorldTick()
+    corrected = reconcile_cross_scope_state_dependencies(router, source)
+    assert source.calculate_hash() == original_hash
+    assert {row["name"]: row["owner"] for row in
+            corrected.structured_sections["state_model"]["specification"]["variables"]} == {
+        "current_phase": "world", "world_stock": "world",
+    }
+    assert corrected.request_scope["behavior_requirements"][0]["event_binding"] == world_event["event_id"]
+    assert corrected.request_scope["cross_scope_dataflow_decisions"]["current_phase"][
+        "semantic_status"] == "inspected_world_occurrence_owner_proof"
+    assert router.actions == ["source_observation_kind"]
+    # A second pass has no unresolved player->world ownership edge and thus
+    # must not ask the small model to make a different event/owner choice.
+    assert reconcile_cross_scope_state_dependencies(router, corrected) is corrected
+
+
+def test_native_player_occurrence_must_not_be_transformed_into_periodic_world_tick(monkeypatch):
+    from dataclasses import replace
+    from minecraft_mod_ai.construction_scope_join import (
+        reconcile_cross_scope_state_dependencies,
+    )
+    import minecraft_mod_ai.construction_behavior_state as state_module
+    monkeypatch.setattr(
+        state_module, "_rebind_state_stores", lambda p, sections: p.typed_plan_ir)
+    event = {
+        "event_id": "net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents#END_LEVEL_TICK",
+        "event_owner": "net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents",
+        "event_field": "END_LEVEL_TICK",
+        "parameters": ["net.minecraft.server.level.ServerLevel"],
+        "return_type": "void",
+    }
+
+    class RouterPreservingNative:
+        _mmm_callback_abi_preflight = {"events": [event]}
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            assert data_name == "resolve_cross_scope_dataflow"
+            return {"resolution": "independent_player_scope"}
+
+    plan = _plan([_variable("current_phase", "player"), _variable("world_stock", "world")])
+    scope = copy.deepcopy(plan.request_scope)
+    behavior = scope["behavior_requirements"][0]
+    behavior["trigger"] = "Player breaks a block"
+    behavior["state_reads"] = ["current_phase"]
+    behavior["state_writes"] = ["world_stock", "current_phase"]
+    original = replace(plan, request_scope=scope)
+    result = reconcile_cross_scope_state_dependencies(RouterPreservingNative(), original)
+    assert result.structured_sections == original.structured_sections
+    assert not result.request_scope["behavior_requirements"][0].get("event_binding")
+    assert result.request_scope["cross_scope_dataflow_decisions"]["current_phase"][
+        "resolution"] == "independent_player_scope"
+
+
+def test_inspected_world_tick_supersedes_unverified_owner_guess(monkeypatch):
+    from dataclasses import replace
+    from minecraft_mod_ai.construction_scope_join import (
+        reconcile_cross_scope_state_dependencies,
+    )
+    import minecraft_mod_ai.construction_behavior_state as state_module
+    monkeypatch.setattr(
+        state_module, "_rebind_state_stores", lambda p, sections: p.typed_plan_ir)
+    event = {
+        "event_id": "net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents#END_LEVEL_TICK",
+        "event_owner": "net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents",
+        "event_field": "END_LEVEL_TICK",
+        "parameters": ["net.minecraft.server.level.ServerLevel"],
+        "return_type": "void",
+    }
+
+    class Router:
+        _mmm_callback_abi_preflight = {"events": [event]}
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            assert data_name == "source_observation_kind"
+            return {"observation": "world_state"}
+
+    plan = _plan([_variable("current_phase", "player"), _variable("world_stock", "world")])
+    scope = copy.deepcopy(plan.request_scope)
+    b = scope["behavior_requirements"][0]
+    b["state_reads"] = ["current_phase"]
+    b["state_writes"] = ["current_phase", "world_stock"]
+    scope["cross_scope_dataflow_decisions"] = {
+        "current_phase": {
+            "original_owner": "player", "source_name": "current_phase",
+            "destination_owner": "world",
+            "resolution": "independent_player_scope",
+            "semantic_status": "model_authored_scope_join_unverified",
+        },
+    }
+    existing = replace(plan, request_scope=scope)
+    corrected = reconcile_cross_scope_state_dependencies(Router(), existing)
+    assert corrected.structured_sections["state_model"]["specification"]["variables"][0][
+        "owner"] == "world"
+    assert corrected.request_scope["cross_scope_dataflow_decisions"]["current_phase"][
+        "resolution"] == "same_shared_scope"
