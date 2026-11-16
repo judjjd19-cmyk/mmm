@@ -562,11 +562,36 @@ def _passing_gametest_xml(path: Path) -> dict[str, Any] | None:
     test_count = 0
     suite_count = 0
     failed = False
+    suite_stack: list[list[Any]] = []
     try:
-        for _event, element in ET.iterparse(path, events=('end',)):
+        for event, element in ET.iterparse(path, events=('start', 'end')):
             tag = element.tag.rsplit('}', 1)[-1]
+            if event == 'start':
+                if tag == 'testsuite':
+                    suite_stack.append([element, 0])
+                elif tag == 'testcase':
+                    # Count the testcase in every containing suite, including
+                    # parents that contain nested suites.
+                    if not suite_stack:
+                        return None
+                    for entry in suite_stack:
+                        entry[1] += 1
+                continue
             if tag in {'testsuite', 'testsuites'}:
-                suite_count += tag == 'testsuite'
+                if tag == 'testsuite':
+                    suite_count += 1
+                    if not suite_stack or suite_stack[-1][0] is not element:
+                        return None
+                    actual_in_suite = suite_stack.pop()[1]
+                else:
+                    actual_in_suite = test_count
+                declared = element.attrib.get('tests')
+                if declared is not None:
+                    try:
+                        if int(declared) != actual_in_suite:
+                            return None
+                    except ValueError:
+                        return None
                 for field in ('failures', 'errors', 'skipped'):
                     raw = element.attrib.get(field, '0')
                     try:
@@ -580,7 +605,7 @@ def _passing_gametest_xml(path: Path) -> dict[str, Any] | None:
             element.clear()
     except (ET.ParseError, OSError):
         return None
-    if failed or test_count <= 0 or suite_count <= 0:
+    if failed or suite_stack or test_count <= 0 or suite_count <= 0:
         return None
     return {'report_sha256': digest, 'test_count': test_count, 'suite_count': suite_count}
 

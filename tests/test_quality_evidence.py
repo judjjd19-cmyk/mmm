@@ -533,3 +533,16 @@ def test_quality_does_not_ignore_malformed_build_commands(tmp_path):
     evidence = _compile_call(compiled, design, inputs)
     assert "correctness" not in evidence
     assert "build" not in evidence
+
+@pytest.mark.parametrize("declared_count", ["0", "1", "3", "unknown"])
+def test_gametest_junit_claim_cannot_disagree_with_actual_testcase_nodes(
+    tmp_path: Path, declared_count: str
+) -> None:
+    design = _research_design()
+    compiled = _compile(design)
+    inputs = _baseline_inputs(tmp_path)
+    path = Path(inputs["build_report"]["gametest_report"])
+    original = path.read_text(encoding="utf-8")
+    path.write_text(original.replace('tests="2"', f'tests="{declared_count}"'), encoding="utf-8")
+    evidence = _compile_call(compiled, design, inputs)
+    assert "correctness" not in evidence
