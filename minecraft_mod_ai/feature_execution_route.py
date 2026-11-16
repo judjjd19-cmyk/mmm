@@ -27,12 +27,12 @@ def select_feature_execution_route(
     from .host_rule_source_plan import RuntimeSourcePlanner, bind_runtime_sources
     from .host_rule_provenance import RuleMissingRuntimeProducer
     from .source_owned_hook import _event_candidates_for_occurrence
+    from .source_runtime_values import required_live_runtime_reads
 
-    def missing_sources_without_callback(behavior_id, behavior):
-        # A missing source-site event must not erase the *different* duty to
-        # produce every runtime value the effect needs. Previously, 'continue'
-        # discarded those reads whenever no suitable event was indexed.
-        for state_name in dict.fromkeys(behavior.get("runtime_state_reads") or ()):
+    def missing_sources_without_callback(behavior_id, names):
+        # The authored configuration obligations are already recorded before
+        # event inspection; add only LIVE receiver duties here.
+        for state_name in names:
             if not isinstance(state_name, str) or not state_name.strip():
                 raise ValueError("FEATURE_EXECUTION_RUNTIME_READ_NAME_INVALID")
             obligations.append({
@@ -59,6 +59,26 @@ def select_feature_execution_route(
         # requested world/entity/item mutation was emitted. Route the whole
         # behavior to the host-owned mutation compiler instead of silently
         # accepting a rule that merely logs or reads the target.
+        read_names = tuple(dict.fromkeys(behavior.get("runtime_state_reads") or ()))
+        if any(not isinstance(name, str) or not name.strip()
+               for name in read_names):
+            raise ValueError("FEATURE_EXECUTION_RUNTIME_READ_NAME_INVALID")
+        live_reads = required_live_runtime_reads(behavior, runtime_bindings)
+        live_set = set(live_reads)
+        authored_reads = tuple(name for name in read_names if name not in live_set)
+        for name in authored_reads:
+            # A design-authored value is a producer job, not a vanilla getter
+            # and not a condition for admissibility of an event callback.
+            obligations.append({
+                "behavior_id": behavior_id,
+                "name": name,
+                "reason": "no_inspected_semantic_source",
+                "required_action": (
+                    "materialize an actual typed read-only value from original "
+                    "requirements and source-owned design data after binding "
+                    "the real callback; never invent a live API or scalar"
+                ),
+            })
         for state_name in dict.fromkeys(behavior.get("runtime_state_writes") or ()):
             if not isinstance(state_name, str) or not state_name.strip():
                 raise ValueError("FEATURE_EXECUTION_RUNTIME_WRITE_NAME_INVALID")
@@ -79,7 +99,7 @@ def select_feature_execution_route(
             obligations.append({"behavior_id": behavior_id,
                                 "reason": "no_inspected_callback",
                                 "required_action": "implement and register an actual callback/mixin hook"})
-            missing_sources_without_callback(behavior_id, behavior)
+            missing_sources_without_callback(behavior_id, live_reads)
             continue
         # A real callback that exposes a player or world is not automatically
         # the occurrence of the requested action. In the captured production
@@ -105,11 +125,12 @@ def select_feature_execution_route(
                     "semantically unrelated Fabric callback"
                 ),
             })
-            missing_sources_without_callback(behavior_id, behavior)
+            missing_sources_without_callback(behavior_id, live_reads)
             continue
         try:
+            live_requirement = {**behavior, "runtime_state_reads": live_reads}
             eligible, _ = bind_runtime_sources(
-                behavior, runtime_bindings, planner, occurrence_callbacks,
+                live_requirement, runtime_bindings, planner, occurrence_callbacks,
             )
         except RuleMissingRuntimeProducer as error:
             for missing in error.missing:
@@ -129,11 +150,10 @@ def select_feature_execution_route(
                                 "reason": "no_compatible_runtime_occurrence",
                                 "required_action": "materialize a callback with real receiver inputs"})
         else:
-            # This is eligibility to AUTHOR and verify a rule, not proof the
-            # rule has implemented the mechanic. RuleProgram still composes a
-            # typed predicate/effect using a checked event and rejects an
-            # unusable semantic runtime source. No source Java fallback.
-            grounded.append(behavior_id)
+            # All authored values still need materialized runtime producers.
+            # A matching live callback cannot certify their implementation.
+            if not authored_reads:
+                grounded.append(behavior_id)
     return {
         "route": "source_owned_java" if obligations else "typed_rule",
         "verified_behavior_ids": grounded,
