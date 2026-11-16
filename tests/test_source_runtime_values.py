@@ -971,3 +971,32 @@ def test_repair_cannot_replay_authored_data_as_native_or_writable_state(source_n
             callback_params=[{"name": "world", "type": "example.World"}],
             prior_plan=original, required_java_type="java.util.Map",
         )
+
+
+def test_runtime_live_classification_does_not_reject_authored_configuration():
+    from minecraft_mod_ai.source_runtime_values import required_live_runtime_reads
+    scope = behavior(reads=("authored_table", "verified_source", "world_game_time"))
+    bindings = {
+        "authored_table": {
+            "binding": "world_state",
+            "original_name": "authored_table",
+            "semantic_status": "host_classified_unbound_read",
+        },
+        "verified_source": {
+            "binding": "world_state",
+            "original_name": "verified_source",
+            "semantic_status": "host_native_runtime_owner",
+        },
+        "world_game_time": {
+            "binding": "world_state",
+            "original_name": "world_game_time",
+            "semantic_status": "host_classified_unbound_read",
+        },
+    }
+    # The first item remains a design/configuration candidate; both real
+    # runtime observations must have inspected producers on the callback.
+    assert required_live_runtime_reads(scope, bindings) == (
+        "verified_source", "world_game_time")
+    # Without an observed live source, a generic configuration label is not
+    # silently promoted to a native world read.
+    assert required_live_runtime_reads(behavior(reads=("authored_table",)), {}) == ()

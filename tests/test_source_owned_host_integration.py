@@ -125,9 +125,17 @@ def test_source_owned_runtime_producer_work_reaches_typed_handler(monkeypatch, m
         # This is the SAME source obligation, now detected in planning instead
         # of after a fabricated expression has been model-authored.
         from minecraft_mod_ai.host_rule_provenance import RuleMissingRuntimeProducer
+
+        class NoModelCalls:
+            def generate_structured_data(self, *args, **kwargs):
+                raise AssertionError("missing live runtime source must be rejected before model")
+            def generate_java_source(self, *args, **kwargs):
+                raise AssertionError("missing live runtime source must not reach source authoring")
+
         with pytest.raises(RuleMissingRuntimeProducer, match="RULE_RUNTIME_PRODUCER_REQUIRED") as raised:
-            compose_first_pass_java(Router(), spec, [], construction_context=context, behaviors=[behavior])
-        assert any(row["name"] == "required_limit" for row in raised.value.missing)
+            compose_first_pass_java(NoModelCalls(), spec, [],
+                                    construction_context=context, behaviors=[behavior])
+        assert {row["name"] for row in raised.value.missing} == {"required_limit"}
         return
     source = compose_first_pass_java(Router(), spec, [], construction_context=context, behaviors=[behavior])
     validate_registered_event_sources(source, [behavior], [event])
