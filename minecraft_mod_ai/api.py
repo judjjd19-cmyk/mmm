@@ -368,7 +368,7 @@ def _production_target_scope(session: "CompleteModAISession"):
         (getattr(session, "router", None), (
             "_mmm_requested_minecraft_version", "_mmm_requested_loader",
             "_mmm_target_adapter", "_mmm_deterministic_module_kinds",
-            "_mmm_production_platform_selection",
+            "_mmm_production_platform_selection", "_mmm_callback_abi_preflight",
         )),
         (getattr(session, "planner", None), ("adapter", "deterministic_module_kinds")),
     ):
@@ -539,10 +539,38 @@ def _preflight_production_construction(
             "Construction target preflight failed before production model work: "
             f"{type(exc).__name__}: {exc}"
         ) from exc
+    # Keep only the ABI and the small owner-identity subset. The 872K
+    # symbol index is NOT copied into the planner's long-lived context.
+    from .host_fabric_callback_abi import callback_interfaces
+    from .host_callback_state_context import (
+        _BASE_TYPES, _IDS, _KEYS, _LEVELS, _PLAYERS, _SOURCES,
+    )
+    indexed = context["symbols"]
+    owners = set((*_IDS, *_KEYS, *_LEVELS, *_PLAYERS, *_SOURCES,
+                  *_BASE_TYPES.values()))
+    queue = list(owners)
+    while queue:
+        scope_owner = queue.pop()
+        scope_class = indexed.get(scope_owner, {})
+        for parent in (scope_class.get("superclass"),
+                       *(scope_class.get("interfaces") or ())):
+            if isinstance(parent, str) and parent and parent not in owners:
+                owners.add(parent)
+                queue.append(parent)
+    source_evidence = {
+        key: row for key, row in indexed.items()
+        if row.get("owner") in owners
+    }
+    session.router._mmm_callback_abi_preflight = {
+        "events": callback_interfaces(indexed, side="COMMON"),
+        "symbols": source_evidence,
+        "context_id": resolved.context_id,
+    }
     print(
         f"CONSTRUCTION_TARGET_READY: minecraft={resolved.minecraft} "
         f"namespace={context['namespace']} java={resolved.java} "
-        f"symbols={len(context['symbols'])} context_id={resolved.context_id}",
+        f"symbols={len(context['symbols'])} context_id={resolved.context_id} "
+        f"inspected_events={len(session.router._mmm_callback_abi_preflight['events'])}",
         flush=True,
     )
 

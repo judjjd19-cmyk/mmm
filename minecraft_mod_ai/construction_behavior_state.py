@@ -436,6 +436,62 @@ def reconcile_behavior_state(router, plan):
                    typed_plan_ir=typed_plan)
 
 
+def bind_inspected_behavior_occurrences(router, plan):
+    """Bind real occurrence ABIs before choosing their state identity scope.
+
+    A missing runtime observation is independent SOURCE WORK, not proof that
+    a native event is unusable. SOURCE_REQUIRED remains source work; no hook
+    ID is ever invented and a requested UI action stays on its own producer.
+    """
+    inventory = getattr(router, "_mmm_callback_abi_preflight", None)
+    if not isinstance(inventory, dict) or not inventory.get("events"):
+        return plan
+    scope = deepcopy(plan.request_scope)
+    behaviors = scope.get("behavior_requirements")
+    if not isinstance(behaviors, (list, tuple)):
+        return plan
+    behaviors = [dict(row) if isinstance(row, dict) else row for row in behaviors]
+    from .source_owned_hook import choose_source_hook, SourceHookUnavailable
+    from .host_action_occurrence import select_original_player_action
+    from .source_occurrence_integrity import occurrence_family
+
+    changed = False
+    for behavior in behaviors:
+        if (not isinstance(behavior, dict) or behavior.get("event_binding")
+                or behavior.get("source_site_ref")
+                or not str(behavior.get("trigger") or "").strip()):
+            continue
+        if (occurrence_family(behavior) is None
+                and select_original_player_action(behavior) is not None):
+            continue
+        try:
+            chosen = choose_source_hook(router, behavior, inventory["events"])
+        except SourceHookUnavailable:
+            continue
+        behavior["event_binding"] = chosen["event_id"]
+        changed = True
+    if changed:
+        scope["behavior_requirements"] = behaviors
+    return replace(plan, request_scope=scope) if changed else plan
+
+
+def _verified_callback_owner_scopes(behavior, inventory, api):
+    """Owner identities proved by the selected ABI; unknown sources stay pending."""
+    event_id = str(behavior.get("event_binding") or "")
+    event = next((row for row in inventory["events"]
+                  if row.get("event_id") == event_id), None)
+    if event is None:
+        return None
+    from .host_callback_state_context import _identity
+    parameters = event.get("parameters") or ()
+    inputs = [(kind, "__mmmOwnerArg" + str(index))
+              for index, kind in enumerate(parameters)]
+    return {"server"} | {
+        owner for owner in ("world", "dimension", "player")
+        if _identity(api, inputs, owner) is not None
+    }
+
+
 def rebind_unreachable_callback_state_owners(router, plan):
     """Resolve stale model-authored UI/custom state scopes BEFORE Java jobs exist.
 
@@ -475,10 +531,54 @@ def rebind_unreachable_callback_state_owners(router, plan):
     variables = specification.get("variables")
     if not isinstance(variables, list):
         raise ValueError("CALLBACK_STATE_SCOPE_CANONICAL_VARIABLES_REQUIRED")
+    inventory = getattr(router, "_mmm_callback_abi_preflight", None)
+    api = None
+    if (isinstance(inventory, dict) and inventory.get("symbols")
+            and inventory.get("events")):
+        from .construction_file_api_evidence import FileAPIEvidence
+        api = FileAPIEvidence(
+            inventory["symbols"],
+            target_path="src/main/java/mmm/preflight/OwnerProbe.java",
+            owner="mmm.preflight.OwnerProbe",
+        )
+    # A scope is executable only when EVERY selected callback that reads or
+    # writes the same canonical variable can resolve the scope's identity.
+    # This is one shared owner contract; never globalize a per-player value
+    # because a model happened to choose an unrelated server tick.
+    available = {}
+    for row in variables:
+        if not isinstance(row, dict) or row.get("name") not in references:
+            continue
+        candidate_scopes = None
+        for behavior in behaviors:
+            if (not isinstance(behavior, dict)
+                    or row["name"] not in {
+                        *(behavior.get("state_reads") or ()),
+                        *(behavior.get("state_writes") or ()),
+                    }):
+                continue
+            observed = (
+                _verified_callback_owner_scopes(behavior, inventory, api)
+                if api is not None else None
+            )
+            if observed is not None:
+                candidate_scopes = (
+                    observed if candidate_scopes is None
+                    else candidate_scopes & observed
+                )
+        if candidate_scopes is not None:
+            available[row["name"]] = tuple(
+                owner for owner in CALLBACK_STATE_SCOPE_CHOICES
+                if owner in candidate_scopes
+            )
     unresolved = [
         row for row in variables
         if isinstance(row, dict) and row.get("name") in references
-        and row.get("owner") not in CALLBACK_STATE_REACHABLE_SCOPES
+        and (row.get("owner") not in CALLBACK_STATE_REACHABLE_SCOPES
+             or (row["name"] in available
+                 and row.get("owner") not in (
+                     *available[row["name"]], "global", "system"
+                 )))
     ]
     if not unresolved:
         return plan
@@ -509,12 +609,23 @@ def rebind_unreachable_callback_state_owners(router, plan):
                     "canonical_state_variable": row,
                     "original_owner_label": row["owner"],
                     "required_callback_uses": references[name],
-                    "verified_scope_choices": list(CALLBACK_STATE_SCOPE_CHOICES),
+                    "verified_scope_choices": list(
+                        available.get(name, CALLBACK_STATE_SCOPE_CHOICES)),
+                    "inspected_callback_ids": sorted({
+                        str(b.get("event_binding")) for b in behaviors
+                        if isinstance(b, dict)
+                        and name in {
+                            *(b.get("state_reads") or ()),
+                            *(b.get("state_writes") or ()),
+                        }
+                        and b.get("event_binding")
+                    }),
                     "custom_identity_option": "requires_runtime_owner",
                 }
+                choices = available.get(name, CALLBACK_STATE_SCOPE_CHOICES)
                 chosen = _choose(router, "owner", {
                     "type": "string",
-                    "enum": [*CALLBACK_STATE_SCOPE_CHOICES, "requires_runtime_owner"],
+                    "enum": [*choices, "requires_runtime_owner"],
                 }, context)
                 record = {
                     "name": name,
@@ -531,7 +642,8 @@ def rebind_unreachable_callback_state_owners(router, plan):
             if (not isinstance(record, dict) or record.get("name") != name
                     or record.get("original_owner") != row["owner"]
                     or record.get("resolved_scope") not in (
-                        *CALLBACK_STATE_SCOPE_CHOICES, "requires_runtime_owner")):
+                        *available.get(name, CALLBACK_STATE_SCOPE_CHOICES),
+                        "requires_runtime_owner")):
                 raise ValueError("CALLBACK_STATE_SCOPE_REPLAY_DRIFT: " + name)
             chosen = record["resolved_scope"]
             if chosen == "requires_runtime_owner":

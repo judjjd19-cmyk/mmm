@@ -1176,7 +1176,11 @@ def compile_authored_design(
         # A model's "FarmPlotScreen"-like UI label is not a runtime owner ID.
         # Re-author only the unreachable owner binding, with a closed choice
         # and a provenance ledger, before Java, Gradle or any source work.
-        from .construction_behavior_state import rebind_unreachable_callback_state_owners
+        from .construction_behavior_state import (
+            bind_inspected_behavior_occurrences,
+            rebind_unreachable_callback_state_owners,
+        )
+        plan = bind_inspected_behavior_occurrences(router, plan)
         plan = rebind_unreachable_callback_state_owners(router, plan)
         new_state = (
             plan.structured_sections.get("state_model", {})
