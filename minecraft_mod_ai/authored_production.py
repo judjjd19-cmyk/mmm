@@ -1180,6 +1180,12 @@ def compile_authored_design(
             bind_inspected_behavior_occurrences,
             rebind_unreachable_callback_state_owners,
         )
+        from .construction_scope_join import reconcile_cross_scope_state_dependencies
+        # Resolve world-valued writes from player-valued reads using the
+        # ORIGINAL meaning before freezing an occurrence callback. Otherwise
+        # the event picker can force a bogus global owner or pick an unrelated
+        # player action merely to make its receiver types line up.
+        plan = reconcile_cross_scope_state_dependencies(router, plan)
         plan = bind_inspected_behavior_occurrences(router, plan)
         plan = rebind_unreachable_callback_state_owners(router, plan)
         new_state = (
