@@ -477,8 +477,21 @@ def bind_inspected_behavior_occurrences(router, plan):
     from .source_occurrence_integrity import occurrence_family
 
     transferred = _respawn_transfer_state_names(plan.structured_sections)
+    state_vars = (
+        (plan.structured_sections.get("state_model") or {})
+        .get("specification", {}).get("variables") or ()
+    )
+    owners = {
+        row["name"]: row.get("owner")
+        for row in state_vars if isinstance(row, dict) and row.get("name")
+    }
+    # Ownership is a semantic property of canonical state, NOT something
+    # inferred by intersecting whatever unrelated callbacks the model picked.
+    # Check the existing state identity on every candidate BEFORE allowing a
+    # model to choose a callback. Never silently turn world/player state global.
+    from .structured_state_runtime import CALLBACK_STATE_REACHABLE_SCOPES
     api = None
-    if transferred and inventory.get("symbols"):
+    if inventory.get("symbols"):
         from .construction_file_api_evidence import FileAPIEvidence
         api = FileAPIEvidence(
             inventory["symbols"],
@@ -495,24 +508,33 @@ def bind_inspected_behavior_occurrences(router, plan):
         if (occurrence_family(behavior) is None
                 and select_original_player_action(behavior) is not None):
             continue
-        player_transfer_uses = transferred & {
+        state_names = {
             *(behavior.get("state_reads") or ()),
             *(behavior.get("state_writes") or ()),
         }
-        # Respawn transfer is an independently verified per-player storage
-        # promise. Never replace its actor with a server-global callback.
-        def preserves_transfer(event, *, row=behavior):
-            if not player_transfer_uses:
+        required_scopes = {
+            owners.get(name) for name in state_names
+            if owners.get(name) in CALLBACK_STATE_REACHABLE_SCOPES
+            and owners.get(name) not in {"server", "system", "global"}
+        }
+        if state_names & transferred:
+            required_scopes.add("player")
+        # Check all required owners together on ONE real callback. A Fabric
+        # server tick with a MinecraftServer input does not supply the owner
+        # identity for arbitrary per-world/per-player state. If no candidate
+        # can provide it, leave the original event as unbound source work.
+        def preserves_state_owners(event, *, row=behavior):
+            if not required_scopes:
                 return True
             if api is None:
                 return False
             scoped = _verified_callback_owner_scopes(
                 {**row, "event_binding": event["event_id"]}, inventory, api)
-            return scoped is not None and "player" in scoped
+            return scoped is not None and required_scopes <= scoped
         try:
             chosen = choose_source_hook(
                 router, behavior, inventory["events"],
-                contract_check=preserves_transfer if player_transfer_uses else None,
+                contract_check=preserves_state_owners if required_scopes else None,
             )
         except SourceHookUnavailable:
             continue
@@ -629,14 +651,30 @@ def rebind_unreachable_callback_state_owners(router, plan):
                 "CALLBACK_PLAYER_TRANSFER_OWNER_OCCURRENCE_INCOMPATIBLE: "
                 + row["name"]
             )
+    # A canonical owner is not a permission to change the meaning of state
+    # just because a selected callback lacks that receiver. Such a mismatch
+    # is a callback/source obligation, never an owner rebinding choice.
+    mismatched = [
+        row for row in variables
+        if isinstance(row, dict) and row.get("name") in references
+        and row.get("owner") in CALLBACK_STATE_REACHABLE_SCOPES
+        and row["name"] in available
+        and row.get("owner") not in (
+            *available[row["name"]], "global", "system"
+        )
+    ]
+    if mismatched:
+        raise ValueError(
+            "CALLBACK_BOUND_EVENT_STATE_OWNER_MISMATCH: "
+            + ", ".join(str(row["name"]) + " (" + str(row["owner"]) + ")"
+                        for row in mismatched)
+        )
+    # Only an *unrecognized* owner label needs a semantic owner decision.
+    # Already canonical world/player/dimension state is immutable here.
     unresolved = [
         row for row in variables
         if isinstance(row, dict) and row.get("name") in references
-        and (row.get("owner") not in CALLBACK_STATE_REACHABLE_SCOPES
-             or (row["name"] in available
-                 and row.get("owner") not in (
-                     *available[row["name"]], "global", "system"
-                 )))
+        and row.get("owner") not in CALLBACK_STATE_REACHABLE_SCOPES
     ]
     if not unresolved:
         return plan
