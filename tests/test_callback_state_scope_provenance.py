@@ -456,7 +456,7 @@ def test_cross_owner_world_effect_reconciles_shared_state_before_hook_inference(
             self.calls = []
         def generate_structured_data(self, role, messages, *, data_name, parameters):
             self.calls.append((data_name, messages))
-            assert data_name == "resolve_behavior_state_resolution"
+            assert data_name == "resolve_cross_scope_dataflow"
             assert parameters["properties"]["resolution"]["enum"] == [
                 "same_shared_scope", "independent_player_scope",
             ]
