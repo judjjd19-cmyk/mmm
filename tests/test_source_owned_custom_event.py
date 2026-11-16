@@ -487,3 +487,24 @@ def test_replay_requires_exact_receipt_name_and_canonical_bytes(tmp_path):
             project_root=tmp_path, symbols=SYMBOLS,
             behavior_ids=["buy_module"], package="example.generated",
         )
+
+def test_replay_rejects_symlinked_generated_source_even_when_bytes_match(tmp_path):
+    from minecraft_mod_ai.source_owned_custom_event import read_verified_custom_event_receipts
+    manifest = tmp_path / "src/main/resources/fabric.mod.json"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text(json.dumps({"schemaVersion": 1, "id": "custommod"}))
+    installed = materialize_verified_custom_event(
+        project_root=tmp_path, symbols=SYMBOLS,
+        source_site_ref="opaqueMethod", behavior_id="buy_module",
+        package="example.generated",
+    )
+    source_name = next(name for name in installed["files"] if "/mixin/" in name)
+    target = tmp_path / source_name
+    duplicate = target.with_name("identical-source.java")
+    target.rename(duplicate)
+    target.symlink_to(duplicate)
+    with pytest.raises(ValueError, match="SOURCE_SITE_MATERIALIZED_FILE_MISSING"):
+        read_verified_custom_event_receipts(
+            project_root=tmp_path, symbols=SYMBOLS,
+            behavior_ids=["buy_module"], package="example.generated",
+        )

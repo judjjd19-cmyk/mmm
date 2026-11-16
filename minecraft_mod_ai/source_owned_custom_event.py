@@ -327,6 +327,8 @@ def read_verified_custom_event_receipts(
     """
     root = Path(project_root).resolve()
     manifest = root / "src/main/resources/fabric.mod.json"
+    if manifest.is_symlink():
+        raise ValueError("SOURCE_SITE_FABRIC_MANIFEST_SYMLINK")
     if not manifest.is_file():
         return []
     config = json.loads(manifest.read_text(encoding="utf-8"))
@@ -393,8 +395,11 @@ def read_verified_custom_event_receipts(
         if len(entries) != 1 or entries[0] != manifest_entry:
             raise ValueError("SOURCE_SITE_MIXIN_ENVIRONMENT_MISMATCH")
         for name, contents in expected["files"].items():
-            path = (root / name).resolve()
-            if not path.is_relative_to(root) or not path.is_file():
+            expected_path = root / name
+            path = expected_path.resolve()
+            if (path != expected_path.absolute()
+                    or not path.is_relative_to(root)
+                    or not path.is_file()):
                 raise ValueError("SOURCE_SITE_MATERIALIZED_FILE_MISSING")
             if path.read_text(encoding="utf-8") != contents:
                 raise ValueError("SOURCE_SITE_MATERIALIZED_FILE_MISMATCH")
