@@ -526,3 +526,47 @@ def test_cross_owner_respawn_authority_is_not_rebound(monkeypatch):
 
     original = replace(plan, request_scope=scope, structured_sections=sections)
     assert reconcile_cross_scope_state_dependencies(NoModel(), original) is original
+
+
+def test_cross_scope_empty_existing_ledger_is_a_strict_noop():
+    """Empty and absent ledgers have identical semantics and checkpoint hashes."""
+    from dataclasses import replace
+    from minecraft_mod_ai.construction_scope_join import reconcile_cross_scope_state_dependencies
+
+    plan = _plan([_variable("current_phase", "player"), _variable("world_stock", "world")])
+    scope = copy.deepcopy(plan.request_scope)
+    scope["behavior_requirements"][0]["state_reads"] = ["current_phase"]
+    scope["behavior_requirements"][0]["state_writes"] = ["world_stock"]
+    scope["cross_scope_dataflow_decisions"] = {}
+    sections = copy.deepcopy(plan.structured_sections)
+    sections["persistence"] = {"specification": {"transfers": [{
+        "event": "player_respawn", "transfer_state_names": ["current_phase"],
+    }]}}
+    protected = replace(plan, request_scope=scope, structured_sections=sections)
+
+    class NoModel:
+        def generate_structured_data(self, *args, **kwargs):
+            raise AssertionError("Protected player identity must not be decided again")
+
+    before_hash = protected.calculate_hash()
+    assert reconcile_cross_scope_state_dependencies(NoModel(), protected) is protected
+    assert protected.calculate_hash() == before_hash
+
+
+def test_cross_scope_invalid_saved_decision_ledger_is_rejected_before_model():
+    from dataclasses import replace
+    from minecraft_mod_ai.construction_scope_join import reconcile_cross_scope_state_dependencies
+
+    plan = _plan([_variable("current_phase", "player"), _variable("world_stock", "world")])
+    scope = copy.deepcopy(plan.request_scope)
+    scope["behavior_requirements"][0]["state_reads"] = ["current_phase"]
+    scope["behavior_requirements"][0]["state_writes"] = ["world_stock"]
+    scope["cross_scope_dataflow_decisions"] = ["not", "a", "mapping"]
+    corrupted = replace(plan, request_scope=scope)
+
+    class NoModel:
+        def generate_structured_data(self, *args, **kwargs):
+            raise AssertionError("Invalid saved schema must be rejected first")
+
+    with pytest.raises(ValueError, match="CROSS_SCOPE_DATAFLOW_DECISIONS_INVALID"):
+        reconcile_cross_scope_state_dependencies(NoModel(), corrupted)
