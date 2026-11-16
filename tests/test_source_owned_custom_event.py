@@ -508,3 +508,35 @@ def test_replay_rejects_symlinked_generated_source_even_when_bytes_match(tmp_pat
             project_root=tmp_path, symbols=SYMBOLS,
             behavior_ids=["buy_module"], package="example.generated",
         )
+
+
+@pytest.mark.parametrize("failure_location", ["manifest", "receipt"])
+def test_event_materialization_rolls_back_even_if_atomic_write_raises_after_replace(
+    tmp_path, monkeypatch, failure_location
+):
+    import minecraft_mod_ai.source_owned_custom_event as impl
+    manifest = tmp_path / "src/main/resources/fabric.mod.json"
+    manifest.parent.mkdir(parents=True)
+    original = '{"schemaVersion":1,"id":"custommod"}'
+    manifest.write_text(original)
+    original_writer = impl._atomic_write
+    expected = _plan()
+
+    def post_replace_failure(path, contents):
+        original_writer(path, contents)
+        if (failure_location == "manifest" and path == manifest) or (
+            failure_location == "receipt" and "source-producers" in str(path)
+        ):
+            raise OSError("failure after atomic rename")
+
+    monkeypatch.setattr(impl, "_atomic_write", post_replace_failure)
+    with pytest.raises(OSError, match="failure after atomic rename"):
+        materialize_verified_custom_event(
+            project_root=tmp_path, symbols=SYMBOLS,
+            source_site_ref="opaqueMethod", behavior_id="buy_module",
+            package="example.generated",
+        )
+    assert manifest.read_text() == original
+    assert all(not (tmp_path / name).exists() for name in expected["files"])
+    receipt_folder = tmp_path / ".mmm/source-producers"
+    assert not receipt_folder.exists() or not list(receipt_folder.glob("*.json"))

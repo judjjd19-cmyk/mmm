@@ -291,24 +291,46 @@ def materialize_verified_custom_event(
         if not receipt_path.exists():
             changes.append((receipt_path, expected_receipt))
         original_manifest = manifest.read_text(encoding="utf-8")
-        completed = []
         try:
             for path, contents in changes:
                 _atomic_write(path, contents)
-                completed.append((path, contents))
-        except BaseException:
-            for path, contents in reversed(completed):
+        except BaseException as write_error:
+            # The atomic rename may succeed and THEN raise (e.g. when the
+            # caller observes a post-write I/O failure). The path will never
+            # appear in a "completed" list in that case; inspect ALL intended
+            # writes instead of rolling back only returned calls.
+            rollback_errors = []
+            for path, contents in reversed(changes):
                 try:
-                    if path.read_text(encoding="utf-8") != contents:
-                        continue  # Never erase another writer's divergent data.
                     if path == manifest:
-                        _atomic_write(manifest, original_manifest)
-                    else:
+                        actual = path.read_text(encoding="utf-8")
+                        if actual == original_manifest:
+                            continue
+                        if actual != contents:
+                            raise ValueError("manifest changed to unknown bytes")
+                        _atomic_write(path, original_manifest)
+                    elif path.exists() or path.is_symlink():
+                        if path.is_symlink() or path.read_text(encoding="utf-8") != contents:
+                            raise ValueError("new source changed to unknown bytes")
                         path.unlink()
-                except OSError:
-                    # The original write error is authoritative; a failed
-                    # cleanup is detectable by receipt/source revalidation.
-                    pass
+                except BaseException as rollback_error:
+                    rollback_errors.append((str(path), str(rollback_error)))
+            # Never report a successful rollback without checking the bytes.
+            for path, _contents in changes:
+                try:
+                    restored = (
+                        path.read_text(encoding="utf-8") == original_manifest
+                        if path == manifest else
+                        not path.exists() and not path.is_symlink()
+                    )
+                    if not restored:
+                        raise ValueError("rollback did not restore original state")
+                except BaseException as rollback_error:
+                    rollback_errors.append((str(path), str(rollback_error)))
+            if rollback_errors:
+                raise ValueError(
+                    "SOURCE_SITE_WRITE_ROLLBACK_UNCERTAIN: " + repr(rollback_errors)
+                ) from write_error
             raise
         fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
     return result
