@@ -99,24 +99,19 @@ def test_source_patch_failed_rollback_reports_uncertain_workspace(
     before_first = first.read_bytes()
     before_second = second.read_bytes()
     original_commit = source_patch_module._commit_staged_path
-    original_write_bytes = Path.write_bytes
     calls = 0
 
     def fail_second(path: Path, after: bytes | None) -> None:
         nonlocal calls
+        if path == first and after == before_first:
+            raise OSError("synthetic rollback failure")
         calls += 1
         if calls == 2:
             raise OSError("synthetic commit failure")
         original_commit(path, after)
 
-    def fail_first_restore(path: Path, data: bytes) -> int:
-        if path == first and data == before_first:
-            raise OSError("synthetic rollback failure")
-        return original_write_bytes(path, data)
-
     monkeypatch.setenv("MMM_SOURCE_PATCH_WORKERS", "1")
     monkeypatch.setattr(source_patch_module, "_commit_staged_path", fail_second)
-    monkeypatch.setattr(Path, "write_bytes", fail_first_restore)
     patcher = TransactionalSourcePatcher(tmp_path)
     with pytest.raises(SourcePatchError) as caught:
         patcher.apply(
@@ -361,3 +356,36 @@ def test_qwen_tool_parser_tolerates_invalid_json_in_unknown_or_array_parameter()
     assert "invalid_json" in calls[0].arguments
 
 
+
+
+def test_failed_commit_after_a_write_is_not_misreported_as_rolled_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = tmp_path / "src/main/java/First.java"
+    second = tmp_path / "src/main/java/Second.java"
+    first.parent.mkdir(parents=True)
+    first.write_text("class First {}")
+    second.write_text("class Second {}")
+    before_first, before_second = first.read_bytes(), second.read_bytes()
+    original_commit = source_patch_module._commit_staged_path
+    calls = 0
+
+    def fail_after_writing(path: Path, after: bytes | None):
+        nonlocal calls
+        calls += 1
+        original_commit(path, after)
+        if calls == 2:
+            raise OSError("failure after replacement")
+
+    monkeypatch.setenv("MMM_SOURCE_PATCH_WORKERS", "1")
+    monkeypatch.setattr(source_patch_module, "_commit_staged_path", fail_after_writing)
+    with pytest.raises(SourcePatchError) as caught:
+        TransactionalSourcePatcher(tmp_path).apply([
+            {"operation": "replace", "path": "src/main/java/First.java",
+             "expected_sha256": sha256_bytes(before_first), "content": "class First { int a; }"},
+            {"operation": "replace", "path": "src/main/java/Second.java",
+             "expected_sha256": sha256_bytes(before_second), "content": "class Second { int b; }"},
+        ])
+    assert caught.value.workspace_impact == "uncertain"
+    assert first.read_bytes() == before_first
+    assert second.read_bytes() != before_second

@@ -356,11 +356,13 @@ class TransactionalSourcePatcher:
             original = originals[path]
             try:
                 if original is None:
-                    if path.exists():
-                        path.unlink()
+                    if path.exists() or path.is_symlink():
+                        _commit_staged_path(path, None)
                 else:
-                    path.parent.mkdir(parents=True, exist_ok=True)
-                    path.write_bytes(original)
+                    # Rollback must be as atomic as the original write. Direct
+                    # write_bytes can leave a half-restored Java file after a
+                    # crash or disk-write error.
+                    _commit_staged_path(path, original)
             except BaseException as exc:
                 rollback_errors.append((path, exc))
         return rollback_errors
@@ -376,6 +378,24 @@ class TransactionalSourcePatcher:
             return
         committed_order = [path for path, _after in ordered_staged if path in committed]
         rollback_errors = self._rollback_committed(committed_order, originals)
+        # Even the path whose commit raised may have been replaced before the
+        # error surfaced. Verify every touched path, not just those marked
+        # committed. Report an uncertain workspace if a byte differs.
+        for path, _after in ordered_staged:
+            original = originals[path]
+            try:
+                if original is None:
+                    unchanged = not path.exists() and not path.is_symlink()
+                else:
+                    unchanged = (
+                        path.is_file() and not path.is_symlink()
+                        and path.read_bytes() == original
+                    )
+                if not unchanged:
+                    rollback_errors.append((
+                        path, RuntimeError("rollback bytes differ from original")))
+            except BaseException as exc:
+                rollback_errors.append((path, exc))
         first_error = next(errors[path] for path, _after in ordered_staged if path in errors)
         if rollback_errors:
             rollback_path, rollback_error = rollback_errors[0]
