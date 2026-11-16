@@ -41,6 +41,63 @@ def _incompatible_edges(behaviors, variables):
     return edges
 
 
+def _decide_shared_owner(router, plan, row, dependency, relevant_uses, destination):
+    """One small, source-grounded decision; never a compiler-success heuristic."""
+    from .fixed_template_generation import _validate_native_arguments
+    import json
+
+    context = {
+        "original_user_request": plan.requested_prompt,
+        "source_state": row,
+        "dependent_world_writes": dependency,
+        "all_uses_of_source_state": relevant_uses,
+        "potential_shared_scope": destination,
+        "identity_constraint": (
+            "A single world/dimension value cannot use an arbitrary player's "
+            "state. Preserve per-player identity unless source requirements "
+            "actually define the value as shared by the destination."
+        ),
+    }
+    schema = {
+        "type": "object",
+        "properties": {
+            "resolution": {
+                "type": "string",
+                "enum": ["same_shared_scope", "independent_player_scope"],
+            },
+        },
+        "required": ["resolution"],
+        "additionalProperties": False,
+    }
+    response = router.generate_structured_data(
+        "planner", [
+            {"role": "system", "content": (
+                "Resolve exactly ONE state-ownership dependency using the "
+                "ORIGINAL user request and every listed consumer. "
+                "same_shared_scope is correct ONLY if the source state has "
+                "one common value for all players in the same world/dimension "
+                "and has NO independently player-specific writer. "
+                "independent_player_scope is required if the value can vary "
+                "by player, another behavior changes it for an individual "
+                "player, or the source does not establish shared semantics. "
+                "Never select solely to make the code compile. "
+                "No Java code and no invented aggregation policy."
+            )},
+            {"role": "user", "content": json.dumps(context, ensure_ascii=False)},
+        ],
+        data_name="resolve_cross_scope_dataflow",
+        parameters=schema,
+    )
+    choice = _validate_native_arguments(response, schema)["resolution"]
+    return {
+        "original_owner": "player",
+        "source_name": row["name"],
+        "destination_owner": destination,
+        "resolution": choice,
+        "semantic_status": "model_authored_scope_join_unverified",
+    }
+
+
 def reconcile_cross_scope_state_dependencies(router, plan):
     """Resolve *semantic* owner disagreement before event ABI selection.
 
@@ -107,62 +164,36 @@ def reconcile_cross_scope_state_dependencies(router, plan):
             continue
         decision = existing.get(source)
         if decision is None:
-            context = {
-                "original_user_request": plan.requested_prompt,
-                "source_state": row,
-                "dependent_world_writes": dependency,
-                "all_uses_of_source_state": relevant_uses,
-                "potential_shared_scope": destination,
-                "identity_constraint": (
-                    "A single world/dimension state cannot take an arbitrary "
-                    "player's value. A player-specific requirement needs a real "
-                    "player event or a source-defined aggregation, not a "
-                    "silent scope conversion."
-                ),
-            }
-            from .fixed_template_generation import _validate_native_arguments
-            import json
-            schema = {
-                "type": "object",
-                "properties": {
-                    "resolution": {
-                        "type": "string",
-                        "enum": ["same_shared_scope", "independent_player_scope"],
-                    },
-                },
-                "required": ["resolution"],
-                "additionalProperties": False,
-            }
-            answer = router.generate_structured_data(
-                "planner", [
-                    {"role": "system", "content": (
-                        "Resolve exactly ONE canonical state ownership dependency "
-                        "using the ORIGINAL user request and every listed consumer. "
-                        "Choose same_shared_scope ONLY when the source state's value "
-                        "is common to that world/dimension, with no independent "
-                        "per-player value required by any behavior; its owner can "
-                        "then become potential_shared_scope without losing meaning. "
-                        "Choose independent_player_scope when each player may have "
-                        "a different value, any behavior requires that individual "
-                        "identity, or evidence is insufficient. The latter requires "
-                        "a real player occurrence or an explicitly designed "
-                        "aggregation for a world write. NEVER choose merely to "
-                        "silence a compiler error or minimize task count. "
-                        "Do not author Java or fabricate a reducer."
-                    )},
-                    {"role": "user", "content": json.dumps(context, ensure_ascii=False)},
-                ],
-                data_name="resolve_cross_scope_dataflow",
-                parameters=schema,
+            # Save each cross-owner decision with the exact source, consumer
+            # graph and target. A restart must not spend model calls repeating
+            # an accepted choice or replay a stale owner decision.
+            from .construction_behavior_checkpoint import BehaviorPlanningCheckpoint
+            from .construction_direct_writer import (
+                _digest, _read_checkpoint, _save_checkpoint,
             )
-            resolution = _validate_native_arguments(answer, schema)["resolution"]
-            decision = {
-                "original_owner": "player",
-                "source_name": source,
-                "destination_owner": destination,
-                "resolution": resolution,
-                "semantic_status": "model_authored_scope_join_unverified",
-            }
+            import json
+
+            checkpoint = BehaviorPlanningCheckpoint(scope, router)
+            identity = _digest({
+                "schema": "mmm/cross-scope-dataflow-v1",
+                "request": plan.requested_prompt,
+                "variable": row,
+                "dependencies": dependency,
+                "all_uses": relevant_uses,
+                "destination": destination,
+            })
+            path = (checkpoint.root / "cross-scope-dataflow" / (identity + ".json")
+                    if checkpoint.enabled else None)
+            with checkpoint.claim():
+                stored = _read_checkpoint(path, identity) if path is not None else {}
+                decision = json.loads(stored["decision"]) if "decision" in stored else None
+                if decision is None:
+                    decision = _decide_shared_owner(
+                        router, plan, row, dependency, relevant_uses, destination)
+                    if path is not None:
+                        _save_checkpoint(path, identity, {
+                            "decision": json.dumps(decision, ensure_ascii=False, sort_keys=True),
+                        })
             existing[source] = decision
         if (not isinstance(decision, dict)
                 or decision.get("source_name") != source
