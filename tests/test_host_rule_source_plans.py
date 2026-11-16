@@ -66,6 +66,60 @@ def test_fallback_declaration_index_preserves_same_source_identity():
     assert indexed[ALIEN]["source_hash"] == hashlib.sha256(SOURCE.encode()).hexdigest()
 
 
+
+def test_host_noun_navigation_and_terminal_getter_share_exact_lowering_policy():
+    from minecraft_mod_ai.host_rule_source_plan import (
+        RuntimeSourcePlanner, materialize_runtime_sources,
+    )
+
+    server, level = "example.Server", "example.Level"
+    symbols = {
+        server: {"kind": "CLASS", "owner": server, "access": 1},
+        level: {"kind": "CLASS", "owner": level, "access": 1},
+        "world": {"kind": "METHOD", "owner": server, "name": "overworld",
+                  "access": 1, "parameters": [], "return_type": level},
+        "time": {"kind": "METHOD", "owner": level, "name": "getGameTime",
+                 "access": 1, "parameters": [], "return_type": "long"},
+        "bad": {"kind": "METHOD", "owner": server, "name": "deleteWorld",
+                "access": 1, "parameters": [], "return_type": level},
+    }
+    planner = RuntimeSourcePlanner(symbols)
+    paths = planner.plans("game_time", [server])
+    assert [path["symbol_refs"] for path in paths] == [["world", "time"]]
+    p = RuleProgram(symbols, [{"name": "server", "type": server}],
+                    {"behavior_id": "checked-navigation"},
+                    owner="example.Bridge", target_path="src/main/java/example/Bridge.java")
+    with pytest.raises(ValueError, match="RULE_OBSERVATION_CALL_REQUIRED"):
+        p.value("call", [p.inputs[0]], symbol_ref="world")
+    with pytest.raises(ValueError, match="RULE_OBSERVATION_NAVIGATION_FORBIDDEN"):
+        p.observation_navigation("bad", p.inputs[0])
+    values, selected = materialize_runtime_sources(
+        None, p, {"game_time": paths})
+    assert selected["game_time"]["symbol_refs"] == ["world", "time"]
+    assert p.kind(values["game_time"]) == "long"
+    assert "overworld()" in p.declarations()
+    assert "getGameTime()" in p.declarations()
+    assert len(p.behavior["runtime_source_guards"]) == 2
+
+
+def test_mutating_getter_name_not_accepted_as_runtime_observation():
+    from minecraft_mod_ai.host_rule_source_plan import RuntimeSourcePlanner
+    server, level = "example.Server", "example.Level"
+    symbols = {
+        server: {"kind": "CLASS", "owner": server, "access": 1},
+        level: {"kind": "CLASS", "owner": level, "access": 1},
+        "bad": {"kind": "METHOD", "owner": server, "name": "getOrCreateWorld",
+                "access": 1, "parameters": [], "return_type": level},
+        "time": {"kind": "METHOD", "owner": level, "name": "getGameTime",
+                 "access": 1, "parameters": [], "return_type": "long"},
+    }
+    assert RuntimeSourcePlanner(symbols).plans("game_time", [server]) == []
+    p = RuleProgram(symbols, [{"name": "server", "type": server}], {},
+                    owner="example.Bridge", target_path="src/main/java/example/Bridge.java")
+    with pytest.raises(ValueError, match="RULE_OBSERVATION_CALL_REQUIRED"):
+        p.value("call", [p.inputs[0]], symbol_ref="bad")
+
+
 def test_host_builds_complete_multihop_path_without_operation_by_operation_search():
     from minecraft_mod_ai.host_rule_source_plan import RuntimeSourcePlanner
     symbols = production_index()

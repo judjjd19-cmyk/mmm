@@ -20,6 +20,57 @@ from .java_operation_ir import PRIMITIVES, parameter_types
 
 MAX_OBSERVER_HOPS = 3
 
+# These rules are shared by discovery AND lowering. A checked ABI proves
+# type/access/arity, not purity: never treat arbitrary no-arg methods as reads.
+_READ_PREFIXES = ("get", "is", "has", "can", "should", "read", "peek")
+_READ_NAMES = frozenset({
+    "size", "contains", "containsKey", "containsValue", "count",
+    "length", "indexOf", "lastIndexOf", "equals", "matches",
+    "startsWith", "endsWith", "isEmpty",
+})
+_EFFECT_PREFIXES = (
+    "set", "add", "remove", "delete", "clear", "reset", "reload",
+    "load", "unload", "save", "write", "put", "spawn", "tick",
+    "update", "advance", "start", "stop", "close", "open",
+    "init", "create", "destroy", "mutate", "apply", "compute",
+    "change", "mark", "fire", "trigger", "send", "broadcast",
+    "schedule", "register", "unregister", "enable", "disable",
+)
+# JavaBean-like names do not themselves establish absence of mutations.
+_MUTATING_READ_NAMES = ("getOrCreate", "getAnd", "getOrCompute", "getOrLoad",
+                        "getOrAdd", "getOrInitialize", "getOrRegister")
+
+
+def is_inspected_read_query(row):
+    if row.get("kind") != "METHOD":
+        return False
+    name = str(row.get("name") or "")
+    return (bool(name)
+            and not name.startswith(_MUTATING_READ_NAMES)
+            and (name.startswith(_READ_PREFIXES) or name in _READ_NAMES))
+
+
+def is_inspected_noun_navigation(row, symbols):
+    """Allow a host-selected, checked object receiver step, never a generic rule call.
+
+    Java signature inspection cannot prove purity. Fail closed for methods with
+    mutating names; restrict this capability to host-owned complete source paths.
+    """
+    if row.get("kind") != "METHOD" or not int(row.get("access", 0)) & 1:
+        return False
+    name, output = str(row.get("name") or ""), row.get("return_type")
+    if (not name or not name.isidentifier()
+            or is_inspected_read_query(row)
+            or name.startswith(_EFFECT_PREFIXES + _MUTATING_READ_NAMES)
+            or row.get("static") or int(row.get("access", 0)) & 8
+            or parameter_types(row) or row.get("throws")
+            or not isinstance(output, str) or output in PRIMITIVES
+            or output == "java.lang.Class"
+            or output.startswith(("java.lang.reflect.", "java.lang.invoke."))
+            or symbols.get(output, {}).get("kind") not in {"CLASS", "INTERFACE"}):
+        return False
+    return True
+
 
 class RuntimeSourcePlanner:
     def __init__(self, symbols):
@@ -40,24 +91,11 @@ class RuntimeSourcePlanner:
                 continue
             if row.get("return_type") in {None, "void"}:
                 continue
-            if kind == "METHOD" and not (
-                    str(row.get("name") or "").startswith(("get", "is", "has", "can", "read", "peek"))
-                    or row.get("name") in {"size", "length", "count"}):
-                # A real callback receiver can expose an intermediate owner
-                # through a noun-named zero-argument method (not necessarily
-                # getX). Keep it as navigation only: it cannot satisfy a
-                # runtime observation unless a checked terminal accessor on
-                # its returned type supplies the complete semantic value.
-                output = row.get("return_type")
-                if (not (row.get("static") or int(row.get("access", 0)) & 8)
-                        and not parameter_types(row)
-                        and isinstance(output, str)
-                        and output not in PRIMITIVES
-                        and output in symbols
-                        and symbols[output].get("kind") in {"CLASS", "INTERFACE"}
-                        and output != "java.lang.Class"
-                        and not output.startswith((
-                            "java.lang.reflect.", "java.lang.invoke."))):
+            if kind == "METHOD" and not is_inspected_read_query(row):
+                # Navigation cannot itself certify the requested observation.
+                # Lowering uses precisely the same check, avoiding paths that
+                # are discovered successfully but fail during code emission.
+                if is_inspected_noun_navigation(row, symbols):
                     self.navigation[row["owner"]].append((ref, row))
                 continue
             if row.get("static") or int(row.get("access", 0)) & 8:
@@ -290,10 +328,18 @@ def materialize_runtime_sources(router, program, source_plans):
             prefix = (*prefix, ref)
             identity = (choice["input_index"], prefix)
             if identity not in shared:
-                shared[identity] = program.value(
-                    "call" if symbol["kind"] == "METHOD" else "field",
-                    [value] if value is not None else operands,
-                    symbol_ref=ref, purpose="Runtime read: " + name)
+                if is_inspected_noun_navigation(symbol, program.symbols):
+                    if value is None or len(prefix) == len(choice["symbol_refs"]):
+                        raise RuleMissingRuntimeProducer(
+                            program.behavior.get("behavior_id", ""),
+                            [{"name": name, "reason": "incomplete_noun_navigation"}])
+                    shared[identity] = program.observation_navigation(
+                        ref, value, purpose="Runtime receiver: " + name)
+                else:
+                    shared[identity] = program.value(
+                        "call" if symbol["kind"] == "METHOD" else "field",
+                        [value] if value is not None else operands,
+                        symbol_ref=ref, purpose="Runtime read: " + name)
             value = shared[identity]
         if choice.get("entity_owner"):
             require_receiver(value)

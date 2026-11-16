@@ -84,18 +84,9 @@ class RuleProgram:
                 or row["owner"] == "net.fabricmc.fabric.api.event.Event"):
             raise ValueError("RULE_EVENT_DISPATCH_FORBIDDEN")
         if row.get("kind") == "METHOD" and not effect:
-            name = str(row.get("name", ""))
-            # Collection and value queries often carry parameters and do not
-            # use JavaBean getter names. They are observation APIs, not
-            # gameplay mutations; type/arity/access are still checked by IR.
-            pure_queries = {
-                "size", "contains", "containsKey", "containsValue", "count",
-                "length", "indexOf", "lastIndexOf", "equals", "matches",
-                "startsWith", "endsWith", "isEmpty",
-            }
-            if not (name.startswith(("get", "is", "has", "can", "should", "read", "peek"))
-                    or name in pure_queries):
-                raise ValueError("RULE_OBSERVATION_CALL_REQUIRED: " + name)
+            from .host_rule_source_plan import is_inspected_read_query
+            if not is_inspected_read_query(row):
+                raise ValueError("RULE_OBSERVATION_CALL_REQUIRED: " + str(row.get("name") or ""))
         if constructor and row.get("kind") != "CONSTRUCTOR":
             raise ValueError("RULE_CONSTRUCTOR_REQUIRED")
         if any(self.checker.checked_exception(kind) for kind in row.get("throws", ())):
@@ -123,6 +114,32 @@ class RuleProgram:
         args = ", ".join("((" + kind + ") " + value + ")"
                          for kind, value in zip(parameter_types(row), sources))
         return receiver + ("" if op == "new" else "." + identifier(row["name"])) + "(" + args + ")"
+
+    def observation_navigation(self, reference, receiver, *, purpose=""):
+        """Lower an inspected intermediate receiver in a host-owned source plan.
+
+        This is intentionally NOT an option on value(): a model-selected
+        expression can only invoke ordinary read queries, while the host may
+        traverse a checked noun receiver along a complete observation path.
+        """
+        from .host_rule_source_plan import is_inspected_noun_navigation
+        row = self.checker.symbol(reference)
+        if not is_inspected_noun_navigation(row, self.symbols):
+            raise ValueError("RULE_OBSERVATION_NAVIGATION_FORBIDDEN: " + str(row.get("name") or ""))
+        # Preserve every normal Java ABI, exception, access and state guard.
+        self._state(row, effect=False)
+        if (row["owner"].startswith("net.fabricmc.fabric.api.event.")
+                or row["owner"] == "net.fabricmc.fabric.api.event.Event"):
+            raise ValueError("RULE_EVENT_DISPATCH_FORBIDDEN")
+        refs = [receiver]
+        attrs = {"symbol_ref": reference}
+        kind = self._infer("call", refs, attrs)
+        if kind == "void":
+            raise ValueError("RULE_VALUE_VOID")
+        return self._store("call", refs, attrs, kind,
+                           self._invocation("call", row, refs),
+                           generic=row.get("generic_return_type", ""),
+                           purpose=purpose)
 
     def value(self, op, refs=(), *, purpose="", **attrs):
         generic = ""
