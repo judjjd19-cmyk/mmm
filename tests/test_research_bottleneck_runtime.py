@@ -239,3 +239,38 @@ def test_gradle_hot_path_uses_daemon_build_cache_and_optional_configuration_cach
     assert "--daemon" in values
     assert values.count("--build-cache") == 1
     assert "--configuration-cache" in values
+
+
+def test_cpu_coalescer_missing_producer_result_never_hangs(monkeypatch):
+    monkeypatch.setenv("MMM_CPU_RETRIEVAL_MAX_WAIT_SECONDS", "5")
+    batcher = cpu_perf._CoalescingBatcher(lambda group: None, name="mmm-unfulfilled-coalescer")
+    with pytest.raises(RuntimeError, match="CPU_RETRIEVAL_BATCH_RESULT_MISSING"):
+        batcher.submit(cpu_perf._BatchRequest(
+            key=("same",), adapter=None, payload="x", future=Future()))
+
+
+def test_cpu_coalescer_grouping_error_unblocks_waiting_request(monkeypatch):
+    monkeypatch.setenv("MMM_CPU_RETRIEVAL_MAX_WAIT_SECONDS", "5")
+    batcher = cpu_perf._CoalescingBatcher(lambda group: None, name="mmm-invalid-key-coalescer")
+    with pytest.raises(TypeError):
+        batcher.submit(cpu_perf._BatchRequest(
+            key=(["unhashable"],), adapter=None, payload="x", future=Future()))
+
+
+def test_cpu_retrieval_float_config_rejects_nan_and_infinity(monkeypatch):
+    from minecraft_mod_ai.research_perf_common import env_float
+    for bad in ("nan", "inf", "-inf"):
+        monkeypatch.setenv("MMM_CPU_RETRIEVAL_BATCH_WAIT_MS", bad)
+        assert env_float("MMM_CPU_RETRIEVAL_BATCH_WAIT_MS", 1.5) == 1.5
+
+
+def test_cpu_coalescer_refuses_missing_worker():
+    batcher = cpu_perf._CoalescingBatcher(
+        lambda group: None, name="mmm-worker-liveness-coalescer")
+    class DeadWorker:
+        def is_alive(self):
+            return False
+    batcher._thread = DeadWorker()
+    with pytest.raises(RuntimeError, match="CPU_RETRIEVAL_WORKER_UNAVAILABLE"):
+        batcher.submit(cpu_perf._BatchRequest(
+            key=("same",), adapter=None, payload="x", future=Future()))

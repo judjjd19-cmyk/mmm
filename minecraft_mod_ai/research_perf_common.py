@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import os
 import sqlite3
 
@@ -21,6 +22,8 @@ def env_float(name: str, default: float, *, minimum: float = 0.0) -> float:
     try:
         value = float(raw) if raw else float(default)
     except ValueError:
+        value = float(default)
+    if not math.isfinite(value):
         value = float(default)
     return max(minimum, value)
 

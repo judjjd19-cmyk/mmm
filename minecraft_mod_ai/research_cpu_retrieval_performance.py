@@ -13,7 +13,7 @@ import threading
 import time
 from collections import defaultdict
 from collections.abc import Callable, Sequence
-from concurrent.futures import Future
+from concurrent.futures import Future, TimeoutError as FutureTimeoutError
 from dataclasses import dataclass
 from functools import wraps
 from typing import Any
@@ -38,8 +38,29 @@ class _CoalescingBatcher:
         self._thread.start()
 
     def submit(self, request: _BatchRequest) -> Any:
+        """Do not wait indefinitely when the coalescing worker cannot finish."""
+        if not self._thread.is_alive():
+            raise RuntimeError("CPU_RETRIEVAL_WORKER_UNAVAILABLE")
+        max_wait = env_int(
+            "MMM_CPU_RETRIEVAL_MAX_WAIT_SECONDS", 300, minimum=1, maximum=3600)
+        deadline = time.monotonic() + max_wait
         self._queue.put(request)
-        return request.future.result()
+        while True:
+            if request.future.done():
+                return request.future.result()
+            if not self._thread.is_alive():
+                request.future.cancel()
+                raise RuntimeError("CPU_RETRIEVAL_WORKER_DIED")
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                request.future.cancel()
+                raise TimeoutError("CPU_RETRIEVAL_BATCH_DEADLINE_EXCEEDED")
+            try:
+                return request.future.result(timeout=min(remaining, 0.25))
+            except FutureTimeoutError:
+                if request.future.done():
+                    return request.future.result()
+
 
     def _run(self) -> None:
         wait_seconds = env_float("MMM_CPU_RETRIEVAL_BATCH_WAIT_MS", 1.5) / 1000.0
@@ -56,16 +77,33 @@ class _CoalescingBatcher:
                     batch.append(self._queue.get(timeout=remaining))
                 except queue.Empty:
                     break
-            groups: dict[tuple[Any, ...], list[_BatchRequest]] = defaultdict(list)
-            for item in batch:
-                groups[item.key].append(item)
-            for group in groups.values():
-                try:
-                    self._process(group)
-                except BaseException as exc:
-                    for item in group:
-                        if not item.future.done():
-                            item.future.set_exception(exc)
+            try:
+                groups: dict[tuple[Any, ...], list[_BatchRequest]] = defaultdict(list)
+                for item in batch:
+                    if not item.future.cancelled():
+                        groups[item.key].append(item)
+                for group in groups.values():
+                    try:
+                        self._process(group)
+                        # Every accepted request must produce a result.
+                        for item in group:
+                            if not item.future.done():
+                                item.future.set_exception(
+                                    RuntimeError("CPU_RETRIEVAL_BATCH_RESULT_MISSING"))
+                    except BaseException as exc:
+                        for item in group:
+                            if not item.future.done():
+                                item.future.set_exception(exc)
+                        if not isinstance(exc, Exception):
+                            raise
+            except BaseException as exc:
+                # A broken grouping operation must not strand the other
+                # requests from the same drained batch.
+                for item in batch:
+                    if not item.future.done():
+                        item.future.set_exception(exc)
+                if not isinstance(exc, Exception):
+                    raise
 
 
 def _adapter_key(adapter: Any) -> tuple[Any, ...]:
@@ -96,7 +134,8 @@ def _install_cpu_retrieval_coalescing() -> None:
                 raise RuntimeError("Embedding batch returned the wrong row count.")
             offset = 0
             for item, length in zip(group, lengths, strict=True):
-                item.future.set_result(values[offset : offset + length])
+                if not item.future.done():
+                    item.future.set_result(values[offset : offset + length])
                 offset += length
 
         embed_batcher = _CoalescingBatcher(process_embed, name="mmm-cpu-embed-batcher")
@@ -143,7 +182,8 @@ def _install_cpu_retrieval_coalescing() -> None:
                 raise RuntimeError("Reranker batch returned the wrong score count.")
             offset = 0
             for item, length in zip(group, lengths, strict=True):
-                item.future.set_result(values[offset : offset + length])
+                if not item.future.done():
+                    item.future.set_result(values[offset : offset + length])
                 offset += length
 
         rerank_batcher = _CoalescingBatcher(process_rerank, name="mmm-cpu-rerank-batcher")
