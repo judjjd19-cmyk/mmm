@@ -1,6 +1,6 @@
 """Prompt-only semantic tasks, assembled by the host into the planning boundary."""
 
-from .bounded_record_template import run_record_template
+from .design_record_runtime import run_record_template
 from .parallel_model_tasks import deterministic_model_map, serialized_callback
 from .planner_operation import planner_operation
 from .task_template_catalog import load_template
