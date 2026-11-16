@@ -173,9 +173,9 @@ def host_member_route_for_missing_producers(
         verified_behavior_ids=route["verified_behavior_ids"],
     )
     kinds = {"custom_event_source", "runtime_producer", "runtime_mutation"}
-    return graph if (source_platform_records or any(
-        row["kind"] in kinds for row in graph["tasks"]
-    )) else None
+    return graph if (source_platform_records
+                     or route["route"] == "source_owned_java"
+                     or any(row["kind"] in kinds for row in graph["tasks"])) else None
 
 
 def native_mutation_receipts_required(direct_feature, behaviors, symbols):
