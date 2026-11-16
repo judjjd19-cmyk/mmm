@@ -72,20 +72,23 @@ def test_host_noun_navigation_and_terminal_getter_share_exact_lowering_policy():
         RuntimeSourcePlanner, materialize_runtime_sources,
     )
 
-    server, level = "example.Server", "example.Level"
+    server, level, data = "example.Server", "example.Level", "example.LevelData"
     symbols = {
         server: {"kind": "CLASS", "owner": server, "access": 1},
         level: {"kind": "CLASS", "owner": level, "access": 1},
+        data: {"kind": "CLASS", "owner": data, "access": 1},
         "world": {"kind": "METHOD", "owner": server, "name": "overworld",
                   "access": 1, "parameters": [], "return_type": level},
-        "time": {"kind": "METHOD", "owner": level, "name": "getGameTime",
+        "level_data": {"kind": "METHOD", "owner": level, "name": "getLevelData",
+                       "access": 1, "parameters": [], "return_type": data},
+        "time": {"kind": "METHOD", "owner": data, "name": "getGameTime",
                  "access": 1, "parameters": [], "return_type": "long"},
         "bad": {"kind": "METHOD", "owner": server, "name": "deleteWorld",
                 "access": 1, "parameters": [], "return_type": level},
     }
     planner = RuntimeSourcePlanner(symbols)
     paths = planner.plans("game_time", [server])
-    assert [path["symbol_refs"] for path in paths] == [["world", "time"]]
+    assert [path["symbol_refs"] for path in paths] == [["world", "level_data", "time"]]
     p = RuleProgram(symbols, [{"name": "server", "type": server}],
                     {"behavior_id": "checked-navigation"},
                     owner="example.Bridge", target_path="src/main/java/example/Bridge.java")
@@ -95,11 +98,12 @@ def test_host_noun_navigation_and_terminal_getter_share_exact_lowering_policy():
         p.observation_navigation("bad", p.inputs[0])
     values, selected = materialize_runtime_sources(
         None, p, {"game_time": paths})
-    assert selected["game_time"]["symbol_refs"] == ["world", "time"]
+    assert selected["game_time"]["symbol_refs"] == ["world", "level_data", "time"]
     assert p.kind(values["game_time"]) == "long"
     assert "overworld()" in p.declarations()
+    assert "getLevelData()" in p.declarations()
     assert "getGameTime()" in p.declarations()
-    assert len(p.behavior["runtime_source_guards"]) == 2
+    assert len(p.behavior["runtime_source_guards"]) == 3
 
 
 def test_mutating_getter_name_not_accepted_as_runtime_observation():
