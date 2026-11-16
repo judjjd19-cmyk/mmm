@@ -709,12 +709,8 @@ def compose_first_pass_java(
                     side=production_args["side"],
                     java_version=production_args["java_version"],
                 )
-                if sampled_source_site:
-                    # This host-bound marker survives callback dispatch and
-                    # tells the downstream effect engine to select edge/cycle
-                    # sampling semantics. An unmarked Mixin is NOT a tick.
-                    produced["callback"]["sampled_state_tick"] = True
-                    produced["callback"]["source_site_ref"] = str(source_ref)
+                # The custom-event planner derives timing provenance from
+                # the inspected method itself, including on checkpoint replay.
                 pending_custom_source_sites.append(production_args)
                 bound_events[behavior_id] = produced["callback"]
                 if source_work_graph is not None:
