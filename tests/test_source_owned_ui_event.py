@@ -325,3 +325,37 @@ def test_occurrence_install_waits_for_project_entrypoint_reconciliation(tmp_path
                 future.result(timeout=0.5)
             assert json.loads(manifest.read_text()) == {"id": "allocation"}
         future.result(timeout=5)
+
+def test_same_identity_ui_receipt_conflict_is_rejected_before_publishing_files(tmp_path):
+    from minecraft_mod_ai.source_owned_ui_event import materialize_typed_ui_occurrence
+    plan = _plan()
+    manifest = tmp_path / "src/main/resources/fabric.mod.json"
+    manifest.parent.mkdir(parents=True)
+    original = '{"id":"allocation","entrypoints":{"main":[],"client":[]}}'
+    manifest.write_text(original)
+    receipt = tmp_path / ".mmm/typed-ui-producers" / (plan["digest"] + ".json")
+    receipt.parent.mkdir(parents=True)
+    receipt.write_text('{"untrusted":"old-content"}')
+    with pytest.raises(ValueError, match="UI_OCCURRENCE_RECEIPT_CONFLICT"):
+        materialize_typed_ui_occurrence(plan, project_root=tmp_path, symbols=SYMBOLS)
+    assert manifest.read_text() == original
+    assert all(not (tmp_path / path).exists() for path in plan["files"])
+
+
+def test_replay_rejects_duplicate_original_ui_startup_invocation(tmp_path):
+    from minecraft_mod_ai.source_owned_ui_event import (
+        materialize_typed_ui_occurrence, read_verified_typed_ui_events,
+    )
+    plan = _plan()
+    manifest = tmp_path / "src/main/resources/fabric.mod.json"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text('{"id":"allocation"}')
+    materialize_typed_ui_occurrence(plan, project_root=tmp_path, symbols=SYMBOLS)
+    meta = json.loads(manifest.read_text())
+    meta["entrypoints"]["main"].append(plan["entrypoints"]["main"])
+    manifest.write_text(json.dumps(meta))
+    with pytest.raises(ValueError, match="UI_OCCURRENCE_STARTUP_DUPLICATE"):
+        read_verified_typed_ui_events(
+            project_root=tmp_path, symbols=SYMBOLS,
+            behaviors=[BEHAVIOR], package="example.generated",
+        )

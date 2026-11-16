@@ -343,6 +343,13 @@ def materialize_typed_ui_occurrence(planned, *, project_root, symbols):
         if metadata["id"] != planned["recipe"]["mod_id"]:
             raise ValueError("UI_OCCURRENCE_MOD_ID_MISMATCH")
         obsolete = _obsolete_producers(root, planned, symbols)
+        receipt = _path(root, ".mmm/typed-ui-producers/" + planned["digest"] + ".json")
+        expected_receipt = _canonical(planned["recipe"]) + "\n"
+        if (receipt.exists() and
+                receipt.read_text(encoding="utf-8") != expected_receipt):
+            # An existing same-ID receipt is immutable evidence. Replacing it
+            # after publishing Java/entrypoints silently erases prior drift.
+            raise ValueError("UI_OCCURRENCE_RECEIPT_CONFLICT")
         for relative, contents in planned["files"].items():
             path = _path(root, relative)
             if path.exists() and path.read_text(encoding="utf-8") != contents:
@@ -366,8 +373,8 @@ def materialize_typed_ui_occurrence(planned, *, project_root, symbols):
             for relative in previous["files"]:
                 _path(root, relative).unlink()
             old_receipt.unlink()
-        receipt = _path(root, ".mmm/typed-ui-producers/" + planned["digest"] + ".json")
-        _atomic_write(receipt, _canonical(planned["recipe"]) + "\n")
+        if not receipt.exists():
+            _atomic_write(receipt, expected_receipt)
     return planned
 
 
@@ -401,9 +408,15 @@ def read_verified_typed_ui_events(*, project_root, symbols, behaviors, package, 
             raise ValueError("UI_OCCURRENCE_RECEIPT_ID_MISMATCH")
         for side_name, owner in expected["entrypoints"].items():
             entries = metadata["entrypoints"][side_name]
-            if not any((entry if isinstance(entry, str) else entry.get("value")) == owner
-                       for entry in entries if isinstance(entry, (str, dict))):
+            matching = [
+                entry for entry in entries
+                if isinstance(entry, (str, dict))
+                and (entry if isinstance(entry, str) else entry.get("value")) == owner
+            ]
+            if not matching:
                 raise ValueError("UI_OCCURRENCE_STARTUP_NOT_REGISTERED")
+            if len(matching) != 1:
+                raise ValueError("UI_OCCURRENCE_STARTUP_DUPLICATE")
         for relative, contents in expected["files"].items():
             path = _path(root, relative)
             if not path.is_file() or path.read_text(encoding="utf-8") != contents:
