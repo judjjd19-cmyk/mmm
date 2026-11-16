@@ -595,9 +595,38 @@ def compose_first_pass_java(
                             live_requirement = {**behavior, "runtime_state_reads": live_reads}
                             compatible, _ = bind_runtime_sources(
                                 live_requirement, runtime_bindings, runtime_source_planner, relevant)
-                        selected_event = choose_source_hook(
-                            router, behavior, compatible,
-                            contract_check=lambda event, row=behavior: callback_contract_check(event, row))
+                        # State/time predicates are sampled conditions, not
+                        # custom method occurrences. The ordinary hook picker
+                        # only offers a short ABI list and can correctly refuse
+                        # it even while an inspected level/server tick exists.
+                        # Before searching for an *existing* authored method,
+                        # select a real sampled event from the same verified
+                        # ABI and preserve its native receiver/identity.
+                        # All live data producers remain separate work tasks.
+                        selected_event = None
+                        if (source_work_graph is not None
+                                and not behavior.get("event_binding")
+                                and occurrence_family(behavior) is None
+                                and behavior.get("runtime_state_reads")):
+                            from .host_action_occurrence import select_original_player_action
+                            if select_original_player_action(behavior) is None:
+                                from .host_rule_observation import (
+                                    inspected_state_ticks, select_source_observation,
+                                )
+                                owner_compatible = [
+                                    e for e in compatible
+                                    if callback_contract_check(e, behavior)
+                                ]
+                                if inspected_state_ticks(owner_compatible):
+                                    observation = select_source_observation(
+                                        router, behavior, owner_compatible)
+                                    if observation.get("event") is not None:
+                                        selected_event = observation["event"]
+                        if selected_event is None:
+                            selected_event = choose_source_hook(
+                                router, behavior, compatible,
+                                contract_check=lambda event, row=behavior:
+                                    callback_contract_check(event, row))
                         from .source_occurrence_integrity import reject_ui_occurrence_substitution
                         if occurrence_family(behavior) is not None:
                             reject_ui_occurrence_substitution(behavior, selected_event)
