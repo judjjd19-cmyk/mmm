@@ -359,3 +359,59 @@ def test_replay_rejects_duplicate_original_ui_startup_invocation(tmp_path):
             project_root=tmp_path, symbols=SYMBOLS,
             behaviors=[BEHAVIOR], package="example.generated",
         )
+
+def test_ui_creation_rolls_back_if_final_receipt_write_fails(tmp_path, monkeypatch):
+    import minecraft_mod_ai.source_owned_custom_event as writer
+    from minecraft_mod_ai.source_owned_ui_event import materialize_typed_ui_occurrence
+    planned = _plan()
+    manifest = tmp_path / "src/main/resources/fabric.mod.json"
+    manifest.parent.mkdir(parents=True)
+    original = '{"id":"allocation","entrypoints":{"main":[],"client":[]}}'
+    manifest.write_text(original)
+    actual = writer._atomic_write
+
+    def injected_failure(path, content):
+        if "typed-ui-producers" in str(path):
+            raise OSError("injected UI receipt failure")
+        return actual(path, content)
+
+    monkeypatch.setattr(writer, "_atomic_write", injected_failure)
+    with pytest.raises(OSError, match="injected UI receipt failure"):
+        materialize_typed_ui_occurrence(
+            planned, project_root=tmp_path, symbols=SYMBOLS)
+    assert manifest.read_text() == original
+    assert all(not (tmp_path / path).exists() for path in planned["files"])
+
+
+def test_ui_replacement_failure_restores_previous_producer(tmp_path, monkeypatch):
+    import minecraft_mod_ai.source_owned_ui_event as ui
+    import minecraft_mod_ai.source_owned_custom_event as writer
+    first = _plan()
+    manifest = tmp_path / "src/main/resources/fabric.mod.json"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text('{"id":"allocation"}')
+    ui.materialize_typed_ui_occurrence(first, project_root=tmp_path, symbols=SYMBOLS)
+    baseline_manifest = manifest.read_text()
+    baseline_files = {
+        path: (tmp_path / path).read_text() for path in first["files"]
+    }
+    modified = {**BEHAVIOR, "trigger": "Player selects a plot and confirms allocation twice"}
+    from minecraft_mod_ai.source_owned_ui_event import plan_typed_ui_occurrence
+    second = plan_typed_ui_occurrence(
+        behavior=modified, action_metadata=METADATA,
+        package="example.generated", mod_id="allocation",
+        minecraft_version="26.2", symbols=SYMBOLS,
+    )
+    unlink = __import__("pathlib").Path.unlink
+
+    def injected_unlink(path, *args, **kwargs):
+        if "typed-ui-producers" in str(path) and first["digest"] in str(path):
+            raise OSError("injected old receipt delete failure")
+        return unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(__import__("pathlib").Path, "unlink", injected_unlink)
+    with pytest.raises(OSError, match="injected old receipt delete failure"):
+        ui.materialize_typed_ui_occurrence(second, project_root=tmp_path, symbols=SYMBOLS)
+    assert manifest.read_text() == baseline_manifest
+    assert all((tmp_path / path).read_text() == body for path, body in baseline_files.items())
+    assert not (tmp_path / ".mmm/typed-ui-producers" / (second["digest"] + ".json")).exists()

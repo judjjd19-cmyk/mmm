@@ -354,10 +354,20 @@ def materialize_typed_ui_occurrence(planned, *, project_root, symbols):
             path = _path(root, relative)
             if path.exists() and path.read_text(encoding="utf-8") != contents:
                 raise ValueError("UI_OCCURRENCE_EXISTING_FILE_CONFLICT: " + relative)
-        for relative, contents in planned["files"].items():
-            path = _path(root, relative)
-            if not path.exists():
-                _atomic_write(path, contents)
+        original_manifest = manifest.read_text(encoding="utf-8")
+        new_files = [
+            (_path(root, relative), contents)
+            for relative, contents in planned["files"].items()
+            if not _path(root, relative).exists()
+        ]
+        # All previous owner files were already byte-verified by
+        # _obsolete_producers. Back them up under the same project lock.
+        obsolete_files = []
+        for old_receipt, previous in obsolete:
+            for relative in previous["files"]:
+                path = _path(root, relative)
+                obsolete_files.append((path, path.read_text(encoding="utf-8")))
+            obsolete_files.append((old_receipt, old_receipt.read_text(encoding="utf-8")))
         for side, owner in planned["entrypoints"].items():
             entries = metadata["entrypoints"][side]
             superseded = {previous["entrypoints"][side] for _, previous in obsolete}
@@ -368,13 +378,42 @@ def materialize_typed_ui_occurrence(planned, *, project_root, symbols):
                         for entry in entries if isinstance(entry, (str, dict))}
             if owner not in existing:
                 entries.append(owner)
-        _atomic_write(manifest, json.dumps(metadata, ensure_ascii=False, indent=2) + "\n")
-        for old_receipt, previous in obsolete:
-            for relative in previous["files"]:
-                _path(root, relative).unlink()
-            old_receipt.unlink()
-        if not receipt.exists():
-            _atomic_write(receipt, expected_receipt)
+        updated_manifest = json.dumps(metadata, ensure_ascii=False, indent=2) + "\n"
+        installed = []
+        removed = []
+        try:
+            for path, contents in new_files:
+                _atomic_write(path, contents)
+                installed.append((path, contents))
+            _atomic_write(manifest, updated_manifest)
+            installed.append((manifest, updated_manifest))
+            if not receipt.exists():
+                _atomic_write(receipt, expected_receipt)
+                installed.append((receipt, expected_receipt))
+            for old_path, original in obsolete_files:
+                old_path.unlink()
+                removed.append((old_path, original))
+        except BaseException:
+            # A partial generation must not leave a new action registered or
+            # destroy its previous working source. Restore removed owned data
+            # first, then undo newly written artifacts in reverse order.
+            for path, original in reversed(removed):
+                try:
+                    if not path.exists():
+                        _atomic_write(path, original)
+                except OSError:
+                    pass
+            for path, contents in reversed(installed):
+                try:
+                    if path.read_text(encoding="utf-8") != contents:
+                        continue
+                    if path == manifest:
+                        _atomic_write(manifest, original_manifest)
+                    else:
+                        path.unlink()
+                except OSError:
+                    pass
+            raise
     return planned
 
 
