@@ -52,9 +52,11 @@ def required_live_runtime_reads(behavior, bindings):
     from .construction_behavior_state import _runtime_owned_state_reference
 
     bindings = bindings or {}
+    writable = set(behavior.get("runtime_state_writes") or ())
     return tuple(
         name for name in dict.fromkeys(behavior.get("runtime_state_reads") or ())
-        if _runtime_owned_state_reference(name)
+        if name in writable
+        or _runtime_owned_state_reference(name)
         or requires_live_observer_binding(bindings.get(name))
     )
 
