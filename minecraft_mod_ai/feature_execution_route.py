@@ -45,11 +45,11 @@ def select_feature_execution_route(
     from .host_rule_source_plan import RuntimeSourcePlanner, bind_runtime_sources
     from .host_rule_provenance import RuleMissingRuntimeProducer
     from .source_owned_hook import _event_candidates_for_occurrence
-    from .source_runtime_values import required_live_runtime_reads
 
     def missing_sources_without_callback(behavior_id, names):
-        # The authored configuration obligations are already recorded before
-        # event inspection; add only LIVE receiver duties here.
+        # Without a real occurrence callback, every read still needs its own
+        # source duty. A provisional authored value is no more executable
+        # than a live getter until the source author materializes it.
         for state_name in names:
             if not isinstance(state_name, str) or not state_name.strip():
                 raise ValueError("FEATURE_EXECUTION_RUNTIME_READ_NAME_INVALID")
@@ -68,6 +68,7 @@ def select_feature_execution_route(
     planner = RuntimeSourcePlanner(symbols)
     obligations: list[dict[str, Any]] = []
     grounded: list[str] = []
+    source_join_required = False
     for behavior in behaviors:
         behavior_id = str(behavior.get("behavior_id") or "")
         if not behavior_id:
@@ -85,23 +86,11 @@ def select_feature_execution_route(
             **behavior, "runtime_state_reads": read_names,
             "runtime_state_writes": write_names,
         }
-        live_reads = required_live_runtime_reads(
-            checked_behavior, runtime_bindings)
-        live_set = set(live_reads)
-        authored_reads = tuple(name for name in read_names if name not in live_set)
-        for name in authored_reads:
-            # A design-authored value is a producer job, not a vanilla getter
-            # and not a condition for admissibility of an event callback.
-            obligations.append({
-                "behavior_id": behavior_id,
-                "name": name,
-                "reason": "no_inspected_semantic_source",
-                "required_action": (
-                    "materialize an actual typed read-only value from original "
-                    "requirements and source-owned design data after binding "
-                    "the real callback; never invent a live API or scalar"
-                ),
-            })
+        # An unverified read label may nevertheless resolve to a REAL getter
+        # on this callback. Never allocate an authored-data producer before
+        # checking all inspected getter paths; a false pending task would
+        # survive after the later Java author uses that getter, leaving the
+        # source-work graph permanently incomplete.
         for state_name in write_names:
             obligations.append({
                 "behavior_id": behavior_id,
@@ -120,7 +109,7 @@ def select_feature_execution_route(
             obligations.append({"behavior_id": behavior_id,
                                 "reason": "no_inspected_callback",
                                 "required_action": "implement and register an actual callback/mixin hook"})
-            missing_sources_without_callback(behavior_id, live_reads)
+            missing_sources_without_callback(behavior_id, read_names)
             continue
         # A real callback that exposes a player or world is not automatically
         # the occurrence of the requested action. In the captured production
@@ -146,21 +135,31 @@ def select_feature_execution_route(
                     "semantically unrelated Fabric callback"
                 ),
             })
-            missing_sources_without_callback(behavior_id, live_reads)
+            missing_sources_without_callback(behavior_id, read_names)
             continue
         try:
-            live_requirement = {**checked_behavior, "runtime_state_reads": live_reads}
             eligible, _ = bind_runtime_sources(
-                live_requirement, runtime_bindings, planner, occurrence_callbacks,
+                checked_behavior, runtime_bindings, planner,
+                occurrence_callbacks,
             )
         except RuleMissingRuntimeProducer as error:
-            for missing in error.missing:
-                obligations.append({"behavior_id": behavior_id, **dict(missing)})
+            # Missing on EVERY relevant event is a real producer job.
+            # Present on different events but not on a SINGLE common
+            # callback is instead a deferred callback/value JOIN. The
+            # selected event determines precisely which names need source
+            # authoring; do not create speculative producer tasks here.
+            if all(row.get("reason") == "no_single_callback_supplies_required_sources"
+                   for row in error.missing):
+                source_join_required = True
+            else:
+                for missing in error.missing:
+                    obligations.append({"behavior_id": behavior_id, **dict(missing)})
             continue
         if explicit and not any(row.get("event_id") == explicit for row in eligible):
-            obligations.append({"behavior_id": behavior_id,
-                                "reason": "explicit_event_cannot_supply_runtime_reads",
-                                "required_action": "implement a producer on the actual event owner"})
+            # The explicitly bound event is immutable. It may need a
+            # selected-callback producer, but no arbitrary early source
+            # task can know which read is missing on THAT receiver.
+            source_join_required = True
         elif not explicit and not str(behavior.get("trigger") or "").strip():
             # No original observable occurrence: do not manufacture a hook.
             obligations.append({"behavior_id": behavior_id,
@@ -171,12 +170,13 @@ def select_feature_execution_route(
                                 "reason": "no_compatible_runtime_occurrence",
                                 "required_action": "materialize a callback with real receiver inputs"})
         else:
-            # All authored values still need materialized runtime producers.
-            # A matching live callback cannot certify their implementation.
-            if not authored_reads:
-                grounded.append(behavior_id)
+            # Only all-required-reads on ONE inspected callback makes this
+            # an eligible typed rule. Gameplay/effect execution still needs
+            # independent compilation and runtime certification.
+            grounded.append(behavior_id)
     return {
-        "route": "source_owned_java" if obligations else "typed_rule",
+        "route": ("source_owned_java" if obligations or source_join_required
+                  else "typed_rule"),
         "verified_behavior_ids": grounded,
         "producer_obligations": obligations,
     }
