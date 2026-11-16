@@ -67,8 +67,8 @@ def _runtime_owned_state_reference(reference):
         return True
     # Minecraft clocks/tick counters belong to the active world/server,
     # never to a detached, immutable source table or scalar clone.
-    if (words & {"time", "tick", "ticks"})
-            and words & {"game", "world", "server", "level"}):
+    if ((words & {"time", "tick", "ticks"})
+            and (words & {"game", "world", "server", "level"})):
         return True
     if "position" in words and ({"player", "entity", "world"} & words):
         return True
