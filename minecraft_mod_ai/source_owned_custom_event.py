@@ -356,6 +356,26 @@ def read_verified_custom_event_receipts(
             continue
         if behavior_id in checked:
             raise ValueError("SOURCE_SITE_RECEIPT_DUPLICATE_BEHAVIOR")
+        if (not isinstance(behavior_id, str)
+                or not isinstance(data.get("source_site_ref"), str)
+                or not isinstance(data.get("at"), str)):
+            raise ValueError("SOURCE_SITE_RECEIPT_IDENTITY_INVALID")
+        expected_receipt_name = hashlib.sha256(
+            (behavior_id + "\0" + data["source_site_ref"] + "\0" + data["at"]).encode()
+        ).hexdigest()[:16] + ".json"
+        if receipt_path.name != expected_receipt_name:
+            raise ValueError("SOURCE_SITE_RECEIPT_FILENAME_MISMATCH")
+        expected_bytes = json.dumps({
+            "schema": "mmm/inspected-custom-source-receipt-v1",
+            "behavior_id": behavior_id,
+            "source_site_ref": data["source_site_ref"],
+            "package": package,
+            "side": side,
+            "java_version": data["java_version"],
+            "at": data["at"],
+        }, sort_keys=True, ensure_ascii=False) + "\n"
+        if receipt_path.read_text(encoding="utf-8") != expected_bytes:
+            raise ValueError("SOURCE_SITE_RECEIPT_CONTENT_MISMATCH")
         expected = plan_verified_custom_event(
             symbols=symbols, source_site_ref=data["source_site_ref"],
             behavior_id=behavior_id, package=package,

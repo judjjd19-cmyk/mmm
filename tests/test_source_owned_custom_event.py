@@ -459,3 +459,31 @@ def test_symlink_within_project_is_not_safe_output_location(tmp_path):
             source_site_ref="opaqueMethod", behavior_id="buy_module",
             package="example.generated",
         )
+
+def test_replay_requires_exact_receipt_name_and_canonical_bytes(tmp_path):
+    from minecraft_mod_ai.source_owned_custom_event import read_verified_custom_event_receipts
+    manifest = tmp_path / "src/main/resources/fabric.mod.json"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text(json.dumps({"schemaVersion": 1, "id": "custommod"}))
+    materialize_verified_custom_event(
+        project_root=tmp_path, symbols=SYMBOLS,
+        source_site_ref="opaqueMethod", behavior_id="buy_module",
+        package="example.generated",
+    )
+    folder = tmp_path / ".mmm/source-producers"
+    receipt = next(folder.glob("*.json"))
+    original = receipt.read_text()
+    duplicate_name = folder / "different.json"
+    receipt.rename(duplicate_name)
+    with pytest.raises(ValueError, match="SOURCE_SITE_RECEIPT_FILENAME_MISMATCH"):
+        read_verified_custom_event_receipts(
+            project_root=tmp_path, symbols=SYMBOLS,
+            behavior_ids=["buy_module"], package="example.generated",
+        )
+    duplicate_name.rename(receipt)
+    receipt.write_text(original.rstrip())
+    with pytest.raises(ValueError, match="SOURCE_SITE_RECEIPT_CONTENT_MISMATCH"):
+        read_verified_custom_event_receipts(
+            project_root=tmp_path, symbols=SYMBOLS,
+            behavior_ids=["buy_module"], package="example.generated",
+        )
