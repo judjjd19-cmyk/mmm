@@ -31,7 +31,17 @@ def select_sampled_activation(router, behavior, selected_event, runtime_inputs):
     if not isinstance(selected_event, dict):
         raise ValueError("CALLBACK_SAMPLED_EVENT_UNVERIFIED")
     ticks = inspected_state_ticks([selected_event])
-    if not ticks or not runtime_inputs:
+    # A host-planned Mixin into an inspected vanilla tick has the same sampled
+    # recurrence semantics as a Fabric tick callback. Without this marker, a
+    # calendar/change predicate that remains true can reapply its game effects
+    # every tick. A normal custom interaction Mixin must NOT be reclassified.
+    sampled_mixin = (
+        selected_event.get("provenance") == "verified_source_site_mixin"
+        and selected_event.get("sampled_state_tick") is True
+        and isinstance(selected_event.get("source_site_ref"), str)
+        and bool(selected_event["source_site_ref"])
+    )
+    if not (ticks or sampled_mixin) or not runtime_inputs:
         # An event callback without sampled data has ordinary event semantics.
         return "while_true"
     # A cyclic schedule specifies DISTINCT tick offsets. Adjacent offsets

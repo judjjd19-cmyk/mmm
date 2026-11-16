@@ -87,3 +87,51 @@ def test_activation_checkpoint_identity_changes_with_effect_and_trigger():
     select_sampled_activation(router, b, event(), runtime())
     names = [call[2] for call in router.calls]
     assert len(names) == len(set(names)) == 3
+
+
+def test_host_generated_sampled_mixin_reuses_same_edge_semantics_as_native_tick():
+    source = {
+        "event_id": "example.source.MmmEvent123#EVENT",
+        "event_owner": "example.source.MmmEvent123",
+        "event_field": "EVENT",
+        "parameters": ["net.minecraft.server.level.ServerLevel",
+                       "java.util.function.BooleanSupplier"],
+        "return_type": "void",
+        "provenance": "verified_source_site_mixin",
+        "source_site_ref": "net.minecraft.server.level.ServerLevel#tick(Ljava/util/function/BooleanSupplier;)V",
+        "sampled_state_tick": True,
+    }
+    router = Choices("on_rising_edge")
+    assert select_sampled_activation(
+        router, {"behavior_id": "season", "trigger": "Game time crosses a boundary"},
+        source, runtime("game_time")) == "on_rising_edge"
+    assert len(router.calls) == 1
+
+
+def test_generated_sampled_mixin_cyclic_schedule_is_deduplicated():
+    source = {
+        **event(), "event_owner": "example.MixinEvent",
+        "provenance": "verified_source_site_mixin",
+        "source_site_ref": "net.minecraft.server.level.ServerLevel#tick",
+        "sampled_state_tick": True,
+    }
+    class Never:
+        def generate_structured_data(self, *args, **kwargs):
+            raise AssertionError("cyclic sample should use host-owned identity")
+    typed = [*runtime("game_time"), {
+        "name": "schedule", "type": "java.util.Map",
+        "observation": "boundary schedule",
+        "source_contract": "mmm/cyclic-clock-boundaries-v1",
+    }]
+    assert select_sampled_activation(
+        Never(), {"behavior_id": "season"}, source, typed) == "once_per_sample_value"
+
+
+def test_unmarked_custom_mixin_is_not_treated_as_a_tick():
+    class Never:
+        def generate_structured_data(self, *args, **kwargs):
+            raise AssertionError("an ordinary Mixin is not a tick")
+    ordinary = {**event(), "event_owner": "example.CustomEvent",
+                "provenance": "verified_source_site_mixin"}
+    assert select_sampled_activation(
+        Never(), {"behavior_id": "action"}, ordinary, runtime()) == "while_true"
