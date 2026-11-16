@@ -651,6 +651,21 @@ def compose_first_pass_java(
                         if behavior.get("event_binding"):
                             raise
                         pass
+                # A missing Fabric lifecycle callback does not imply that the
+                # exact vanilla tick source is missing from inspected bytecode.
+                # For a sampled predicate, make an independent source event at
+                # the actual tick method; data producers and effects are still
+                # unresolved and must pass their separate author/compile gates.
+                sampled_source_site = False
+                if not source_ref:
+                    from .source_owned_site_choice import choose_verified_sampled_tick_site
+                    sampled_ref = choose_verified_sampled_tick_site(
+                        router, behavior, symbol_index,
+                        side=str(spec.get("side") or "COMMON").upper(),
+                    )
+                    if sampled_ref:
+                        source_ref = sampled_ref
+                        sampled_source_site = True
                 if not source_ref:
                     from .source_owned_site_choice import choose_verified_source_site
                     # A passive/missing source needs an actual inspected
@@ -678,7 +693,8 @@ def compose_first_pass_java(
                     "project_root": root, "symbols": symbol_index,
                     "source_site_ref": str(source_ref), "behavior_id": behavior_id,
                     "package": package_name,
-                    "at": str(behavior.get("source_injection_point") or "HEAD"),
+                    "at": str(behavior.get("source_injection_point") or
+                              ("RETURN" if sampled_source_site else "HEAD")),
                     "side": str(spec.get("side") or "COMMON").upper(),
                     "java_version": (construction_context or {}).get(
                         "target", {}).get("java_version", 25),
