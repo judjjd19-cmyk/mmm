@@ -204,3 +204,45 @@ def test_runtime_read_that_is_also_mutated_cannot_become_immutable_authored_data
     assert names == {"modifiable_resource"}
     assert all("read-only configuration" not in str(row.get("required_action"))
                for row in result["producer_obligations"])
+
+
+@pytest.mark.parametrize(("field", "invalid"), [
+    ("runtime_state_reads", "a-string-is-not-a-list"),
+    ("runtime_state_reads", [["nested-unhashable"]]),
+    ("runtime_state_reads", {"wrong": "mapping"}),
+    ("runtime_state_writes", "a-string-is-not-a-list"),
+    ("runtime_state_writes", [{"wrong": "mapping"}]),
+])
+def test_malformed_small_model_runtime_ref_lists_fail_before_source_planning(field, invalid):
+    behavior = {"behavior_id": "untrusted-input", "trigger": "Observed event",
+                field: invalid}
+    with pytest.raises(ValueError, match="FEATURE_EXECUTION_RUNTIME_"):
+        select_feature_execution_route(
+            [behavior], {}, {"example.World": {
+                "kind": "CLASS", "owner": "example.World", "access": 1,
+            }}, _callbacks())
+
+
+def test_repeated_runtime_reads_and_writes_create_single_owned_source_task():
+    from minecraft_mod_ai.feature_source_work_graph import build_source_work_graph
+
+    behavior = {
+        "behavior_id": "b1", "trigger": "Original observable action",
+        "runtime_state_reads": ["mod_table", "mod_table"],
+        "runtime_state_writes": ["changed_resource", "changed_resource"],
+    }
+    result = select_feature_execution_route(
+        [behavior], {}, {"example.World": {
+            "kind": "CLASS", "owner": "example.World", "access": 1,
+        }}, _callbacks())
+    assert [row["name"] for row in result["producer_obligations"]] == [
+        "mod_table", "changed_resource", "changed_resource",
+    ]
+    graph = build_source_work_graph(
+        [behavior], producer_obligations=result["producer_obligations"],
+        inspected_hooks=_callbacks(),
+    )
+    assert len([row for row in graph["tasks"]
+                if row["kind"] == "runtime_producer" and row["name"] == "mod_table"]) == 1
+    assert len([row for row in graph["tasks"]
+                if row["kind"] == "runtime_mutation" and row["name"] == "changed_resource"]) == 1
