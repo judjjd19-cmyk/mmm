@@ -524,7 +524,7 @@ def test_event_materialization_rolls_back_even_if_atomic_write_raises_after_repl
 
     def post_replace_failure(path, contents):
         original_writer(path, contents)
-        if (failure_location == "manifest" and path == manifest) or (
+        if (failure_location == "manifest" and path == manifest and contents != original) or (
             failure_location == "receipt" and "source-producers" in str(path)
         ):
             raise OSError("failure after atomic rename")
