@@ -436,6 +436,18 @@ def reconcile_behavior_state(router, plan):
                    typed_plan_ir=typed_plan)
 
 
+def _respawn_transfer_state_names(sections):
+    """Preserve player-owned transfer obligations when changing callback scope."""
+    persistence = (sections.get("persistence") or {}).get("specification") or {}
+    return {
+        str(name)
+        for transfer in persistence.get("transfers") or ()
+        if isinstance(transfer, dict)
+        for name in (transfer.get("transfer_state_names") or ())
+        if isinstance(name, str) and name.strip()
+    }
+
+
 def bind_inspected_behavior_occurrences(router, plan):
     """Bind real occurrence ABIs before choosing their state identity scope.
 
@@ -455,6 +467,15 @@ def bind_inspected_behavior_occurrences(router, plan):
     from .host_action_occurrence import select_original_player_action
     from .source_occurrence_integrity import occurrence_family
 
+    transferred = _respawn_transfer_state_names(plan.structured_sections)
+    api = None
+    if transferred and inventory.get("symbols"):
+        from .construction_file_api_evidence import FileAPIEvidence
+        api = FileAPIEvidence(
+            inventory["symbols"],
+            target_path="src/main/java/mmm/preflight/OwnerProbe.java",
+            owner="mmm.preflight.OwnerProbe",
+        )
     changed = False
     for behavior in behaviors:
         if (not isinstance(behavior, dict) or behavior.get("event_binding")
@@ -465,8 +486,25 @@ def bind_inspected_behavior_occurrences(router, plan):
         if (occurrence_family(behavior) is None
                 and select_original_player_action(behavior) is not None):
             continue
+        player_transfer_uses = transferred & {
+            *(behavior.get("state_reads") or ()),
+            *(behavior.get("state_writes") or ()),
+        }
+        # Respawn transfer is an independently verified per-player storage
+        # promise. Never replace its actor with a server-global callback.
+        def preserves_transfer(event, *, row=behavior):
+            if not player_transfer_uses:
+                return True
+            if api is None:
+                return False
+            scoped = _verified_callback_owner_scopes(
+                {**row, "event_binding": event["event_id"]}, inventory, api)
+            return scoped is not None and "player" in scoped
         try:
-            chosen = choose_source_hook(router, behavior, inventory["events"])
+            chosen = choose_source_hook(
+                router, behavior, inventory["events"],
+                contract_check=preserves_transfer if player_transfer_uses else None,
+            )
         except SourceHookUnavailable:
             continue
         behavior["event_binding"] = chosen["event_id"]
@@ -571,6 +609,16 @@ def rebind_unreachable_callback_state_owners(router, plan):
             available[row["name"]] = tuple(
                 owner for owner in CALLBACK_STATE_SCOPE_CHOICES
                 if owner in candidate_scopes
+            )
+    transfers = _respawn_transfer_state_names(sections)
+    for row in variables:
+        if (isinstance(row, dict) and row.get("name") in transfers
+                and row.get("owner") == "player"
+                and row["name"] in available
+                and "player" not in available[row["name"]]):
+            raise ValueError(
+                "CALLBACK_PLAYER_TRANSFER_OWNER_OCCURRENCE_INCOMPATIBLE: "
+                + row["name"]
             )
     unresolved = [
         row for row in variables
