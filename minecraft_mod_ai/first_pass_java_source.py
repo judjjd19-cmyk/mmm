@@ -693,8 +693,11 @@ def compose_first_pass_java(
                     "project_root": root, "symbols": symbol_index,
                     "source_site_ref": str(source_ref), "behavior_id": behavior_id,
                     "package": package_name,
-                    "at": str(behavior.get("source_injection_point") or
-                              ("RETURN" if sampled_source_site else "HEAD")),
+                    # A sampled source must observe the completed tick;
+                    # the planner cannot move it to HEAD (pre-state) by
+                    # supplying an unverified injection point.
+                    "at": ("RETURN" if sampled_source_site else
+                           str(behavior.get("source_injection_point") or "HEAD")),
                     "side": str(spec.get("side") or "COMMON").upper(),
                     "java_version": (construction_context or {}).get(
                         "target", {}).get("java_version", 25),
