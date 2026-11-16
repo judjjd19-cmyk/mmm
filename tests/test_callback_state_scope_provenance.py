@@ -437,3 +437,92 @@ def test_each_world_state_consumer_chooses_only_world_capable_callbacks():
         level_event["event_id"]}
     assert mod.rebind_unreachable_callback_state_owners(router, pinned) is pinned
     assert pinned.structured_sections["state_model"]["specification"]["variables"][0]["owner"] == "world"
+
+
+def test_cross_owner_world_effect_reconciles_shared_state_before_hook_inference(monkeypatch):
+    """A world write must not receive an arbitrary player's scalar input."""
+    from dataclasses import replace
+    from minecraft_mod_ai.construction_scope_join import (
+        reconcile_cross_scope_state_dependencies,
+    )
+    import minecraft_mod_ai.construction_behavior_state as state_module
+    monkeypatch.setattr(
+        state_module, "_rebind_state_stores", lambda plan, sections: plan.typed_plan_ir,
+    )
+
+    class ResolutionRouter:
+        def __init__(self, resolution):
+            self.resolution = resolution
+            self.calls = []
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            self.calls.append((data_name, messages))
+            assert data_name == "resolve_behavior_state_resolution"
+            assert parameters["properties"]["resolution"]["enum"] == [
+                "same_shared_scope", "independent_player_scope",
+            ]
+            return {"resolution": self.resolution}
+
+    plan = _plan([_variable("current_phase", "player"), _variable("world_stock", "world")])
+    scope = copy.deepcopy(plan.request_scope)
+    scope["behavior_requirements"][0]["state_reads"] = ["current_phase"]
+    scope["behavior_requirements"][0]["state_writes"] = ["world_stock"]
+    plan = replace(plan, request_scope=scope)
+    before = copy.deepcopy(plan.to_dict())
+
+    router = ResolutionRouter("same_shared_scope")
+    aligned = reconcile_cross_scope_state_dependencies(router, plan)
+    assert plan.to_dict() == before
+    state = aligned.structured_sections["state_model"]["specification"]["variables"]
+    assert {r["name"]: r["owner"] for r in state} == {
+        "current_phase": "world", "world_stock": "world",
+    }
+    assert aligned.request_scope["cross_scope_dataflow_owners"] == {
+        "current_phase": "world",
+    }
+    assert reconcile_cross_scope_state_dependencies(
+        ResolutionRouter("independent_player_scope"), aligned) is aligned
+    assert len(router.calls) == 1
+
+
+def test_cross_owner_dependency_retains_true_player_state_without_world_cloning(monkeypatch):
+    from dataclasses import replace
+    from minecraft_mod_ai.construction_scope_join import reconcile_cross_scope_state_dependencies
+    import minecraft_mod_ai.construction_behavior_state as mod
+    monkeypatch.setattr(mod, "_rebind_state_stores", lambda p, sections: p.typed_plan_ir)
+
+    class Router:
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            return {"resolution": "independent_player_scope"}
+
+    plan = _plan([_variable("current_phase", "player"), _variable("world_stock", "world")])
+    scope = copy.deepcopy(plan.request_scope)
+    behavior = scope["behavior_requirements"][0]
+    behavior["state_reads"] = ["current_phase"]
+    behavior["state_writes"] = ["world_stock"]
+    original = replace(plan, request_scope=scope)
+    result = reconcile_cross_scope_state_dependencies(Router(), original)
+    assert result.structured_sections == original.structured_sections
+    assert result.request_scope["cross_scope_dataflow_decisions"]["current_phase"][
+        "resolution"] == "independent_player_scope"
+    assert "cross_scope_dataflow_owners" not in result.request_scope
+
+
+def test_cross_owner_respawn_authority_is_not_rebound(monkeypatch):
+    from dataclasses import replace
+    from minecraft_mod_ai.construction_scope_join import reconcile_cross_scope_state_dependencies
+    plan = _plan([_variable("current_phase", "player"), _variable("world_stock", "world")])
+    scope = copy.deepcopy(plan.request_scope)
+    scope["behavior_requirements"][0]["state_reads"] = ["current_phase"]
+    scope["behavior_requirements"][0]["state_writes"] = ["world_stock"]
+    sections = copy.deepcopy(plan.structured_sections)
+    sections["persistence"] = {"specification": {
+        "transfers": [{"event": "player_respawn",
+                       "transfer_state_names": ["current_phase"]}],
+    }}
+
+    class NoModel:
+        def generate_structured_data(self, *args, **kwargs):
+            raise AssertionError("protected player identity must not be rewritten")
+
+    original = replace(plan, request_scope=scope, structured_sections=sections)
+    assert reconcile_cross_scope_state_dependencies(NoModel(), original) is original
