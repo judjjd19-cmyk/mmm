@@ -98,6 +98,57 @@ def _decide_shared_owner(router, plan, row, dependency, relevant_uses, destinati
     }
 
 
+def _verified_shared_world_writers(router, source, behaviors, inventory):
+    """Prove a world-scoped producer from the ORIGINAL trigger and actual ABI.
+
+    This does not infer owner scope from names or a model-selected state label.
+    It only returns a plan when EVERY writer of the queried state can be
+    observed from the actual inspected per-world tick and no writer requires
+    a player-specific/physical occurrence. An unresolved player source must
+    not be silently read from a MinecraftServer callback.
+    """
+    if not isinstance(inventory, dict):
+        return {}
+    events = inventory.get("events") or ()
+    if not events:
+        return {}
+    from .host_rule_observation import inspected_state_ticks, select_source_observation
+    from .source_occurrence_integrity import occurrence_family
+    from .host_action_occurrence import select_original_player_action
+
+    tick = inspected_state_ticks(events).get("world_state")
+    if tick is None:
+        return {}
+    writers = [
+        b for b in behaviors
+        if isinstance(b, dict) and source in (b.get("state_writes") or ())
+    ]
+    if not writers:
+        return {}
+    result = {}
+    for behavior in writers:
+        behavior_id = str(behavior.get("behavior_id") or "")
+        if (not behavior_id or behavior.get("source_site_ref")
+                or behavior.get("source_status") == "source_preserved_unresolved"
+                or occurrence_family(behavior) is not None
+                or select_original_player_action(behavior) is not None):
+            return {}
+        explicit = str(behavior.get("event_binding") or "")
+        if explicit:
+            if explicit != tick["event_id"]:
+                return {}
+        else:
+            # The observation kind is an explicit small, source-grounded
+            # decision against the FULL inspected callback inventory, not
+            # a list already filtered by the erroneous state owner.
+            selected = select_source_observation(router, behavior, events)
+            if (selected.get("mode") != "world_state"
+                    or (selected.get("event") or {}).get("event_id") != tick["event_id"]):
+                return {}
+        result[behavior_id] = tick["event_id"]
+    return result
+
+
 def reconcile_cross_scope_state_dependencies(router, plan):
     """Resolve *semantic* owner disagreement before event ABI selection.
 
@@ -133,6 +184,8 @@ def reconcile_cross_scope_state_dependencies(router, plan):
     else:
         raise ValueError("CROSS_SCOPE_DATAFLOW_DECISIONS_INVALID")
     changed = {}
+    verified_writer_hooks = {}
+    inventory = getattr(router, "_mmm_callback_abi_preflight", None)
     from .construction_behavior_state import (
         _rebind_state_stores, _audit_saved_bindings,
         _respawn_transfer_state_names,
@@ -172,7 +225,27 @@ def reconcile_cross_scope_state_dependencies(router, plan):
         row = variable_by_name[source]
         if row.get("owner") != "player":
             continue
+        # Verify the actual producer FIRST. A world tick has no player
+        # identity. If every writer of this candidate state really belongs
+        # to that per-world observation, a player-scoped storage label is
+        # impossible to execute there. The event ABI is stronger evidence
+        # than a previous unverified model guess about owner scope.
+        writer_hooks = (
+            _verified_shared_world_writers(router, source, behaviors, inventory)
+            if destination == "world" else {}
+        )
         decision = existing.get(source)
+        if writer_hooks:
+            decision = {
+                "original_owner": "player",
+                "source_name": source,
+                "destination_owner": destination,
+                "resolution": "same_shared_scope",
+                "semantic_status": "inspected_world_occurrence_owner_proof",
+                "writer_event_bindings": writer_hooks,
+            }
+            existing[source] = decision
+            verified_writer_hooks.update(writer_hooks)
         if decision is None:
             # Save each cross-owner decision with the exact source, consumer
             # graph and target. A restart must not spend model calls repeating
@@ -232,6 +305,20 @@ def reconcile_cross_scope_state_dependencies(router, plan):
     # Transaction: preserve exact names, types, defaults and canonical
     # behavior references. Only scope authority changes; the state schema,
     # derived storage ABI and saved scalar bindings move together.
+    if verified_writer_hooks:
+        # Persist the verified occurrence alongside the owner correction.
+        # The lower-level Java author must not ask a second model to choose
+        # an unrelated event after this state store has been frozen.
+        scope["behavior_requirements"] = [
+            {
+                **behavior,
+                "event_binding": verified_writer_hooks[behavior["behavior_id"]],
+            }
+            if (isinstance(behavior, dict)
+                and behavior.get("behavior_id") in verified_writer_hooks)
+            else behavior
+            for behavior in behaviors
+        ]
     for name, destination in changed.items():
         variable_by_name[name]["owner"] = destination
     for binding in (scope.get("behavior_state_bindings") or {}).values():
