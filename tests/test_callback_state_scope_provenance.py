@@ -311,3 +311,20 @@ def test_explicit_source_required_does_not_forge_an_event_or_owner(monkeypatch):
     unchanged = mod.bind_inspected_behavior_occurrences(DeclinesHook(), plan)
     assert unchanged is plan
     assert "event_binding" not in unchanged.request_scope["behavior_requirements"][0]
+
+
+def test_selected_event_is_retained_through_canonical_behavior_materialization():
+    from minecraft_mod_ai.construction_task import BehaviorRequirement
+    event = "example.Events#SCHEDULED"
+    row = {
+        "behavior_id": "b1", "requirement_id": "r1",
+        "intent": "Update an observed state", "source_quote": "Update state",
+        "trigger": "An event occurs", "effects": "Write updated state",
+        "event_binding": event,
+    }
+    materialized = BehaviorRequirement(**row)
+    assert materialized.event_binding == event
+    assert materialized.to_dict()["event_binding"] == event
+    assert BehaviorRequirement(**materialized.to_dict()).event_binding == event
+    legacy = {key: value for key, value in row.items() if key != "event_binding"}
+    assert "event_binding" not in BehaviorRequirement(**legacy).to_dict()

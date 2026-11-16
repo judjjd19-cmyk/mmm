@@ -27,6 +27,10 @@ class BehaviorRequirement:
     source_status: str = "grounded"
     runtime_state_reads: tuple[str, ...] = ()
     runtime_state_writes: tuple[str, ...] = ()
+    # A callback chosen against the actual target ABI is a durable contract,
+    # not a temporary planner hint. Keep it through every typed behavior
+    # materialization without introducing it into older persisted records.
+    event_binding: str = ""
 
     def __post_init__(self):
         if not all(isinstance(value, str) and value.strip() for value in
@@ -49,6 +53,8 @@ class BehaviorRequirement:
                 row[field_name] = list(getattr(self, field_name))
             else:
                 row.pop(field_name)
+        if not self.event_binding:
+            row.pop("event_binding")
         return row
 
 
