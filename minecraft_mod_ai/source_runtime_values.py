@@ -1048,6 +1048,18 @@ def verify_materialized_runtime_values(
                for owner, names in required.items())
     ):
         raise ValueError("SOURCE_RUNTIME_VALUE_ORIGINAL_PLANS_MISSING")
+    if required is not None:
+        for owner, names in required.items():
+            for name in names:
+                plan = plans[owner][name]
+                if (not isinstance(plan, Mapping)
+                        or any(not isinstance(plan.get(field), str)
+                               or not plan[field].strip()
+                               for field in ("name", "source_name", "java_type",
+                                             "expression", "provenance"))):
+                    raise ValueError(
+                        "SOURCE_RUNTIME_VALUE_ORIGINAL_PLAN_INVALID: "
+                        + owner + "/" + name)
     obligations = []
     for behavior in behaviors:
         behavior_id = str(behavior.get("behavior_id") or "")
@@ -1085,6 +1097,9 @@ def verify_materialized_runtime_values(
                         "SOURCE_RUNTIME_VALUE_PRODUCER_PLAN_IDENTITY_DRIFT: "
                         + source_name)
                 producer_body = method.child_by_field_name("body")
+                if producer_body is None:
+                    raise ValueError(
+                        "SOURCE_RUNTIME_VALUE_PRODUCER_BODY_MISSING: " + source_name)
                 returns = [node for node in producer_body.named_children
                            if node.type == "return_statement"]
                 if (len(returns) != 1 or len(returns[0].named_children) != 1
@@ -1153,7 +1168,11 @@ def verify_materialized_runtime_values(
                 _reject_immutable_runtime_mutation(
                     raw, (condition, effect), immutable_config_inputs, behavior_id)
             from .host_java_statement_author import _executable_effect
-            effect_body = _text(raw, effect.child_by_field_name("body"))
+            effect_node = effect.child_by_field_name("body")
+            if effect_node is None:
+                raise ValueError(
+                    "SOURCE_RUNTIME_VALUE_NO_GAMEPLAY_EFFECT: " + behavior_id)
+            effect_body = _text(raw, effect_node)
             if not _executable_effect(effect_body):
                 # A true return, a detached local and a pure getter can all
                 # compile; none is evidence that the game world was changed.

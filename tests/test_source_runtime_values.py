@@ -1000,3 +1000,19 @@ def test_runtime_live_classification_does_not_reject_authored_configuration():
     # Without an observed live source, a generic configuration label is not
     # silently promoted to a native world read.
     assert required_live_runtime_reads(behavior(reads=("authored_table",)), {}) == ()
+
+@pytest.mark.parametrize("replacement", [
+    {"expression": None},
+    {"expression": 3},
+    {"provenance": None},
+    {"name": []},
+])
+def test_source_receipt_rejects_invalid_recorded_producer_plan_before_java_traversal(replacement):
+    b, source, _, _ = _java_with_data_producer()
+    plans = _fixture_producer_plans(source)
+    plans["b1"]["assigned_table"].update(replacement)
+    with pytest.raises(ValueError, match="SOURCE_RUNTIME_VALUE_ORIGINAL_PLAN_INVALID"):
+        verify_materialized_runtime_values(
+            source, [b], required_manifest={"b1": ["assigned_table"]},
+            required_plans=plans,
+        )
