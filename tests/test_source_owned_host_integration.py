@@ -124,18 +124,14 @@ def test_source_owned_runtime_producer_work_reaches_typed_handler(monkeypatch, m
         # before the small coder can invent a non-existent receiver method.
         # This is the SAME source obligation, now detected in planning instead
         # of after a fabricated expression has been model-authored.
-        from minecraft_mod_ai.host_rule_provenance import RuleMissingRuntimeProducer
-
-        class NoModelCalls:
-            def generate_structured_data(self, *args, **kwargs):
-                raise AssertionError("missing live runtime source must be rejected before model")
-            def generate_java_source(self, *args, **kwargs):
-                raise AssertionError("missing live runtime source must not reach source authoring")
-
-        with pytest.raises(RuleMissingRuntimeProducer, match="RULE_RUNTIME_PRODUCER_REQUIRED") as raised:
-            compose_first_pass_java(NoModelCalls(), spec, [],
-                                    construction_context=context, behaviors=[behavior])
-        assert {row["name"] for row in raised.value.missing} == {"required_limit"}
+        # The occurrence callback is legitimate even when a separate runtime
+        # producer has not been materialized. It must reach the producer
+        # authoring boundary, where a fabricated accessor is rejected by
+        # inspected symbol/type checks (not replaced with random source sites).
+        with pytest.raises(ValueError, match="SOURCE_RUNTIME_LIVE_TYPE_NOT_INSPECTED"):
+            compose_first_pass_java(
+                Router(), spec, [], construction_context=context,
+                behaviors=[behavior])
         return
     source = compose_first_pass_java(Router(), spec, [], construction_context=context, behaviors=[behavior])
     validate_registered_event_sources(source, [behavior], [event])
@@ -241,4 +237,84 @@ def test_scoped_writer_with_no_callback_identity_never_enters_java_authoring(mon
                 }},
             },
             behaviors=[behavior],
+        )
+
+
+def test_source_owned_event_choice_retains_hooks_with_pending_runtime_producers(monkeypatch):
+    """Callback identity and source-value availability are separate proof stages."""
+    from minecraft_mod_ai.source_occurrence_error import SourceHookUnavailable
+
+    server = "example.Server"
+    event = {
+        "event_id": "example.Events#TICK",
+        "event_owner": "example.Events",
+        "event_field": "TICK",
+        "event_interface": "example.Events.Listener",
+        "method": "onTick",
+        "parameters": [server],
+        "return_type": "void",
+        "throws": [],
+        "type_parameters": [],
+    }
+    monkeypatch.setattr(
+        "minecraft_mod_ai.host_fabric_callback_abi.callback_interfaces",
+        lambda symbols, side: [event],
+    )
+    behavior = {
+        "behavior_id": "generic_source_pending",
+        "trigger": "When an original runtime occurrence is observed",
+        "intent": "Evaluate a world predicate",
+        "effects": "Write the modeled result",
+        "source_quote": "Observe a world state transition",
+        "runtime_state_reads": ["unimplemented_runtime_source"],
+    }
+    graph = build_source_work_graph(
+        [behavior],
+        producer_obligations=[{
+            "behavior_id": behavior["behavior_id"],
+            "name": "unimplemented_runtime_source",
+            "reason": "no_inspected_semantic_source",
+        }],
+        inspected_hooks=[event],
+    )
+
+    class ReachedEventPicker(Exception):
+        pass
+
+    class CapturePicker:
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            assert data_name == "select_source_owned_observation_hook"
+            assert parameters["properties"]["event_id"]["enum"] == [
+                event["event_id"], "SOURCE_REQUIRED",
+            ]
+            payload = json.loads(messages[1]["content"])
+            assert payload["inspected_fabric_callbacks"][0]["event_id"] == event["event_id"]
+            raise ReachedEventPicker
+        def generate_java_source(self, *args, **kwargs):
+            raise AssertionError("not allowed before a checked event and producer")
+
+    spec = {
+        "language": "java",
+        "target_path": "src/main/java/example/Feature.java",
+        "bindings": {
+            "package_name": "example", "class_name": "Feature",
+            "request_feature_entrypoint": True,
+            "runtime_state_bindings_json": json.dumps({
+                "unimplemented_runtime_source": {
+                    "binding": "world_state",
+                    "original_name": "unimplemented_runtime_source",
+                    "semantic_status": "model_authored_unverified",
+                },
+            }),
+        },
+    }
+    with pytest.raises(ReachedEventPicker):
+        compose_first_pass_java(
+            CapturePicker(), spec, [], behaviors=[behavior],
+            construction_context={
+                "symbols": {server: {"kind": "CLASS", "owner": server, "access": 1}},
+                "incremental_state": {},
+                "host_source_owned": True,
+                "source_owned_work_graph": graph,
+            },
         )

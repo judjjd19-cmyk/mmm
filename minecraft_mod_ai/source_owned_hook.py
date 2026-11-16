@@ -110,7 +110,11 @@ def choose_source_hook(
                 "observation exists. If none can observe the original condition, "
                 "return SOURCE_REQUIRED: it must be implemented as a custom "
                 "event/mixin producer in another source unit. Never replace an "
-                "input with a fabricated key, command, or player join event."
+                "input with a fabricated key, command, or player join event. "
+                "A missing runtime value is a SEPARATE source-work obligation "
+                "after choosing the original occurrence; do not reject an "
+                "otherwise suitable event merely because a supplementary "
+                "value needs a real inspected producer."
             )},
             {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
         ], data_name="select_source_owned_observation_hook", parameters=schema,

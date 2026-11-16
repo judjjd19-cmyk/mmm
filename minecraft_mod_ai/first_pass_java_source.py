@@ -470,6 +470,15 @@ def compose_first_pass_java(
         if (state_identity_api is not None and callback_state_owner_conflicts(
                 event, behavior, canonical_state_owners, state_identity_api)):
             return False
+        # Source-owned work deliberately separates the occurrence callback
+        # from independently materialized runtime-value producers. Requiring
+        # every getter on the callback BEFORE it is selected discards valid
+        # occurrence hooks and makes the custom-event fallback search
+        # unrelated source sites. The pending producer graph is still
+        # enforced by partition_callback_runtime_reads and
+        # require_selected_callback_runtime_producers below.
+        if source_work_graph is not None:
+            return True
         from .source_runtime_values import required_live_runtime_reads
         from .host_rule_source_plan import RuntimeSourcePlanner
 
@@ -575,7 +584,7 @@ def compose_first_pass_java(
                         relevant = _event_candidates_for_occurrence(behavior, event_candidates)
                         compatible = relevant
                         live_reads = required_live_runtime_reads(behavior, runtime_bindings)
-                        if relevant and live_reads:
+                        if relevant and live_reads and source_work_graph is None:
                             from .host_rule_source_plan import RuntimeSourcePlanner, bind_runtime_sources
                             if runtime_source_planner is None:
                                 runtime_source_planner = RuntimeSourcePlanner(symbol_index)
