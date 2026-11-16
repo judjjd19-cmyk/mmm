@@ -30,10 +30,15 @@ def requires_live_observer_binding(binding):
         return False
     if binding.get("verified_symbol_ref"):
         return True
-    return (
-        binding.get("binding") == "world_state"
-        and binding.get("semantic_status") != "host_classified_unbound_read"
-    )
+    if binding.get("binding") != "world_state":
+        return False
+    if binding.get("semantic_status") != "host_classified_unbound_read":
+        return True
+    # Saved unbound-read records predate native classification improvements.
+    # Reclassify by the intrinsic runtime owner, never by a generation prompt.
+    from .construction_behavior_state import _runtime_owned_state_reference
+    name = binding.get("original_name")
+    return isinstance(name, str) and _runtime_owned_state_reference(name)
 
 
 _KIND_SCHEMA = {

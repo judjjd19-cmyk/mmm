@@ -918,3 +918,36 @@ def test_actual_runtime_owner_does_not_fall_back_to_authored_data(binding):
         )
     assert [name for name, *_ in router.calls if name.startswith(
         "runtime_value_kind_") or name.startswith("runtime_value_config_")] == []
+
+
+def test_native_clock_with_legacy_provisional_binding_cannot_be_authored_constant():
+    binding = {
+        "original_name": "game_time", "binding": "world_state",
+        "observation": "game_time",
+        "semantic_status": "host_classified_unbound_read",
+    }
+    assert requires_live_observer_binding(binding)
+    router = DataRouter(source_kind="authored_configuration",
+                        expression="server.overworld().getGameTime()")
+    symbols = {
+        "example.Server": {"kind": "CLASS", "owner": "example.Server"},
+        "example.World": {"kind": "CLASS", "owner": "example.World"},
+        "world": {"kind": "METHOD", "owner": "example.Server",
+                  "name": "overworld", "access": 1,
+                  "parameters": [], "return_type": "example.World"},
+        "clock": {"kind": "METHOD", "owner": "example.World",
+                  "name": "getGameTime", "access": 1,
+                  "parameters": [], "return_type": "long"},
+    }
+    result = plan_runtime_value(
+        router, behavior=behavior(reads=("game_time",)),
+        source_name="game_time", binding=binding,
+        callback_params=[{"name": "server", "type": "example.Server"}],
+        symbols=symbols,
+    )
+    assert result["provenance"] == "checked_callback_member_type_unverified"
+    assert result["java_type"] == "long"
+    assert result["expression"] == "server.overworld().getGameTime()"
+    assert not any(name.startswith("runtime_value_kind_")
+                   or name.startswith("runtime_value_config_")
+                   for name, *_ in router.calls)
