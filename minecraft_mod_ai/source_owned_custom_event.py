@@ -100,6 +100,15 @@ def plan_verified_custom_event(
     if type(java_version) is not int or java_version not in {17, 21, 25}:
         raise ValueError("SOURCE_SITE_JAVA_COMPATIBILITY_INVALID")
     site = _verified_method(symbols, source_site_ref)
+    # The origin/timing type is derived from the inspected method and survives
+    # checkpoint replay. Never rely on a transient callback dictionary marker.
+    sampled_state_tick = (
+        at == "RETURN"
+        and (site["owner"], site["name"]) in {
+            ("net.minecraft.server.level.ServerLevel", "tick"),
+            ("net.minecraft.server.MinecraftServer", "tickServer"),
+        }
+    )
     if (str(site.get("side") or "COMMON").upper() == "CLIENT"
             and side != "CLIENT"):
         raise ValueError(
@@ -186,6 +195,8 @@ public abstract class {mixin_name} {{
             "method": "onEvent", "parameters": args, "return_type": "void",
             "type_parameters": [], "throws": [],
             "provenance": "verified_source_site_mixin",
+            **({"sampled_state_tick": True, "source_site_ref": source_site_ref}
+               if sampled_state_tick else {}),
         },
         "runtime_verified": False,
     }

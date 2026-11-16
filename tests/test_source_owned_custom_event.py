@@ -306,3 +306,26 @@ def test_materialized_custom_event_requires_real_byte_verified_registration(tmp_
             project_root=tmp_path, symbols=SYMBOLS,
             behavior_ids=["buy_module"], package="example.generated",
         )
+
+
+def test_inspected_native_tick_provenance_is_replayable_not_transient():
+    owner = "net.minecraft.server.level.ServerLevel"
+    source_ref = "native.tick"
+    symbols = {
+        owner: {"kind": "CLASS", "owner": owner, "access": 1},
+        source_ref: {"kind": "METHOD", "owner": owner, "name": "tick",
+                     "parameters": ["java.util.function.BooleanSupplier"],
+                     "return_type": "void", "access": 1},
+    }
+    supplied = dict(symbols=symbols, source_site_ref=source_ref,
+                    behavior_id="calendar", package="example.generated",
+                    mod_id="calendar_mod", at="RETURN")
+    first = plan_verified_custom_event(**supplied)
+    replay = plan_verified_custom_event(**supplied)
+    assert first == replay
+    assert first["callback"]["sampled_state_tick"] is True
+    assert first["callback"]["source_site_ref"] == source_ref
+    assert "RETURN" in next(body for name, body in first["files"].items()
+                            if "/mixin/" in name)
+    before_tick = plan_verified_custom_event(**{**supplied, "at": "HEAD"})
+    assert "sampled_state_tick" not in before_tick["callback"]

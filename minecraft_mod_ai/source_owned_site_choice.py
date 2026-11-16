@@ -115,6 +115,111 @@ def shortlist_verified_sites(behavior: Mapping, symbols: Mapping, *, limit=24,
     return [row for _, _, row in matches[:limit]]
 
 
+
+def choose_verified_sampled_tick_site(
+    router, behavior: Mapping, symbols: Mapping, *, side="COMMON",
+) -> str | None:
+    """Find an inspected lifecycle producer for a sampled *state predicate*.
+
+    The normal event inventory can lack a Fabric tick callback even when the
+    actual Minecraft tick implementation is present in the inspected target
+    bytecode. In that case, a source-owned Mixin may observe that real tick.
+    It does not supply the missing game state: individual runtime observers
+    and mutations remain separate required source jobs.
+
+    This is not a fallback for player actions or physical native occurrences.
+    Never create an event from a guessed owner or method signature.
+    """
+    from .source_occurrence_integrity import occurrence_family
+    from .host_action_occurrence import select_original_player_action
+
+    if (str(side).upper() != "COMMON"
+            or behavior.get("event_binding")
+            or occurrence_family(behavior) is not None
+            or select_original_player_action(behavior) is not None):
+        return None
+
+    tick_owners = {
+        "net.minecraft.server.level.ServerLevel": ("world_state", "tick"),
+        "net.minecraft.server.MinecraftServer": ("server_state", "tickServer"),
+    }
+    candidates: dict[str, list[tuple[str, Mapping]]] = {
+        "world_state": [], "server_state": [],
+    }
+    for ref, row in symbols.items():
+        if not isinstance(row, Mapping) or row.get("kind") != "METHOD":
+            continue
+        owner = str(row.get("owner") or "")
+        wanted = tick_owners.get(owner)
+        if wanted is None or row.get("name") != wanted[1]:
+            continue
+        parent = symbols.get(owner)
+        if (not isinstance(parent, Mapping)
+                or parent.get("kind") != "CLASS"
+                or parent.get("provenance") == "construction_plan"
+                or row.get("provenance") == "construction_plan"
+                or str(row.get("side") or "COMMON").upper() == "CLIENT"
+                or str(parent.get("side") or "COMMON").upper() == "CLIENT"):
+            continue
+        flags = int(row.get("access") or 0)
+        if (row.get("return_type") != "void" or row.get("static")
+                or flags & (8 | 256 | 1024 | 4096)):
+            continue
+        candidates[wanted[0]].append((str(ref), row))
+
+    # Ambiguous overloads must not be resolved by a model's invented signature.
+    inspected = {}
+    for mode, entries in candidates.items():
+        if len(entries) != 1:
+            continue
+        ref, row = entries[0]
+        inspected[mode] = {
+            "ref": ref, "owner": str(row["owner"]),
+            "method": str(row["name"]),
+            "parameter_types": list(parameter_types(row)),
+        }
+    if not inspected:
+        return None
+
+    schema = {
+        "type": "object",
+        "properties": {"observation": {
+            "type": "string", "enum": [*inspected, "SOURCE_REQUIRED"],
+        }},
+        "required": ["observation"],
+        "additionalProperties": False,
+    }
+    response = router.generate_structured_data(
+        "planner", [
+            {"role": "system", "content": (
+                "Select a REAL inspected Minecraft tick source only for an "
+                "automatically sampled state predicate or state transition. "
+                "world_state observes each actual ServerLevel; server_state "
+                "observes the MinecraftServer. A tick is not an original "
+                "interaction, damage, cancellation, dimension travel or UI "
+                "action. When the requested original occurrence cannot be "
+                "faithfully sampled from these receivers, return SOURCE_REQUIRED. "
+                "Selection creates only a source event; runtime values, state "
+                "identity and gameplay effects must be implemented independently. "
+                "Never invent a Java method or treat event selection as proof."
+            )},
+            {"role": "user", "content": json.dumps({
+                "original_behavior": {
+                    key: behavior.get(key) for key in (
+                        "behavior_id", "trigger", "intent", "source_quote", "effects",
+                        "runtime_state_reads", "runtime_state_writes",
+                    )
+                },
+                "inspected_tick_source_sites": inspected,
+            }, ensure_ascii=False)},
+        ],
+        data_name="select_inspected_sampled_tick_producer",
+        parameters=schema,
+    )
+    mode = _validate_native_arguments(response, schema)["observation"]
+    return inspected[mode]["ref"] if mode in inspected else None
+
+
 def choose_verified_source_site(router, behavior: Mapping, symbols: Mapping, *, side="COMMON") -> str:
     behavior_id = str(behavior.get("behavior_id") or "")
     candidates = shortlist_verified_sites(behavior, symbols, side=side)

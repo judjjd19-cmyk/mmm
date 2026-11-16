@@ -651,6 +651,21 @@ def compose_first_pass_java(
                         if behavior.get("event_binding"):
                             raise
                         pass
+                # A missing Fabric lifecycle callback does not imply that the
+                # exact vanilla tick source is missing from inspected bytecode.
+                # For a sampled predicate, make an independent source event at
+                # the actual tick method; data producers and effects are still
+                # unresolved and must pass their separate author/compile gates.
+                sampled_source_site = False
+                if not source_ref:
+                    from .source_owned_site_choice import choose_verified_sampled_tick_site
+                    sampled_ref = choose_verified_sampled_tick_site(
+                        router, behavior, symbol_index,
+                        side=str(spec.get("side") or "COMMON").upper(),
+                    )
+                    if sampled_ref:
+                        source_ref = sampled_ref
+                        sampled_source_site = True
                 if not source_ref:
                     from .source_owned_site_choice import choose_verified_source_site
                     # A passive/missing source needs an actual inspected
@@ -678,7 +693,11 @@ def compose_first_pass_java(
                     "project_root": root, "symbols": symbol_index,
                     "source_site_ref": str(source_ref), "behavior_id": behavior_id,
                     "package": package_name,
-                    "at": str(behavior.get("source_injection_point") or "HEAD"),
+                    # A sampled source must observe the completed tick;
+                    # the planner cannot move it to HEAD (pre-state) by
+                    # supplying an unverified injection point.
+                    "at": ("RETURN" if sampled_source_site else
+                           str(behavior.get("source_injection_point") or "HEAD")),
                     "side": str(spec.get("side") or "COMMON").upper(),
                     "java_version": (construction_context or {}).get(
                         "target", {}).get("java_version", 25),
@@ -690,6 +709,8 @@ def compose_first_pass_java(
                     side=production_args["side"],
                     java_version=production_args["java_version"],
                 )
+                # The custom-event planner derives timing provenance from
+                # the inspected method itself, including on checkpoint replay.
                 pending_custom_source_sites.append(production_args)
                 bound_events[behavior_id] = produced["callback"]
                 if source_work_graph is not None:
