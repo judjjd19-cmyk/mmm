@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 from pathlib import Path
 
 import pytest
@@ -121,6 +122,9 @@ def _baseline_inputs(tmp_path: Path) -> dict:
             ],
             "jar_path": str(jar),
             "gametest_report": str(report),
+            "gametest_report_sha256": (
+                "sha256:" + hashlib.sha256(report.read_bytes()).hexdigest()
+            ),
             "observed_at": "2026-08-02T01:01:00+09:00",
         },
         "jar_validation": {
@@ -544,5 +548,21 @@ def test_gametest_junit_claim_cannot_disagree_with_actual_testcase_nodes(
     path = Path(inputs["build_report"]["gametest_report"])
     original = path.read_text(encoding="utf-8")
     path.write_text(original.replace('tests="2"', f'tests="{declared_count}"'), encoding="utf-8")
+    # Bind the altered XML to a fresh hash to isolate the test-count gate.
+    inputs["build_report"]["gametest_report_sha256"] = (
+        "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
+    )
     evidence = _compile_call(compiled, design, inputs)
     assert "correctness" not in evidence
+
+
+def test_gametest_quality_rejects_report_modified_after_successful_build(tmp_path):
+    design = _research_design()
+    compiled = _compile(design)
+    inputs = _baseline_inputs(tmp_path)
+    assert "correctness" in _compile_call(compiled, design, inputs)
+    path = Path(inputs["build_report"]["gametest_report"])
+    path.write_text(path.read_text() + " ", encoding="utf-8")
+    assert "correctness" not in _compile_call(compiled, design, inputs)
+    inputs["build_report"].pop("gametest_report_sha256")
+    assert "correctness" not in _compile_call(compiled, design, inputs)

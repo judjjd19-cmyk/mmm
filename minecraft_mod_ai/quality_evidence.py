@@ -192,6 +192,12 @@ def _gametest_evidence(value: Mapping[str, Any] | None) -> EvidenceResult | None
     report = _passing_gametest_xml(Path(raw_path))
     if report is None:
         return None
+    # A JUnit report discovered at the same path later is not evidence of the
+    # build that supposedly generated it. The runner records the content hash
+    # immediately after Gradle completes; require exactly those bytes.
+    expected_hash = value.get('gametest_report_sha256')
+    if not _valid_digest(expected_hash) or _digest(expected_hash) != report['report_sha256']:
+        return None
     facts = {
         'mode': mode,
         'task': str(value.get('gametest_task') or ''),
