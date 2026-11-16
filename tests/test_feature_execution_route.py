@@ -246,3 +246,101 @@ def test_repeated_runtime_reads_and_writes_create_single_owned_source_task():
                 if row["kind"] == "runtime_producer" and row["name"] == "mod_table"]) == 1
     assert len([row for row in graph["tasks"]
                 if row["kind"] == "runtime_mutation" and row["name"] == "changed_resource"]) == 1
+
+
+def test_provisional_read_with_real_getter_does_not_create_false_source_task():
+    """A producer already on the inspected ABI must never remain pending."""
+    symbols = {
+        "example.World": {
+            "kind": "CLASS", "owner": "example.World", "access": 1,
+        },
+        "worldReadyGetter": {
+            "kind": "METHOD", "owner": "example.World", "name": "isReady",
+            "access": 1, "parameters": [], "return_type": "boolean",
+        },
+    }
+    result = select_feature_execution_route(
+        [{
+            "behavior_id": "real-getter", "trigger": "When a verified event fires",
+            "runtime_state_reads": ["ready"],
+        }],
+        {"ready": {
+            "binding": "world_state", "original_name": "ready",
+            "semantic_status": "host_classified_unbound_read",
+        }},
+        symbols, _callbacks(),
+    )
+    assert result["route"] == "typed_rule"
+    assert result["verified_behavior_ids"] == ["real-getter"]
+    assert result["producer_obligations"] == []
+
+
+def test_different_callback_receivers_do_not_create_speculative_producer_tasks():
+    """The selected ABI, not another candidate's getter, owns missing work."""
+    from minecraft_mod_ai.incremental_java_work_order import (
+        host_member_route_for_missing_producers,
+    )
+    from minecraft_mod_ai.feature_source_work_graph import (
+        require_selected_callback_runtime_producers,
+    )
+
+    level = "net.minecraft.server.level.ServerLevel"
+    player = "net.minecraft.server.level.ServerPlayer"
+    first = {"event_id": "fixture#LEVEL", "parameters": [level]}
+    second = {"event_id": "fixture#PLAYER", "parameters": [player]}
+    symbols = {
+        level: {"kind": "CLASS", "owner": level, "access": 1},
+        player: {"kind": "CLASS", "owner": player, "access": 1},
+        "time": {"kind": "METHOD", "owner": level, "name": "getGameTime",
+                 "access": 1, "parameters": [], "return_type": "long"},
+        "health": {"kind": "METHOD", "owner": player, "name": "getHealth",
+                   "access": 1, "parameters": [], "return_type": "float"},
+    }
+    behavior = {
+        "behavior_id": "receiver-join", "trigger": "An original observable condition",
+        "runtime_state_reads": ["game_time", "health"],
+    }
+    routed = select_feature_execution_route(
+        [behavior], {}, symbols, [first, second])
+    assert routed["route"] == "source_owned_java"
+    assert routed["producer_obligations"] == []
+    assert routed["verified_behavior_ids"] == []
+
+    graph = host_member_route_for_missing_producers(
+        [behavior], {}, symbols, [first, second])
+    assert graph is not None
+    assert not [r for r in graph["tasks"] if r["kind"] == "runtime_producer"]
+
+    selected = require_selected_callback_runtime_producers(
+        graph, "receiver-join", ["health"])
+    producers = [r for r in selected["tasks"] if r["kind"] == "runtime_producer"]
+    assert [r["name"] for r in producers] == ["health"]
+    effect = next(r for r in selected["tasks"] if r["kind"] == "gameplay_effect")
+    assert producers[0]["task_id"] in effect["depends_on"]
+
+
+def test_explicit_event_kept_when_only_another_event_covers_all_reads():
+    level = "net.minecraft.server.level.ServerLevel"
+    player = "net.minecraft.server.level.ServerPlayer"
+    symbols = {
+        level: {"kind": "CLASS", "owner": level, "access": 1},
+        player: {"kind": "CLASS", "owner": player, "access": 1},
+        "levelTime": {"kind": "METHOD", "owner": level, "name": "getGameTime",
+                      "access": 1, "parameters": [], "return_type": "long"},
+        "playerTime": {"kind": "METHOD", "owner": player, "name": "getGameTime",
+                       "access": 1, "parameters": [], "return_type": "long"},
+        "playerHealth": {"kind": "METHOD", "owner": player, "name": "getHealth",
+                         "access": 1, "parameters": [], "return_type": "float"},
+    }
+    result = select_feature_execution_route(
+        [{
+            "behavior_id": "pinned", "event_binding": "fixture#LEVEL",
+            "trigger": "An original event",
+            "runtime_state_reads": ["game_time", "health"],
+        }], {}, symbols, [
+            {"event_id": "fixture#LEVEL", "parameters": [level]},
+            {"event_id": "fixture#PLAYER", "parameters": [player]},
+        ])
+    assert result["route"] == "source_owned_java"
+    assert result["producer_obligations"] == []
+    assert result["verified_behavior_ids"] == []
