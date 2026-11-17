@@ -133,6 +133,7 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
     identifier = _digest({
         "schema": "mmm/host-java-compilation-unit-v1",
         "spec": spec, "owner": owner, "target": context["target"],
+        "classpath": context.get("java_classpath_fingerprint", ""),
         "prerequisites": context.get("prerequisite_hashes", {}),
         "work_order": context.get("feature_work_order_sha256", ""),
         "implementation": construction_implementation_fingerprint(),

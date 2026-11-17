@@ -35,6 +35,16 @@ def _symbol_inventory(paths: tuple[str, ...], java_version: int, namespace: str,
                                 classpath_sides={})
 
 
+def _classpath_checkpoint_fingerprint(signature):
+    """Identity of the exact compiler inputs used for this construction.
+
+    A version label or Gradle config alone cannot invalidate cached Java when
+    a resolved jar or a compiled prerequisite changes without a config edit.
+    """
+    payload = json.dumps(signature, ensure_ascii=True, separators=(",", ":"))
+    return "sha256:" + hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
 def _reconcile_project_compiled_sources(symbols, pages, root):
     """Prefer verified current project source over its own stale compiled outputs.
 
@@ -211,6 +221,7 @@ def prepare_construction_context(spec, *, java_classpath, project_root, source_c
         # Direct Java members must prove their references against the SAME
         # selected version and Gradle classpath before any checkpoint commit.
         "java_classpath": classpath_paths,
+        "java_classpath_fingerprint": _classpath_checkpoint_fingerprint(classpath_signature),
         "source_symbol_rejections": list(rejected),
         "project_symbols": project_symbols,
         "symbols": symbols,

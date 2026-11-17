@@ -164,3 +164,21 @@ def test_java_feature_with_no_optional_ai_slots_still_inspects_target_classpath(
         "language": "json", "slots": [],
         "bindings": {"request_feature_entrypoint": "sample.Mod"},
     })
+
+
+def test_checkpoint_fingerprint_changes_when_compiler_binary_changes(tmp_path):
+    from minecraft_mod_ai.construction_runtime import _classpath_checkpoint_fingerprint
+
+    jar = tmp_path / "fabric-game-api.jar"
+    jar.write_bytes(b"initial verified bytecode")
+
+    def snapshot():
+        stat = jar.stat()
+        return [(str(jar), stat.st_dev, stat.st_ino, stat.st_size,
+                 stat.st_mtime_ns, stat.st_ctime_ns)]
+
+    before = _classpath_checkpoint_fingerprint(snapshot())
+    assert before == _classpath_checkpoint_fingerprint(snapshot())
+    jar.write_bytes(b"updated verified bytecode with a new ABI")
+    after = _classpath_checkpoint_fingerprint(snapshot())
+    assert after != before

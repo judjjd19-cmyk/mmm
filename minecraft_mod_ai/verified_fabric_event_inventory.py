@@ -7,6 +7,7 @@ index; model output and version-name catalogues are never event authorities.
 """
 from __future__ import annotations
 
+from copy import deepcopy
 from functools import lru_cache
 from pathlib import Path
 
@@ -51,7 +52,6 @@ def reconcile_fabric_event_symbols(symbols, classpath, *, java_version, namespac
         return dict(symbols)
     inspected = _inspected_fabric_symbols(archives, int(java_version), str(namespace))
     result = dict(symbols)
-    added = 0
     for key, row in inspected.items():
         if not isinstance(row, dict):
             continue
@@ -60,8 +60,7 @@ def reconcile_fabric_event_symbols(symbols, classpath, *, java_version, namespac
             continue
         previous = result.get(key)
         if previous is None:
-            result[key] = row.copy()
-            added += 1
+            result[key] = deepcopy(row)
             continue
         # A secondary inventory cannot rewrite source files, project APIs or
         # trusted declarations already present under the same symbol identity.
