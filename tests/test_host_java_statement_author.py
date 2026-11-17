@@ -422,31 +422,33 @@ def test_materialized_prerequisite_missing_method_is_rejected_before_javac():
             }],
         }],
     }
-    invalid = 'example.AuthoredProgram.invoke("season_start", example.AuthoredProgram.args());'
-    router = FakeStatementRouter([invalid, invalid])
-    with pytest.raises(ValueError, match="HOST_PREREQUISITE_METHOD_UNVERIFIED"):
-        author_java_callback_statements(
-            router, _messages(), data_name="verified_owner_missing_method",
-            frame=frame, require_effect=True,
-        )
-    assert len(router.calls) == 2
+    for invalid in (
+        'example.AuthoredProgram.invoke("season_start", example.AuthoredProgram.args());',
+        'AuthoredProgram.invoke("season_start", AuthoredProgram.args());',
+    ):
+        router = FakeStatementRouter([invalid, invalid])
+        with pytest.raises(ValueError, match="HOST_PREREQUISITE_METHOD_UNVERIFIED"):
+            author_java_callback_statements(
+                router, _messages(), data_name="verified_owner_missing_method",
+                frame=frame, require_effect=True,
+            )
+        assert len(router.calls) == 2
 
 
 def test_materialized_prerequisite_real_member_can_be_authored():
     frame = {
         "kind": "method",
-        "prefix": "private void linkSourceRecord1() {\n",
+        "prefix": "private void callback() {\n",
         "suffix": "\n}",
-        "host_single_source_record": "resources_and_ui.assets[4]",
         "host_verified_prerequisite_api": [{
             "types": [{"owner": "example.AuthoredProgram",
                        "members": ["public static void initialize();"]}],
         }],
     }
     statement = "example.AuthoredProgram.initialize();"
-    router = FakeStatementRouter([statement, statement])
+    router = FakeStatementRouter([statement, "return;"])
     result = author_java_callback_statements(
         router, _messages(), data_name="verified_owner_existing_member",
         frame=frame, require_effect=True,
     )
-    assert result == frame["prefix"] + statement + frame["suffix"]
+    assert result == frame["prefix"] + statement + "\nreturn;" + frame["suffix"]
