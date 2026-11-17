@@ -64,6 +64,28 @@ def parse_one_java_statement(fragment: str) -> str:
 
 
 
+def _statement_token_identity(fragment: str) -> tuple:
+    """Normalize Java syntax, not text; comments/spacing are not progress.
+
+    Literal values and receiver/member names remain part of the identity so
+    genuinely distinct registrations are not collapsed into one effect.
+    """
+    raw, root = _parse("class MmmStatementIdentity { void f() {\n" + fragment + "\n} }")
+    tokens = []
+
+    def walk(node):
+        if node.type in _COMMENT_NODES:
+            return
+        if not node.children:
+            tokens.append((node.type, _text(raw, node)))
+            return
+        for child in node.children:
+            walk(child)
+
+    walk(root)
+    return tuple(tokens)
+
+
 def _top_level_terminates_method(fragment: str) -> bool:
     """Stop after an unconditional, top-level return or throw.
 
@@ -225,6 +247,7 @@ def author_java_callback_statements(
         for message in scoped
     ]
     statements: list[str] = []
+    statement_identities: set[tuple] = set()
     # A tiny model often emits the callback's PASS/FAIL result before doing
     # any effect. The host can postpone that terminal statement without
     # treating it as a completed implementation or discarding the request.
@@ -299,10 +322,26 @@ def author_java_callback_statements(
             deferred_now = False
             try:
                 statement = parse_one_java_statement(candidate)
-                if statement in statements:
+                statement_identity = _statement_token_identity(statement)
+                if statement_identity in statement_identities:
+                    # A single host-owned source record has one connection
+                    # obligation. A repeated statement after a structurally
+                    # reachable external mutation cannot add that connection;
+                    # close the syntactically verified method instead of
+                    # asking the same small model to repeat itself forever.
+                    # This is NOT runtime acceptance: javac, source ownership
+                    # and gameplay verification remain independent gates.
+                    combined = "\n".join(statements)
+                    if (frame.get("host_single_source_record") and require_effect
+                            and _executable_effect(combined)):
+                        if deferred_return is not None:
+                            combined += "\n" + deferred_return
+                        source = frame["prefix"] + combined + frame["suffix"]
+                        return validate_generated_java_source(
+                            source, frame, frame["prefix"], frame["suffix"])
                     raise ValueError(
                         "JAVA_CALLBACK_NO_SEMANTIC_PROGRESS: duplicate statement; "
-                        "choose a different verified action or finish")
+                        "no structurally reachable effect to finalize")
                 terminal = _top_level_terminates_method(statement)
                 if (terminal and require_effect
                         and not _executable_effect("\n".join(statements))):
@@ -342,6 +381,7 @@ def author_java_callback_statements(
             if deferred_now:
                 break
             statements.append(statement)
+            statement_identities.add(statement_identity)
             if terminal:
                 source = frame["prefix"] + "\n".join(statements) + frame["suffix"]
                 return validate_generated_java_source(

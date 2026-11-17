@@ -334,3 +334,72 @@ def test_deferred_result_uses_explicit_later_return_if_effect_authored():
     )
     assert actual.count("return ") == 1
     assert "return 1;" in actual and "return 0;" not in actual
+
+
+def test_one_source_record_repeated_effect_finishes_host_owned_unit():
+    """Completion is derived from one assigned link, not a model sentinel."""
+    frame = {
+        "kind": "method",
+        "prefix": "private void linkSourceRecord1() {\n",
+        "suffix": "\n}",
+        "host_single_source_record": "resources_and_ui.registries[0]",
+    }
+    effect = "example.VerifiedApi.register();"
+    router = FakeStatementRouter([effect, effect])
+    result = author_java_callback_statements(
+        router, _messages(), data_name="source_record_once",
+        frame=frame, require_effect=True,
+    )
+    assert result == frame["prefix"] + effect + frame["suffix"]
+    assert len(router.calls) == 2
+
+
+def test_source_record_duplicate_without_external_effect_still_fails():
+    frame = {
+        **_FRAME,
+        "host_single_source_record": "resources_and_ui.registries[0]",
+    }
+    router = FakeStatementRouter(["entity.hashCode();"] * 3)
+    with pytest.raises(ValueError, match="JAVA_CALLBACK_ATOMIC_STATEMENT_INVALID"):
+        author_java_callback_statements(
+            router, _messages(), data_name="unimplemented_record",
+            frame=frame, require_effect=True,
+        )
+
+
+def test_general_handler_duplicate_is_not_accepted_as_completed():
+    effect = "example.VerifiedApi.register();"
+    router = FakeStatementRouter([effect, effect, effect])
+    with pytest.raises(ValueError, match="JAVA_CALLBACK_ATOMIC_STATEMENT_INVALID"):
+        author_java_callback_statements(
+            router, _messages(), data_name="unproven_handler",
+            frame=_FRAME, require_effect=True,
+        )
+
+
+def test_java_statement_progress_is_ast_based_not_whitespace_based():
+    from minecraft_mod_ai.host_java_statement_author import _statement_token_identity
+    a = "example.VerifiedApi.register(1);"
+    b = "example.VerifiedApi.register ( 1 ) ; // same operation"
+    assert _statement_token_identity(a) == _statement_token_identity(b)
+    assert _statement_token_identity(a) != _statement_token_identity(
+        "example.VerifiedApi.register(2);")
+
+
+def test_source_record_duplicate_with_spacing_completes_without_reprompt_loop():
+    frame = {
+        "kind": "method",
+        "prefix": "private void linkSourceRecord1() {\n",
+        "suffix": "\n}",
+        "host_single_source_record": "resources_and_ui.assets[0]",
+    }
+    router = FakeStatementRouter([
+        "example.VerifiedApi.register(1);",
+        "example.VerifiedApi.register ( 1 ) ;",
+    ])
+    result = author_java_callback_statements(
+        router, _messages(), data_name="normalized_record",
+        frame=frame, require_effect=True,
+    )
+    assert result.count("register") == 1
+    assert len(router.calls) == 2

@@ -997,8 +997,7 @@ def compose_first_pass_java(
         manifest = state.setdefault("required_runtime_value_producers", {})
         for behavior in behaviors:
             manifest.setdefault(behavior["behavior_id"], [])
-        from .source_runtime_values import normalize_runtime_value_manifest
-        state["required_runtime_value_producers"] = normalize_runtime_value_manifest(
+        from .source_runtime_values import normalize_runtime_value_manifest        state["required_runtime_value_producers"] = normalize_runtime_value_manifest(
             manifest, behaviors)
         state["runtime_value_source_work_graph"] = deepcopy(source_work_graph)
     declarations: list[tuple[dict[str, Any], dict[str, Any]]] = []
@@ -1244,6 +1243,11 @@ def compose_first_pass_java(
             unit for unit in units
             if unit["kind"] == kind and unit["name"] == name
         ), {})
+        if selected_host_unit.get("source_platform_record") is not None:
+            # Each source-platform unit is exactly one host-owned connection.
+            # Its Java method must not depend on a tiny model emitting an
+            # empty-string completion token after it has authored that link.
+            frame["host_single_source_record"] = selected_host_unit["source_platform_record_ref"]
         owned_behavior_id = _owned_behavior_id(selected_host_unit)
         owned_behavior = next((
             dict(item) for item in behaviors
@@ -1482,4 +1486,3 @@ def compose_first_pass_java(
                 planned, project_root=construction_context["project_root"],
                 symbols=construction_context.get("symbols") or {})
     return source
-

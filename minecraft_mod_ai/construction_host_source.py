@@ -118,6 +118,17 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
     # exists before allowing the source writer to create it.
     direct_feature = bool(spec.get("bindings", {}).get("request_feature_entrypoint"))
     context = {**context, "host_direct_feature_source": direct_feature}
+    if (direct_feature and context.get("namespace")
+            and (context.get("target") or {}).get("java_version")):
+        # Reconcile the event catalogue from this project's *resolved* Fabric
+        # jars before planning source work. A missing projection must not make
+        # the planner invent a substitute event or search unrelated methods.
+        from .verified_fabric_event_inventory import reconcile_fabric_event_symbols
+        context["symbols"] = reconcile_fabric_event_symbols(
+            context.get("symbols") or {}, context["java_classpath"],
+            java_version=context["target"]["java_version"],
+            namespace=context["namespace"],
+        )
 
     identifier = _digest({
         "schema": "mmm/host-java-compilation-unit-v1",
