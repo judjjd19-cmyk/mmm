@@ -149,18 +149,37 @@ def _guarded_effect_call_abi(raw, handler, predicate_name: str,
         return False
 
     def negative_predicate_condition(node):
-        while (node is not None and node.type == "parenthesized_expression"
-               and len(node.named_children) == 1):
-            node = node.named_children[0]
-        if node is None:
+        def unwrap(expression):
+            while (expression is not None
+                   and expression.type == "parenthesized_expression"
+                   and len(expression.named_children) == 1):
+                expression = expression.named_children[0]
+            return expression
+
+        def exact_predicate_call(expression):
+            expression = unwrap(expression)
+            if expression is None or expression.type != "method_invocation":
+                return False
+            name = expression.child_by_field_name("name")
+            receiver = expression.child_by_field_name("object")
+            return bool(
+                name is not None and _text(raw, name) == predicate_name
+                and receiver is not None and _text(raw, receiver) == "this"
+            )
+
+        node = unwrap(node)
+        if exact_predicate_call(node):
+            return False
+        if node is None or node.type != "unary_expression":
             return None
-        value = "".join(_text(raw, node).split())
-        # A disjunction or comparison need not imply the original predicate.
-        if "||" in value or "==" in value or "!=" in value:
-            return None
-        if not calls(node, predicate_name):
-            return None
-        return node.type == "unary_expression" and value.startswith("!")
+        # No conjunction, disjunction, extra comparison or method with a
+        # coincidental name can prove that this guard controls the effect.
+        value = _text(raw, node).lstrip()
+        terms = node.named_children
+        if (value.startswith("!") and len(terms) == 1
+                and exact_predicate_call(terms[0])):
+            return True
+        return None
 
     def unconditional_exit(node):
         if node is None:
