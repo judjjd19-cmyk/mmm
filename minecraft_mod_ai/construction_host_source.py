@@ -498,6 +498,23 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                     # for every assigned source record, including compiler repairs.
                     from .source_platform_member_units import verify_source_platform_source
                     platform_proof = verify_source_platform_source(source, spec)
+                    data_receipts = incremental_state.get(
+                        "source_platform_data_receipts", ())
+                    if data_receipts:
+                        if platform_proof is None:
+                            raise ValueError("SOURCE_DATA_COMPILED_PROOF_MISSING")
+                        actual_consumers = {
+                            entry["record_ref"]: entry.get("consumer_id")
+                            for entry in platform_proof["records"]
+                        }
+                        for data in data_receipts:
+                            if (not isinstance(data, dict)
+                                    or not data.get("source_record_ref")
+                                    or not data.get("consumer_id")
+                                    or actual_consumers.get(data["source_record_ref"])
+                                       != data["consumer_id"]):
+                                raise ValueError(
+                                    "SOURCE_DATA_COMPILED_CONSUMER_BINDING_DRIFT")
                     if platform_proof is not None:
                         platform_proof["compilation_verified"] = True
                     # A compiler-valid edit may still delete a mandatory
