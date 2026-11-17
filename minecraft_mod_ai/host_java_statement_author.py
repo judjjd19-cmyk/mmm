@@ -215,6 +215,71 @@ def _executable_effect(source: str) -> bool:
     return visit(method.child_by_field_name("body"), set())[0]
 
 
+
+
+def _validate_verified_prerequisite_calls(source: str, declarations: Sequence[Mapping[str, Any]]) -> None:
+    """Reject nonexistent calls on materialized prerequisite owner classes.
+
+    A generated Java source can be syntactically valid while invoking methods
+    that the host itself just materialized *without* those members.  Check
+    their actual declaration catalogue before a compiler-repair model can
+    repeatedly invent the same missing accessor.  This is not a substitute
+    for javac overload/type checking or gameplay verification.
+    """
+    import re
+
+    available: dict[str, set[str]] = {}
+    ambiguous: set[str] = set()
+    for record in declarations:
+        if not isinstance(record, Mapping):
+            continue
+        for owner in record.get("types", ()):
+            if not isinstance(owner, Mapping):
+                continue
+            qualified = owner.get("owner")
+            members = owner.get("members")
+            if not isinstance(qualified, str) or not isinstance(members, (list, tuple)):
+                continue
+            names: set[str] = set()
+            for signature in members:
+                if not isinstance(signature, str) or "(" not in signature:
+                    continue
+                before = signature.split("(", 1)[0].strip()
+                found = re.search(r"([A-Za-z_$][\w$]*)\s*$", before)
+                if found:
+                    names.add(found.group(1))
+            if not names:
+                continue
+            available.setdefault(qualified, set()).update(names)
+            simple = qualified.rsplit(".", 1)[-1]
+            if simple in available and available[simple] is not available[qualified]:
+                ambiguous.add(simple)
+            else:
+                available[simple] = available[qualified]
+    for name in ambiguous:
+        available.pop(name, None)
+    if not available:
+        return
+
+    raw, root = _parse(source)
+    pending = [root]
+    while pending:
+        node = pending.pop()
+        if node.type == "method_invocation":
+            receiver = node.child_by_field_name("object")
+            method = node.child_by_field_name("name")
+            if receiver is not None and method is not None:
+                owner_name = _text(raw, receiver)
+                allowed = available.get(owner_name)
+                if allowed is not None:
+                    member_name = _text(raw, method)
+                    if member_name not in allowed:
+                        raise ValueError(
+                            "HOST_PREREQUISITE_METHOD_UNVERIFIED: "
+                            + owner_name + "." + member_name
+                            + " absent from materialized declarations")
+        pending.extend(node.named_children)
+
 def author_java_callback_statements(
     router: Any,
     messages: Sequence[Mapping[str, Any]],
@@ -371,6 +436,9 @@ def author_java_callback_statements(
                     validate_host_state_access(trial, contracts)
                     validate_behavior_state_provenance(
                         trial, contracts, frame.get("host_behavior_contract"),
+                    )
+                    _validate_verified_prerequisite_calls(
+                        trial, frame.get("host_verified_prerequisite_api", ()),
                     )
             except ValueError as exc:
                 last_error = (f"{type(exc).__name__}: {exc}; "

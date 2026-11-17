@@ -171,6 +171,11 @@ def repair_compiler_member(router, source: str, diagnostic: str, *,
         if selected is None:
             raise ValueError(
                 "SOURCE_PLATFORM_REPAIR_RECORD_REQUIRED: " + member_name)
+        # The first-pass author knows this helper is one exact source record;
+        # compiler repair must preserve that identity and its verified owner
+        # declarations rather than downgrading it to an arbitrary Java method.
+        frame["host_single_source_record"] = selected["source_platform_record_ref"]
+        frame["host_verified_prerequisite_api"] = list(prerequisite_api)
         scoped = [{"role": "user", "content": json.dumps({
             "target_path": target_path, "response_source_frame": frame,
             "current_unit_purpose": selected["purpose"],
