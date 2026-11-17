@@ -1166,6 +1166,10 @@ def compose_first_pass_java(
         frame = declaration_frame(kind, name, parts, allow_uninitialized=allow_uninitialized)
         if host_mode and (construction_context or {}).get("host_state_access"):
             frame["host_state_access"] = construction_context["host_state_access"]
+        if host_mode:
+            frame["host_verified_prerequisite_api"] = list(
+                (construction_context or {}).get("host_verified_prerequisite_api") or ()
+            )
         host_unit = next((entry for entry in units if entry["name"] == name), {})
         unit_event = next((entry.get("verified_event_callback")
                            for entry in units if entry["name"] == name), None)

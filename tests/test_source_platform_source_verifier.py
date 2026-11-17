@@ -151,3 +151,16 @@ def test_source_record_key_order_does_not_change_method_identity():
     }, "record_ref": "resources_and_ui.data_resources[1]"}]
     assert source_platform_units(records, side="COMMON")[0]["name"] == (
         source_platform_units(rearranged, side="COMMON")[0]["name"])
+
+
+
+@pytest.mark.parametrize("fake_connection", [
+    "example.AuthoredProgram.initialize();",
+    'example.AuthoredProgram.invoke("operation", java.util.Map.of());',
+    'example.AuthoredStateModel.applyUpdate("operation", java.util.Map.of());',
+])
+def test_indirect_program_calls_do_not_prove_source_record_ownership(fake_connection):
+    source, spec, name = _source_and_spec()
+    source = source.replace('Registry.register("x", new Object());', fake_connection)
+    with pytest.raises(ValueError, match="SOURCE_PLATFORM_REQUIRED_MEMBER_NO_EFFECT"):
+        verify_source_platform_source(source, spec)

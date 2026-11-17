@@ -149,7 +149,8 @@ def verify_source_platform_source(source, spec):
         if invoked[name] != 1:
             raise ValueError("SOURCE_PLATFORM_REQUIRED_MEMBER_NOT_CALLED: " + name)
         method_body = member[0].child_by_field_name("body")
-        if method_body is None or not _executable_effect(_text(raw, method_body)):
+        if method_body is None or not _executable_effect(
+                _text(raw, method_body), source_connection=True):
             raise ValueError("SOURCE_PLATFORM_REQUIRED_MEMBER_NO_EFFECT: " + name)
         proof.append({
             "record_ref": unit["source_platform_record_ref"],

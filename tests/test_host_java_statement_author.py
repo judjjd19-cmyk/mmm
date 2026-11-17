@@ -452,3 +452,38 @@ def test_materialized_prerequisite_real_member_can_be_authored():
         frame=frame, require_effect=True,
     )
     assert result == frame["prefix"] + statement + "\nreturn;" + frame["suffix"]
+
+
+@pytest.mark.parametrize("not_a_source_connection", [
+    "example.AuthoredProgram.initialize();",
+    'example.AuthoredProgram.invoke("season_tick", java.util.Map.of());',
+    'example.AuthoredStateModel.applyUpdate("season_tick", java.util.Map.of());',
+    "java.lang.System.out.println(\"pretend registered\");",
+])
+def test_source_owned_record_rejects_generic_dispatch_instead_of_registration(
+        not_a_source_connection):
+    """An otherwise compilable call cannot discharge independent source ownership."""
+    frame = {
+        "kind": "method",
+        "prefix": "private void linkSourceRecord1() {\n",
+        "suffix": "\n}",
+        "host_single_source_record": "resources_and_ui.registries[3]",
+    }
+    from minecraft_mod_ai.host_java_statement_author import _executable_effect
+    assert not _executable_effect(not_a_source_connection, source_connection=True)
+    router = FakeStatementRouter([not_a_source_connection] * 3)
+    with pytest.raises(ValueError, match="JAVA_CALLBACK_ATOMIC_STATEMENT_INVALID"):
+        author_java_callback_statements(router, _messages(),
+                                        data_name="no_fake_source_receipt",
+                                        frame=frame, require_effect=True)
+
+
+def test_source_owned_registry_accepts_a_reachable_external_registration():
+    from minecraft_mod_ai.host_java_statement_author import _executable_effect
+    assert _executable_effect(
+        'Registry.register("mod:example", new Object());',
+        source_connection=True,
+    )
+    assert not _executable_effect(
+        'java.util.Map detached = new java.util.HashMap();'
+        'detached.put("key", "value");', source_connection=True)

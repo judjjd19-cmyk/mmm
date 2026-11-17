@@ -103,7 +103,7 @@ def _top_level_terminates_method(fragment: str) -> bool:
     }
 
 
-def _executable_effect(source: str) -> bool:
+def _executable_effect(source: str, *, source_connection: bool = False) -> bool:
     """Require an external mutation on a syntactically reachable path.
 
     Traversal is in statement order: a direct return/throw makes subsequent
@@ -199,7 +199,29 @@ def _executable_effect(source: str) -> bool:
             operation = {"method_invocation": "call",
                          "assignment_expression": "assign"}.get(expression.type)
             if operation and _effect_operation(operation, _text(raw, node)):
-                return True, True
+                if not source_connection:
+                    return True, True
+                if operation == "assign":
+                    target = expression.child_by_field_name("left")
+                    receiver = (target.child_by_field_name("object")
+                                if target is not None else None)
+                    if (receiver is None or receiver.type != "identifier"
+                            or _text(raw, receiver) not in locally_allocated):
+                        return True, True
+                else:
+                    method = expression.child_by_field_name("name")
+                    receiver = expression.child_by_field_name("object")
+                    name = _text(raw, method) if method is not None else ""
+                    # A source-owned registration/data/UI job requires an
+                    # observable binding operation. Generic lifecycle or
+                    # dispatch calls are not evidence that its separate
+                    # worksheet record has been implemented.
+                    if (name.startswith(("register", "bind", "attach", "add",
+                                          "put", "set", "write", "store",
+                                          "persist", "publish", "draw", "install"))
+                            and not (receiver is not None
+                                     and receiver.type == "object_creation_expression")):
+                        return True, True
             if (expression.type == "update_expression"
                     and expression.named_children
                     and expression.named_children[0].type in {"field_access", "array_access"}):
@@ -313,6 +335,10 @@ def author_java_callback_statements(
     ]
     statements: list[str] = []
     statement_identities: set[tuple] = set()
+    def has_required_effect(body: str) -> bool:
+        return _executable_effect(
+            body, source_connection=bool(frame.get("host_single_source_record")),
+        )
     # A tiny model often emits the callback's PASS/FAIL result before doing
     # any effect. The host can postpone that terminal statement without
     # treating it as a completed implementation or discarding the request.
@@ -375,7 +401,7 @@ def author_java_callback_statements(
                          "JAVA_CALLBACK_EMPTY_IMPLEMENTATION: no behavior was authored")
                     )
                 combined = "\n".join(statements)
-                if require_effect and not _executable_effect(combined):
+                if require_effect and not has_required_effect(combined):
                     raise ValueError(
                         "JAVA_CALLBACK_EFFECT_REQUIRED: return-only or empty "
                         "implementation does not implement the assigned effect")
@@ -398,7 +424,7 @@ def author_java_callback_statements(
                     # and gameplay verification remain independent gates.
                     combined = "\n".join(statements)
                     if (frame.get("host_single_source_record") and require_effect
-                            and _executable_effect(combined)):
+                            and has_required_effect(combined)):
                         if deferred_return is not None:
                             combined += "\n" + deferred_return
                         source = frame["prefix"] + combined + frame["suffix"]
@@ -409,7 +435,7 @@ def author_java_callback_statements(
                         "no structurally reachable effect to finalize")
                 terminal = _top_level_terminates_method(statement)
                 if (terminal and require_effect
-                        and not _executable_effect("\n".join(statements))):
+                        and not has_required_effect("\n".join(statements))):
                     if deferred_return is None:
                         deferred_return = statement
                     premature_returns += 1
