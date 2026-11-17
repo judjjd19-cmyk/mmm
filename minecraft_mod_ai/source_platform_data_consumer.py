@@ -1,0 +1,210 @@
+"""Link immutable source records to real behavior callbacks without Java guessing.
+
+The record's original requirement ID selects the permitted consumers. Source
+data is not an implementation until an executing behavior reads its typed
+value and uses it in a condition or effect. This module does not infer Java
+symbols from free-text gameplay prompts.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+from collections.abc import Mapping, Sequence
+
+
+def source_data_local(reference: str) -> str:
+    if not isinstance(reference, str) or not reference:
+        raise ValueError("SOURCE_DATA_REF_REQUIRED")
+    return "__mmmSourceData" + hashlib.sha256(reference.encode("utf-8")).hexdigest()[:20]
+
+
+def select_source_data_consumer(router, unit: Mapping, behaviors: Sequence[Mapping],
+                                events: Mapping, requirement: str) -> str:
+    """Bind a producer to a real original, event-bound behavior.
+
+    Selecting among multiple same-requirement behaviors is a bounded semantic
+    ownership decision, not permission to invent a gameplay hook or API.
+    """
+    record = unit["source_platform_record"]
+    owner = record.get("source_requirement_id")
+    eligible = sorted({
+        row["behavior_id"]
+        for row in behaviors if isinstance(row, Mapping)
+        and isinstance(row.get("behavior_id"), str)
+        and row.get("requirement_id") == owner
+        and row["behavior_id"] in events
+    })
+    if not eligible:
+        raise ValueError("SOURCE_DATA_EXECUTABLE_CONSUMER_REQUIRED: "
+                         + str(unit["source_platform_record_ref"]))
+    if len(eligible) == 1:
+        return eligible[0]
+    schema = {
+        "type": "object",
+        "properties": {"consumer_id": {"type": "string", "enum": eligible}},
+        "required": ["consumer_id"], "additionalProperties": False,
+    }
+    task = {
+        "record_ref": unit["source_platform_record_ref"],
+        "record": record,
+        "requirement": requirement,
+        "eligible_behaviors": [
+            {key: row.get(key) for key in ("behavior_id", "intent", "trigger", "effects")}
+            for row in behaviors if row.get("behavior_id") in eligible
+        ],
+    }
+    response = router.generate_structured_data(
+        "coder", [
+            {"role": "system", "content": (
+                "Choose the actual event-bound behavior that consumes this "
+                "typed source record to make its declared gameplay condition "
+                "or effect work. Use only an offered behavior ID. Do not invent "
+                "source code, receiver APIs, or unrelated gameplay."
+            )},
+            {"role": "user", "content": json.dumps(task, ensure_ascii=False, default=str)}
+        ],
+        data_name="bind_source_data_consumer_" +
+                  hashlib.sha256(unit["source_platform_record_ref"].encode()).hexdigest()[:20],
+        parameters=schema,
+    )
+    if (not isinstance(response, Mapping)
+            or set(response) != {"consumer_id"}
+            or response["consumer_id"] not in eligible):
+        raise ValueError("SOURCE_DATA_CONSUMER_BINDING_INVALID")
+    return response["consumer_id"]
+
+
+def source_data_input(plan: Mapping) -> dict:
+    reference = plan["source_record_ref"]
+    return {
+        "name": source_data_local(reference),
+        "type": plan["java_type"],
+        "observation": reference,
+        "producer_value_ref": reference,
+        "key_types": dict(plan.get("key_types") or {}),
+        "item_types": list(plan.get("item_types") or ()),
+        "source_contract": "mmm/immutable-source-data-v1",
+    }
+
+
+_TYPE_CASTS = {
+    "java.util.Map": "java.util.Map",
+    "java.util.List": "java.util.List",
+    "java.lang.String": "java.lang.String",
+    "boolean": "java.lang.Boolean",
+    "long": "java.lang.Long",
+    "double": "java.lang.Double",
+}
+
+
+def render_source_data_reads(plans: Sequence[Mapping]) -> tuple[list[str], list[str]]:
+    """Compile the actual Java data fetch from a known class-owned getter."""
+    statements: list[str] = []
+    names: list[str] = []
+    seen: set[str] = set()
+    for plan in plans:
+        reference = str(plan["source_record_ref"])
+        if reference in seen:
+            raise ValueError("SOURCE_DATA_CONSUMER_DUPLICATE_REF")
+        seen.add(reference)
+        value_type = plan["java_type"]
+        cast = _TYPE_CASTS.get(value_type)
+        if cast is None:
+            raise ValueError("SOURCE_DATA_CONSUMER_JAVA_TYPE_UNSUPPORTED")
+        name = source_data_local(reference)
+        statements.append(
+            "final " + value_type + " " + name + " = (" + cast
+            + ") this.mmmSourceRecordData(" + json.dumps(reference) + ");"
+        )
+        names.append(name)
+    return statements, names
+
+
+def verify_source_data_consumed(source: str, spec: Mapping, reference: str) -> str:
+    """Prove at least one same-requirement handler uses the value in its logic.
+
+    This is AST-level execution-flow evidence, not proof of Minecraft semantics.
+    Unlike checking for a method name alone, the checked local must flow from
+    the getter, through the real callback call, into a behavioral predicate or
+    effect. A disconnected map, a logger or an unreachable branch cannot pass.
+    """
+    from .java_region_parser import _parse, _text
+    from .host_source_callback_values import verify_callback_value_uses
+    from .source_runtime_values import _reachable_handler_nodes
+    from .host_rule_provenance import RuleMissingRuntimeProducer
+
+    bindings = spec.get("bindings") or {}
+    try:
+        records = json.loads(bindings.get("source_platform_records_json") or "[]")
+        behaviors = json.loads(bindings.get("construction_behaviors_json") or "[]")
+    except (TypeError, ValueError) as exc:
+        raise ValueError("SOURCE_DATA_CONSUMER_LEDGER_INVALID") from exc
+    matching = [row for row in records
+                if isinstance(row, Mapping) and row.get("record_ref") == reference]
+    if len(matching) != 1 or not isinstance(matching[0].get("record"), Mapping):
+        raise ValueError("SOURCE_DATA_CONSUMER_RECORD_MISSING")
+    owner = matching[0]["record"].get("source_requirement_id")
+    if not owner:
+        raise ValueError("SOURCE_DATA_CONSUMER_ORIGINAL_OWNER_MISSING")
+    raw, root = _parse(source)
+    methods: dict[str, list] = {}
+    pending = [root]
+    while pending:
+        node = pending.pop()
+        if node.type == "method_declaration":
+            name = node.child_by_field_name("name")
+            if name is not None:
+                methods.setdefault(_text(raw, name), []).append(node)
+        pending.extend(node.named_children)
+
+    local = source_data_local(reference)
+    expected_getter = "this.mmmSourceRecordData(" + json.dumps(reference) + ")"
+    for behavior in behaviors:
+        if (not isinstance(behavior, Mapping)
+                or behavior.get("requirement_id") != owner
+                or not isinstance(behavior.get("behavior_id"), str)):
+            continue
+        suffix = hashlib.sha256(behavior["behavior_id"].encode()).hexdigest()[:20]
+        names = ("handleBehavior" + suffix,
+                 "matchesBehavior" + suffix,
+                 "applyBehavior" + suffix)
+        if any(len(methods.get(name, ())) != 1 for name in names):
+            continue
+        handler, predicate, effect = [methods[name][0] for name in names]
+        reachable = _reachable_handler_nodes(raw, handler.child_by_field_name("body"))
+        declarations = []
+        calls: set[str] = set()
+        for node in reachable:
+            if node.type == "variable_declarator":
+                key = node.child_by_field_name("name")
+                if key is not None and _text(raw, key) == local:
+                    init = node.child_by_field_name("value")
+                    declarations.append(_text(raw, init) if init is not None else "")
+            elif node.type == "method_invocation":
+                method = node.child_by_field_name("name")
+                if method is None:
+                    continue
+                name = _text(raw, method)
+                if name not in names[1:]:
+                    continue
+                args = node.child_by_field_name("arguments")
+                if args is not None and any(
+                        part.type == "identifier" and _text(raw, part) == local
+                        for part in args.named_children):
+                    calls.add(name)
+        if (len(declarations) != 1
+                or expected_getter not in declarations[0]
+                or calls != set(names[1:])):
+            continue
+        if any(
+                local not in _text(raw, node.child_by_field_name("parameters"))
+                for node in (predicate, effect)):
+            continue
+        sources = [_text(raw, predicate), _text(raw, effect)]
+        try:
+            verify_callback_value_uses(
+                behavior, [{"name": local, "observation": reference}], sources)
+        except RuleMissingRuntimeProducer:
+            continue
+        return behavior["behavior_id"]
+    raise ValueError("SOURCE_DATA_CONSUMER_NOT_CONNECTED: " + reference)
