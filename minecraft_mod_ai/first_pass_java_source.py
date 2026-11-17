@@ -802,13 +802,14 @@ def compose_first_pass_java(
                 continue
             consumer_id = select_source_data_consumer(
                 router, data_unit, behaviors, bound_events, task["requirement"])
-            plan = materialize_source_data(
+            data_plan = materialize_source_data(
                 router, data_unit, original_requirement=task["requirement"])
-            plan["consumer_id"] = consumer_id
-            source_data_plans[data_unit["name"]] = plan
+            data_plan["consumer_id"] = consumer_id
+            source_data_plans[data_unit["name"]] = data_plan
     source_data_by_behavior: dict[str, list[dict[str, Any]]] = {}
-    for plan in source_data_plans.values():
-        source_data_by_behavior.setdefault(plan["consumer_id"], []).append(plan)
+    for data_plan in source_data_plans.values():
+        source_data_by_behavior.setdefault(
+            data_plan["consumer_id"], []).append(data_plan)
     units = []
     callback_values = {}
     value_producers = {}
