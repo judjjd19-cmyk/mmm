@@ -66,7 +66,7 @@ def _source():
         return java.lang.Boolean.TRUE.equals({local}.get("enabled"));
     }}
     private boolean applyBehavior{suffix}(java.util.Map {local}) {{
-        observed += ((java.lang.Long) {local}.get("amount")).intValue();
+        Demo.observed += ((java.lang.Long) {local}.get("amount")).intValue();
         return true;
     }}
     public static void main(String[] args) {{
@@ -129,7 +129,7 @@ def test_source_data_disconnected_getter_or_effect_fails_even_when_writer_exists
         verify_source_platform_source(bad_getter, spec)
     local = source_data_local(REF)
     bad_effect = source.replace(
-        'observed += ((java.lang.Long) ' + local + '.get("amount")).intValue();',
+        'Demo.observed += ((java.lang.Long) ' + local + '.get("amount")).intValue();',
         'java.lang.System.out.println("unrelated");',
     ).replace(
         'return java.lang.Boolean.TRUE.equals(' + local + '.get("enabled"));',
