@@ -78,7 +78,10 @@ def test_actual_predicate_author_retries_unrelated_map_then_accepts_live_source(
     monkeypatch.setattr(
         host_typed_state_values, "callback_value_sources",
         lambda _scoped, _frame, kind, **kwargs: (
-            {"clock": "__mmmRuntime0"} if kind == "long" else {}),
+            {"clock": "__mmmRuntime0"} if kind == "long"
+            else {"unrelated_height": "serverLevel.getHeight()",
+                  "unrelated_hash": "__mmmRuntimeValue1.hashCode()"}
+            if kind == "int" else {}),
     )
     frame = {
         "kind": "method",
@@ -92,9 +95,11 @@ def test_actual_predicate_author_retries_unrelated_map_then_accepts_live_source(
     class Router:
         def __init__(self):
             self.calls = []
+            self.schemas = []
 
         def generate_structured_data(self, role, messages, *, data_name, parameters):
             self.calls.append(data_name)
+            self.schemas.append(parameters)
             if len(self.calls) == 1:
                 return {"map_id": "__mmmRuntimeValue1",
                         "key": "boundary", "present": True}
@@ -106,3 +111,10 @@ def test_actual_predicate_author_retries_unrelated_map_then_accepts_live_source(
     assert "__mmmRuntime0 >= 0" in result
     assert "containsKey" not in result
     assert len(router.calls) == 2
+    # The incompatible map-only predicate is excluded from the JSON schema
+    # before even the first model response; it cannot be accepted by guessing.
+    import json
+    assert "map_id" not in json.dumps(router.schemas[0])
+    assert "long_clock" in json.dumps(router.schemas[0])
+    assert "int_unrelated_height" not in json.dumps(router.schemas[0])
+    assert "int_unrelated_hash" not in json.dumps(router.schemas[0])

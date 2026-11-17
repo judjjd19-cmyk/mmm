@@ -653,10 +653,35 @@ def _author_predicate(router, scoped, name, frame, correction, verified, rejecte
     from .host_typed_state_values import callback_value_sources, lower_typed_java_value, typed_value_schema
     from .host_callback_state_context import render_callback_state_context
     runtime_inputs = frame.get("host_runtime_value_inputs", ())
-    by_id = {row["id"]: row["expression"] for row in verified}
+    from .host_source_callback_values import (
+        required_trigger_runtime_identifiers, _identifiers,
+    )
+    required = required_trigger_runtime_identifiers(behavior, runtime_inputs)
+    expression_references = {}
+
+    def references(expression):
+        if expression not in expression_references:
+            from .java_region_parser import _parse
+            raw, tree = _parse(
+                "class MmmPredicateCandidate { boolean test() { return ("
+                + expression + "); } }")
+            expression_references[expression] = set(_identifiers(raw, tree))
+        return expression_references[expression]
+
+    def covers_trigger(*expressions):
+        return not required or required <= set().union(
+            *(references(value) for value in expressions))
+
+    # A small model must never see a candidate incapable of consuming the
+    # already-identified trigger observations. This filters *verified* Java
+    # facts by their actual AST references, not by prompt labels.
+    by_id = {row["id"]: row["expression"] for row in verified
+             if covers_trigger(row["expression"])}
     options = ([_object({"verified_call_id": {"type": "string", "enum": list(by_id)}})]
                if by_id else ([] if runtime_inputs else [_EXPRESSION_SCHEMA]))
     numbers = {}
+    observed = {row["name"] for row in runtime_inputs}
+    producer_by_input = {row["name"]: row.get("producer_value_ref", row["name"]) for row in runtime_inputs}
     relations = ["==", "!=", "<", "<=", ">", ">="]
     context_code, state_context = render_callback_state_context(frame)
     for kind in ("int", "long", "double"):
@@ -665,26 +690,39 @@ def _author_predicate(router, scoped, name, frame, correction, verified, rejecte
             continue
         ids = {kind + "_" + key: (kind, value) for key, value in sources.items()}
         numbers.update(ids)
-        options.append(_object({
-            "source_id": {"type": "string", "enum": list(ids)},
-            "operator": {"type": "string", "enum": relations},
-            "value": typed_value_schema(kind)["properties"]["value"],
-        }))
-    observed = {row["name"] for row in runtime_inputs}
-    producer_by_input = {row["name"]: row.get("producer_value_ref", row["name"]) for row in runtime_inputs}
+        eligible_ids = [key for key, (_, expr) in ids.items()
+                        if covers_trigger(expr) and (
+                            not required or expr in observed
+                            or ".readState_" in expr)]
+        if eligible_ids:
+            options.append(_object({
+                "source_id": {"type": "string", "enum": eligible_ids},
+                "operator": {"type": "string", "enum": relations},
+                "value": typed_value_schema(kind)["properties"]["value"],
+            }))
     observed_numbers = {key: value for key, value in numbers.items()
                         if value[1] in observed or ".readState_" in value[1]}
-    if observed_numbers and len(numbers) > 1:
-        options.append(_object({
-            "left_id": {"type": "string", "enum": list(observed_numbers)},
-            "operator": {"type": "string", "enum": relations},
-            "right_id": {"type": "string", "enum": list(numbers)},
-        }))
+    checked_numbers = observed_numbers if required else numbers
+    if observed_numbers and len(checked_numbers) > 1:
+        viable_pairs = [
+            (left_id, right_id)
+            for left_id, (_, left) in observed_numbers.items()
+            for right_id, (_, right) in checked_numbers.items()
+            if left != right and covers_trigger(left, right)
+        ]
+        if viable_pairs:
+            options.append(_object({
+                "left_id": {"type": "string", "enum": sorted({a for a, _ in viable_pairs})},
+                "operator": {"type": "string", "enum": relations},
+                "right_id": {"type": "string", "enum": sorted({b for _, b in viable_pairs})},
+            }))
     observed_flags = {
         key: value for key, value in callback_value_sources(
             scoped, frame, "boolean", state_context=state_context).items()
         if value in observed or ".readState_" in value
     }
+    observed_flags = {key: value for key, value in observed_flags.items()
+                      if covers_trigger(value)}
     if observed_flags:
         options.append(_object({
             "flag_id": {"type": "string", "enum": list(observed_flags)},
@@ -695,6 +733,8 @@ def _author_predicate(router, scoped, name, frame, correction, verified, rejecte
             scoped, frame, "String", state_context=state_context).items()
         if value in observed or ".readState_" in value
     }
+    strings = {key: value for key, value in strings.items()
+               if covers_trigger(value)}
     if strings:
         options.append(_object({
             "string_id": {"type": "string", "enum": list(strings)},
@@ -702,8 +742,39 @@ def _author_predicate(router, scoped, name, frame, correction, verified, rejecte
             "value": typed_value_schema("String")["properties"]["value"],
         }))
     from .source_runtime_values import collection_predicate_options
-    collection_numbers = numbers
+    collection_numbers = checked_numbers
     collection_options = collection_predicate_options(runtime_inputs, collection_numbers)
+    if required:
+        admissible = []
+        for shape in collection_options:
+            properties = shape["properties"]
+            map_ids = properties["map_id"]["enum"]
+            right_ids = properties.get("right_id", {}).get("enum")
+            pairs = [
+                (map_id, right_id)
+                for map_id in map_ids
+                for right_id in (right_ids if right_ids is not None else [None])
+                if covers_trigger(
+                    map_id, *((
+                        collection_numbers[right_id][1],
+                    ) if right_id is not None else ()))
+            ]
+            if not pairs:
+                continue
+            narrowed = dict(shape)
+            narrowed["properties"] = {
+                **properties, "map_id": {
+                    **properties["map_id"],
+                    "enum": sorted({a for a, _ in pairs}),
+                },
+            }
+            if right_ids is not None:
+                narrowed["properties"]["right_id"] = {
+                    **properties["right_id"],
+                    "enum": sorted({b for _, b in pairs}),
+                }
+            admissible.append(narrowed)
+        collection_options = admissible
     options.extend(collection_options)
     if frame.get("host_callback_api") and (
             not options or (len(runtime_inputs) > 2 and not collection_options)):
@@ -757,7 +828,9 @@ def _author_predicate(router, scoped, name, frame, correction, verified, rejecte
                     "Choose a checked comparison or boolean observation that proves "
                     "the whole condition. A source_id is a real numeric input or "
                     "observation. The host renders the comparison and literal."),
-                    "verified_candidates": verified, "numeric_sources": numbers,
+                    "verified_candidates": [
+                        row for row in verified if row["id"] in by_id],
+                    "numeric_sources": checked_numbers,
                     "runtime_values": runtime_inputs,
                     **({"runtime_flags": observed_flags} if observed_flags else {}),
                     **({"runtime_strings": strings} if strings else {})},
@@ -1071,4 +1144,3 @@ def author_callback_body(router, messages, *, data_name, frame, predicate=False,
 
 
 __all__ = ["author_callback_body", "parse_expression"]
-

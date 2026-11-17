@@ -141,6 +141,16 @@ def verify_callback_value_uses(behavior, inputs, source_members):
         ])
 
 
+def required_trigger_runtime_identifiers(behavior, inputs):
+    """Exact source/trigger word binding; no prompt-specific synonym guessing."""
+    trigger_words = observation_words(behavior.get("trigger", ""))
+    return {
+        row["name"] for row in inputs
+        if observation_words(row.get("observation", ""))
+        and observation_words(row.get("observation", "")) <= trigger_words
+    }
+
+
 def verify_callback_trigger_value_uses(behavior, inputs, source):
     """Admit a predicate only if its real runtime trigger observations flow in.
 
@@ -150,12 +160,8 @@ def verify_callback_trigger_value_uses(behavior, inputs, source):
     but trigger-owned inputs cannot be postponed until after the entire Java
     class was authored.
     """
-    trigger_words = observation_words(behavior.get("trigger", ""))
-    required = [
-        row for row in inputs
-        if observation_words(row.get("observation", ""))
-        and observation_words(row.get("observation", "")) <= trigger_words
-    ]
+    names = required_trigger_runtime_identifiers(behavior, inputs)
+    required = [row for row in inputs if row["name"] in names]
     if required:
         verify_callback_value_uses(behavior, required, [source])
 
