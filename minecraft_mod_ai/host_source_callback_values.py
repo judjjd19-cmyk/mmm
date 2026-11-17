@@ -141,6 +141,25 @@ def verify_callback_value_uses(behavior, inputs, source_members):
         ])
 
 
+def verify_callback_trigger_value_uses(behavior, inputs, source):
+    """Admit a predicate only if its real runtime trigger observations flow in.
+
+    Selection of an event callback is not proof that its time, position,
+    inventory, or other separate data observations influence the decision.
+    Effect-only inputs are checked later against both condition and effect,
+    but trigger-owned inputs cannot be postponed until after the entire Java
+    class was authored.
+    """
+    trigger_words = observation_words(behavior.get("trigger", ""))
+    required = [
+        row for row in inputs
+        if observation_words(row.get("observation", ""))
+        and observation_words(row.get("observation", "")) <= trigger_words
+    ]
+    if required:
+        verify_callback_value_uses(behavior, required, [source])
+
+
 def _effect_dependencies(raw, body, *, predicate):
     from .host_callback_body import _effect_operation
 

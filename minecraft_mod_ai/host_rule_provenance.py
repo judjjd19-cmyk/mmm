@@ -34,8 +34,22 @@ class RuleMissingRuntimeProducer(ValueError):
     def __init__(self, behavior_id, missing):
         self.behavior_id = behavior_id
         self.missing = tuple(missing)
+        # A producer that exists but is not USED is a consumer/wiring failure.
+        # Telling the repair planner to create another producer loops without
+        # changing the code that drops the original observed value.
+        unconsumed = {"runtime_read_not_consumed",
+                      "runtime_read_not_consumed_by_trigger"}
+        wiring_only = bool(missing) and all(
+            row.get("reason") in unconsumed for row in missing)
+        required_action = (
+            "repair the condition/effect consumer to use the existing typed "
+            "runtime inputs; preserve the original event and producer identity"
+            if wiring_only else
+            "materialize a producing content/source module or bind an inspected "
+            "runtime observer before compiling this behavior"
+        )
         details = {"behavior_id": behavior_id, "missing_runtime_producers": missing,
-                   "required_action": "materialize a producing content/source module or bind an inspected runtime observer before compiling this behavior"}
+                   "required_action": required_action}
         super().__init__("RULE_RUNTIME_PRODUCER_REQUIRED: " + json.dumps(
             details, ensure_ascii=False, sort_keys=True))
 

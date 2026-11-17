@@ -574,6 +574,14 @@ def validate_runtime_observation_predicate(scoped, expression):
 
 
 def _author_predicate(router, scoped, name, frame, correction, verified, rejected):
+    def check_original_trigger(source):
+        from .host_source_callback_values import verify_callback_trigger_value_uses
+        verify_callback_trigger_value_uses(
+            frame.get("host_behavior_contract") or {},
+            frame.get("host_runtime_value_inputs") or (),
+            source,
+        )
+
     # When a verified AFTER block-break listener is the exact generic
     # occurrence requested, dispatch itself proves that occurrence. A made-up
     # boolean getter is not a substitute. Additional conditions/data are
@@ -592,6 +600,7 @@ def _author_predicate(router, scoped, name, frame, correction, verified, rejecte
         if rejected is not None and _same_compiled_member(source, rejected):
             raise ValueError("CALLBACK_COMPILER_REJECTED_MEMBER_REPEATED")
         _validate_state(source, frame)
+        check_original_trigger(source)
         return validate_generated_java_source(
             source, frame, frame["prefix"], frame["suffix"])
     from .host_clock_schedule import (
@@ -638,6 +647,7 @@ def _author_predicate(router, scoped, name, frame, correction, verified, rejecte
         if rejected is not None and _same_compiled_member(source, rejected):
             raise ValueError("CALLBACK_COMPILER_REJECTED_MEMBER_REPEATED")
         _validate_state(source, frame)
+        check_original_trigger(source)
         return validate_generated_java_source(
             source, frame, frame["prefix"], frame["suffix"])
     from .host_typed_state_values import callback_value_sources, lower_typed_java_value, typed_value_schema
@@ -702,6 +712,7 @@ def _author_predicate(router, scoped, name, frame, correction, verified, rejecte
         source = frame["prefix"] + body + frame["suffix"]
         if rejected is not None and _same_compiled_member(source, rejected):
             raise ValueError("CALLBACK_COMPILER_REJECTED_MEMBER_REPEATED")
+        check_original_trigger(source)
         return validate_generated_java_source(source, frame, frame["prefix"], frame["suffix"])
     if not options:
         raise ValueError("CALLBACK_PREDICATE_VALUE_SOURCE_REQUIRED")
@@ -737,6 +748,7 @@ def _author_predicate(router, scoped, name, frame, correction, verified, rejecte
         if rejected is not None and _same_compiled_member(source, rejected):
             raise ValueError("CALLBACK_COMPILER_REJECTED_MEMBER_REPEATED")
         _validate_state(source, frame)
+        check_original_trigger(source)
         return validate_generated_java_source(source, frame, frame["prefix"], frame["suffix"])
 
     return _ask(router, _checked_value_messages(scoped) if by_id else scoped,
