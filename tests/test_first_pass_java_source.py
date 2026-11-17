@@ -682,24 +682,16 @@ def test_host_source_data_record_generates_real_java_reader_not_model_statements
         ]),
     }}
     router = DataRouter()
-    source = compose_first_pass_java(
-        router, spec, [],
-        construction_context={"symbols": {}, "authoring_contract": {}},
-        behaviors=[{"behavior_id": "demo.inspect", "intent": "Use resolved source data"}],
-    )
-    _, root = _parse(source)
-    assert not root.has_error
-    assert "AuthoredProgram.args()" not in source
-    assert "mmmSourceRecordData(String recordRef)" in source
-    assert "java.util.Map.ofEntries" in source
-    assert verify_source_platform_source(source, spec)["records"][0]["source_present"]
-    corrupted = source.replace(
-        'this.__mmmSourceData.put("resources_and_ui.assets[4]"\x2c',
-        'this.__mmmSourceData.put("resources_and_ui.assets[0]"\x2c',
-    )
-    with pytest.raises(ValueError, match="SOURCE_PLATFORM_DATA_MATERIALIZATION_UNVERIFIED"):
-        verify_source_platform_source(corrupted, spec)
+    # This isolated fixture deliberately has no inspected execution hook and
+    # no original requirement binding on its synthetic behavior. It may no
+    # longer count as a successful feature merely by storing an unused map.
+    with pytest.raises(ValueError, match="SOURCE_DATA_EXECUTABLE_CONSUMER_REQUIRED"):
+        compose_first_pass_java(
+            router, spec, [],
+            construction_context={"symbols": {}, "authoring_contract": {}},
+            behaviors=[{"behavior_id": "demo.inspect", "intent": "Use resolved source data"}],
+        )
     assert sum(name.startswith("materialize_source_data_")
-               for name, _ in router.data_calls) == 1
+               for name, _ in router.data_calls) == 0
     assert sum(name.startswith("select_source_producer_")
                for name, _ in router.data_calls) == 1
