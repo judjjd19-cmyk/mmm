@@ -623,3 +623,83 @@ def test_body_member_evidence_is_selected_without_repeating_entire_owners():
                for row in evidence["class_members"][0]["members"])
     assert len(body[0]["content"]) < len(full[0]["content"]) / 2
     assert json.loads(message["content"])["inspected_target_api"] == original
+
+
+
+def test_host_source_data_record_generates_real_java_reader_not_model_statements():
+    import json
+    from minecraft_mod_ai.source_platform_member_units import verify_source_platform_source
+    from minecraft_mod_ai.java_region_parser import _parse
+
+    data_ref = "resources_and_ui.assets[4]"
+    source_row = {
+        "kind": "registry",
+        "purpose": "Ordered domain groups and value membership",
+        "production_owner": "authoritative_registry_data",
+        "source_requirement_id": "request_0001",
+    }
+
+    class DataRouter(RecordingJavaRouter):
+        def __init__(self):
+            super().__init__(units=[])
+
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            if data_name.startswith("select_source_producer_"):
+                self.data_calls.append((data_name, parameters))
+                return {"producer_kind": "immutable_data"}
+            if data_name.startswith("materialize_source_data_"):
+                self.data_calls.append((data_name, parameters))
+                return {"json_value": json.dumps({
+                    "groups": ["first", "second"],
+                    "members": {"first": ["example:thing"]},
+                })}
+            if data_name == "submit_java_construction_plan_count":
+                return {"count": 0}
+            if data_name.startswith("submit_java_declaration_"):
+                return {"visibility": "private", "static": False,
+                        "return_type": "void", "type_parameters": "",
+                        "parameters": [], "throws": [], "annotations": []}
+            return super().generate_structured_data(
+                role, messages, data_name=data_name, parameters=parameters)
+
+        def generate_java_source(self, role, messages, *, data_name, source_frame):
+            if not data_name.startswith("submit_java_implementation_"):
+                raise AssertionError("Unexpected Java source action: " + data_name)
+            scoped = json.loads(messages[-1]["content"])
+            self.source_calls.append((data_name, source_frame))
+            if scoped["member_role"] == "register_callback":
+                handler = scoped["handler_signature"].split("(")[0].split()[-1]
+                statement = "this." + handler + "();"
+            else:
+                statement = 'java.lang.System.out.println("handler");'
+            return source_frame["prefix"] + statement + source_frame["suffix"]
+
+    spec = {**SPEC, "side": "COMMON", "bindings": {
+        **SPEC["bindings"],
+        "request_feature_entrypoint": True,
+        "source_platform_records_json": json.dumps([
+            {"record_ref": data_ref, "record": source_row},
+        ]),
+    }}
+    router = DataRouter()
+    source = compose_first_pass_java(
+        router, spec, [],
+        construction_context={"symbols": {}, "authoring_contract": {}},
+        behaviors=[{"behavior_id": "demo.inspect", "intent": "Use resolved source data"}],
+    )
+    _, root = _parse(source)
+    assert not root.has_error
+    assert "AuthoredProgram.args()" not in source
+    assert "mmmSourceRecordData(String recordRef)" in source
+    assert "java.util.Map.ofEntries" in source
+    assert verify_source_platform_source(source, spec)["records"][0]["source_present"]
+    corrupted = source.replace(
+        'this.__mmmSourceData.put("resources_and_ui.assets[4]"\x2c',
+        'this.__mmmSourceData.put("resources_and_ui.assets[0]"\x2c',
+    )
+    with pytest.raises(ValueError, match="SOURCE_PLATFORM_DATA_MATERIALIZATION_UNVERIFIED"):
+        verify_source_platform_source(corrupted, spec)
+    assert sum(name.startswith("materialize_source_data_")
+               for name, _ in router.data_calls) == 1
+    assert sum(name.startswith("select_source_producer_")
+               for name, _ in router.data_calls) == 1

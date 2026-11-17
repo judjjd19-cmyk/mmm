@@ -152,6 +152,37 @@ def verify_source_platform_source(source, spec):
         if method_body is None or not _executable_effect(
                 _text(raw, method_body), source_connection=True):
             raise ValueError("SOURCE_PLATFORM_REQUIRED_MEMBER_NO_EFFECT: " + name)
+        from .source_platform_data_compiler import _SOURCE_TABLE, _SOURCE_GETTER
+        if _SOURCE_TABLE in _text(raw, method_body):
+            # A "put" in a random map cannot prove this particular source
+            # record has a producer. Verify the original immutable ref is the
+            # first argument of a materialized host-owned data-table mutation.
+            expected = json.dumps(unit["source_platform_record_ref"])
+            writes = []
+            for statement in method_body.named_children:
+                if statement.type != "expression_statement":
+                    continue
+                for invocation in statement.named_children:
+                    if invocation.type != "method_invocation":
+                        continue
+                    receiver = invocation.child_by_field_name("object")
+                    arguments = invocation.child_by_field_name("arguments")
+                    method_name = invocation.child_by_field_name("name")
+                    params = arguments.named_children if arguments is not None else ()
+                    if (receiver is not None
+                            and _text(raw, receiver) == "this." + _SOURCE_TABLE
+                            and method_name is not None
+                            and _text(raw, method_name) == "put"
+                            and len(params) == 2
+                            and _text(raw, params[0]) == expected
+                            and _text(raw, params[1]) not in {"null", "{}"}):
+                        writes.append(invocation)
+            reader = declarations.get(_SOURCE_GETTER, ())
+            if (len(writes) != 1 or len(reader) != 1
+                    or "this." + _SOURCE_TABLE + ".get(recordRef)"
+                    not in _text(raw, reader[0])):
+                raise ValueError(
+                    "SOURCE_PLATFORM_DATA_MATERIALIZATION_UNVERIFIED: " + name)
         proof.append({
             "record_ref": unit["source_platform_record_ref"],
             "method": name,

@@ -35,6 +35,10 @@ from .direct_feature_source import (
     plan_direct_support, support_plan_instruction,
 )
 from .java_authoring_prompt import java_data_messages, java_body_messages
+from .source_platform_data_compiler import (
+    source_data_candidate, select_source_producer,
+    materialize_source_data, source_data_support_members,
+)
 
 _PLAN_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -990,6 +994,21 @@ def compose_first_pass_java(
     # Source work is mandatory in both direct-source and host-member modes;
     # neither an LLM-chosen plan nor a repaired Java AST can drop these units.
     units.extend(required_source_platform_units(spec, host_mode=host_mode))
+    # Plan immutable source producers BEFORE any behavior-body generation.
+    # A consumer must see a concrete reader ABI rather than inventing one.
+    source_data_plans: dict[str, dict[str, Any]] = {}
+    if host_mode and str(spec.get("side") or "").upper() == "COMMON":
+        for unit in units:
+            if not source_data_candidate(unit):
+                continue
+            producer = select_source_producer(
+                router, unit, original_requirement=task["requirement"],
+                verified_prerequisites=(construction_context or {}).get(
+                    "host_verified_prerequisite_api") or (),
+            )
+            if producer == "immutable_data":
+                source_data_plans[unit["name"]] = materialize_source_data(
+                    router, unit, original_requirement=task["requirement"])
     if source_work_graph is not None:
         state = (construction_context or {}).get("incremental_state")
         if not isinstance(state, dict):
@@ -1145,6 +1164,7 @@ def compose_first_pass_java(
         index_declaration(unit["kind"], unit["name"], parts, class_name)
 
     finished: list[str] = []
+    source_data_receipts: list[dict[str, Any]] = list(source_data_plans.values())
     def implement(kind, name, parts, *, owner, action, purpose):
         nonlocal callback_api_index
         if kind in {"class", "record", "enum"}:
@@ -1249,10 +1269,14 @@ def compose_first_pass_java(
             if unit["kind"] == kind and unit["name"] == name
         ), {})
         if selected_host_unit.get("source_platform_record") is not None:
-            # Each source-platform unit is exactly one host-owned connection.
-            # Its Java method must not depend on a tiny model emitting an
-            # empty-string completion token after it has authored that link.
+            # Source identity applies equally to immutable configuration and
+            # real native registration methods.
             frame["host_single_source_record"] = selected_host_unit["source_platform_record_ref"]
+            if name in source_data_plans:
+                parts["source"] = (frame["prefix"]
+                                   + source_data_plans[name]["statement"]
+                                   + frame["suffix"])
+                return
         owned_behavior_id = _owned_behavior_id(selected_host_unit)
         owned_behavior = next((
             dict(item) for item in behaviors
@@ -1299,6 +1323,19 @@ def compose_first_pass_java(
             "assigned_behavior": owned_behavior,
             "source_platform_record": selected_host_unit.get("source_platform_record"),
             "source_platform_record_ref": selected_host_unit.get("source_platform_record_ref"),
+            "host_source_data_reader": {
+                "method": "this.mmmSourceRecordData(String recordRef)",
+                "type": "java.lang.Object",
+                "records": [
+                    {"record_ref": entry["source_platform_record_ref"],
+                     "java_type": source_data_plans[entry["name"]]["java_type"],
+                     "key_types": source_data_plans[entry["name"]]["key_types"],
+                     "item_types": source_data_plans[entry["name"]]["item_types"],
+                     "record": entry["source_platform_record"]}
+                    for entry in units
+                    if entry["name"] in source_data_plans
+                ],
+            },
             "runtime_state_observations": {
                 key: value for key, value in json.loads(
                     bindings.get("runtime_state_bindings_json") or "{}").items()
@@ -1399,6 +1436,11 @@ def compose_first_pass_java(
         implement(kind, member_name, parts, owner=class_name,
                   action=f"submit_java_implementation_{index}", purpose=unit["purpose"])
         finished.append(render_declaration(kind, member_name, parts, owner=class_name))
+    if source_data_receipts:
+        finished.extend(source_data_support_members())
+        if construction_context is not None:
+            construction_context.setdefault("incremental_state", {})[
+                "source_platform_data_receipts"] = source_data_receipts
     for name, world_type, sampling in clock_histories.values():
         if sampling == "once_per_sample_value":
             finished.append(
