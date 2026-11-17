@@ -114,6 +114,57 @@ def _javac_constructor_repair(source: str, diagnostic: str, *, filename: str) ->
 
 
 
+def _repair_compiler_owned_source_data(source, diagnostic, *,
+                                      filename, receipts):
+    """Reconstruct a host-generated storage field/getter, never ask the coder.
+
+    These declarations are part of the typed producer's ABI. Free-form Java
+    repair must not mutate them and may not solve a backend implementation
+    error by inventing an unrelated method.
+    """
+    if not receipts:
+        return None
+    from .java_region_parser import _parse, _name, _text
+    from .source_platform_data_compiler import (
+        _SOURCE_TABLE, _SOURCE_GETTER, source_data_support_members,
+    )
+
+    match = re.search(r"(?:^|\n)[^\n]*" + re.escape(filename)
+                      + r":(\d+):", diagnostic)
+    if match is None:
+        return None
+    line = int(match.group(1))
+    raw, root = _parse(source)
+    declarations = []
+    pending = [root]
+    while pending:
+        node = pending.pop()
+        if (node.start_point.row + 1 <= line <= node.end_point.row + 1
+                and node.type in {"field_declaration", "method_declaration"}):
+            if (node.type == "field_declaration"
+                    and any(child.type == "variable_declarator"
+                            and child.child_by_field_name("name") is not None
+                            and _text(raw, child.child_by_field_name("name"))
+                               == _SOURCE_TABLE
+                            for child in node.named_children)):
+                declarations.append((node, 0))
+            elif (node.type == "method_declaration"
+                  and _name(node, raw) == _SOURCE_GETTER):
+                declarations.append((node, 1))
+        pending.extend(node.named_children)
+    if len(declarations) != 1:
+        return None
+    node, index = declarations[0]
+    expected = source_data_support_members()[index]
+    original = _text(raw, node)
+    if original.strip() == expected.strip():
+        raise ValueError(
+            "SOURCE_DATA_BACKEND_COMPILER_ERROR: typed producer ABI was "
+            "compiler-rejected unchanged; do not regenerate free-form Java")
+    return (raw[:node.start_byte] + expected.encode("utf-8")
+            + raw[node.end_byte:]).decode("utf-8")
+
+
 def repair_compiler_member(router, source: str, diagnostic: str, *,
                            filename: str, target_path: str, symbols: dict,
                            owner: str, api_evidence: dict, attempt: int,
@@ -131,30 +182,18 @@ def repair_compiler_member(router, source: str, diagnostic: str, *,
         return host_add_verified_imports(
             checked_constructor, symbols=symbols, owner=owner, target_path=target_path)
 
+    restored_backend = _repair_compiler_owned_source_data(
+        source, diagnostic, filename=filename, receipts=source_data_receipts)
+    if restored_backend is not None:
+        return host_add_verified_imports(
+            restored_backend, symbols=symbols, owner=owner, target_path=target_path)
+
     raw, node, original, frame = _failing_member(
         source, diagnostic, filename=filename)
     if state_access:
         frame["host_state_access"] = list(state_access)
     focused_diagnostic = _first_compiler_error(
         diagnostic, filename=filename)
-    from .host_callback_repair import repair_callback_body
-    callback_repair = repair_callback_body(
-        router, raw=raw, node=node, original=original, frame=frame,
-        diagnostic=focused_diagnostic, target_path=target_path, symbols=symbols,
-        behaviors=behaviors, api_evidence=api_evidence,
-        prerequisite_api=prerequisite_api, attempt=attempt,
-        neighbor_signatures=_host_declared_neighbor_signatures(
-            source, selected_name=original.split("{", 1)[0].strip()),
-        runtime_state_bindings=runtime_state_bindings,
-        source_platform_records=source_platform_records,
-        owned_runtime_records=owned_runtime_records,
-        runtime_value_producer_plans=runtime_value_producer_plans,
-    )
-    if callback_repair is not None:
-        updated = (raw[:node.start_byte] + callback_repair.encode("utf-8")
-                   + raw[node.end_byte:]).decode("utf-8")
-        return host_add_verified_imports(
-            updated, symbols=symbols, owner=owner, target_path=target_path)
     # The source-platform worksheet's linkSourceRecord methods have immutable
     # identities and a specific source-owner record. Never regenerate one as
     # an unscoped Java body: that can remove the registry/data connection while
@@ -221,6 +260,24 @@ def repair_compiler_member(router, source: str, diagnostic: str, *,
         if revised == original:
             raise ValueError("SOURCE_PLATFORM_REPAIR_NO_PROGRESS")
         updated = (raw[:node.start_byte] + revised.encode("utf-8")
+                   + raw[node.end_byte:]).decode("utf-8")
+        return host_add_verified_imports(
+            updated, symbols=symbols, owner=owner, target_path=target_path)
+    from .host_callback_repair import repair_callback_body
+    callback_repair = repair_callback_body(
+        router, raw=raw, node=node, original=original, frame=frame,
+        diagnostic=focused_diagnostic, target_path=target_path, symbols=symbols,
+        behaviors=behaviors, api_evidence=api_evidence,
+        prerequisite_api=prerequisite_api, attempt=attempt,
+        neighbor_signatures=_host_declared_neighbor_signatures(
+            source, selected_name=original.split("{", 1)[0].strip()),
+        runtime_state_bindings=runtime_state_bindings,
+        source_platform_records=source_platform_records,
+        owned_runtime_records=owned_runtime_records,
+        runtime_value_producer_plans=runtime_value_producer_plans,
+    )
+    if callback_repair is not None:
+        updated = (raw[:node.start_byte] + callback_repair.encode("utf-8")
                    + raw[node.end_byte:]).decode("utf-8")
         return host_add_verified_imports(
             updated, symbols=symbols, owner=owner, target_path=target_path)

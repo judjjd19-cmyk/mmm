@@ -176,10 +176,10 @@ def source_data_support_members() -> tuple[str, str]:
         "private static final java.util.concurrent.ConcurrentMap<String, Object> " + _SOURCE_TABLE
         + " = new java.util.concurrent.ConcurrentHashMap<>();",
         "public static Object " + _SOURCE_GETTER + "(String recordRef) {\n"
-        "    if (!this." + _SOURCE_TABLE + ".containsKey(recordRef)) {\n"
+        "    if (!" + _SOURCE_TABLE + ".containsKey(recordRef)) {\n"
         "        throw new IllegalArgumentException(\"Unknown source record: \" + recordRef);\n"
         "    }\n"
-        "    return this." + _SOURCE_TABLE + ".get(recordRef);\n"
+        "    return " + _SOURCE_TABLE + ".get(recordRef);\n"
         "}",
     )
 

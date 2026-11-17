@@ -168,9 +168,34 @@ def verify_source_data_consumed(source: str, spec: Mapping, reference: str) -> s
         names = ("handleBehavior" + suffix,
                  "matchesBehavior" + suffix,
                  "applyBehavior" + suffix)
-        if any(len(methods.get(name, ())) != 1 for name in names):
+        from .direct_feature_source import behavior_registrar_name
+        registrar_name = behavior_registrar_name(behavior["behavior_id"])
+        if (any(len(methods.get(name, ())) != 1 for name in names)
+                or len(methods.get(registrar_name, ())) != 1):
             continue
         handler, predicate, effect = [methods[name][0] for name in names]
+        # Merely having a handler with source-dependent code is not evidence
+        # that a real Fabric event will ever execute it. Require the verified
+        # host lifecycle's registrar to bind this exact method reference.
+        registrar_body = methods[registrar_name][0].child_by_field_name("body")
+        registered = False
+        if registrar_body is not None:
+            for statement in registrar_body.named_children:
+                if statement.type != "expression_statement":
+                    continue
+                for invocation in statement.named_children:
+                    if invocation.type != "method_invocation":
+                        continue
+                    method = invocation.child_by_field_name("name")
+                    arguments = invocation.child_by_field_name("arguments")
+                    if (method is not None
+                            and _text(raw, method) == "register"
+                            and arguments is not None
+                            and any(_text(raw, arg) == "this::" + names[0]
+                                    for arg in arguments.named_children)):
+                        registered = True
+        if not registered:
+            continue
         reachable = _reachable_handler_nodes(raw, handler.child_by_field_name("body"))
         declarations = []
         calls: set[str] = set()

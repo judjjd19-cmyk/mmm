@@ -117,6 +117,7 @@ def verify_source_platform_source(source, spec):
     if init_body is None:
         raise ValueError("SOURCE_PLATFORM_LIFECYCLE_REQUIRED")
     invoked = defaultdict(int)
+    lifecycle_calls = []
     for statement in init_body.named_children:
         # An unconditional exit makes every following statement unreachable,
         # even when it is a syntactically correct helper invocation.
@@ -139,6 +140,7 @@ def verify_source_platform_source(source, spec):
         if ((owner is None or _text(raw, owner) == "this")
                 and (arguments is None or not arguments.named_children)):
             invoked[_name(node, raw)] += 1
+            lifecycle_calls.append(_name(node, raw))
 
     proof = []
     for unit in required:
@@ -178,17 +180,40 @@ def verify_source_platform_source(source, spec):
                             and _text(raw, params[1]) not in {"null", "{}"}):
                         writes.append(invocation)
             reader = declarations.get(_SOURCE_GETTER, ())
-            if (len(writes) != 1 or len(reader) != 1
-                    or "this." + _SOURCE_TABLE + ".get(recordRef)"
-                    not in _text(raw, reader[0])):
+            if len(reader) != 1 or len(writes) != 1:
                 raise ValueError(
                     "SOURCE_PLATFORM_DATA_MATERIALIZATION_UNVERIFIED: " + name)
+            # A mention of the table getter (for example in a dead branch)
+            # is not a dataflow proof. The getter's actual return expression
+            # must read the same host-owned field and requested key.
+            reader_body = reader[0].child_by_field_name("body")
+            reader_returns = (
+                [child for child in reader_body.named_children
+                 if child.type == "return_statement"]
+                if reader_body is not None else []
+            )
+            if (len(reader_returns) != 1
+                    or len(reader_returns[0].named_children) != 1
+                    or _text(raw, reader_returns[0].named_children[0])
+                       != _SOURCE_TABLE + ".get(recordRef)"):
+                raise ValueError(
+                    "SOURCE_PLATFORM_DATA_READER_NOT_RETURNING_DATA: " + name)
             from .source_platform_data_consumer import verify_source_data_consumed
             # The value must flow from this exact record's getter into an
             # executing, original-requirement behavior. A disconnected map
             # is not a completed source-platform integration.
             consumer_id = verify_source_data_consumed(
                 source, spec, unit["source_platform_record_ref"])
+            from .direct_feature_source import behavior_registrar_name
+            registrar = behavior_registrar_name(consumer_id)
+            if (invoked[registrar] != 1 or
+                    lifecycle_calls.index(name) >= lifecycle_calls.index(registrar)):
+                # The host initializes data before binding callbacks. A
+                # repaired lifecycle that registers listeners first may expose
+                # uninitialized configuration on the first live event.
+                raise ValueError(
+                    "SOURCE_PLATFORM_DATA_REGISTERED_BEFORE_INITIALIZATION: "
+                    + name)
         else:
             consumer_id = None
         proof.append({
