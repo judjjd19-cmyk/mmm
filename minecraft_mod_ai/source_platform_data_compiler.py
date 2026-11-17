@@ -207,6 +207,11 @@ def verify_compiled_source_data_identity(source: str, spec: Mapping,
                 for row in units}
     if not isinstance(receipts, (list, tuple)):
         raise ValueError("SOURCE_DATA_FINAL_RECEIPTS_INVALID")
+    if not receipts:
+        # Non-data construction units are not obliged to declare this
+        # private producer ABI. The caller separately checks that there are
+        # no source-platform data consumers without corresponding receipts.
+        return {}
     raw, root = _parse(source)
     methods = {}
     class_name = str(bindings.get("class_name") or "")
