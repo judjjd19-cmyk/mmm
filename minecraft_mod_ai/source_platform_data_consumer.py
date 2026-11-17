@@ -211,6 +211,36 @@ def _guarded_effect_call_abi(raw, handler, predicate_name: str,
     return effects <= authorized
 
 
+def _exact_data_read_expression(raw, expression, reference: str) -> bool:
+    """Match the actual Java getter call, not a string containing its spelling.
+
+    A cast may wrap the host call; conditionals, nested unrelated functions,
+    aliases or synthetic constants may not replace the immutable producer.
+    """
+    from .java_region_parser import _text
+
+    node = expression
+    while node is not None and node.type in {
+        "cast_expression", "parenthesized_expression"
+    }:
+        # In a cast, the final named child is the expression, not the type.
+        children = node.named_children
+        if not children:
+            return False
+        node = children[-1]
+    if node is None or node.type != "method_invocation":
+        return False
+    receiver = node.child_by_field_name("object")
+    name = node.child_by_field_name("name")
+    arguments = node.child_by_field_name("arguments")
+    if (receiver is None or name is None or arguments is None
+            or _text(raw, receiver) != "this"
+            or _text(raw, name) != "mmmSourceRecordData"
+            or len(arguments.named_children) != 1):
+        return False
+    return _text(raw, arguments.named_children[0]) == json.dumps(reference)
+
+
 def verify_source_data_consumed(source: str, spec: Mapping, reference: str) -> str:
     """Prove at least one same-requirement handler uses the value in its logic.
 
@@ -249,7 +279,6 @@ def verify_source_data_consumed(source: str, spec: Mapping, reference: str) -> s
         pending.extend(node.named_children)
 
     local = source_data_local(reference)
-    expected_getter = "this.mmmSourceRecordData(" + json.dumps(reference) + ")"
     for behavior in behaviors:
         if (not isinstance(behavior, Mapping)
                 or behavior.get("requirement_id") != owner
@@ -297,7 +326,8 @@ def verify_source_data_consumed(source: str, spec: Mapping, reference: str) -> s
                 key = node.child_by_field_name("name")
                 if key is not None and _text(raw, key) == local:
                     init = node.child_by_field_name("value")
-                    declarations.append(_text(raw, init) if init is not None else "")
+                    declarations.append(
+                        _exact_data_read_expression(raw, init, reference))
             elif node.type == "method_invocation":
                 method = node.child_by_field_name("name")
                 if method is None:
@@ -311,7 +341,7 @@ def verify_source_data_consumed(source: str, spec: Mapping, reference: str) -> s
                         for part in args.named_children):
                     calls.add(name)
         if (len(declarations) != 1
-                or expected_getter not in declarations[0]
+                or declarations[0] is not True
                 or calls != set(names[1:])):
             continue
         if any(
