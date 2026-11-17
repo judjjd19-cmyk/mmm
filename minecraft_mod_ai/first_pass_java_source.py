@@ -1360,6 +1360,13 @@ def compose_first_pass_java(
                      "record": entry["source_platform_record"]}
                     for entry in units
                     if entry["name"] in source_data_plans
+                    and (
+                        (owned_behavior_id is not None
+                         and source_data_plans[entry["name"]]["consumer_id"]
+                             == owned_behavior_id)
+                        or (selected_host_unit.get("source_platform_record_ref")
+                            == entry["source_platform_record_ref"])
+                    )
                 ],
             },
             "runtime_state_observations": {
