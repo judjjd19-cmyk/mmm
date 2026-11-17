@@ -39,6 +39,9 @@ from .source_platform_data_compiler import (
     source_data_candidate, select_source_producer,
     materialize_source_data, source_data_support_members,
 )
+from .source_platform_data_consumer import (
+    select_source_data_consumer, source_data_input, render_source_data_reads,
+)
 
 _PLAN_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -781,6 +784,31 @@ def compose_first_pass_java(
                 require_callback_state_write_accessors(
                     chosen, behavior, canonical_state_owners,
                     state_identity_api, state_access_contracts)
+    from .source_platform_member_units import required_source_platform_units
+    # Resolve data producers and their real runtime consumers before authoring
+    # behavior signatures. A late, disconnected map cannot implement gameplay.
+    source_data_units = required_source_platform_units(spec, host_mode=host_mode)
+    source_data_plans: dict[str, dict[str, Any]] = {}
+    if host_mode and str(spec.get("side") or "").upper() == "COMMON":
+        for data_unit in source_data_units:
+            if not source_data_candidate(data_unit):
+                continue
+            producer = select_source_producer(
+                router, data_unit, original_requirement=task["requirement"],
+                verified_prerequisites=(construction_context or {}).get(
+                    "host_verified_prerequisite_api") or (),
+            )
+            if producer != "immutable_data":
+                continue
+            consumer_id = select_source_data_consumer(
+                router, data_unit, behaviors, bound_events, task["requirement"])
+            plan = materialize_source_data(
+                router, data_unit, original_requirement=task["requirement"])
+            plan["consumer_id"] = consumer_id
+            source_data_plans[data_unit["name"]] = plan
+    source_data_by_behavior: dict[str, list[dict[str, Any]]] = {}
+    for plan in source_data_plans.values():
+        source_data_by_behavior.setdefault(plan["consumer_id"], []).append(plan)
     units = []
     callback_values = {}
     value_producers = {}
@@ -939,6 +967,12 @@ def compose_first_pass_java(
                             "host_value_plan": producer,
                             "verified_event_callback": event,
                         })
+                # The compiler owns the read and parameter identity. The
+                # model can only use values already selected from original
+                # record/behavior ownership, not fabricate a missing API.
+                runtime_inputs.extend(source_data_input(value)
+                                      for value in source_data_by_behavior.get(
+                                          behavior_id, ()))
                 from .host_tick_activation import select_sampled_activation
                 sampling = select_sampled_activation(router, row, event, runtime_inputs)
                 if sampling in {"on_rising_edge", "once_per_sample_value"}:
@@ -990,25 +1024,9 @@ def compose_first_pass_java(
                 "host_behavior_handler": handler,
                 "verified_event_callback": bound_events.get(behavior_id),
             })
-    from .source_platform_member_units import required_source_platform_units
     # Source work is mandatory in both direct-source and host-member modes;
     # neither an LLM-chosen plan nor a repaired Java AST can drop these units.
-    units.extend(required_source_platform_units(spec, host_mode=host_mode))
-    # Plan immutable source producers BEFORE any behavior-body generation.
-    # A consumer must see a concrete reader ABI rather than inventing one.
-    source_data_plans: dict[str, dict[str, Any]] = {}
-    if host_mode and str(spec.get("side") or "").upper() == "COMMON":
-        for unit in units:
-            if not source_data_candidate(unit):
-                continue
-            producer = select_source_producer(
-                router, unit, original_requirement=task["requirement"],
-                verified_prerequisites=(construction_context or {}).get(
-                    "host_verified_prerequisite_api") or (),
-            )
-            if producer == "immutable_data":
-                source_data_plans[unit["name"]] = materialize_source_data(
-                    router, unit, original_requirement=task["requirement"])
+    units.extend(source_data_units)
     if source_work_graph is not None:
         state = (construction_context or {}).get("incremental_state")
         if not isinstance(state, dict):
@@ -1224,8 +1242,15 @@ def compose_first_pass_java(
             source_calls, source_names = render_runtime_value_dispatch(
                 produced, callback_arguments)
             inputs.extend(source_names)
+            data_sources = source_data_by_behavior.get(
+                host_unit["host_handler_behavior"], ())
+            source_reads, data_names = render_source_data_reads(data_sources)
+            inputs.extend(data_names)
             arguments = ", ".join(inputs)
-            setup = setup + "\n".join(source_calls) + ("\n" if source_calls else "")
+            setup = (setup + "\n".join(source_calls)
+                     + ("\n" if source_calls else "")
+                     + "\n".join(source_reads)
+                     + ("\n" if source_reads else ""))
             history = clock_histories.get(host_unit["host_handler_behavior"])
             if history:
                 field, _, sampling = history
