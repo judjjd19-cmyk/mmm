@@ -147,8 +147,10 @@ def _executable_effect(source: str, *, source_connection: bool = False) -> bool:
                 if name is None:
                     continue
                 identifier = _text(raw, name)
-                if value is not None and value.type in {
-                        "object_creation_expression", "array_creation_expression"}:
+                if (value is not None and
+                        (value.type in {"object_creation_expression", "array_creation_expression"}
+                         or (value.type == "identifier" and
+                             _text(raw, value) in locally_allocated))):
                     locally_allocated.add(identifier)
                 else:
                     locally_allocated.discard(identifier)
@@ -184,8 +186,10 @@ def _executable_effect(source: str, *, source_connection: bool = False) -> bool:
                 right = expression.child_by_field_name("right")
                 if left is not None and left.type == "identifier":
                     identifier = _text(raw, left)
-                    if right is not None and right.type in {
-                            "object_creation_expression", "array_creation_expression"}:
+                    if (right is not None and
+                            (right.type in {"object_creation_expression", "array_creation_expression"}
+                             or (right.type == "identifier" and
+                                 _text(raw, right) in locally_allocated))):
                         locally_allocated.add(identifier)
                     else:
                         locally_allocated.discard(identifier)
@@ -219,8 +223,9 @@ def _executable_effect(source: str, *, source_connection: bool = False) -> bool:
                     if (name.startswith(("register", "bind", "attach", "add",
                                           "put", "set", "write", "store",
                                           "persist", "publish", "draw", "install"))
-                            and not (receiver is not None
-                                     and receiver.type == "object_creation_expression")):
+                            and receiver is not None
+                            and _text(raw, receiver) != "this"
+                            and receiver.type != "object_creation_expression"):
                         return True, True
             if (expression.type == "update_expression"
                     and expression.named_children

@@ -487,3 +487,20 @@ def test_source_owned_registry_accepts_a_reachable_external_registration():
     assert not _executable_effect(
         'java.util.Map detached = new java.util.HashMap();'
         'detached.put("key", "value");', source_connection=True)
+
+
+
+def test_source_connection_cannot_use_unverified_internal_helper_or_detached_alias():
+    from minecraft_mod_ai.host_java_statement_author import _executable_effect
+    assert not _executable_effect("this.registerNothing();", source_connection=True)
+    assert not _executable_effect("registerNothing();", source_connection=True)
+    assert not _executable_effect(
+        'java.util.Map data = new java.util.HashMap();'
+        'java.util.Map alias = data; alias.put("key", "value");',
+        source_connection=True,
+    )
+    assert not _executable_effect(
+        'java.util.Map data = new java.util.HashMap();'
+        'java.util.Map alias; alias = data; alias.put("key", "value");',
+        source_connection=True,
+    )
