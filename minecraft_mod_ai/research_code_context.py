@@ -1033,16 +1033,26 @@ class ResearchCodeContext:
         return candidates[:limit]
 
     def _source_lines(self, path: str) -> tuple[str, ...]:
+        """Cache repository text by actual file identity, not path alone.
+
+        Generated source is edited during the same construction session. A
+        path-only cache would return stale pre-repair code after a write; the
+        later duplicate _symbol_text definition disabled caching entirely.
+        """
         cache = getattr(self, "_mmm_source_lines_by_path", None)
         if not isinstance(cache, dict):
             cache = {}
             self._mmm_source_lines_by_path = cache
-        cached = cache.get(path)
-        if isinstance(cached, tuple):
-            return cached
         file_path = Path(self.root) / path
+        stat = file_path.stat()
+        fingerprint = (stat.st_mtime_ns, stat.st_size)
+        cached = cache.get(path)
+        if (isinstance(cached, tuple) and len(cached) == 2
+                and cached[0] == fingerprint
+                and isinstance(cached[1], tuple)):
+            return cached[1]
         lines = tuple(file_path.read_text(encoding="utf-8", errors="replace").splitlines())
-        cache[path] = lines
+        cache[path] = (fingerprint, lines)
         return lines
 
     def _symbol_text(self, symbol: SourceSymbol) -> str:
@@ -1095,14 +1105,6 @@ class ResearchCodeContext:
             for target in validated:
                 queue.append((target, hop + 1))
         return result
-
-    def _symbol_text(self, symbol: SourceSymbol) -> str:
-        lines = (self.root / symbol.path).read_text(
-            encoding="utf-8", errors="replace"
-        ).splitlines()
-        start = max(0, symbol.start_line - 1)
-        end = min(len(lines), max(symbol.end_line, symbol.start_line))
-        return "\n".join(lines[start:end])
 
     def _symbol_evidence(
         self,
