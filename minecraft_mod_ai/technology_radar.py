@@ -501,7 +501,13 @@ def _assess_privacy(requirement: TechniqueRequirement, candidate: Mapping[str, A
         if privacy.get('explicit_transfer_consent') is not True or not str(privacy.get('retention_policy') or '').strip() or privacy.get('deletion_supported') is not True:
             add('privacy', 'fail', 'Remote raw-data transfer lacks consent, retention or deletion controls.')
             return
-    elif leaves_device is None and requirement.privacy.get('raw_input_sensitive'):
+    elif type(leaves_device) is not bool:
+        # A gate that returns without recording a result silently disappears
+        # from the final status computation. Never treat a missing or
+        # non-boolean transfer decision as privacy approval.
+        add('privacy',
+            'unresolved' if leaves_device is None else 'fail',
+            'Raw-input transfer status must be an explicit verified boolean.')
         return
     add('privacy', 'pass', 'Offline and raw-data transfer policy is satisfied.')
 
