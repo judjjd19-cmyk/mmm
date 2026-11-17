@@ -173,9 +173,9 @@ def materialize_source_data(router, unit: Mapping, *,
 def source_data_support_members() -> tuple[str, str]:
     """Add one actual producer storage and read API per feature class."""
     return (
-        "private final java.util.Map<String, Object> " + _SOURCE_TABLE
+        "private static final java.util.Map<String, Object> " + _SOURCE_TABLE
         + " = new java.util.LinkedHashMap<>();",
-        "public Object " + _SOURCE_GETTER + "(String recordRef) {\n"
+        "public static Object " + _SOURCE_GETTER + "(String recordRef) {\n"
         "    if (!this." + _SOURCE_TABLE + ".containsKey(recordRef)) {\n"
         "        throw new IllegalArgumentException(\"Unknown source record: \" + recordRef);\n"
         "    }\n"
