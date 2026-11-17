@@ -183,12 +183,21 @@ def verify_source_platform_source(source, spec):
                     not in _text(raw, reader[0])):
                 raise ValueError(
                     "SOURCE_PLATFORM_DATA_MATERIALIZATION_UNVERIFIED: " + name)
+            from .source_platform_data_consumer import verify_source_data_consumed
+            # The value must flow from this exact record's getter into an
+            # executing, original-requirement behavior. A disconnected map
+            # is not a completed source-platform integration.
+            consumer_id = verify_source_data_consumed(
+                source, spec, unit["source_platform_record_ref"])
+        else:
+            consumer_id = None
         proof.append({
             "record_ref": unit["source_platform_record_ref"],
             "method": name,
             "source_present": True,
             "lifecycle_called": True,
             "effect_structurally_present": True,
+            **({"consumer_id": consumer_id} if consumer_id else {}),
         })
     return {
         "schema_version": "mmm/source-platform-member-proof-v1",
