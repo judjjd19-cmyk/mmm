@@ -136,3 +136,50 @@ def test_preflight_failure_preserves_each_junit_error_not_only_last_trace(tmp_pa
     assert "FAILURE_CASES=2" in report
     assert "test_first" in report and "test_second" in report
     assert "AssertionError" in report and "RuntimeError" in report
+
+
+def test_syntax_failure_reports_all_files_and_locations(tmp_path):
+    root = _fixture_repo(tmp_path)
+    (root / "minecraft_mod_ai" / "bad.py").write_text(
+        "from .source_runtime_values import f        state['x'] = f()\n",
+        encoding="utf-8",
+    )
+    (root / "tools" / "also_bad.py").write_text(
+        "def broken(:\n", encoding="utf-8",
+    )
+    with pytest.raises(RuntimeError, match="PRODUCTION_OFFLINE_SYNTAX_FAILED") as failure:
+        run_offline_production_preflight(
+            root, test_paths=("tests/test_real.py",),
+        )
+    message = str(failure.value)
+    assert "minecraft_mod_ai/bad.py:1:" in message
+    assert "tools/also_bad.py:1:" in message
+    assert "from .source_runtime_values import f" in message
+
+
+def test_syntax_preflight_does_not_depend_on_stale_pyc(tmp_path):
+    from tools.production_offline_preflight import _validate_repository_python_syntax
+    root = _fixture_repo(tmp_path)
+    source = root / "minecraft_mod_ai" / "engine.py"
+    import py_compile
+
+    py_compile.compile(str(source), doraise=True)
+    source.write_text("class Corrupt(\n", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="minecraft_mod_ai/engine.py:1:"):
+        _validate_repository_python_syntax(root)
+
+
+def test_subprocess_pytest_output_uses_utf8_even_on_windows_locale(tmp_path, monkeypatch):
+    root = _fixture_repo(tmp_path)
+
+    def fake_run(command, **kwargs):
+        assert kwargs["encoding"] == "utf-8"
+        assert kwargs["errors"] == "replace"
+        Path(command[command.index("--junitxml") + 1]).write_text(
+            '<testsuites><testsuite tests="1"><testcase name="actual"/></testsuite></testsuites>',
+            encoding="utf-8",
+        )
+        return subprocess.CompletedProcess(command, 0, "검증 완료", "")
+
+    monkeypatch.setattr("tools.production_offline_preflight.subprocess.run", fake_run)
+    run_offline_production_preflight(root, test_paths=("tests/test_real.py",))

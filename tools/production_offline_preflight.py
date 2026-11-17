@@ -6,7 +6,6 @@ A PASS certifies only these offline contracts, not a successful mod build.
 """
 from __future__ import annotations
 
-import compileall
 import os
 import tempfile
 import xml.etree.ElementTree as ET
@@ -119,6 +118,37 @@ def _pytest_failure_summary(junit: Path, *, limit: int = 12000) -> str:
     return result[:limit]
 
 
+def _validate_repository_python_syntax(root: Path) -> None:
+    """Compile every source from bytes; never trust cached .pyc or hide errors.
+
+    A green previous checkpoint cannot prove a newly uploaded source file is
+    parseable. Inspect all modules and preserve concrete filenames/locations,
+    including when more than one file was corrupted during source transport.
+    No code is executed by compile().
+    """
+    failures: list[str] = []
+    for folder in ("minecraft_mod_ai", "tools", "tests"):
+        base = root / folder
+        if not base.is_dir():
+            failures.append(folder + ": missing source directory")
+            continue
+        for path in sorted(base.rglob("*.py")):
+            relative = path.relative_to(root).as_posix()
+            try:
+                compile(path.read_bytes(), relative, "exec", dont_inherit=True)
+            except SyntaxError as exc:
+                details = f"{relative}:{exc.lineno}:{exc.offset}: {exc.msg}"
+                if exc.text:
+                    details += " | " + exc.text.strip()[:250]
+                failures.append(details)
+            except (OSError, UnicodeError, ValueError) as exc:
+                failures.append(
+                    relative + ": " + type(exc).__name__ + ": " + str(exc))
+    if failures:
+        raise RuntimeError("PRODUCTION_OFFLINE_SYNTAX_FAILED:\n"
+                           + "\n".join(failures))
+
+
 def run_offline_production_preflight(
     repository: str | Path,
     *,
@@ -138,12 +168,7 @@ def run_offline_production_preflight(
         raise RuntimeError(
             "PRODUCTION_OFFLINE_TEST_FILES_MISSING: " + ", ".join(missing)
         )
-    for folder in ("minecraft_mod_ai", "tools", "tests"):
-        path = root / folder
-        if not path.is_dir() or not compileall.compile_dir(
-            str(path), quiet=2, force=False,
-        ):
-            raise RuntimeError("PRODUCTION_OFFLINE_SYNTAX_FAILED: " + folder)
+    _validate_repository_python_syntax(root)
     with tempfile.TemporaryDirectory(prefix="mmm-offline-pytest-") as reports_dir:
         junit = Path(reports_dir) / "results.xml"
         command = [
@@ -153,6 +178,7 @@ def run_offline_production_preflight(
         try:
             finished = subprocess.run(
                 command, cwd=root, capture_output=True, text=True,
+                encoding="utf-8", errors="replace",
                 timeout=timeout_seconds, check=False,
                 env={**os.environ, "PYTHONUTF8": "1",
                      "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",

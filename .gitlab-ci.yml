@@ -1,8 +1,19 @@
 workflow:
   rules:
     - if: '$CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api"'
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
     - when: never
 stages: [verify, bake]
+
+verify_python_source_syntax:
+  stage: verify
+  image: python:3.13-slim
+  timeout: 10m
+  script:
+    - python -m compileall -f -q minecraft_mod_ai tools tests
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+    - if: '$CI_PIPELINE_SOURCE == "api" || $CI_PIPELINE_SOURCE == "web"'
 
 verify_downstream_source_integrity:
   stage: verify
