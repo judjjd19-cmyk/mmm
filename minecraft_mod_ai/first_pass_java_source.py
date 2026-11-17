@@ -1459,6 +1459,73 @@ def compose_first_pass_java(
                 effect_receipt=bool(selected_host_unit.get("host_effect_behavior")),
                 state_owners=canonical_state_owners,
             )
+            # Repair a data-consumer error AT its typed condition/effect owner,
+            # while the exact source operand and Java ABI are still available.
+            # Recreating a producer or retrying the same whole module cannot
+            # correct a method that never uses its existing value.
+            if selected_host_unit.get("host_effect_behavior"):
+                source_inputs = [
+                    source_data_input(data)
+                    for data in source_data_by_behavior.get(owned_behavior_id, ())
+                ]
+                if source_inputs:
+                    from .host_source_callback_values import verify_callback_value_uses
+                    from .host_rule_provenance import RuleMissingRuntimeProducer
+                    condition_source = next((
+                        member_parts.get("source")
+                        for member_unit, member_parts in declarations
+                        if member_unit.get("host_condition_behavior") == owned_behavior_id
+                    ), None)
+                    if not isinstance(condition_source, str):
+                        raise ValueError("SOURCE_DATA_CONSUMER_CONDITION_REQUIRED")
+                    try:
+                        verify_callback_value_uses(
+                            owned_behavior, source_inputs,
+                            [condition_source, parts["source"]])
+                    except RuleMissingRuntimeProducer as initial_error:
+                        previous_source = parts["source"]
+                        failure = initial_error
+                        for repair_index in range(2):
+                            repair_messages = [*body_messages, {
+                                "role": "user", "content": json.dumps({
+                                    "source_data_consumer_failure": str(failure),
+                                    "existing_source_inputs": source_inputs,
+                                    "already_authored_condition": condition_source,
+                                    "rejected_effect": previous_source,
+                                    "required_change": (
+                                        "Use one or more existing typed source values "
+                                        "in a real gameplay condition or effect. "
+                                        "Use the verified API and existing types. "
+                                        "Do not create new source data, unrelated "
+                                        "effects or log-only substitutions."
+                                    ),
+                                }, ensure_ascii=False, default=str)
+                            }]
+                            candidate = author_indexed_callback_body(
+                                router, repair_messages,
+                                data_name=action + "_source_consumer_" + str(repair_index),
+                                frame=frame, api_index=callback_api_index,
+                                task=body_task, predicate=False,
+                                effect_receipt=True,
+                                state_owners=canonical_state_owners,
+                            )
+                            if candidate == previous_source:
+                                raise ValueError(
+                                    "SOURCE_DATA_CONSUMER_NO_SEMANTIC_PROGRESS")
+                            try:
+                                verify_callback_value_uses(
+                                    owned_behavior, source_inputs,
+                                    [condition_source, candidate])
+                            except RuleMissingRuntimeProducer as repair_error:
+                                previous_source = candidate
+                                failure = repair_error
+                            else:
+                                parts["source"] = candidate
+                                break
+                        else:
+                            raise ValueError(
+                                "SOURCE_DATA_CONSUMER_UNRESOLVED: "
+                                + str(failure)) from failure
             if selected_host_unit.get("host_condition_behavior") and frame.get("host_clock_time_binding"):
                 bound_cycle_time_by_behavior[owned_behavior_id] = frame["host_clock_time_binding"]
         else:
