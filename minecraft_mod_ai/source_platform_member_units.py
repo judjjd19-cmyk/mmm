@@ -154,8 +154,30 @@ def verify_source_platform_source(source, spec):
         if method_body is None or not _executable_effect(
                 _text(raw, method_body), source_connection=True):
             raise ValueError("SOURCE_PLATFORM_REQUIRED_MEMBER_NO_EFFECT: " + name)
-        from .source_platform_data_compiler import _SOURCE_TABLE, _SOURCE_GETTER
+        from .source_platform_data_compiler import (
+            _SOURCE_TABLE, _SOURCE_GETTER, source_data_support_members,
+        )
         if _SOURCE_TABLE in _text(raw, method_body):
+            # A compiler repair must not silently swap the host-owned
+            # ConcurrentMap, its visibility or the reader's missing-key
+            # semantics. Check the exact published ABI, not only the
+            # existence of a getter with a familiar name.
+            storage, reader_source = source_data_support_members()
+            fields = [
+                item for item in body.named_children
+                if item.type == "field_declaration"
+                and _SOURCE_TABLE in _text(raw, item)
+            ]
+            if (len(fields) != 1
+                    or _text(raw, fields[0]).strip() != storage.strip()):
+                raise ValueError(
+                    "SOURCE_PLATFORM_DATA_STORAGE_ABI_DRIFT: " + name)
+            expected_reader = declarations.get(_SOURCE_GETTER, ())
+            if (len(expected_reader) != 1
+                    or _text(raw, expected_reader[0]).strip()
+                       != reader_source.strip()):
+                raise ValueError(
+                    "SOURCE_PLATFORM_DATA_READER_ABI_DRIFT: " + name)
             # A "put" in a random map cannot prove this particular source
             # record has a producer. Verify the original immutable ref is the
             # first argument of a materialized host-owned data-table mutation.
