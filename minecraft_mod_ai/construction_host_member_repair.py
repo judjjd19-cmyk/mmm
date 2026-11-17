@@ -121,7 +121,8 @@ def repair_compiler_member(router, source: str, diagnostic: str, *,
                            runtime_state_bindings=(), source_platform_records="[]",
                            source_platform_side="COMMON",
                            owned_runtime_records="[]",
-                           runtime_value_producer_plans=None) -> str:
+                           runtime_value_producer_plans=None,
+                           source_data_receipts=()) -> str:
     from .host_java_imports import host_add_verified_imports
 
     checked_constructor = _javac_constructor_repair(
@@ -171,6 +172,31 @@ def repair_compiler_member(router, source: str, diagnostic: str, *,
         if selected is None:
             raise ValueError(
                 "SOURCE_PLATFORM_REPAIR_RECORD_REQUIRED: " + member_name)
+        matched = [
+            receipt for receipt in source_data_receipts
+            if isinstance(receipt, dict)
+            and receipt.get("source_record_ref") == selected["source_platform_record_ref"]
+        ]
+        if len(matched) > 1:
+            raise ValueError("SOURCE_DATA_REPAIR_RECEIPT_DUPLICATE: " + member_name)
+        if matched:
+            # The data implementation was already lowered from a typed JSON
+            # producer. A Java repair model cannot replace its meaning with an
+            # unrelated call. Restore only the host-owned exact statement;
+            # persistent javac errors belong to the generic backend itself.
+            statement = matched[0].get("statement")
+            if not isinstance(statement, str) or not statement.startswith(
+                    "this.__mmmSourceData.put("):
+                raise ValueError("SOURCE_DATA_REPAIR_RECEIPT_INVALID")
+            restored = frame["prefix"] + statement + frame["suffix"]
+            if restored == original:
+                raise ValueError(
+                    "SOURCE_DATA_BACKEND_COMPILER_ERROR: host-generated "
+                    "producer failed javac; do not regenerate it as free-form Java")
+            updated = (raw[:node.start_byte] + restored.encode("utf-8")
+                       + raw[node.end_byte:]).decode("utf-8")
+            return host_add_verified_imports(
+                updated, symbols=symbols, owner=owner, target_path=target_path)
         # The first-pass author knows this helper is one exact source record;
         # compiler repair must preserve that identity and its verified owner
         # declarations rather than downgrading it to an arbitrary Java method.

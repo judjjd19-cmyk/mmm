@@ -206,3 +206,46 @@ def test_identical_second_compiler_repair_still_fails():
             symbols={}, owner="example.Demo", api_evidence={}, attempt=1,
         )
     assert router.calls == 2
+
+
+def test_host_data_repair_restores_immutable_source_without_coder_java():
+    import json
+    from minecraft_mod_ai.source_platform_member_units import source_platform_units
+
+    source_ref = "resources_and_ui.data_resources[9]"
+    row = {"record_ref": source_ref, "record": {"kind": "arbitrary_data"}}
+    unit = source_platform_units([row], side="COMMON")[0]
+    method = unit["name"]
+    statement = 'this.__mmmSourceData.put("' + source_ref + '", java.util.List.of("x"));'
+    wrong = (
+        "package example;\n"
+        "public class Demo {\n"
+        "    private void " + method + "() {\n"
+        '        System.out.println("unrelated");\n'
+        "    }\n"
+        "}\n"
+    )
+    calls = []
+    class Router:
+        def generate_structured_data(self, *args, **kwargs):
+            calls.append(kwargs)
+            raise AssertionError("Host data repair cannot invoke a Java coder.")
+    source = repair_compiler_member(
+        Router(), wrong, "Demo.java:4: error: missing data connection",
+        filename="Demo.java", target_path="src/main/java/example/Demo.java",
+        symbols={}, owner="example.Demo", api_evidence={}, attempt=1,
+        source_platform_records=json.dumps([row]),
+        source_data_receipts=[{"source_record_ref": source_ref, "statement": statement}],
+    )
+    assert statement in source
+    assert 'System.out.println("unrelated")' not in source
+    assert not calls
+    with pytest.raises(ValueError, match="SOURCE_DATA_BACKEND_COMPILER_ERROR"):
+        repair_compiler_member(
+            Router(), source, "Demo.java:4: error: invalid backend source",
+            filename="Demo.java", target_path="src/main/java/example/Demo.java",
+            symbols={}, owner="example.Demo", api_evidence={}, attempt=2,
+            source_platform_records=json.dumps([row]),
+            source_data_receipts=[{"source_record_ref": source_ref,
+                                   "statement": statement}],
+        )

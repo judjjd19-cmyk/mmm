@@ -87,6 +87,10 @@ def candidate_data(source, diagnostic, state):
         if plans is not None:
             result["runtime_value_producer_plans_json"] = json.dumps(
                 plans, ensure_ascii=False, sort_keys=True)
+        source_data = state.get("source_platform_data_receipts")
+        if source_data is not None:
+            result["source_platform_data_receipts_json"] = json.dumps(
+                source_data, ensure_ascii=False, sort_keys=True)
     elif state.get("program"):
         result["program_json"] = json.dumps(state["program"], ensure_ascii=False, separators=(",", ":"))
     return result
@@ -95,12 +99,43 @@ def candidate_data(source, diagnostic, state):
 def load_candidate(pending, state, direct):
     if not pending:
         return pending
-    if set(pending) - {"source", "diagnostic", "program_json", "engine", "runtime_value_manifest_json", "runtime_value_work_graph_json", "runtime_value_producer_plans_json"} or not {"source", "diagnostic"} <= set(pending):
+    if set(pending) - {"source", "diagnostic", "program_json", "engine", "runtime_value_manifest_json", "runtime_value_work_graph_json", "runtime_value_producer_plans_json", "source_platform_data_receipts_json"} or not {"source", "diagnostic"} <= set(pending):
         raise ValueError("JAVA_HOST_CANDIDATE_INVALID")
     if "engine" in pending:
         if pending["engine"] != "host_members" or "program_json" in pending:
             raise ValueError("JAVA_HOST_CANDIDATE_ENGINE_INVALID")
         state["engine"] = "host_members"
+        source_data_json = pending.get("source_platform_data_receipts_json")
+        if "__mmmSourceData" in pending["source"] and not isinstance(source_data_json, str):
+            # A legacy checkpoint has Java bytes but no exact typed producer.
+            # Recreate the producer; do not ask a Java model to fabricate it.
+            return {}
+        if source_data_json is not None:
+            if not isinstance(source_data_json, str):
+                raise ValueError("SOURCE_DATA_CANDIDATE_RECEIPT_INVALID")
+            try:
+                data_rows = json.loads(source_data_json)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("SOURCE_DATA_CANDIDATE_RECEIPT_INVALID") from exc
+            if (not isinstance(data_rows, list)
+                    or ("__mmmSourceData" in pending["source"] and not data_rows)):
+                raise ValueError("SOURCE_DATA_CANDIDATE_RECEIPT_INVALID")
+            seen = set()
+            for row in data_rows:
+                if (not isinstance(row, dict)
+                        or not isinstance(row.get("source_record_ref"), str)
+                        or not isinstance(row.get("statement"), str)
+                        or row["source_record_ref"] in seen
+                        or not row["statement"].startswith(
+                            "this.__mmmSourceData.put("
+                            + json.dumps(row["source_record_ref"]) + ", "
+                        )
+                        or row["statement"] not in pending["source"]
+                        or row.get("provenance") != "authored_configuration_unverified"
+                        or row.get("runtime_verified") is not False):
+                    raise ValueError("SOURCE_DATA_CANDIDATE_RECEIPT_UNVERIFIED")
+                seen.add(row["source_record_ref"])
+            state["source_platform_data_receipts"] = data_rows
         if not isinstance(pending.get("runtime_value_manifest_json"), str):
             # A source-owned candidate from before producer manifests must be
             # authored again. It cannot prove a deleted or missing producer.

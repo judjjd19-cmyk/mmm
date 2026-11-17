@@ -293,3 +293,40 @@ def test_source_platform_contract_is_engine_independent_and_not_optional():
     assert required_source_platform_units(
         {**spec, "bindings": {"request_feature_entrypoint": "example.NewFeature"}},
         host_mode=True) == []
+
+
+def test_source_data_candidate_replay_preserves_exact_host_producer_receipts():
+    import json
+    import pytest
+    from minecraft_mod_ai.incremental_java_pipeline import candidate_data, load_candidate
+
+    ref = "resources_and_ui.data_resources[9]"
+    statement = 'this.__mmmSourceData.put("' + ref + '", java.util.List.of("x"));'
+    source = (
+        "class GenericOwner { private void linkSourceRecord9() { "
+        + statement + " } }"
+    )
+    receipt = {"source_record_ref": ref, "statement": statement,
+               "data_source_sha256": "f" * 64,
+               "java_type": "java.util.List",
+               "provenance": "authored_configuration_unverified",
+               "runtime_verified": False}
+    state = {"engine": "host_members", "required_runtime_value_producers": {},
+             "source_platform_data_receipts": [receipt]}
+    saved = candidate_data(source, "java diagnostic", state)
+    assert "source_platform_data_receipts_json" in saved
+    restored = {}
+    assert load_candidate(saved, restored, True)["source"] == source
+    assert restored["source_platform_data_receipts"] == [receipt]
+    stale = {key: value for key, value in saved.items()
+             if key != "source_platform_data_receipts_json"}
+    assert load_candidate(stale, {}, True) == {}
+    modified = {**saved, "source": source.replace('java.util.List.of("x")',
+                                                    'java.util.List.of("other")')}
+    with pytest.raises(ValueError, match="SOURCE_DATA_CANDIDATE_RECEIPT_UNVERIFIED"):
+        load_candidate(modified, {}, True)
+    forged = {**saved, "source_platform_data_receipts_json": json.dumps([
+        {**receipt, "source_record_ref": "resources_and_ui.data_resources[1]"},
+    ])}
+    with pytest.raises(ValueError, match="SOURCE_DATA_CANDIDATE_RECEIPT_UNVERIFIED"):
+        load_candidate(forged, {}, True)
