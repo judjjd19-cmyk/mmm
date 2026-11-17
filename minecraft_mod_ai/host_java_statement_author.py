@@ -261,7 +261,7 @@ def _validate_verified_prerequisite_calls(source: str, declarations: Sequence[Ma
     if not available:
         return
 
-    raw, root = _parse(source)
+    raw, root = _parse("class MmmVerifiedPrerequisiteFrame {\n" + source + "\n}")
     pending = [root]
     while pending:
         node = pending.pop()
