@@ -142,6 +142,8 @@ def _guarded_effect_call_abi(raw, handler, predicate_name: str,
             if part.type == "method_invocation"
             and part.child_by_field_name("name") is not None
             and _text(raw, part.child_by_field_name("name")) == name
+            and part.child_by_field_name("object") is not None
+            and _text(raw, part.child_by_field_name("object")) == "this"
         }
 
     effects = calls(body, effect_name)
@@ -334,6 +336,9 @@ def verify_source_data_consumed(source: str, spec: Mapping, reference: str) -> s
                     continue
                 name = _text(raw, method)
                 if name not in names[1:]:
+                    continue
+                receiver = node.child_by_field_name("object")
+                if receiver is None or _text(raw, receiver) != "this":
                     continue
                 args = node.child_by_field_name("arguments")
                 if args is not None and any(
