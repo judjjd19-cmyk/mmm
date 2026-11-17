@@ -120,6 +120,78 @@ def render_source_data_reads(plans: Sequence[Mapping]) -> tuple[list[str], list[
     return statements, names
 
 
+def _guarded_effect_call_abi(raw, handler, predicate_name: str,
+                             effect_name: str) -> bool:
+    """Check host-owned Java control flow, not two detached call names.
+
+    Every executable effect call must either be on the true side of the
+    predicate or follow an unconditional exit on the predicate's false side.
+    A void callback emits the first shape and a result callback the second.
+    """
+    from .java_region_parser import _text
+    from .source_runtime_values import _reachable_handler_nodes
+
+    body = handler.child_by_field_name("body")
+    if body is None:
+        return False
+
+    def calls(node, name):
+        return {
+            (part.start_byte, part.end_byte)
+            for part in _reachable_handler_nodes(raw, node)
+            if part.type == "method_invocation"
+            and part.child_by_field_name("name") is not None
+            and _text(raw, part.child_by_field_name("name")) == name
+        }
+
+    effects = calls(body, effect_name)
+    if not effects:
+        return False
+
+    def negative_predicate_condition(node):
+        while (node is not None and node.type == "parenthesized_expression"
+               and len(node.named_children) == 1):
+            node = node.named_children[0]
+        if node is None:
+            return None
+        value = "".join(_text(raw, node).split())
+        # A disjunction or comparison need not imply the original predicate.
+        if "||" in value or "==" in value or "!=" in value:
+            return None
+        if not calls(node, predicate_name):
+            return None
+        return node.type == "unary_expression" and value.startswith("!")
+
+    def unconditional_exit(node):
+        if node is None:
+            return False
+        if node.type in {"return_statement", "throw_statement"}:
+            return True
+        if node.type == "block":
+            statements = [part for part in node.named_children
+                          if not part.type.endswith("comment")]
+            return bool(statements) and statements[-1].type in {
+                "return_statement", "throw_statement"
+            }
+        return False
+
+    authorized: set[tuple[int, int]] = set()
+    passed_guard = False
+    for statement in body.named_children:
+        if statement.type == "if_statement":
+            condition = statement.child_by_field_name("condition")
+            consequence = statement.child_by_field_name("consequence")
+            alternate = statement.child_by_field_name("alternative")
+            negative = negative_predicate_condition(condition)
+            if negative is False:
+                authorized |= calls(consequence, effect_name)
+            elif negative is True and alternate is None and unconditional_exit(consequence):
+                passed_guard = True
+        if passed_guard:
+            authorized |= calls(statement, effect_name)
+    return effects <= authorized
+
+
 def verify_source_data_consumed(source: str, spec: Mapping, reference: str) -> str:
     """Prove at least one same-requirement handler uses the value in its logic.
 
@@ -174,6 +246,8 @@ def verify_source_data_consumed(source: str, spec: Mapping, reference: str) -> s
                 or len(methods.get(registrar_name, ())) != 1):
             continue
         handler, predicate, effect = [methods[name][0] for name in names]
+        if not _guarded_effect_call_abi(raw, handler, names[1], names[2]):
+            continue
         # Merely having a handler with source-dependent code is not evidence
         # that a real Fabric event will ever execute it. Require the verified
         # host lifecycle's registrar to bind this exact method reference.
