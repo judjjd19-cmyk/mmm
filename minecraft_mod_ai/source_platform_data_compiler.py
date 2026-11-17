@@ -184,7 +184,77 @@ def source_data_support_members() -> tuple[str, str]:
     )
 
 
+
+def verify_compiled_source_data_identity(source: str, spec: Mapping,
+                                         receipts) -> dict[str, str]:
+    """Bind the final Java DATA values to their original immutable producers.
+
+    A compiler repair may replace a Map.ofEntries value with a different map
+    while retaining the same record key and consuming method. Neither javac
+    nor the record-level API proof catches that substitution. This checker
+    compares the exact executable Java statement inside the original
+    canonical owner against the pre-repair producer receipt.
+    """
+    import re
+    from .java_region_parser import _name, _parse, _text
+    from .source_platform_member_units import source_platform_units
+
+    bindings = spec.get("bindings") or {}
+    units = source_platform_units(
+        bindings.get("source_platform_records_json") or "[]",
+        side=spec.get("side"))
+    assigned = {row["source_platform_record_ref"]: row["name"]
+                for row in units}
+    if not isinstance(receipts, (list, tuple)):
+        raise ValueError("SOURCE_DATA_FINAL_RECEIPTS_INVALID")
+    raw, root = _parse(source)
+    methods = {}
+    class_name = str(bindings.get("class_name") or "")
+    classes = [node for node in root.named_children
+               if node.type == "class_declaration"
+               and _name(node, raw) == class_name]
+    if len(classes) != 1:
+        raise ValueError("SOURCE_DATA_FINAL_CLASS_OWNER_MISSING")
+    body = classes[0].child_by_field_name("body")
+    for node in body.named_children:
+        if node.type == "method_declaration":
+            methods.setdefault(_name(node, raw), []).append(node)
+    verified: dict[str, str] = {}
+    for receipt in receipts:
+        if not isinstance(receipt, Mapping):
+            raise ValueError("SOURCE_DATA_FINAL_RECEIPT_NOT_A_RECORD")
+        reference = receipt.get("source_record_ref")
+        statement = receipt.get("statement")
+        original_hash = receipt.get("data_source_sha256")
+        consumer = receipt.get("consumer_id")
+        if (not isinstance(reference, str) or reference not in assigned
+                or reference in verified or not isinstance(statement, str)
+                or not statement.startswith(
+                    "this." + _SOURCE_TABLE + ".put("
+                    + json.dumps(reference) + ", ")
+                or receipt.get("provenance") != "authored_configuration_unverified"
+                or receipt.get("runtime_verified") is not False
+                or not isinstance(consumer, str) or not consumer
+                or not isinstance(original_hash, str)
+                or re.fullmatch(r"[0-9a-f]{64}", original_hash) is None):
+            raise ValueError("SOURCE_DATA_FINAL_RECEIPT_IDENTITY_INVALID")
+        implementations = methods.get(assigned[reference], ())
+        if len(implementations) != 1:
+            raise ValueError("SOURCE_DATA_FINAL_MEMBER_MISSING: " + reference)
+        method_body = implementations[0].child_by_field_name("body")
+        actual = ([] if method_body is None else [
+            _text(raw, child)
+            for child in method_body.named_children
+            if child.type == "expression_statement"
+        ])
+        if actual != [statement]:
+            raise ValueError("SOURCE_DATA_FINAL_CONTENT_CHANGED: " + reference)
+        verified[reference] = consumer
+    return verified
+
+
 __all__ = [
     "source_data_candidate", "select_source_producer",
     "materialize_source_data", "source_data_support_members",
+    "verify_compiled_source_data_identity",
 ]
