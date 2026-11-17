@@ -170,9 +170,29 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                 saved_platform = verify_source_platform_source(saved["source"], spec)
                 if saved_platform is not None:
                     saved_platform["compilation_verified"] = True
-                    previous = _read_checkpoint(platform_proof_path, identifier).get("proof_json")
+                    saved_platform_receipt = _read_checkpoint(
+                        platform_proof_path, identifier)
+                    previous = saved_platform_receipt.get("proof_json")
                     if not isinstance(previous, str) or json.loads(previous) != saved_platform:
                         raise ValueError("SOURCE_PLATFORM_CHECKPOINT_PROOF_MISSING_OR_DRIFTED")
+                    saved_data_json = saved_platform_receipt.get(
+                        "source_data_receipts_json")
+                    if not isinstance(saved_data_json, str):
+                        raise ValueError(
+                            "SOURCE_DATA_CHECKPOINT_PROVENANCE_MISSING")
+                    saved_data_receipts = json.loads(saved_data_json)
+                    from .source_platform_data_compiler import (
+                        verify_compiled_source_data_identity)
+                    saved_sources = verify_compiled_source_data_identity(
+                        saved["source"], spec, saved_data_receipts)
+                    saved_consumers = {
+                        row["record_ref"]: row["consumer_id"]
+                        for row in saved_platform["records"]
+                        if row.get("consumer_id")
+                    }
+                    if saved_sources != saved_consumers:
+                        raise ValueError(
+                            "SOURCE_DATA_CHECKPOINT_CONSUMER_PROVENANCE_DRIFT")
                 if required_native:
                     saved_proof = _read_checkpoint(proof_path, identifier)
                     if saved_proof.get("source_sha256") != hashlib.sha256(
@@ -500,21 +520,21 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                     platform_proof = verify_source_platform_source(source, spec)
                     data_receipts = incremental_state.get(
                         "source_platform_data_receipts", ())
-                    if data_receipts:
-                        if platform_proof is None:
-                            raise ValueError("SOURCE_DATA_COMPILED_PROOF_MISSING")
-                        actual_consumers = {
-                            entry["record_ref"]: entry.get("consumer_id")
-                            for entry in platform_proof["records"]
-                        }
-                        for data in data_receipts:
-                            if (not isinstance(data, dict)
-                                    or not data.get("source_record_ref")
-                                    or not data.get("consumer_id")
-                                    or actual_consumers.get(data["source_record_ref"])
-                                       != data["consumer_id"]):
-                                raise ValueError(
-                                    "SOURCE_DATA_COMPILED_CONSUMER_BINDING_DRIFT")
+                    from .source_platform_data_compiler import (
+                        verify_compiled_source_data_identity)
+                    confirmed = verify_compiled_source_data_identity(
+                        source, spec, data_receipts)
+                    actual_consumers = (
+                        {row["record_ref"]: row["consumer_id"]
+                         for row in platform_proof["records"]
+                         if row.get("consumer_id")}
+                        if platform_proof is not None else {})
+                    if confirmed != actual_consumers:
+                        # A repaired Java value may still compile, but it may
+                        # not silently change the original typed data nor
+                        # substitute another behavior's consumer.
+                        raise ValueError(
+                            "SOURCE_DATA_COMPILED_CONSUMER_BINDING_DRIFT")
                     if platform_proof is not None:
                         platform_proof["compilation_verified"] = True
                     # A compiler-valid edit may still delete a mandatory
@@ -567,6 +587,9 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
             _save_checkpoint(platform_proof_path, identifier, {
                 "proof_json": json.dumps(
                     platform_proof, ensure_ascii=False, sort_keys=True),
+                "source_data_receipts_json": json.dumps(
+                    incremental_state.get("source_platform_data_receipts", ()),
+                    ensure_ascii=False, sort_keys=True),
             })
         # Every compiler-valid source, even one with no missing producer,
         # is paired with a hash-bound evidence receipt. No source can inherit
