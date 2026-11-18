@@ -1326,8 +1326,14 @@ def verify_materialized_runtime_values(
                         + source_name)
             local_name = runtime_value_local(behavior_id, source_name)
             if (required is not None
-                    and original_plan.get("provenance")
-                        == "model_authored_configuration_unverified"):
+                    and original_plan.get("provenance") in {
+                        "model_authored_configuration_unverified",
+                        "bound_canonical_source_value_unverified",
+                        "host_authored_design_data_unverified",
+                    }):
+                # Any immutable source remains immutable regardless of which
+                # producer created it. Compiler repair must not turn a
+                # read-only typed value into a writable runtime object.
                 immutable_config_inputs.add(local_name)
             declarations = []
             callback_calls = {"matchesBehavior" + suffix: False,
