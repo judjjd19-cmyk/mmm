@@ -103,10 +103,53 @@ def execute_source_work_dag(
         raise ValueError("SOURCE_WORK_ACCEPTED_TASK_UNKNOWN")
     return {
         "schema": "mmm/runtime-source-execution-v1",
+        "graph": deepcopy(dict(graph)),
         "receipts": records,
         "last_result": records[tasks[-1]["id"]]["result"],
         "runtime_verified": False,
     }
+
+
+def verify_runtime_source_execution_receipt(plan: Mapping[str, Any], *,
+                                             behavior_id: str,
+                                             source_name: str) -> None:
+    """Check the complete dependency execution, not a model's success flag.
+
+    This runs the exact scheduler in REPLAY-ONLY mode. An invalid row cannot
+    trigger new model authoring or be promoted to a producer receipt.
+    """
+    execution = plan.get("source_work_receipt")
+    if (not isinstance(execution, Mapping)
+            or execution.get("schema") != "mmm/runtime-source-execution-v1"
+            or execution.get("runtime_verified") is not False):
+        raise ValueError("SOURCE_WORK_EXECUTION_RECEIPT_REQUIRED")
+    graph = execution.get("graph")
+    receipts = execution.get("receipts")
+    if (not isinstance(graph, Mapping) or not isinstance(receipts, Mapping)
+            or graph.get("behavior_id") != behavior_id
+            or graph.get("source_name") != source_name):
+        raise ValueError("SOURCE_WORK_EXECUTION_OWNER_DRIFT")
+
+    def do_not_run(task, dependencies):
+        raise SourceWorkExecutionBlocked(task["id"], "REPLAY_SOURCE_RECEIPT_INVALID")
+
+    try:
+        validated = execute_source_work_dag(
+            graph, {
+                name: do_not_run for name in (
+                    "occurrence_hook", "runtime_producer", "runtime_consumer")
+            }, accepted=receipts)
+    except (SourceWorkExecutionBlocked, ValueError) as exc:
+        raise ValueError("SOURCE_WORK_EXECUTION_RECEIPT_INVALID") from exc
+    if (validated["receipts"] != receipts
+            or validated["last_result"] != execution.get("last_result")
+            or validated["last_result"].get("expression") != plan.get("expression")
+            or validated["last_result"].get("java_type") != plan.get("java_type")
+            or validated["last_result"].get("source_symbol_refs")
+               != plan.get("source_symbol_refs")
+            or validated["last_result"].get("provenance")
+               != "host_composed_inspected_source_unverified"):
+        raise ValueError("SOURCE_WORK_EXECUTION_RECEIPT_MISMATCH")
 
 
 def _inspected_chain_candidates(
