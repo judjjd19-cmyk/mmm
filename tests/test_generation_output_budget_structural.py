@@ -177,3 +177,70 @@ def test_static_llama_budget_obeys_explicit_request_output_ceiling() -> None:
     )
     assert payload["max_tokens"] == 4096
 
+
+
+
+def test_dynamic_mimo_honors_verified_planner_json_page_budget_not_remaining_context():
+    from types import SimpleNamespace
+    from minecraft_mod_ai.generation_output_budget import apply_request_generation_budget
+    from minecraft_mod_ai.model_output_atomicity_contract import (
+        effective_structured_output_token_ceiling,
+    )
+    schema = {
+        "type": "object", "properties": {
+            "value": {"type": "string", "maxLength": 128},
+        }, "required": ["value"], "additionalProperties": False,
+    }
+    expected = effective_structured_output_token_ceiling(
+        schema, absolute_ceiling=None)
+    request = SimpleNamespace(
+        response_format="json", response_schema=schema, tools=(),
+        metadata={"role": "planner", "mmm_output_token_ceiling": expected},
+    )
+    bounded = apply_request_generation_budget(
+        {"messages": [{"role": "user", "content": "one typed design row"}]},
+        config=_DynamicConfig(), request=request,
+    )
+    assert bounded["max_tokens"] == expected
+    assert bounded["max_tokens"] < 4096
+
+
+def test_dynamic_source_code_or_unschematized_json_is_never_arbitrarily_capped():
+    from types import SimpleNamespace
+    from minecraft_mod_ai.generation_output_budget import apply_request_generation_budget
+    schema = {"type": "object", "properties": {
+        "implementation": {"type": "string", "maxLength": 128},
+    }, "required": ["implementation"], "additionalProperties": False}
+    for request in (
+        SimpleNamespace(response_format="text", response_schema=None, tools=(),
+                        metadata={"role": "coder", "mmm_output_token_ceiling": 4096}),
+        SimpleNamespace(response_format="json", response_schema=schema, tools=(),
+                        metadata={"role": "coder", "mmm_output_token_ceiling": 4096}),
+        SimpleNamespace(response_format="json", response_schema=None, tools=(),
+                        metadata={"role": "planner", "mmm_output_token_ceiling": 4096}),
+    ):
+        bounded = apply_request_generation_budget(
+            {"messages": [{"role": "user", "content": "source edit"}]},
+            config=_DynamicConfig(), request=request,
+        )
+        assert bounded["max_tokens"] > 8192
+
+
+def test_bad_planner_metadata_cannot_truncate_host_proven_schema():
+    from types import SimpleNamespace
+    import pytest
+    from minecraft_mod_ai.generation_output_budget import (
+        GenerationOutputBudgetError, apply_request_generation_budget,
+    )
+    schema = {"type": "object", "properties": {
+        "value": {"type": "string", "maxLength": 1024},
+    }, "required": ["value"], "additionalProperties": False}
+    request = SimpleNamespace(
+        response_format="json", response_schema=schema, tools=(),
+        metadata={"role": "planner", "mmm_output_token_ceiling": 64},
+    )
+    with pytest.raises(GenerationOutputBudgetError, match="BELOW_SCHEMA"):
+        apply_request_generation_budget(
+            {"messages": [{"role": "user", "content": "data"}]},
+            config=_DynamicConfig(), request=request,
+        )
