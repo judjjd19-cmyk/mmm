@@ -181,3 +181,112 @@ def test_produced_expression_is_real_java_and_tracks_changing_runtime_value(tmp_
         ["java", "-cp", str(tmp_path), "example.Probe"],
         capture_output=True, text=True, timeout=20)
     assert result.returncode == 0, result.stderr
+
+
+
+def test_materialized_global_state_getter_is_implemented_without_callback_api():
+    """The source job creates a producer for state without any JVM receiver getter."""
+    behavior = {
+        "behavior_id": "b-g", "requirement_id": "r-g",
+        "source_quote": "Read the canonical global state value",
+        "intent": "Use the actual changing global state",
+        "runtime_state_reads": ["progress_count"],
+        "runtime_state_writes": [],
+    }
+    contracts = [{
+        "owner": "example.AuthoredStateModel",
+        "state_owners": {"progress_count": "global"},
+        "methods": [
+            {"name": "readState_progress_count",
+             "signature": (
+                 "public static synchronized long readState_progress_count() "
+                 "{return current;}"
+             )},
+        ],
+    }]
+    result = plan_runtime_value(
+        NeverInfer(), behavior=behavior, source_name="progress_count",
+        callback_params=_callback(), symbols={
+            "example.World": {"kind": "CLASS", "owner": "example.World"},
+        }, required_java_type="long", strict_source=True,
+        verified_state_access=contracts)
+    assert result["expression"] == "example.AuthoredStateModel.readState_progress_count()"
+    assert result["java_type"] == "long"
+    assert result["source_symbol_refs"][0].startswith(
+        "materialized:example.AuthoredStateModel#readState_progress_count")
+    assert result["provenance"] == "host_composed_inspected_source_unverified"
+    assert plan_runtime_value(
+        NeverInfer(), behavior=behavior, source_name="progress_count",
+        callback_params=_callback(), symbols={
+            "example.World": {"kind": "CLASS", "owner": "example.World"},
+        }, required_java_type="long", strict_source=True,
+        verified_state_access=contracts, prior_plan=result)["expression"] == result["expression"]
+
+    wrong = [{
+        **contracts[0], "state_owners": {"progress_count": "player"}
+    }]
+    with pytest.raises(RuntimeSourceWorkRequired):
+        plan_runtime_value(
+            NeverInfer(), behavior=behavior, source_name="progress_count",
+            callback_params=_callback(), symbols={},
+            required_java_type="long", strict_source=True,
+            verified_state_access=wrong)
+
+
+def test_global_state_producer_java_executes_live_state_updates(tmp_path):
+    if not shutil.which("javac") or not shutil.which("java"):
+        pytest.skip("JDK not installed in this test process")
+    contracts = [{
+        "owner": "example.AuthoredStateModel",
+        "state_owners": {"score": "server"},
+        "methods": [
+            {"name": "readState_score",
+             "signature": (
+                 "public static synchronized int readState_score() "
+                 "{return current;}"
+             )},
+        ],
+    }]
+    behavior = {
+        "behavior_id": "b-score", "requirement_id": "r-score",
+        "source_quote": "Observe the authoritative score",
+        "intent": "Observe actual server score",
+        "runtime_state_reads": ["score"], "runtime_state_writes": [],
+    }
+    plan = plan_runtime_value(
+        NeverInfer(), behavior=behavior, source_name="score",
+        callback_params=_callback(), symbols={},
+        required_java_type="int", strict_source=True,
+        verified_state_access=contracts)
+    sources = {
+        "example/AuthoredStateModel.java": (
+            "package example; public class AuthoredStateModel {"
+            "private static int current=2;"
+            "public static synchronized int readState_score(){return current;}"
+            "public static void set(int v){current=v;}}"),
+        "example/Consumer.java": (
+            "package example; public class Consumer {"
+            "public int value(World world){return "
+            + plan["expression"] + ";}}"),
+        "example/World.java": "package example; public class World {}",
+        "example/Probe.java": (
+            "package example; public class Probe {public static void main(String[] x) {"
+            "Consumer c=new Consumer();World w=new World();"
+            "if(c.value(w)!=2) throw new AssertionError();"
+            "AuthoredStateModel.set(18);"
+            "if(c.value(w)!=18) throw new AssertionError();"
+            "}}"),
+    }
+    files = []
+    for name, body in sources.items():
+        target = tmp_path / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(body.encode("utf-8"))
+        files.append(str(target))
+    result = subprocess.run(
+        ["javac", "-proc:none", "-d", str(tmp_path), *files],
+        text=True, capture_output=True, timeout=45)
+    assert result.returncode == 0, result.stderr
+    assert subprocess.run(
+        ["java", "-cp", str(tmp_path), "example.Probe"],
+        capture_output=True, text=True, timeout=20).returncode == 0
