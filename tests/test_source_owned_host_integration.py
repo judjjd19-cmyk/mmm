@@ -87,6 +87,12 @@ def test_source_owned_runtime_producer_work_reaches_typed_handler(monkeypatch, m
                 # An explicit runtime owner still has to supply a checked
                 # symbol. Never substitute an authored constant or Boolean.
                 return {"expression": "minecraftServer.getRequiredLimit()"}
+            if not materialized and data_name.startswith("runtime_producer_atom_"):
+                # The new source-work executor may ask for one checked leaf.
+                # An invented getter is still NOT a production result, even
+                # if a small coder returns syntactically valid Java.
+                return {"expression": "minecraftServer.getRequiredLimit()",
+                        "java_type": "int"}
             assert materialized
             if data_name.startswith("source_sampled_activation_"):
                 return {"activation": "while_true"}
