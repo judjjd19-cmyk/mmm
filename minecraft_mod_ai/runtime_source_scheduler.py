@@ -410,15 +410,23 @@ def _author_new_checked_producer(
                     if result_type.startswith(
                             ("java.lang.reflect.", "java.lang.invoke.")):
                         raise ValueError("SOURCE_AUTHOR_REFLECTION_FORBIDDEN")
+                    receiver_kind = next((
+                        row["type"] for row in params
+                        if receiver_text == row["name"]), None)
+                    if receiver_kind is None:
+                        try:
+                            receiver_kind = inspected_live_value_type(
+                                receiver_text, params, symbols)
+                        except ValueError as exc:
+                            raise ValueError(
+                                "SOURCE_AUTHOR_UNVERIFIED_RECEIVER") from exc
                     method_refs = [
-                        ref for ref, row in symbols.items()
-                        if isinstance(row, Mapping)
-                        and row.get("kind") == "METHOD"
+                        ref for owner in _receiver_owners(
+                            receiver_kind, symbols)
+                        for ref, row in planner.members.get(owner, ())
+                        if row.get("kind") == "METHOD"
                         and row.get("name") == method_name
                         and row.get("return_type") == result_type
-                        and int(row.get("access") or 0) & 1
-                        and not row.get("static")
-                        and not int(row.get("access") or 0) & 8
                         and not row.get("parameters")
                         and not row.get("throws")
                     ]
