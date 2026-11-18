@@ -169,7 +169,7 @@ def generate_canonical_leaf(inputs, *, leaf_id, router, authority, source_contex
         role="coder",
         thread_name_prefix="canonical-slot",
     )
-    for slot, value in zip(slots, generated):
+    for slot, value in zip(slots, generated, strict=True):
         validate_json_schema(value, slot["schema"])
         values[slot["name"]] = value
 

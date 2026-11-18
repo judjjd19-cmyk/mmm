@@ -74,7 +74,7 @@ def render_task_member(task, nodes, symbols):
                 receiver = ("(", value, ")") if protected else ("((", row["owner"], ") ", value, ")")
             if op == "field":
                 return (receiver, ".", identifier(row["name"]))
-            args = [("((", type_, ") ", value, ")") for type_, value in zip(parameter_types(row), values)]
+            args = [("((", type_, ") ", value, ")") for type_, value in zip(parameter_types(row), values, strict=True)]
             call = (receiver, "" if op == "new" else "." + identifier(row["name"]), "(", _join(", ", args), ")")
             if op == "new":
                 return call
@@ -119,7 +119,7 @@ def render_task_member(task, nodes, symbols):
             receiver = attrs['target']
             if row.get('enclosing_instance_type'):
                 receiver = ('((', row['enclosing_instance_type'], ') ', values.pop(0), ').', receiver)
-            arguments = [('((', type_, ') ', value, ')') for type_, value in zip(parameter_types(row), values)]
+            arguments = [('((', type_, ') ', value, ')') for type_, value in zip(parameter_types(row), values, strict=True)]
             return (receiver, '(', _join(', ', arguments), ');')
         if op == "return":
             return ("return", (" ", expr(refs[0])) if refs else "", ";")
@@ -137,7 +137,7 @@ def render_task_member(task, nodes, symbols):
                                     " : ", expr(refs[0]), ") {\n", stmt(refs[1]), "\n}")
         if op == "switch":
             cases = []
-            for value, body in zip(attrs["cases"], refs[1:]):
+            for value, body in zip(attrs["cases"], refs[1:], strict=True):
                 label = "default" if value['kind'] == "default" else "case " + java_literal(value['value'], graph.types[refs[0]])
                 cases.append((label, " -> {\n", stmt(body), "\n}"))
             return ("switch (", expr(refs[0]), ") {\n", _join("\n", cases), "\n}")
@@ -147,7 +147,8 @@ def render_task_member(task, nodes, symbols):
             return ("synchronized (", expr(refs[0]), ") {\n", stmt(refs[1]), "\n}")
         if op == "try":
             parts = ["try {\n", stmt(refs[0]), "\n}"]
-            for catch, body in zip(attrs.get("catches", ()), refs[1:]):
+            catch_refs = refs[1:-1] if attrs.get("finally") else refs[1:]
+            for catch, body in zip(attrs.get("catches", ()), catch_refs, strict=True):
                 parts.extend((" catch (", graph.type_name(catch["type_ref"]), " ", identifier(catch["name"]), ") {\n", stmt(body), "\n}"))
             if attrs.get("finally"):
                 parts.extend((" finally {\n", stmt(refs[-1]), "\n}"))

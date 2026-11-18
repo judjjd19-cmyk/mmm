@@ -85,7 +85,7 @@ def lexical_sites(nodes, declaration, symbols, *, slot=None):
         elif op == 'lambda':
             child = dict(env)
             types = symbols.get(node['typed_result'], {}).get('functional_parameters', ())
-            for name, type_ in zip(attrs['parameters'], types):
+            for name, type_ in zip(attrs['parameters'], types, strict=True):
                 bind(child, name, type_, 'parameter', key + ':' + name)
             for ref in reversed(refs):
                 push(ref, child, loop=0, switch=0,
@@ -113,7 +113,8 @@ def lexical_sites(nodes, declaration, symbols, *, slot=None):
         elif op == 'try':
             if attrs.get('finally'):
                 push(refs[-1], dict(env))
-            for catch, ref in reversed(list(zip(attrs.get('catches', ()), refs[1:]))):
+            catch_refs = refs[1:-1] if attrs.get('finally') else refs[1:]
+            for catch, ref in reversed(list(zip(attrs.get('catches', ()), catch_refs, strict=True))):
                 child = dict(env)
                 bind(child, catch['name'], catch['type_ref'], 'local', key + ':' + catch['name'])
                 push(ref, child)

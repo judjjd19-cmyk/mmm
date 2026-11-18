@@ -212,7 +212,7 @@ def plan_typed_ui_occurrence(*, behavior, action_metadata, package, mod_id,
             while name in names or any(other["name"] == name for other in action["inputs"]):
                 name += "_"
         names.append(name)
-    declarations = ", ".join(typ + " " + name for typ, name in zip(types, names))
+    declarations = ", ".join(typ + " " + name for typ, name in zip(types, names, strict=True))
     arguments = ", ".join(names)
     # The player identity is supplied by the server command context. No input
     # field names a state key, receiver, function or permission source.

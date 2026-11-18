@@ -562,7 +562,7 @@ def author_task_operations(router, task, context):
         if action in API_KINDS:
             api_use = api_use_claim(action, state.operation_draft['binding_choice'],
                                     author=state.operation_draft.get('binding_author', 'model'))
-            for reference, value_purpose in zip(row['input_refs'], api_use['input_purposes']):
+            for reference, value_purpose in zip(row['input_refs'], api_use['input_purposes'], strict=True):
                 if reference not in by_id:
                     purposes[reference] = value_purpose
         accept_graph(candidate_nodes, candidate_validation, node_id=row['node_id'],

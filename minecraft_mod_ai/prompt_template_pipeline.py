@@ -43,7 +43,7 @@ def extract_prompt_records(router, prompt, *, progress=None, checkpoint=None):
         role="planner",
         thread_name_prefix="prompt-template",
     )
-    results = dict(zip(identifiers, values))
+    results = dict(zip(identifiers, values, strict=True))
 
     known = []
     for record in (

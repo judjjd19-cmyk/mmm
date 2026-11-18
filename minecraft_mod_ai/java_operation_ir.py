@@ -254,7 +254,7 @@ class JavaOperations:
                 identifier(name)
             if len(set(names)) != len(names):
                 raise ValueError("CONSTRUCTION_LAMBDA_PARAMETER_COLLISION")
-            for name, type_ in zip(names, types):
+            for name, type_ in zip(names, types, strict=True):
                 self.parameters[identifier(name)].add(self.nonvoid(type_))
             self.lambda_returns[key] = self.type_name(functional["functional_return_type"])
         if op == "try":
@@ -411,7 +411,8 @@ class JavaOperations:
                 body = effects[refs[0]]
                 remaining = set(body)
                 handlers = set()
-                for catch, ref in zip(attrs.get('catches', ()), refs[1:]):
+                catch_refs = refs[1:-1] if attrs.get('finally') else refs[1:]
+                for catch, ref in zip(attrs.get('catches', ()), catch_refs, strict=True):
                     caught = catch['type_ref']
                     may_catch_unchecked = (self.subtype('java.lang.RuntimeException', caught)
                                           or self.subtype('java.lang.Error', caught)
@@ -584,7 +585,7 @@ class JavaOperations:
                 raise ValueError('CONSTRUCTION_CONSTRUCTOR_DELEGATION')
             expected = invocation_parameter_types(row)
             self.arity(n, len(expected))
-            if any(not self.assignable(actual, required) for actual, required in zip(types, expected)):
+            if any(not self.assignable(actual, required) for actual, required in zip(types, expected, strict=True)):
                 raise ValueError('CONSTRUCTION_ARGUMENT_TYPE')
             return 'void'
         if op in {"call", "new", "field"}:
@@ -610,7 +611,7 @@ class JavaOperations:
                 self.nonvoid(type_)
             if len(args) != len(expected):
                 raise ValueError("CONSTRUCTION_CALL_ARITY")
-            if any(not self.assignable(a, b) for a, b in zip(args, expected)):
+            if any(not self.assignable(a, b) for a, b in zip(args, expected, strict=True)):
                 raise ValueError("CONSTRUCTION_CALL_PARAMETER_TYPE")
             return row["owner"] if op == "new" else self.type_name(row["return_type"])
         if op == "binary":

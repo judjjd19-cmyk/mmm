@@ -22,7 +22,7 @@ def _source_actions(plan):
 def _event_declaration(abi):
     listener = abi["event_interface"].rsplit(".", 1)[-1]
     parameters = ", ".join(
-        typ + " " + name for typ, name in zip(abi["parameters"], abi["parameter_names"])
+        typ + " " + name for typ, name in zip(abi["parameters"], abi["parameter_names"], strict=True)
     )
     arguments = ", ".join(abi["parameter_names"])
     return f'''    @FunctionalInterface
