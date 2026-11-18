@@ -149,6 +149,51 @@ def _configuration_data_from_entries(rows, container):
     return result
 
 
+
+def _materialize_paged_runtime_configuration(
+        router, config_task, *, request_id, source_name, required_java_type):
+    """One atomic validated journal receipt for many bounded typed model pages.
+
+    All syntax and Java rendering are compiled by the host; the model does
+    not author a JSON document inside an escaped JSON string.
+    """
+    from .source_platform_data_compiler import (
+        _collect_source_data_pages, _source_data_from_nodes,
+        _SOURCE_DATA_NODE_SCHEMA,
+    )
+    from .construction_journal import JournaledConstructionRouter
+    messages = [
+        {"role": "system", "content": (
+            "Materialize immutable domain data as typed nodes. "
+            "Do NOT serialize a JSON document into any string field. "
+            "Return a root type and all its child paths; use zero-based "
+            "array indices and preserve source identifiers and ordering. "
+            "Every map and list must be nonempty and every element must "
+            "be a real source value, not a copied task envelope. "
+            "This is design-authored data, not runtime observation proof."
+        )},
+        {"role": "user", "content": json.dumps(config_task, ensure_ascii=False)},
+    ]
+    name = "runtime_value_config_paged_" + request_id
+
+    def validate(combined):
+        document = _source_data_from_nodes(combined)
+        payload = json.dumps(
+            document, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+        return _configuration_value(
+            payload, source_name, required_java_type, task=config_task)
+
+    if isinstance(router, JournaledConstructionRouter):
+        def infer(delegate):
+            combined = _collect_source_data_pages(delegate, messages, name)
+            return combined, validate(combined)
+        return router.generate_validated_structured_data(
+            "coder", messages, data_name=name,
+            parameters=_SOURCE_DATA_NODE_SCHEMA, validate=validate, infer=infer)
+    return validate(_collect_source_data_pages(router, messages, name))
+
+
+
 def runtime_value_method(behavior_id: str, source_name: str) -> str:
     from .feature_source_work_graph import _id
     return "produceRuntime" + _id(
@@ -699,28 +744,10 @@ def plan_runtime_value(
                 repair_attempts=1,
             )
         else:
-            value_plan = _request(
-                router, _CONFIG_SCHEMA, config_task,
-                name="runtime_value_config_" + request_id,
-                instruction=(
-                    "Generate the actual JSON VALUE for requested_value_name, "
-                    "not a copy of the JSON input or its planner fields. "
-                    "Use original_requirement and materialized_records as the "
-                    "authority for identifiers, units and data; preserve their "
-                    "meaning rather than fabricating extra mechanics. A map is "
-                    "an object of actual data keys to values, a list is actual "
-                    "data elements. Return only json_value; no Java, metadata, "
-                    "source records, nullable placeholder fields, or explanations. "
-                    "Never use empty maps/lists, invented sentinels, or a Boolean "
-                    "instead of the requested data. If evidence is insufficient, "
-                    "do not claim gameplay verification."
-                ),
-                lower=lambda row: _configuration_value(
-                    row["json_value"], source_name, required_java_type,
-                    task=config_task),
-                repair_attempts=1,
-                reference_repair_schema=_CONFIG_ENTRIES_REPAIR_SCHEMA,
-            )
+            value_plan = _materialize_paged_runtime_configuration(
+                router, config_task, request_id=request_id,
+                source_name=source_name, required_java_type=required_java_type)
+
     else:
         value_plan = _request(
             router, _LIVE_SCHEMA, evidence,
