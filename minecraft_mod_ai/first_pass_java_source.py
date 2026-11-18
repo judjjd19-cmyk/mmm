@@ -886,6 +886,7 @@ def compose_first_pass_java(
                                             (construction_context or {}).get(
                                                 "host_state_access") or ()),
                                         inspected_planner=runtime_source_planner,
+                                        allow_source_authoring=True,
                                     )
                                 except RuntimeSourceWorkRequired as exc:
                                     # A source obligation is not permission to
