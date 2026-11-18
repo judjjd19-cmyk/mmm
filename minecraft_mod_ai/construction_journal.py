@@ -204,6 +204,18 @@ class JournaledConstructionRouter:
         identity = _sha({"role": role, "messages": _canonical_messages(messages),
                          "data_name": data_name, "parameters": parameters,
                          "kwargs": kwargs})
+
+        def checked(value):
+            # An infer callback may intentionally author a *larger* logical
+            # transaction from bounded page schemas. That callback owns
+            # validating its aggregate. For ordinary single-call structured
+            # work, however, the declared schema is always the publication
+            # contract, even if the caller's custom lowerer omits that check.
+            if infer is None:
+                from .fixed_template_generation import _validate_native_arguments
+                value = _validate_native_arguments(value, parameters)
+            return validate(value)
+
         with _LOCK:
             self._refresh_rows()
             index = self.position
@@ -211,7 +223,7 @@ class JournaledConstructionRouter:
                 row = self.rows[index]
                 if row.get("input_sha256") != identity:
                     raise ValueError("CONSTRUCTION_INFERENCE_REPLAY_DRIFT: " + str(index))
-                accepted = validate(json.loads(row["response_json"]))
+                accepted = checked(json.loads(row["response_json"]))
                 self.position += 1
                 return accepted
             if index != len(self.rows):
@@ -220,7 +232,7 @@ class JournaledConstructionRouter:
         if infer is None:
             result = self.router.generate_structured_data(
                 role, messages, data_name=data_name, parameters=parameters, **kwargs)
-            accepted = validate(result)
+            accepted = checked(result)
         else:
             result, accepted = infer(self.router)
         serialized = _json(result)
