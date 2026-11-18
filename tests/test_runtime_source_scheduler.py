@@ -488,3 +488,20 @@ def test_failed_compiler_source_gets_one_new_atomic_checked_authoring_attempt():
         plan_runtime_value(
             **kwargs, prior_plan=repaired,
             compiler_diagnostic="javac: source still invalid")
+
+
+
+def test_pinned_original_source_symbol_is_not_replaced_by_another_valid_getter():
+    """Compiler-valid APIs do not override an explicit immutable source owner."""
+    base = dict(router=NeverInfer(), behavior=_behavior(),
+                source_name="season_start_times",
+                callback_params=_callback(), symbols=_symbols(),
+                required_java_type="java.util.Map", strict_source=True)
+    plan = plan_runtime_value(
+        **base, binding={"verified_symbol_ref": "example.Calendar#starts"})
+    assert plan["expression"] == "world.getSeasonCalendar().getSeasonStartTimes()"
+    with pytest.raises(RuntimeSourceWorkRequired, match="PRODUCER_WORK_REQUIRED") as exc:
+        plan_runtime_value(
+            **base, binding={"verified_symbol_ref": "some.unrelated#source"})
+    assert exc.value.graph["blocking_reason"] == (
+        "VERIFIED_SOURCE_SYMBOL_REF_NOT_USED")
