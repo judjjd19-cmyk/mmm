@@ -88,7 +88,9 @@ _SOURCE_DATA_PAGE_SCHEMA = {
 }
 
 
-def _collect_source_data_pages(delegate, messages, data_name):
+def _collect_source_data_pages(
+    delegate, messages, data_name, *, fixed_root_kind=None,
+):
     """Page real model inference; reject all cross-page inconsistencies.
 
     The journal receives only the fully validated aggregate, never a broken
@@ -100,8 +102,24 @@ def _collect_source_data_pages(delegate, messages, data_name):
     )
     from .execution_contract_policy import PLANNER_RECORD_PAGE_OUTPUT_TOKEN_CEILING
 
+    from copy import deepcopy
+    schema = deepcopy(_SOURCE_DATA_PAGE_SCHEMA)
+    if fixed_root_kind is not None:
+        if fixed_root_kind not in {
+            "map", "list", "string", "integer", "number", "boolean",
+        }:
+            raise ValueError("SOURCE_DATA_FIXED_ROOT_KIND_INVALID")
+        schema["properties"]["root_kind"] = {
+            "type": "string", "const": fixed_root_kind,
+        }
+        if fixed_root_kind in {"map", "list"}:
+            # JSON text stuffed into a container was the old failure mode.
+            # There is no content ambiguity: container roots have empty text.
+            schema["properties"]["root_text"] = {
+                "type": "string", "const": "",
+            }
     structured_output_token_ceiling(
-        effective_model_transport_schema(_SOURCE_DATA_PAGE_SCHEMA),
+        effective_model_transport_schema(schema),
         absolute_ceiling=PLANNER_RECORD_PAGE_OUTPUT_TOKEN_CEILING,
     )
     nodes = []
@@ -128,9 +146,9 @@ def _collect_source_data_pages(delegate, messages, data_name):
             [*messages, {"role": "user", "content": json.dumps(
                 page_context, ensure_ascii=False, sort_keys=True)}],
             data_name=data_name + "_page_" + str(page_idx),
-            parameters=_SOURCE_DATA_PAGE_SCHEMA,
+            parameters=schema,
         )
-        page = _validate_native_arguments(page, _SOURCE_DATA_PAGE_SCHEMA)
+        page = _validate_native_arguments(page, schema)
         if root_kind is None:
             root_kind, root_text = page["root_kind"], page["root_text"]
         elif (page["root_kind"], page["root_text"]) != (root_kind, root_text):
