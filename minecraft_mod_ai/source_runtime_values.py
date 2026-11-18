@@ -723,6 +723,7 @@ def plan_runtime_value(
                         behavior.get("requirement_id") or ""),
                     original_source_quote=str(
                         behavior.get("source_quote") or "").strip(),
+                    source_records=source_records,
                 )
                 if not provisional_design:
                     raise ValueError(
