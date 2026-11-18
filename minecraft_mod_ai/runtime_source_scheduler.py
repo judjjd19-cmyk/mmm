@@ -565,6 +565,38 @@ def execute_missing_runtime_producer(
             for _reference, row in planner.members.get(owner, ())
         )
 
+    def exact_design_data_owner() -> bool:
+        """Resolve an unmaterialized data work item from its actual owner.
+
+        A canonical, same-feature data-resource declaration is stronger
+        evidence of a *design-data* producer than an unrelated world getter.
+        Prefer explicit value identity; a single same-owner resource is also
+        unambiguous. Multiple different resources without an exact identity
+        still require semantic classification instead of arbitrary selection.
+        """
+        if not isinstance(behavior, Mapping):
+            return False
+        requirement_id = str(behavior.get("requirement_id") or "")
+        if not requirement_id:
+            return False
+        candidates = [
+            entry["record"]
+            for entry in source_records
+            if isinstance(entry, Mapping)
+            and isinstance(entry.get("record"), Mapping)
+            and str(entry.get("record_ref") or "").startswith(
+                "resources_and_ui.data_resources[")
+            and entry["record"].get("source_requirement_id")
+                == requirement_id
+        ]
+        if not candidates:
+            return False
+        exact = [
+            row for row in candidates
+            if row.get("source_value_name") == name
+        ]
+        return len(exact) == 1 or len(candidates) == 1
+
     def verified_hook(task, _dependencies):
         if not callback_params:
             raise SourceWorkExecutionBlocked(
@@ -584,8 +616,13 @@ def execute_missing_runtime_producer(
             # not another guessed Minecraft getter. The model chooses one
             # bounded source WORK class; the host enforces ABI ownership and
             # the Java compiler for both paths.
-            mode = "live_derived"
-            if allow_design_data and not has_checked_live_inputs():
+            mode = (
+                "new_readonly_design_data"
+                if allow_design_data and exact_design_data_owner()
+                else "live_derived"
+            )
+            if (allow_design_data and mode != "new_readonly_design_data"
+                    and not has_checked_live_inputs()):
                 if not isinstance(behavior, Mapping):
                     raise SourceWorkExecutionBlocked(
                         task["id"], "DESIGN_DATA_OWNER_REQUIRED")
