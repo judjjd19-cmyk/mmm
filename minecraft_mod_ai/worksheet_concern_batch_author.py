@@ -131,6 +131,7 @@ def try_author_full_concern_rows(
     from .llama_finish_reason_contract import (
         CONTEXT_PRESSURE, OUTPUT_EXHAUSTED, completion_boundary_error,
     )
+    from .structured_output import StructuredOutputValidationError
 
     prerequisites = {
         key: request.completed[key]
@@ -180,6 +181,11 @@ def try_author_full_concern_rows(
             output_token_ceiling=effective_structured_output_token_ceiling(
                 schema, absolute_ceiling=None),
         )
+    except StructuredOutputValidationError:
+        # One wide response may omit a field even when the individually
+        # constrained pages are feasible. Reauthor EVERY field using the
+        # original pages; the invalid wide response is not checkpointed.
+        return None
     except Exception as exc:
         boundary = completion_boundary_error(exc)
         if boundary is not None and boundary.kind in {
@@ -199,10 +205,9 @@ def try_author_full_concern_rows(
             concern=concern, value=answer),
     )
     if missing:
-        raise ValueError(
-            "FULL_CONCERN_REQUIRED_FIELDS_UNAUTHORED: "
-            + ", ".join(missing)
-        )
+        # Every semantic field must be reauthored; do not silently accept a
+        # valid JSON shape filled with placeholders or invented timing.
+        return None
     rows = answer[concern]
     if len(rows) != record_count:
         raise ValueError("FULL_CONCERN_CARDINALITY_DRIFT: " + concern)
