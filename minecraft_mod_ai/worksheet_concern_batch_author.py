@@ -1,0 +1,212 @@
+"""Source-faithful, bounded full-row authoring before field-page fallback.
+
+The old planner generated each column with a separate 9B completion. It
+multiplied calls and let independent columns drift semantically. This is a
+generic transport optimization: one complete concern record is requested
+only when the *same validated* per-field schemas fit a single atomic output.
+Host cardinality, every required field, native source, checkpoint projections
+and continuation receipts remain unchanged. If a full row does not fit the
+decoder or context, the existing lossless field-page path remains authoritative.
+"""
+from __future__ import annotations
+
+import json
+from collections.abc import Mapping, Sequence
+from copy import deepcopy
+from typing import Any
+
+from jsonschema import Draft202012Validator
+
+from .execution_contract_policy import PLANNER_RECORD_PAGE_OUTPUT_TOKEN_CEILING
+from .planning_detail_slots import DETAIL_RECORDS
+from .worksheet_atomic_chunker import worksheet_chunk_schema, _chunk_projection
+
+
+def full_concern_transport_schema(
+    section: str, concern: str,
+    pages: Sequence[tuple[int, Sequence[str]]],
+    *, record_count: int,
+) -> dict[str, Any] | None:
+    """Join the original exact field schemas; never weaken constraints.
+
+    The *measured schema output ceiling*, not a fixed number of columns,
+    determines when a whole record can be authored atomically.
+    """
+    if type(record_count) is not int or record_count < 1 or not pages:
+        return None
+    properties: dict[str, Any] = {}
+    for _index, projection in pages:
+        partial = worksheet_chunk_schema(
+            section, projection, record_counts={concern: record_count})
+        row = partial["properties"][concern]["items"]
+        for name, contract in row["properties"].items():
+            if name in properties and properties[name] != contract:
+                raise ValueError(
+                    "FULL_CONCERN_FIELD_SCHEMA_CONFLICT: "
+                    + section + "." + concern + "." + name)
+            properties[name] = deepcopy(contract)
+    ordered = DETAIL_RECORDS[section][concern].split()
+    if set(properties) != set(ordered):
+        raise ValueError(
+            "FULL_CONCERN_FIELD_COVERAGE_MISSING: "
+            + section + "." + concern
+        )
+    item = {
+        "type": "object",
+        "properties": {name: properties[name] for name in ordered},
+        "required": list(ordered), "additionalProperties": False,
+    }
+    schema = {
+        "type": "object",
+        "description": "Complete bounded source-owned concern: "
+                       + section + "." + concern,
+        "properties": {
+            concern: {
+                "type": "array", "minItems": record_count,
+                "maxItems": record_count, "items": item,
+            },
+        },
+        "required": [concern], "additionalProperties": False,
+    }
+    from .model_output_atomicity_contract import (
+        assert_atomic_model_schema, effective_structured_output_token_ceiling,
+    )
+    # The full-row option is an optimization, never permission to ignore
+    # transport limits when a feature needs many fields or nested records.
+    try:
+        assert_atomic_model_schema(
+            schema, surface="full concern " + section + "." + concern)
+        bound = effective_structured_output_token_ceiling(schema)
+    except ValueError:
+        return None
+    if bound > PLANNER_RECORD_PAGE_OUTPUT_TOKEN_CEILING:
+        return None
+    return schema
+
+
+def try_author_full_concern_rows(
+    request: Any,
+    concern: str,
+    pages: Sequence[tuple[int, Sequence[str]]],
+    *,
+    record_count: int,
+    context: Mapping[str, Any] | None = None,
+) -> list[tuple[int, dict[str, Any]]] | None:
+    """Produce all columns in one verified transaction, or use old pages.
+
+    Never treat a failed/full result as completed progress. The caller's
+    original per-column path remains the fallback, and only a fully checked
+    whole-row result can be projected into the existing source ledger.
+    """
+    if (request.section == "state_model" or len(pages) < 2
+            or type(record_count) is not int or record_count <= 0):
+        return None
+    router = request.router
+    if not any(callable(getattr(router, name, None)) for name in (
+            "generate_structured_data", "generate_text", "generate_tool_decision")):
+        # A caller without a model transport (e.g. an already replayed
+        # deterministic author) uses the existing page executor.
+        return None
+    schema = full_concern_transport_schema(
+        request.section, concern, pages, record_count=record_count)
+    if schema is None:
+        return None
+
+    from .fixed_template_generation import generate_fixed_template_value
+    from .planning_section_dependencies import SECTION_DEPENDENCIES
+    from .task_template_catalog import load_record_template
+    from .authored_structured_design import (
+        _normalize_authored_nullable_absence, _unresolved_authored_page,
+        _feature_original_source_text,
+    )
+    from .planning_timing_provenance import invented_numeric_timing_fields
+    from .llama_finish_reason_contract import (
+        CONTEXT_PRESSURE, completion_boundary_error,
+    )
+
+    prerequisites = {
+        key: request.completed[key]
+        for key in SECTION_DEPENDENCIES.get(request.section, ())
+        if key in request.completed
+    }
+    original = _feature_original_source_text(request.feature) or request.prompt
+    fields = schema["properties"][concern]["items"]["required"]
+    task = load_record_template(
+        "feature/" + request.section + "/" + concern)
+    evidence = {
+        "original_source": original,
+        "feature_request": request.prompt,
+        "section": request.section,
+        "concern": concern,
+        "concern_contract": {
+            "task": task.get("task", ""),
+            "rules": task.get("rules", ()),
+        },
+        "required_fields": fields,
+        "host_fixed_record_count": record_count,
+        "prerequisite_records": prerequisites,
+        "accepted_section_context": context or {},
+    }
+    messages = (
+        {"role": "system", "content": (
+            "Author complete, source-owned concern records as atomic objects, "
+            "keeping related semantic fields together. The host already fixed "
+            "the exact number of records and their complete field names. "
+            "Do not add or omit gameplay requirements, source records or fields. "
+            "Do not invent external APIs or verified source evidence. "
+            "Every returned row must implement the specified concern rather "
+            "than paraphrase an unrelated part of the feature. "
+            "Return only the schema-constrained object."
+        )},
+        {"role": "user", "content": json.dumps(
+            evidence, ensure_ascii=False, sort_keys=True, default=str)},
+    )
+    if request.budget is not None:
+        request.budget.consume(
+            "structured." + request.section + ".full_concern_record")
+    try:
+        answer = generate_fixed_template_value(
+            router, "planner", messages, response_schema=schema,
+            media_paths=request.media_paths, enable_tools=False,
+            description="Author one complete bounded concern record batch.",
+        )
+    except Exception as exc:
+        boundary = completion_boundary_error(exc)
+        if boundary is not None and boundary.kind == CONTEXT_PRESSURE:
+            # Field-level splitting is *only* a real context-pressure fallback.
+            # Do not silently swallow malformed response or unavailable models.
+            return None
+        raise
+    Draft202012Validator(schema).validate(answer)
+    answer = _normalize_authored_nullable_absence(answer, schema)
+    missing = (
+        *_unresolved_authored_page(answer, schema, section=request.section,
+                                   section_context=context),
+        *invented_numeric_timing_fields(
+            request.prompt, section=request.section,
+            concern=concern, value=answer),
+    )
+    if missing:
+        raise ValueError(
+            "FULL_CONCERN_REQUIRED_FIELDS_UNAUTHORED: "
+            + ", ".join(missing)
+        )
+    rows = answer[concern]
+    if len(rows) != record_count:
+        raise ValueError("FULL_CONCERN_CARDINALITY_DRIFT: " + concern)
+    # Project the whole accepted rows onto every *original* page. Downstream
+    # checkpoints, row alignment, source identity and state validators receive
+    # the identical structure they already consume.
+    results = []
+    for index, projection in pages:
+        selected = _chunk_projection(request.section, projection)[concern]
+        result = {concern: [
+            {field: deepcopy(row[field]) for field in selected}
+            for row in rows
+        ]}
+        page_schema = worksheet_chunk_schema(
+            request.section, projection,
+            record_counts={concern: record_count})
+        Draft202012Validator(page_schema).validate(result)
+        results.append((index, result))
+    return results
