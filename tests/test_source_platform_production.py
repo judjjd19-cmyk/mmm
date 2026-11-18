@@ -281,7 +281,7 @@ def test_unknown_texture_not_misreported_as_generated_source():
 
 
 
-def test_unverified_network_worksheet_rows_become_actual_source_jobs():
+def test_unverified_network_worksheet_rows_become_actual_source_jobs(monkeypatch):
     """Typed packets and source-owned API work are disjoint even when mixed."""
     from minecraft_mod_ai.source_platform_work import (
         source_platform_work, fully_routed_source_platform_refs,
@@ -335,3 +335,15 @@ def test_unverified_network_worksheet_rows_become_actual_source_jobs():
     work = source_platform_work(plan, host_target("26.2"), deterministic_kinds=())
     assert "authority_and_network.synchronization" in (
         fully_routed_source_platform_refs(plan, work))
+    # Native source work cannot be silently dropped when its original
+    # requirement owner or Java producer backend cannot be verified.
+    sync[1]["source_requirement_id"] = "unknown_other_requirement"
+    with pytest.raises(ValueError, match="SOURCE_NETWORK_SYNC_REQUIREMENT_OWNER_UNVERIFIED"):
+        source_platform_work(plan, host_target("26.2"), deterministic_kinds=())
+    sync[1]["source_requirement_id"] = owner
+    monkeypatch.setattr(
+        "minecraft_mod_ai.source_platform_work._registered_source_job",
+        lambda *_args: False,
+    )
+    with pytest.raises(ValueError, match="SOURCE_NETWORK_SYNC_PRODUCER_BACKEND_UNAVAILABLE"):
+        source_platform_work(plan, host_target("26.2"), deterministic_kinds=())
