@@ -67,7 +67,7 @@ def execute_source_work_dag(
                     "behavior_id", "source_name", "required_java_type",
                     "original_source_quote", "source_requirement_id",
                     "available_source_record_refs", "inspected_receiver_types",
-                    "binding",
+                    "binding", "verified_state_access_sha256",
                 )
             },
             "dependencies": {dep: records[dep]["result_sha256"] for dep in deps},
