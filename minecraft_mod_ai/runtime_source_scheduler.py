@@ -68,6 +68,7 @@ def execute_source_work_dag(
                     "original_source_quote", "source_requirement_id",
                     "available_source_record_refs", "inspected_receiver_types",
                     "binding", "verified_state_access_sha256",
+                    "compiler_diagnostic", "rejected_source_expression",
                 )
             },
             "dependencies": {dep: records[dep]["result_sha256"] for dep in deps},
@@ -354,6 +355,9 @@ def _author_new_checked_producer(
         "allowed_pure_constructors": ["java.util.Map.of",
                                        "java.util.List.of",
                                        "java.util.Set.of"],
+        "compiler_diagnostic": graph.get("compiler_diagnostic") or "",
+        "previous_rejected_expression": graph.get(
+            "rejected_source_expression") or "",
     }
 
     def verify_expression(response):
@@ -453,6 +457,8 @@ def _author_new_checked_producer(
     import hashlib as _hashlib
     task_id = _hashlib.sha256((
         str(graph.get("behavior_id")) + "\0" + str(graph.get("source_name"))
+        + "\0" + str(graph.get("compiler_diagnostic") or "")
+        + "\0" + str(graph.get("rejected_source_expression") or "")
     ).encode()).hexdigest()[:16]
     messages = [
         {"role": "system", "content": (
