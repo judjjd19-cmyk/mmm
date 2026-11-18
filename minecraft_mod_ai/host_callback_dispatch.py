@@ -58,8 +58,8 @@ def select_callback_results(router, event, symbols):
               "required": ["expression"], "additionalProperties": False}
     selected = {}
     for branch in ("unhandled", "handled"):
-        response = router.generate_structured_data(
-            "coder", [{"role": "system", "content": (
+        messages = [
+            {"role": "system", "content": (
                 "Choose ONLY the result VALUE for this exact inspected Fabric callback. "
                 "The host owns all return statements, conditional dispatch and gameplay "
                 "effects. unhandled means the original gameplay condition did not match; "
@@ -67,14 +67,33 @@ def select_callback_results(router, event, symbols):
                 "listener chaining semantics; use null only when its API specifies null "
                 "as the pass-through result. Do not use a result as a gameplay effect. "
                 "Return one expression, without return keyword or semicolon.")},
-                {"role": "user", "content": json.dumps({
-                    "verified_callback": event, "branch": branch,
-                    "verified_result_values": choices, "selected_results": selected,
-                }, ensure_ascii=False)}],
-            data_name="select_callback_result_" + branch, parameters=schema,
-        )
-        value = _validate_native_arguments(response, schema)["expression"]
-        selected[branch] = parse_expression(value)
+            {"role": "user", "content": json.dumps({
+                "verified_callback": event, "branch": branch,
+                "verified_result_values": choices, "selected_results": selected,
+            }, ensure_ascii=False)},
+        ]
+
+        def checked_result(response):
+            # A syntactically valid JSON model output is not a valid Java
+            # expression. Check both before accepting the durable checkpoint.
+            value = _validate_native_arguments(response, schema)["expression"]
+            return parse_expression(value)
+
+        from .construction_journal import JournaledConstructionRouter
+        if isinstance(router, JournaledConstructionRouter):
+            selected[branch] = router.generate_validated_structured_data(
+                "coder", messages,
+                data_name="select_callback_result_" + branch,
+                parameters=schema, validate=checked_result,
+            )
+        else:
+            selected[branch] = checked_result(
+                router.generate_structured_data(
+                    "coder", messages,
+                    data_name="select_callback_result_" + branch,
+                    parameters=schema,
+                )
+            )
     return selected
 
 
