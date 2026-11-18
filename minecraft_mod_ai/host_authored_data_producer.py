@@ -160,18 +160,42 @@ def produce_requirement_design_data(
         )},
         {"role": "user", "content": _json(purpose)},
     ]
-    # Existing bounded node transport is a concrete authoring backend, but
-    # it is never a proof of real-world/game-runtime facts. Its root type is
-    # fixed before requesting data, eliminating the container-text failure.
-    wire = _collect_source_data_pages(
-        router, messages, "design_data_nodes_" + identity,
-        fixed_root_kind=root)
-    value = _source_data_from_nodes(wire)
-    # Lower through the same strict, host-owned Java literal compiler and
-    # prompt-echo rejection as materialized data. No fallback to a boolean.
-    payload = _json(value)
-    plan = _configuration_value(
-        payload, source_name, required_java_type, task=context)
+    # A design-data source is ONE atomic work item even if it requires many
+    # small 9B node completions. The construction journal must never publish
+    # an individually valid page before the ENTIRE graph can be compiled as a
+    # usable Java value. Otherwise a later invalid page permanently poisons
+    # resume and repeats the original source producer failure.
+    def validate_whole_tree(candidate):
+        if not isinstance(candidate, Mapping) or candidate.get(
+            "root_kind") != root:
+            raise ValueError("DESIGN_DATA_JOURNAL_ROOT_DRIFT")
+        value = _source_data_from_nodes(candidate)
+        plan = _configuration_value(
+            _json(value), source_name, required_java_type, task=context)
+        return {"source_value": value, "java_plan": plan}
+
+    def author_whole_tree(delegate):
+        candidate = _collect_source_data_pages(
+            delegate, messages, "design_data_nodes_" + identity,
+            fixed_root_kind=root)
+        return candidate, validate_whole_tree(candidate)
+
+    from .construction_journal import JournaledConstructionRouter
+    if isinstance(router, JournaledConstructionRouter):
+        # Aggregate schema is ONLY a journal receipt identity; the actual
+        # individual model requests use the bounded three-node page schema.
+        from .source_platform_data_compiler import _SOURCE_DATA_NODE_SCHEMA
+        accepted = router.generate_validated_structured_data(
+            "coder", messages,
+            data_name="design_data_complete_tree_" + identity,
+            parameters=_SOURCE_DATA_NODE_SCHEMA,
+            validate=validate_whole_tree,
+            infer=author_whole_tree,
+        )
+    else:
+        _, accepted = author_whole_tree(router)
+    value = accepted["source_value"]
+    plan = accepted["java_plan"]
     fact = {
         "schema": _DATA_SCHEMA,
         "source_requirement_id": requirement,
