@@ -1437,60 +1437,72 @@ def _generate_concern_pages(
         for _, value in results:
             authored_rows = _merge_page_rows(authored_rows, value[concern])
     else:
-        for i, (index, concerns) in enumerate(pages):
-            context = deepcopy(dict(base_context or {}))
-            if authored_rows:
-                context[concern] = deepcopy(authored_rows)
-            page = _PlannerPageRequest(
-                section=request.section,
-                chunk_index=index,
-                chunk_count=len(request.chunks),
-                concerns=concerns,
-                completed=request.completed,
-                media_paths=request.media_paths,
-                fixed_state_trigger=request.fixed_state_trigger,
-            )
-            if request.budget is not None:
-                call_count = 1
-                if request.section == "state_model" and fixed_count is not None:
-                    # Every state page now emits exactly one model call per host-fixed
-                    # row, regardless of how many semantic fields the page projects.
-                    call_count = max(1, int(fixed_count))
-                request.budget.consume(
-                    f"structured.{request.section}.page",
-                    count=call_count,
+        from .worksheet_concern_batch_author import try_author_full_concern_rows
+
+        full_results = try_author_full_concern_rows(
+            request, concern, pages, record_count=fixed_count,
+            context=base_context,
+        )
+        if full_results is not None:
+            results = full_results
+            for _, value in results:
+                authored_rows = _merge_page_rows(
+                    authored_rows, value[concern])
+        else:
+            for i, (index, concerns) in enumerate(pages):
+                context = deepcopy(dict(base_context or {}))
+                if authored_rows:
+                    context[concern] = deepcopy(authored_rows)
+                page = _PlannerPageRequest(
+                    section=request.section,
+                    chunk_index=index,
+                    chunk_count=len(request.chunks),
+                    concerns=concerns,
+                    completed=request.completed,
+                    media_paths=request.media_paths,
+                    fixed_state_trigger=request.fixed_state_trigger,
                 )
-            value = _generate_authored_chunk(
-                request.router,
-                request.prompt,
-                page=page,
-                state_symbols=state_symbols,
-                section_context=context or None,
-                record_counts={concern: fixed_count},
-                on_additional_call=(
-                    (lambda: request.budget.consume(
-                        f"structured.{request.section}.page_recovery"))
-                    if request.budget is not None else None
-                ),
-            )
-            rows = value.get(concern, [])
-            if not isinstance(rows, list):
-                raise ValueError(
-                    f"AUTHORED_STRUCTURED_DESIGN: {request.section}.{concern} page "
-                    f"{index} must return a record array"
+                if request.budget is not None:
+                    call_count = 1
+                    if request.section == "state_model" and fixed_count is not None:
+                        # Every state page now emits exactly one model call per host-fixed
+                        # row, regardless of how many semantic fields the page projects.
+                        call_count = max(1, int(fixed_count))
+                    request.budget.consume(
+                        f"structured.{request.section}.page",
+                        count=call_count,
+                    )
+                value = _generate_authored_chunk(
+                    request.router,
+                    request.prompt,
+                    page=page,
+                    state_symbols=state_symbols,
+                    section_context=context or None,
+                    record_counts={concern: fixed_count},
+                    on_additional_call=(
+                        (lambda: request.budget.consume(
+                            f"structured.{request.section}.page_recovery"))
+                        if request.budget is not None else None
+                    ),
                 )
-            if request.section != "state_model" and i == 0 and fixed_count is None:
-                fixed_count = len(rows)
-                if fixed_count == 0:
-                    return [], [(idx, {concern: []}) for idx, _page in pages]
-            elif fixed_count is not None and len(rows) != fixed_count:
-                raise ValueError(
-                    f"AUTHORED_STRUCTURED_DESIGN_CARDINALITY_DRIFT: "
-                    f"{request.section}.{concern} expected {fixed_count} rows, "
-                    f"got {len(rows)}"
-                )
-            authored_rows = _merge_page_rows(authored_rows, rows)
-            results.append((index, value))
+                rows = value.get(concern, [])
+                if not isinstance(rows, list):
+                    raise ValueError(
+                        f"AUTHORED_STRUCTURED_DESIGN: {request.section}.{concern} page "
+                        f"{index} must return a record array"
+                    )
+                if request.section != "state_model" and i == 0 and fixed_count is None:
+                    fixed_count = len(rows)
+                    if fixed_count == 0:
+                        return [], [(idx, {concern: []}) for idx, _page in pages]
+                elif fixed_count is not None and len(rows) != fixed_count:
+                    raise ValueError(
+                        f"AUTHORED_STRUCTURED_DESIGN_CARDINALITY_DRIFT: "
+                        f"{request.section}.{concern} expected {fixed_count} rows, "
+                        f"got {len(rows)}"
+                    )
+                authored_rows = _merge_page_rows(authored_rows, rows)
+                results.append((index, value))
     # Only fully assembled rows have identities. A single repeated field
     # (such as a common source-evidence ID) is NOT an identity collision.
     # A model-selected cardinality is not proof that identical complete rows
@@ -1691,62 +1703,85 @@ def _generate_concern_pages(
                             )
                         )
 
-                    for index, concerns in pages:
-                        page_context = {
-                            **deepcopy(dict(base_context or {})),
-                            **deepcopy(continuation),
-                        }
-                        if next_rows:
-                            page_context[concern] = deepcopy(next_rows)
-                        page = _PlannerPageRequest(
-                            section=request.section,
-                            chunk_index=index,
-                            chunk_count=len(request.chunks),
-                            concerns=concerns,
-                            completed=request.completed,
-                            media_paths=request.media_paths,
-                            fixed_state_trigger=request.fixed_state_trigger,
+                    from .worksheet_concern_batch_author import (
+                        try_author_full_concern_rows,
+                    )
+                    # At the last source-gap retry, preserve the explicit
+                    # uncovered-source repair rather than a generic whole row.
+                    complete_results = (
+                        None if retry_attempt == 2 and
+                        "uncovered_source_action" in continuation
+                        else try_author_full_concern_rows(
+                            request, concern, pages,
+                            record_count=next_count,
+                            context={
+                                **deepcopy(dict(base_context or {})),
+                                **deepcopy(continuation),
+                            },
                         )
-                        if request.budget is not None:
-                            request.budget.consume(
-                                f"structured.{request.section}.page",
-                                count=(next_count if request.section == "state_model" else 1),
+                    )
+                    if complete_results is not None:
+                        next_results = complete_results
+                        for _, result in complete_results:
+                            next_rows = _merge_page_rows(
+                                next_rows, result[concern])
+                    else:
+                        for index, concerns in pages:
+                            page_context = {
+                                **deepcopy(dict(base_context or {})),
+                                **deepcopy(continuation),
+                            }
+                            if next_rows:
+                                page_context[concern] = deepcopy(next_rows)
+                            page = _PlannerPageRequest(
+                                section=request.section,
+                                chunk_index=index,
+                                chunk_count=len(request.chunks),
+                                concerns=concerns,
+                                completed=request.completed,
+                                media_paths=request.media_paths,
+                                fixed_state_trigger=request.fixed_state_trigger,
                             )
-                        if (
-                            retry_attempt == 2
-                            and "uncovered_source_action" in continuation
-                            and request.section != "state_model"
-                        ):
-                            value = _generate_source_gap_targeted_page(
-                                request.router,
-                                request.prompt,
-                                page=page,
-                                state_symbols=next_symbols,
-                                section_context=page_context,
-                                record_counts={concern: next_count},
-                            )
-                        else:
-                            value = _generate_authored_chunk(
-                                request.router,
-                                request.prompt,
-                                page=page,
-                                state_symbols=next_symbols,
-                                section_context=page_context,
-                                record_counts={concern: next_count},
-                                on_additional_call=(
-                                    (lambda: request.budget.consume(
-                                        f"structured.{request.section}.page_recovery"
-                                    )) if request.budget is not None else None
-                                ),
-                            )
-                        rows = value.get(concern)
-                        if not isinstance(rows, list) or len(rows) != next_count:
-                            raise ValueError(
-                                "AUTHORED_STRUCTURED_DESIGN_CONTINUATION_CARDINALITY_DRIFT: "
-                                f"{request.section}.{concern} expected {next_count} rows"
-                            )
-                        next_rows = _merge_page_rows(next_rows, rows)
-                        next_results.append((index, dict(value)))
+                            if request.budget is not None:
+                                request.budget.consume(
+                                    f"structured.{request.section}.page",
+                                    count=(next_count if request.section == "state_model" else 1),
+                                )
+                            if (
+                                retry_attempt == 2
+                                and "uncovered_source_action" in continuation
+                                and request.section != "state_model"
+                            ):
+                                value = _generate_source_gap_targeted_page(
+                                    request.router,
+                                    request.prompt,
+                                    page=page,
+                                    state_symbols=next_symbols,
+                                    section_context=page_context,
+                                    record_counts={concern: next_count},
+                                )
+                            else:
+                                value = _generate_authored_chunk(
+                                    request.router,
+                                    request.prompt,
+                                    page=page,
+                                    state_symbols=next_symbols,
+                                    section_context=page_context,
+                                    record_counts={concern: next_count},
+                                    on_additional_call=(
+                                        (lambda: request.budget.consume(
+                                            f"structured.{request.section}.page_recovery"
+                                        )) if request.budget is not None else None
+                                    ),
+                                )
+                            rows = value.get(concern)
+                            if not isinstance(rows, list) or len(rows) != next_count:
+                                raise ValueError(
+                                    "AUTHORED_STRUCTURED_DESIGN_CONTINUATION_CARDINALITY_DRIFT: "
+                                    f"{request.section}.{concern} expected {next_count} rows"
+                                )
+                            next_rows = _merge_page_rows(next_rows, rows)
+                            next_results.append((index, dict(value)))
 
                     new_keys = [
                         _concern_record_identity(request.section, concern, row)
