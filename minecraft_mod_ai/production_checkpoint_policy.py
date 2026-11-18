@@ -121,7 +121,8 @@ def production_implementation_fingerprint(stage: str) -> str:
         from .construction_implementation import construction_implementation_fingerprint
         digest.update(construction_implementation_fingerprint().encode('ascii'))
         digest.update(b'\0')
-    for value in _production_inputs(stage):
+    inputs = _production_inputs(stage)
+    for value in inputs:
         name = (
             value.as_posix()
             if isinstance(value, Path)
@@ -131,6 +132,29 @@ def production_implementation_fingerprint(stage: str) -> str:
         digest.update(b"\0")
         digest.update(_file_digest(value).encode("ascii"))
         digest.update(b"\0")
+    # The old policy only covered these direct seed files. A change in a
+    # runtime generator, compiler helper or repair callback imported by a seed
+    # could leave the production node's hash unchanged, causing a stale cached
+    # output to be reused after a real source-code fix. Follow the actual
+    # module graph, including imports inside functions, before publishing a
+    # resumable production identity. Keep explicitly configured non-Python
+    # resources in the direct digest above.
+    from .implementation_source_closure import (
+        fingerprint_installed_source_closure,
+    )
+    source_roots = [
+        Path(value.__file__) for value in inputs
+        if hasattr(value, "__file__")
+        and isinstance(getattr(value, "__file__"), str)
+        and str(value.__file__).endswith(".py")
+    ]
+    source_roots.append(Path(__file__))
+    digest.update(
+        fingerprint_installed_source_closure(
+            source_roots, namespace="production:" + stage,
+        ).encode("ascii")
+    )
+    digest.update(b"\0")
     return "sha256:" + digest.hexdigest()
 
 
