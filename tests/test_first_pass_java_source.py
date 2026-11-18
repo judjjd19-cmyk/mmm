@@ -649,10 +649,18 @@ def test_host_source_data_record_generates_real_java_reader_not_model_statements
                 return {"producer_kind": "immutable_data"}
             if data_name.startswith("materialize_source_data_"):
                 self.data_calls.append((data_name, parameters))
-                return {"json_value": json.dumps({
-                    "groups": ["first", "second"],
-                    "members": {"first": ["example:thing"]},
-                })}
+                return {
+                    "root_kind": "map", "root_text": "",
+                    "nodes": [
+                        {"path": "/groups", "kind": "list", "text": ""},
+                        {"path": "/groups/0", "kind": "string", "text": "first"},
+                        {"path": "/groups/1", "kind": "string", "text": "second"},
+                        {"path": "/members", "kind": "map", "text": ""},
+                        {"path": "/members/first", "kind": "list", "text": ""},
+                        {"path": "/members/first/0", "kind": "string",
+                         "text": "example:thing"},
+                    ],
+                }
             if data_name == "submit_java_construction_plan_count":
                 return {"count": 0}
             if data_name.startswith("submit_java_declaration_"):

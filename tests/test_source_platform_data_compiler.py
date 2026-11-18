@@ -9,6 +9,48 @@ from minecraft_mod_ai.source_platform_data_compiler import (
 )
 
 
+def _wire(value):
+    """Test fixture converts arbitrary JSON domain values to typed rows."""
+    def kind(item):
+        if isinstance(item, dict):
+            return "map"
+        if isinstance(item, list):
+            return "list"
+        if isinstance(item, str):
+            return "string"
+        if isinstance(item, bool):
+            return "boolean"
+        if isinstance(item, int):
+            return "integer"
+        if isinstance(item, float):
+            return "number"
+        raise ValueError("Cannot encode unsupported source datum")
+
+    def text(item):
+        if isinstance(item, (dict, list)):
+            return ""
+        if isinstance(item, bool):
+            return "true" if item else "false"
+        return str(item)
+
+    rows = []
+    def walk(parent, container):
+        values = container.items() if isinstance(container, dict) else enumerate(container)
+        for key, child in values:
+            part = str(key).replace("~", "~0").replace("/", "~1")
+            path = parent + "/" + part
+            rows.append({"path": path, "kind": kind(child), "text": text(child)})
+            if isinstance(child, (dict, list)):
+                walk(path, child)
+    if isinstance(value, (dict, list)):
+        walk("", value)
+    return {
+        "root_kind": kind(value),
+        "root_text": text(value),
+        "nodes": rows,
+    }
+
+
 class StaticDataRouter:
     def __init__(self, data):
         self.data = data
@@ -16,7 +58,7 @@ class StaticDataRouter:
 
     def generate_structured_data(self, role, messages, *, data_name, parameters):
         self.calls.append((role, messages, data_name, parameters))
-        return {"json_value": json.dumps(self.data, ensure_ascii=False)}
+        return _wire(self.data)
 
 
 def _unit(kind="registry", owner="authoritative_registry_data"):
@@ -104,3 +146,70 @@ def test_any_immutable_json_value_is_compiled_as_host_owned_data(value, type_nam
     assert source["java_type"] == type_name
     assert source["statement"].startswith("this.__mmmSourceData.put(")
     assert source["runtime_verified"] is False
+
+
+
+def test_source_data_transport_is_typed_nodes_not_escaped_json_text():
+    router = StaticDataRouter({"season_start_days": {"spring": 0, "summer": 90}})
+    output = materialize_source_data(router, _unit(),
+        original_requirement="Use authored values")
+    schema = router.calls[0][3]
+    assert "json_value" not in schema["properties"]
+    assert schema["properties"]["nodes"]["items"]["properties"]["kind"]["enum"]
+    assert "java.util.Map.ofEntries(" in output["member_source"]
+    assert '"season_start_days"' in output["member_source"]
+
+
+@pytest.mark.parametrize("bad_wire", [
+    # The exact old failure: string containing syntactically invalid nested JSON.
+    {"json_value": '{"season_start_days":["spring":0,"summer":90]}'},
+    {"root_kind": "map", "root_text": "", "nodes": [
+        {"path": "/crops/0", "kind": "string", "text": "wheat"}]},
+    {"root_kind": "map", "root_text": "", "nodes": [
+        {"path": "/crops", "kind": "list", "text": ""},
+        {"path": "/crops/1", "kind": "string", "text": "wheat"}]},
+    {"root_kind": "map", "root_text": "", "nodes": [
+        {"path": "/season", "kind": "string", "text": "spring"},
+        {"path": "/season", "kind": "string", "text": "summer"}]},
+    {"root_kind": "map", "root_text": "not a map", "nodes": [
+        {"path": "/season", "kind": "string", "text": "spring"}]},
+    {"root_kind": "number", "root_text": "not-a-number", "nodes": []},
+    {"root_kind": "list", "root_text": "", "nodes": [
+        {"path": "/01", "kind": "string", "text": "invalid-index"}]},
+])
+def test_invalid_source_data_tree_fails_closed_before_java_emission(bad_wire):
+    class BadRouter:
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            return bad_wire
+    with pytest.raises(ValueError):
+        materialize_source_data(BadRouter(), _unit(),
+            original_requirement="Any actual source configuration")
+
+
+def test_unordered_nodes_reassemble_parent_first_and_preserve_pointer_escapes():
+    wire = {"root_kind": "map", "root_text": "", "nodes": [
+        {"path": "/a~1b/0", "kind": "string", "text": "value"},
+        {"path": "/a~1b", "kind": "list", "text": ""},
+        {"path": "/literal~0key", "kind": "integer", "text": "42"},
+    ]}
+    class Router:
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            return wire
+    output = materialize_source_data(Router(), _unit(),
+        original_requirement="Preserve source keys and array order")
+    assert "a/b" in output["member_source"]
+    assert "literal~key" in output["member_source"]
+    assert "42L" in output["member_source"]
+
+
+def test_nested_source_data_values_do_not_alias_model_transport():
+    answer = {
+        "seasons": [
+            {"id": "spring", "crops": ["wheat", "carrot"]},
+            {"id": "summer", "crops": ["melon"]},
+        ]
+    }
+    output = materialize_source_data(StaticDataRouter(answer), _unit(),
+        original_requirement="Preserve nested values")
+    assert output["java_type"] == "java.util.Map"
+    assert "java.util.List.of(" in output["member_source"]
