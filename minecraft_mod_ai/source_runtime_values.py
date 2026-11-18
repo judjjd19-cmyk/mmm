@@ -568,7 +568,7 @@ def _preexisting_source_value(
 def _schedule_missing_runtime_value(
     *, behavior, source_name, callback_params, required_java_type,
     binding, symbols, source_records, verified_state_access=(),
-    inspected_planner=None,
+    inspected_planner=None, router=None, allow_source_authoring=False,
 ):
     """Execute pending source work before failing into a report-only state."""
     from .runtime_source_graph import (
@@ -596,7 +596,8 @@ def _schedule_missing_runtime_value(
         execution = execute_missing_runtime_producer(
             graph, callback_params=callback_params, symbols=symbols or {},
             verified_state_access=verified_state_access,
-            inspected_planner=inspected_planner)
+            inspected_planner=inspected_planner,
+            router=router, allow_source_authoring=allow_source_authoring)
     except SourceWorkExecutionBlocked as exc:
         # Missing authoring evidence remains a real producer obligation.
         # Never mark it implemented just because the scheduler attempted it.
@@ -622,6 +623,7 @@ def plan_runtime_value(
     strict_source: bool = False,
     verified_state_access=(),
     inspected_planner=None,
+    allow_source_authoring: bool = False,
 ):
     """Materialize one real typed value expression with explicit provenance.
 
@@ -657,6 +659,7 @@ def plan_runtime_value(
                     "checked_callback_member_type_unverified",
                     "checked_materialized_static_member_unverified",
                     "host_composed_inspected_source_unverified",
+                    "host_authored_checked_source_unverified",
                 }):
             raise ValueError("SOURCE_RUNTIME_VALUE_REPAIR_PLAN_IDENTITY_DRIFT")
         if prior_plan["provenance"] in {
@@ -686,7 +689,10 @@ def plan_runtime_value(
             exact = unique_inspected_runtime_read(
                 source_name, callback_params, symbols or {},
                 required_java_type, binding=binding)
-            if prior_plan.get("provenance") == "host_composed_inspected_source_unverified":
+            if prior_plan.get("provenance") in {
+                    "host_composed_inspected_source_unverified",
+                    "host_authored_checked_source_unverified",
+            }:
                 exact = _schedule_missing_runtime_value(
                     behavior=behavior, source_name=source_name,
                     callback_params=callback_params,
@@ -694,7 +700,8 @@ def plan_runtime_value(
                     binding=binding, symbols=symbols,
                     source_records=source_records,
                     verified_state_access=verified_state_access,
-                    inspected_planner=inspected_planner)
+                    inspected_planner=inspected_planner,
+                    router=router, allow_source_authoring=allow_source_authoring)
                 if (exact["expression"] != prior_plan.get("expression")
                         or exact.get("source_symbol_refs") != prior_plan.get("source_symbol_refs")):
                     raise ValueError("SOURCE_RUNTIME_REPAIR_PRODUCER_IDENTITY_DRIFT")
@@ -755,7 +762,8 @@ def plan_runtime_value(
             binding=binding, symbols=symbols,
             source_records=source_records,
             verified_state_access=verified_state_access,
-            inspected_planner=inspected_planner)
+            inspected_planner=inspected_planner,
+            router=router, allow_source_authoring=allow_source_authoring)
     allowed = ["live_runtime_read"]
     if not writable and not native and not runtime_owned and prior_plan is None:
         allowed.append("authored_configuration")
@@ -1190,7 +1198,10 @@ def verify_materialized_runtime_values(
                     raise ValueError(
                         "SOURCE_RUNTIME_VALUE_ORIGINAL_PLAN_INVALID: "
                         + owner + "/" + name)
-                if plan.get("provenance") == "host_composed_inspected_source_unverified":
+                if plan.get("provenance") in {
+                        "host_composed_inspected_source_unverified",
+                        "host_authored_checked_source_unverified",
+                }:
                     from .runtime_source_scheduler import (
                         verify_runtime_source_execution_receipt,
                     )
