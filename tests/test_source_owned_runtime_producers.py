@@ -92,10 +92,20 @@ def test_first_pass_materializes_source_values_before_authoring_consumers(tmp_pa
                 return {"source_kind": "authored_configuration"}
             if data_name.startswith("runtime_value_format_"):
                 return {"format": "json_data"}
-            if data_name.startswith("runtime_value_config_"):
-                assert "requested_value_name" in task
-                return {"json_value": ('{"limit": 7}' if task["requested_value_name"] == "threshold_table"
-                                       else '["selected"]')}
+            if data_name.startswith("runtime_value_config_paged_"):
+                # The original domain request remains in the preceding user
+                # message; the final message is the bounded page continuation.
+                domain_task = json.loads(messages[1]["content"])
+                assert domain_task["requested_value_name"] in {"threshold_table", "label_catalog"}
+                assert task["page"] == 0
+                assert not task["accepted_node_paths"]
+                if domain_task["requested_value_name"] == "threshold_table":
+                    return {"root_kind": "map", "root_text": "", "nodes": [
+                        {"path": "/limit", "kind": "integer", "text": "7"}],
+                        "has_more": False}
+                return {"root_kind": "list", "root_text": "", "nodes": [
+                    {"path": "/0", "kind": "string", "text": "selected"}],
+                    "has_more": False}
             if data_name.startswith("source_sampled_activation_"):
                 return {"activation": "on_rising_edge"}
             if "_predicate_" in data_name:

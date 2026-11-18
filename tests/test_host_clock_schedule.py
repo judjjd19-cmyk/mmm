@@ -115,8 +115,14 @@ class FormatRouter:
             return {"format": self.fmt}
         if data_name.startswith("runtime_value_clock_schedule_"):
             return {"cycle_ticks": 64, "start_offsets": [0, 16, 32, 48]}
-        if data_name.startswith("runtime_value_config_"):
-            return {"json_value": '{"alpha": 2}'}
+        if data_name.startswith("runtime_value_config_paged_"):
+            assert "json_value" not in parameters["properties"]
+            assert parameters["properties"]["nodes"]["maxItems"] == 3
+            return {
+                "root_kind": "map", "root_text": "",
+                "nodes": [{"path": "/alpha", "kind": "integer", "text": "2"}],
+                "has_more": False,
+            }
         raise AssertionError(data_name)
 
 
