@@ -882,6 +882,9 @@ def compose_first_pass_java(
                                         source_records=[*source_records, *owned_records],
                                         symbols=symbol_index,
                                         strict_source=True,
+                                        verified_state_access=(
+                                            (construction_context or {}).get(
+                                                "host_state_access") or ()),
                                     )
                                 except RuntimeSourceWorkRequired as exc:
                                     # A source obligation is not permission to
