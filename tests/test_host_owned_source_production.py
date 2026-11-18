@@ -174,3 +174,58 @@ def test_ambiguous_inspected_owners_cannot_be_chosen_arbitrarily():
         "world_time", [{"name": "world", "type": "demo.World"},
                        {"name": "other", "type": "demo.Other"}],
         symbols) is None
+
+
+
+def test_compiler_repair_cannot_replace_an_original_source_value():
+    from minecraft_mod_ai.source_runtime_values import runtime_value_method
+    b = behavior(runtime_state_reads=["table"])
+    originally = source_record({"limit": 17})
+    initial = plan_runtime_value(
+        NoInference(), behavior=b, source_name="table", callback_params=[],
+        source_records=[originally], required_java_type="java.util.Map",
+        strict_source=True)
+    assert plan_runtime_value(
+        NoInference(), behavior=b, source_name="table", callback_params=[],
+        source_records=[originally], required_java_type="java.util.Map",
+        prior_plan=initial, strict_source=True) == initial
+
+    changed = source_record({"limit": 42})
+    with pytest.raises(ValueError, match="MATERIALIZED_SOURCE_DRIFT"):
+        plan_runtime_value(
+            NoInference(), behavior=b, source_name="table", callback_params=[],
+            source_records=[changed], required_java_type="java.util.Map",
+            prior_plan=initial, strict_source=True)
+
+    forged = {
+        "name": runtime_value_method(b["behavior_id"], "table"),
+        "source_name": "table", "java_type": "java.util.Map",
+        "provenance": "model_authored_configuration_unverified",
+        "expression": "java.util.Map.of()",
+    }
+    with pytest.raises(ValueError, match="LEGACY_GUESSED_DATA_REJECTED"):
+        plan_runtime_value(
+            NoInference(), behavior=b, source_name="table", callback_params=[],
+            source_records=[originally], required_java_type="java.util.Map",
+            prior_plan=forged, strict_source=True)
+
+
+def test_compiler_repair_reuses_exact_inspected_member_without_reauthoring():
+    b = behavior()
+    params = [{"name": "world", "type": "demo.World"}]
+    initial = plan_runtime_value(
+        NoInference(), behavior=b, source_name="world_time",
+        callback_params=params, symbols=inspected_world(),
+        strict_source=True)
+    repaired = plan_runtime_value(
+        NoInference(), behavior=b, source_name="world_time",
+        callback_params=params, symbols=inspected_world(),
+        prior_plan=initial, required_java_type="long", strict_source=True)
+    assert repaired["expression"] == "world.getWorldTime()"
+    assert repaired["source_symbol_ref"] == "method-world-time"
+    with pytest.raises(RuntimeSourceWorkRequired):
+        plan_runtime_value(
+            NoInference(), behavior=b, source_name="world_time",
+            callback_params=params,
+            symbols={"demo.World": {"kind": "CLASS", "owner": "demo.World"}},
+            prior_plan=initial, required_java_type="long", strict_source=True)
