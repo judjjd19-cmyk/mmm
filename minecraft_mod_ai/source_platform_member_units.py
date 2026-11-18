@@ -47,11 +47,16 @@ def source_platform_units(encoded, *, side):
             "source_platform_record_ref": name,
             "source_platform_record": dict(record),
             "purpose": (
-                "Implement the exact live Java resource/registry/presentation "
-                "connection described by this one source-owned worksheet record: "
-                + name + ". Use materialized content owner classes, verified APIs "
-                "and real identifiers. Never implement only a log, local object "
-                "or placeholder; this method runs during the feature initializer."
+                "Implement the exact Java source/runtime integration obligation "
+                "described by this one source-owned worksheet record: "
+                + name + ". This may be a registration, data/resource producer, "
+                "typed synchronization adapter, or presentation connection. "
+                "Use verified APIs and already materialized owners; produce "
+                "necessary source work rather than fabricating a missing API "
+                "or runtime datum. Never use a log, local-only temporary object, "
+                "unconnected helper, or placeholder as proof. Register required "
+                "callbacks in the feature initializer; execute changing-value "
+                "updates at their actual checked lifecycle boundary."
             ),
         })
     return units
