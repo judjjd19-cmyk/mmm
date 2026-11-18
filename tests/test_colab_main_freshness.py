@@ -16,6 +16,7 @@ from tools.colab_runtime_setup import (
 def _git(*argv: str, cwd: Path | None = None) -> str:
     result = subprocess.run(
         ["git", *argv], cwd=cwd, check=True, text=True,
+        encoding="utf-8", errors="replace",
         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
     )
     return result.stdout.strip()
