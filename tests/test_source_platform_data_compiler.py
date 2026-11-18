@@ -301,3 +301,23 @@ def test_paged_source_data_uses_unique_model_request_ids():
     assert len(router.calls) > 3
     assert len({row[2] for row in router.calls}) == len(router.calls)
     assert all(row[3]["properties"]["nodes"]["maxItems"] == 3 for row in router.calls)
+
+
+
+def test_paged_continuation_includes_accepted_parent_types_and_recent_data():
+    router = StaticDataRouter({
+        "outer": [{"id": "first"}, {"id": "second"}],
+    })
+    result = materialize_source_data(
+        router, _unit(), original_requirement="Preserve all nested domain facts")
+    assert result["runtime_verified"] is False
+    assert len(router.calls) >= 2
+    second_page_messages = router.calls[1][1]
+    import json
+    context = json.loads(second_page_messages[-1]["content"])
+    assert context["page"] == 1
+    assert {"path": "/outer", "kind": "list"} in context["accepted_containers"]
+    assert {"path": "/outer/0", "kind": "map"} in context["accepted_containers"]
+    assert {"path": "/outer/0/id", "kind": "string", "text": "first"} in (
+        context["recent_accepted_nodes"])
+    assert "/outer/0/id" in context["accepted_node_paths"]
