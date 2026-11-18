@@ -293,8 +293,11 @@ def source_data_candidate(unit: Mapping) -> bool:
     reference = unit.get("source_platform_record_ref")
     if not isinstance(record, Mapping) or not isinstance(reference, str):
         return False
+    # Registries are native Minecraft registration obligations, not static
+    # Java configuration. A model verdict cannot satisfy an item/block/entity
+    # registration by placing a map in __mmmSourceData. The worksheet concern,
+    # rather than guessed type words, is the authority for this distinction.
     return reference.startswith((
-        "resources_and_ui.registries[",
         "resources_and_ui.data_resources[",
         "resources_and_ui.assets[",
     )) and bool(record.get("source_requirement_id"))
