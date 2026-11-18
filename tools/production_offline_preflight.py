@@ -21,6 +21,8 @@ _PRODUCTION_SMOKE_TESTS = (
     "tests/test_canonical_generator_scope_preflight.py",
     "tests/test_source_runtime_values.py",
     "tests/test_runtime_source_scheduler.py",
+    "tests/test_host_authored_data_producer.py",
+    "tests/test_generation_output_budget_structural.py",
     "tests/test_host_owned_source_production.py",
     "tests/test_complete_concern_authoring.py",
     "tests/test_unbounded_worksheet_continuation.py",
