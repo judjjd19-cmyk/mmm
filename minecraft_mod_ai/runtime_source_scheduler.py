@@ -147,8 +147,10 @@ def verify_runtime_source_execution_receipt(plan: Mapping[str, Any], *,
             or validated["last_result"].get("java_type") != plan.get("java_type")
             or validated["last_result"].get("source_symbol_refs")
                != plan.get("source_symbol_refs")
-            or validated["last_result"].get("provenance")
-               != "host_composed_inspected_source_unverified"):
+            or validated["last_result"].get("provenance") not in {
+                "host_composed_inspected_source_unverified",
+                "host_authored_checked_source_unverified",
+            }):
         raise ValueError("SOURCE_WORK_EXECUTION_RECEIPT_MISMATCH")
 
 
@@ -280,12 +282,204 @@ def _canonical_state_producer_candidates(
     return options
 
 
+def _author_new_checked_producer(
+    router, graph: Mapping[str, Any],
+    callback_params: Sequence[Mapping[str, Any]], symbols: Mapping[str, Any],
+    required_java_type: str | None, *, inspected_planner=None,
+) -> dict[str, Any]:
+    """Bounded leaf-code authoring backend for a previously absent producer.
+
+    The model authors ONE expression, not a class, a map of claimed sources or
+    an arbitrary Java file. Host checks every invoked runtime method against
+    the inspected callback receiver ABI. The *real* Java compiler checks the
+    final return type and source after the member is emitted. No expression
+    without a live proven dependency can satisfy a missing producer.
+    """
+    from .host_rule_source_plan import RuntimeSourcePlanner
+    from .java_region_parser import _parse, _text
+    from .source_runtime_values import inspected_live_value_type
+    from .runtime_source_graph import _receiver_owners
+    from .fixed_template_generation import generate_fixed_template_value
+
+    params = [row for row in callback_params if isinstance(row, Mapping)
+              and row.get("name") and row.get("type")]
+    if not params or not symbols or router is None:
+        raise SourceWorkExecutionBlocked(
+            "runtime_producer", "SOURCE_AUTHOR_WITHOUT_VERIFIED_CALLBACK_ABI")
+    planner = (inspected_planner
+               if isinstance(inspected_planner, RuntimeSourcePlanner)
+               and inspected_planner.symbols is symbols
+               else RuntimeSourcePlanner(symbols))
+    # Complete, public, side-effect-free source getter signatures on the
+    # selected receiver. Never give the 9B model the entire 872k API index.
+    api = {}
+    for param in params:
+        for owner in sorted(_receiver_owners(param["type"], symbols)):
+            for ref, row in planner.members.get(owner, ()):
+                name, output = row.get("name"), row.get("return_type")
+                if (row.get("kind") == "METHOD" and name and output
+                        and not row.get("parameters")
+                        and not row.get("throws")
+                        and not name.startswith(("getOrCreate", "getAnd"))):
+                    api[(param["name"], str(ref))] = {
+                        "receiver": param["name"], "member": name,
+                        "return_type": output, "ref": str(ref),
+                    }
+    if not api:
+        raise SourceWorkExecutionBlocked(
+            "runtime_producer", "SOURCE_AUTHOR_WITHOUT_INSPECTED_LIVE_READ")
+    allowed_types = list(dict.fromkeys(
+        [required_java_type] if required_java_type else [
+            "boolean", "int", "long", "double", "java.lang.String",
+            "java.util.Map", "java.util.List", "java.util.Set",
+        ]
+    ))
+    schema = {
+        "type": "object",
+        "properties": {
+            "expression": {"type": "string", "minLength": 1, "maxLength": 2048},
+            "java_type": {"type": "string", "enum": allowed_types},
+        },
+        "required": ["expression", "java_type"],
+        "additionalProperties": False,
+    }
+    evidence = {
+        "source_name": graph.get("source_name"),
+        "original_source_quote": graph.get("original_source_quote"),
+        "original_requirement_id": graph.get("source_requirement_id"),
+        "required_java_type": required_java_type,
+        "selected_callback_parameters": deepcopy(params),
+        "inspected_getters": list(api.values())[:60],
+        "source_record_refs": graph.get("available_source_record_refs"),
+        "allowed_pure_constructors": ["java.util.Map.of",
+                                       "java.util.List.of",
+                                       "java.util.Set.of"],
+    }
+
+    def verify_expression(response):
+        if not isinstance(response, Mapping):
+            raise ValueError("SOURCE_AUTHOR_RESPONSE_NOT_OBJECT")
+        expression, kind = response.get("expression"), response.get("java_type")
+        if not isinstance(expression, str) or kind not in allowed_types:
+            raise ValueError("SOURCE_AUTHOR_RESULT_TYPE_INVALID")
+        if len(expression) > 2048 or not expression.strip():
+            raise ValueError("SOURCE_AUTHOR_EXPRESSION_EMPTY_OR_UNBOUNDED")
+        if (re.search(r"(?<![=!<>])=(?!=)|\+\+|--|->|::|;|[{}]", expression)
+                or re.search(r"\b(new|class|import|throw|System|Runtime)\b",
+                             expression)):
+            raise ValueError("SOURCE_AUTHOR_IMPERATIVE_CODE_FORBIDDEN")
+        raw, root = _parse("class MmmProducer {\n Object read() { return "
+                           + expression + "; }\n}")
+        if root.has_error:
+            raise ValueError("SOURCE_AUTHOR_JAVA_EXPRESSION_INVALID")
+        seen: set[str] = set()
+        visited = [root]
+        live_refs: set[str] = set()
+        standard = {
+            ("java.util.Map", "of"),
+            ("java.util.List", "of"),
+            ("java.util.Set", "of"),
+        }
+        while visited:
+            node = visited.pop()
+            if node.type == "method_invocation":
+                receiver = node.child_by_field_name("object")
+                method = node.child_by_field_name("name")
+                if receiver is None or method is None:
+                    raise ValueError("SOURCE_AUTHOR_UNBOUND_METHOD")
+                receiver_text, method_name = (
+                    _text(raw, receiver), _text(raw, method))
+                if (receiver_text, method_name) in standard:
+                    pass
+                else:
+                    invocation = _text(raw, node)
+                    if invocation in seen:
+                        visited.extend(node.named_children)
+                        continue
+                    seen.add(invocation)
+                    # The host resolves each leaf of a receiver chain against
+                    # the ACTUAL JVM symbol inventory. Unchecked static or
+                    # fabricated methods cannot be treated as producers.
+                    try:
+                        result_type = inspected_live_value_type(
+                            invocation, params, symbols)
+                    except ValueError as exc:
+                        raise ValueError(
+                            "SOURCE_AUTHOR_UNINSPECTED_MEMBER: " + invocation
+                        ) from exc
+                    if result_type.startswith(
+                            ("java.lang.reflect.", "java.lang.invoke.")):
+                        raise ValueError("SOURCE_AUTHOR_REFLECTION_FORBIDDEN")
+                    method_refs = [
+                        ref for ref, row in symbols.items()
+                        if isinstance(row, Mapping)
+                        and row.get("kind") == "METHOD"
+                        and row.get("name") == method_name
+                        and row.get("return_type") == result_type
+                        and int(row.get("access") or 0) & 1
+                        and not row.get("static")
+                        and not int(row.get("access") or 0) & 8
+                        and not row.get("parameters")
+                        and not row.get("throws")
+                    ]
+                    if not method_refs:
+                        raise ValueError(
+                            "SOURCE_AUTHOR_RUNTIME_MEMBER_NOT_INDEXED")
+                    live_refs.update(str(ref) for ref in method_refs)
+            if node.type in {"object_creation_expression", "assignment_expression",
+                             "lambda_expression", "method_reference"}:
+                raise ValueError("SOURCE_AUTHOR_SIDE_EFFECT_FORBIDDEN")
+            visited.extend(node.named_children)
+        if not live_refs:
+            raise ValueError("SOURCE_AUTHOR_NO_LIVE_DATA_DEPENDENCY")
+        return {
+            "java_type": kind, "expression": expression,
+            "provenance": "host_authored_checked_source_unverified",
+            "source_symbol_refs": sorted(live_refs),
+            "key_types": {}, "item_types": [],
+            "runtime_verified": False,
+        }
+
+    # One atomic source expression, never an unbounded retry of the same
+    # source guess. The journal only accepts the validated source expression.
+    import hashlib as _hashlib
+    task_id = _hashlib.sha256((
+        str(graph.get("behavior_id")) + "\0" + str(graph.get("source_name"))
+    ).encode()).hexdigest()[:16]
+    messages = [
+        {"role": "system", "content": (
+            "Implement exactly one typed READ expression for a new runtime "
+            "producer using inspected callback getters and pure Java value "
+            "construction. Do not invent Java APIs or runtime inputs, and do "
+            "not use literals alone in place of a changing source. This is "
+            "one leaf of a host-owned dependency scheduler, not a full mod."
+        )},
+        {"role": "user", "content": json.dumps(
+            evidence, ensure_ascii=False, sort_keys=True, default=str)},
+    ]
+    from .construction_journal import JournaledConstructionRouter
+    if isinstance(router, JournaledConstructionRouter):
+        response = router.generate_validated_structured_data(
+            "coder", messages,
+            data_name="runtime_producer_atom_" + task_id,
+            parameters=schema,
+            validate=lambda value: verify_expression(value) and value,
+        )
+    else:
+        response = generate_fixed_template_value(
+            router, "coder", messages, response_schema=schema,
+            enable_tools=False,
+            description="Author one checked runtime data expression.",
+        )
+    return verify_expression(response)
+
+
 def execute_missing_runtime_producer(
     graph: Mapping[str, Any], *,
     callback_params: Sequence[Mapping[str, Any]],
     symbols: Mapping[str, Any],
     verified_state_access: Sequence[Mapping[str, Any]] = (),
-    inspected_planner=None,
+    inspected_planner=None, router=None, allow_source_authoring: bool = False,
     accepted: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Actually materialize a Java producer from inspected receiver chains.
@@ -315,6 +509,15 @@ def execute_missing_runtime_producer(
             *_canonical_state_producer_candidates(
                 name, verified_state_access, requirement),
         ]
+        if not options and allow_source_authoring:
+            try:
+                options = [_author_new_checked_producer(
+                    router, graph, callback_params, symbols, requirement,
+                    inspected_planner=inspected_planner)]
+            except (ValueError, RuntimeError) as exc:
+                raise SourceWorkExecutionBlocked(
+                    task["id"],
+                    "SOURCE_AUTHORING_FAILED: " + str(exc)[:240]) from exc
         if not options:
             raise SourceWorkExecutionBlocked(
                 task["id"], "INSPECTED_PRODUCER_PATH_NOT_MATERIALIZABLE")
