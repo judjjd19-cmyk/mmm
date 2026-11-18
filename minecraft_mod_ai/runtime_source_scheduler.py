@@ -151,8 +151,17 @@ def verify_runtime_source_execution_receipt(plan: Mapping[str, Any], *,
             or validated["last_result"].get("provenance") not in {
                 "host_composed_inspected_source_unverified",
                 "host_authored_checked_source_unverified",
+                "host_authored_design_data_unverified",
             }):
         raise ValueError("SOURCE_WORK_EXECUTION_RECEIPT_MISMATCH")
+    if plan.get("provenance") == "host_authored_design_data_unverified":
+        from .host_authored_data_producer import verify_design_source_receipt
+        verify_design_source_receipt(
+            plan,
+            behavior_id=behavior_id, source_name=source_name,
+            source_requirement_id=str(graph.get("source_requirement_id") or ""),
+            original_source_quote=str(graph.get("original_source_quote") or ""),
+        )
 
 
 def _inspected_chain_candidates(
@@ -497,6 +506,9 @@ def execute_missing_runtime_producer(
     verified_state_access: Sequence[Mapping[str, Any]] = (),
     inspected_planner=None, router=None, allow_source_authoring: bool = False,
     accepted: Mapping[str, Any] | None = None,
+    behavior: Mapping[str, Any] | None = None,
+    source_records: Sequence[Mapping[str, Any]] = (),
+    allow_design_data: bool = False,
 ) -> dict[str, Any]:
     """Actually materialize a Java producer from inspected receiver chains.
 
@@ -526,14 +538,81 @@ def execute_missing_runtime_producer(
                 name, verified_state_access, requirement),
         ]
         if not options and allow_source_authoring:
+            # A provisional read-only value may require NEW gameplay data,
+            # not another guessed Minecraft getter. The model chooses one
+            # bounded source WORK class; the host enforces ABI ownership and
+            # the Java compiler for both paths.
+            mode = "live_derived"
+            if allow_design_data:
+                if not isinstance(behavior, Mapping):
+                    raise SourceWorkExecutionBlocked(
+                        task["id"], "DESIGN_DATA_OWNER_REQUIRED")
+                from .fixed_template_generation import _validate_native_arguments
+                strategy_schema = {
+                    "type": "object",
+                    "properties": {"producer": {
+                        "type": "string",
+                        "enum": ["live_derived", "new_readonly_design_data"],
+                    }},
+                    "required": ["producer"],
+                    "additionalProperties": False,
+                }
+                try:
+                    strategy = router.generate_structured_data(
+                        "coder", [
+                            {"role": "system", "content": (
+                                "Choose an executable source-production class. "
+                                "new_readonly_design_data authors a NEW, unverified "
+                                "configuration from the original creative design "
+                                "requirement; live_derived reads the actual changing "
+                                "world via checked Java APIs. Never claim that a "
+                                "new design table is native Minecraft state."
+                            )},
+                            {"role": "user", "content": json.dumps({
+                                "original_source_quote": graph.get(
+                                    "original_source_quote"),
+                                "behavior_intent": behavior.get("intent"),
+                                "behavior_effect": behavior.get("effects"),
+                                "source_name": name,
+                                "required_java_type": requirement,
+                                "inspected_callback_parameters": list(callback_params),
+                                "data_resource_refs": [
+                                    entry.get("record_ref")
+                                    for entry in source_records
+                                    if isinstance(entry, Mapping)
+                                    and str(entry.get("record_ref") or "").startswith(
+                                        "resources_and_ui.data_resources[")
+                                ],
+                            }, sort_keys=True, ensure_ascii=False, default=str)},
+                        ],
+                        data_name="runtime_producer_source_class_" +
+                        str(task["id"]).partition(":")[2],
+                        parameters=strategy_schema,
+                    )
+                    mode = _validate_native_arguments(
+                        strategy, strategy_schema)["producer"]
+                except (ValueError, RuntimeError) as exc:
+                    raise SourceWorkExecutionBlocked(
+                        task["id"], "SOURCE_PRODUCER_CLASSIFICATION_FAILED: "
+                        + str(exc)[:240]) from exc
             try:
-                options = [_author_new_checked_producer(
-                    router, graph, callback_params, symbols, requirement,
-                    inspected_planner=inspected_planner)]
+                if mode == "new_readonly_design_data":
+                    from .host_authored_data_producer import (
+                        produce_requirement_design_data,
+                    )
+                    options = [produce_requirement_design_data(
+                        router, behavior=behavior,
+                        source_name=name,
+                        required_java_type=requirement,
+                        source_records=source_records)]
+                else:
+                    options = [_author_new_checked_producer(
+                        router, graph, callback_params, symbols, requirement,
+                        inspected_planner=inspected_planner)]
             except (ValueError, RuntimeError) as exc:
                 raise SourceWorkExecutionBlocked(
-                    task["id"],
-                    "SOURCE_AUTHORING_FAILED: " + str(exc)[:240]) from exc
+                    task["id"], "SOURCE_AUTHORING_FAILED: "
+                    + str(exc)[:240]) from exc
         if not options:
             raise SourceWorkExecutionBlocked(
                 task["id"], "INSPECTED_PRODUCER_PATH_NOT_MATERIALIZABLE")
