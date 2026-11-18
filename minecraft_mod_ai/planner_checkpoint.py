@@ -62,6 +62,18 @@ def _owner_contract_fingerprint(files: Sequence[str], templates: Sequence[str]) 
         digest.update(str(path.relative_to(root)).encode("utf-8"))
         digest.update(b"\\0")
         digest.update(hashlib.sha256(path.read_bytes()).digest())
+    # The old fixed list missed helpers imported by the planner (including
+    # full-row authoring and decoder contracts). An old validated design could
+    # be reused after the semantics of its producing code changed. Bind cache
+    # identity to the actual transitively imported implementation, while still
+    # excluding unrelated project/CI source changes.
+    from .implementation_source_closure import (
+        fingerprint_installed_source_closure,
+    )
+    digest.update(fingerprint_installed_source_closure(
+        [path for path in sources if path.suffix == ".py"],
+        namespace="planner:" + ",".join(files),
+    ).encode("ascii"))
     return digest.hexdigest()
 
 
