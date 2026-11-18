@@ -101,6 +101,18 @@ def build_production_work_plan(proposal: CompleteProposal, *, policy: ScalePolic
     except ProductionRoutingError as exc:
         raise WorkGraphError(str(exc)) from exc
     route_by_module_id = routing.route_by_module_id
+    # Each stage's transitive source tree is hashed ONCE for this immutable
+    # graph build, not once per content shard. A large feature can generate
+    # thousands of shards but their implementation identity is identical
+    # within the same approval/graph transaction. Never use a process-global
+    # cache: hot source changes must invalidate the next graph build.
+    stage_fingerprints: dict[str, str] = {}
+
+    def source_fingerprint(stage: str) -> str:
+        if stage not in stage_fingerprints:
+            stage_fingerprints[stage] = production_implementation_fingerprint(stage)
+        return stage_fingerprints[stage]
+
     nodes: list[WorkNode] = [
         _node(
             'prepare-project',
@@ -110,7 +122,7 @@ def build_production_work_plan(proposal: CompleteProposal, *, policy: ScalePolic
                 'kind': 'prepare',
                 'proposal_hash': proposal_hash,
                 'existing_input_sha256': proposal.existing_input_sha256,
-                'production_implementation': production_implementation_fingerprint('prepare'),
+                'production_implementation': source_fingerprint('prepare'),
             },
         )
     ]
@@ -137,7 +149,7 @@ def build_production_work_plan(proposal: CompleteProposal, *, policy: ScalePolic
             'kind': 'module-shard',
             'generation_stage': stage,
             'production_routing_sha256': routing.contract_sha256,
-            'production_implementation': production_implementation_fingerprint(stage),
+            'production_implementation': source_fingerprint(stage),
             'production_routes': [
                 route_by_module_id[module.module_id].to_dict()
                 for module in members
@@ -200,7 +212,7 @@ def build_production_work_plan(proposal: CompleteProposal, *, policy: ScalePolic
             {
                 'kind': 'asset-shard',
                 'asset_plan_sha256': asset_plan_digest,
-                'production_implementation': production_implementation_fingerprint('assets'),
+                'production_implementation': source_fingerprint('assets'),
                 'members': [asdict(asset) for asset in assets],
             },
         ))
