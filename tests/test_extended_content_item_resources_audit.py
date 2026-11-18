@@ -13,7 +13,7 @@ def test_general_item_resource_with_ingredients_produces_materializable_recipe()
     path = "src/main/resources/data/demo/recipes/utility_item.json"
     assert path in files
     source = files[path]
-    assert source.endswith("\\n")
+    assert source.endswith("\n")
     document = json.loads(source)
     assert document["type"] == "minecraft:crafting_shapeless"
     assert document["ingredients"] == [
