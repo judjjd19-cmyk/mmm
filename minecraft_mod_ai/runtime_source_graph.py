@@ -172,6 +172,26 @@ def exact_materialized_static_read(
     return next(iter(candidates.values())) if len(candidates) == 1 else None
 
 
+def unique_inspected_runtime_read(
+    source_name: str, callback_params: Sequence[Mapping], symbols: Mapping,
+    required_java_type: str | None = None, *, binding: Mapping | None = None,
+) -> dict | None:
+    """Unify verified callback and materialized-source routes, rejecting ties."""
+    instance = exact_inspected_runtime_read(
+        source_name, callback_params, symbols, required_java_type,
+        binding=binding)
+    static = exact_materialized_static_read(
+        source_name, callback_params, symbols, required_java_type)
+    # An explicitly pinned method must never be replaced by another getter.
+    pinned = binding.get("verified_symbol_ref") if isinstance(binding, Mapping) else None
+    if pinned is not None:
+        options = [row for row in (instance, static)
+                   if row is not None and row.get("source_symbol_ref") == pinned]
+    else:
+        options = [row for row in (instance, static) if row is not None]
+    return options[0] if len(options) == 1 else None
+
+
 def pending_runtime_source_work(
     behavior: Mapping, source_name: str, *,
     required_java_type: str | None, binding: Mapping | None,
