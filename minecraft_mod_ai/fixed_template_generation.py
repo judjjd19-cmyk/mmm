@@ -434,7 +434,21 @@ def generate_fixed_template_value(
 
         effective_schema = effective_model_transport_schema(response_schema)
         try:
-            required_ceiling = structured_output_token_ceiling(effective_schema)
+            # A caller may prove a larger, *still finite* single-record
+            # decoder budget before inference. This is used for atomic
+            # full-row authoring; ordinary planner field pages retain the
+            # original 4096-token ceiling and all host-side validation.
+            from .execution_contract_policy import (
+                PLANNER_RECORD_PAGE_OUTPUT_TOKEN_CEILING,
+            )
+            ceiling = (
+                max(PLANNER_RECORD_PAGE_OUTPUT_TOKEN_CEILING,
+                    int(output_token_ceiling))
+                if output_token_ceiling is not None else
+                PLANNER_RECORD_PAGE_OUTPUT_TOKEN_CEILING
+            )
+            required_ceiling = structured_output_token_ceiling(
+                effective_schema, absolute_ceiling=ceiling)
         except ValueError as exc:
             raise ValueError(
                 "MODEL_TRANSPORT_NOT_FINITE: effective decoder schema lost "
