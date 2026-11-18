@@ -271,3 +271,27 @@ def test_replayed_description_owner_is_invalid():
             "state_name": "charge",
             "variable": {"name": "charge", "owner": "available planets"},
         }, [variable()])
+
+
+
+def test_invalid_state_binding_is_not_saved_before_validation(tmp_path, monkeypatch):
+    import minecraft_mod_ai.construction_behavior_state as state
+    monkeypatch.setenv("MMM_CONSTRUCTION_BEHAVIOR_CACHE_ROOT", str(tmp_path))
+    original = plan(writes=["charge"])
+
+    monkeypatch.setattr(state, "_binding", lambda *args: {
+        "original_name": "charge", "binding": "world_state", "observation": "",
+    })
+    with pytest.raises(ValueError, match="BEHAVIOR_STATE_WORLD_OBSERVATION_REQUIRED"):
+        reconcile_behavior_state(BindingRouter(), original)
+    # An invalid model decision must not poison the replayed checkpoint.
+    assert not list(tmp_path.rglob("state-bindings/*.json"))
+
+    monkeypatch.setattr(state, "_binding", lambda *args: {
+        "original_name": "charge", "binding": "world_state",
+        "observation": "actual runtime observation",
+    })
+    resolved = reconcile_behavior_state(BindingRouter(), original)
+    assert resolved.request_scope["behavior_state_bindings"]["charge"][
+        "observation"] == "actual runtime observation"
+    assert list(tmp_path.rglob("state-bindings/*.json"))
