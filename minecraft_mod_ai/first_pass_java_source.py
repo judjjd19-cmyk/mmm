@@ -1376,6 +1376,12 @@ def compose_first_pass_java(
             # an invitation to generate another complete compilation unit.
             "previous_complete_members": finished[-3:],
         }
+        # A source reader is not a capability until its storage and getter
+        # have concrete, checksum-owned source values. Do not advertise a
+        # nonexistent Java method after routing prose-only records to native
+        # source work; the small coder would otherwise compile a fake API call.
+        if not source_data_plans:
+            body_task.pop("host_source_data_reader", None)
         if source_work_graph is not None and owned_behavior_id:
             from .feature_source_work_graph import member_source_work
             body_task["source_owned_work"] = member_source_work(
