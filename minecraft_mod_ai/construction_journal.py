@@ -176,9 +176,22 @@ class JournaledConstructionRouter:
         return getattr(self.router, name)
 
     def generate_structured_data(self, role, messages, *, data_name, parameters, **kwargs):
+        """Publish only validated structured data, not a model's raw guess.
+
+        Previously any JSON response was durably checkpointed *before* its
+        caller enforced the supplied schema. A malformed answer could poison
+        every resumed attempt at the same source job. The journal must
+        enforce the actual host contract on both first publication and replay.
+        This applies to all structured construction work, not a feature prompt.
+        """
+        from .fixed_template_generation import _validate_native_arguments
+
+        def validate(value):
+            return _validate_native_arguments(value, parameters)
+
         return self.generate_validated_structured_data(
             role, messages, data_name=data_name, parameters=parameters,
-            validate=lambda value: value, **kwargs)
+            validate=validate, **kwargs)
 
     def generate_validated_structured_data(
         self, role, messages, *, data_name, parameters, validate, infer=None, **kwargs,
