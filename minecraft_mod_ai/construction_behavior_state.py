@@ -392,17 +392,25 @@ def reconcile_behavior_state(router, plan):
         accepted = {name: json.loads(value) for name, value in stored.items()}
         for name in sorted(uses):
             binding = accepted.get(name)
-            if binding is None:
+            newly_generated = binding is None
+            if newly_generated:
                 binding = _binding(router, name, uses[name], variables)
+            # The durable checkpoint is a publication boundary. Previously
+            # _save_checkpoint ran BEFORE validation, permanently caching a
+            # bad owner/binding or an incompatible state default.
+            _validate_replayed_binding(name, binding, variables)
+            next_variables = variables
+            if binding["binding"] == "new_scalar_state":
+                next_variables = [*variables, deepcopy(binding["variable"])]
+                validate_structured_state_section({
+                    **specification, "variables": next_variables})
+            if newly_generated:
                 accepted[name] = binding
                 if path is not None:
                     _save_checkpoint(path, identity, {
                         key: json.dumps(value, ensure_ascii=False, sort_keys=True)
                         for key, value in accepted.items()})
-            _validate_replayed_binding(name, binding, variables)
-            if binding["binding"] == "new_scalar_state":
-                variables.append(deepcopy(binding["variable"]))
-                validate_structured_state_section({**specification, "variables": variables})
+            variables = next_variables
 
     for behavior in behaviors:
         for field, runtime_field in (("state_reads", "runtime_state_reads"),
