@@ -1582,7 +1582,14 @@ def _generate_concern_pages(
         if additional_total_override is not None:
             if type(additional_total_override) is not int or additional_total_override < 0:
                 raise ValueError("AUTHORED_STRUCTURED_BATCHED_TOTAL_INVALID")
-            additional_total = additional_total_override
+            # A subsequent semantic gap reviewer may prove the batched
+            # estimate was too large. Preserve that checked correction on
+            # restart rather than replaying its known duplicate page.
+            additional_total = (
+                min(additional_total_override, cached_total)
+                if type(cached_total) is int and cached_total >= 0
+                else additional_total_override
+            )
         elif type(cached_total) is int and cached_total >= 0:
             additional_total = cached_total
         else:
