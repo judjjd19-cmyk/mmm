@@ -871,13 +871,30 @@ def compose_first_pass_java(
                                 bindings.get("owned_runtime_records_json") or "[]")
                             for slot in planned_slots:
                                 name = slot["source_name"]
-                                producer = plan_runtime_value(
-                                    router, behavior=row, source_name=name,
-                                    callback_params=callback_parameter_metadata(event),
-                                    binding=runtime_bindings.get(name),
-                                    source_records=[*source_records, *owned_records],
-                                    symbols=symbol_index,
+                                from .runtime_source_graph import (
+                                    RuntimeSourceWorkRequired,
                                 )
+                                try:
+                                    producer = plan_runtime_value(
+                                        router, behavior=row, source_name=name,
+                                        callback_params=callback_parameter_metadata(event),
+                                        binding=runtime_bindings.get(name),
+                                        source_records=[*source_records, *owned_records],
+                                        symbols=symbol_index,
+                                        strict_source=True,
+                                    )
+                                except RuntimeSourceWorkRequired as exc:
+                                    # A source obligation is not permission to
+                                    # invent immutable configuration. Preserve
+                                    # the exact producer/consumer edge for the
+                                    # generation scheduler and failure report.
+                                    state = (construction_context or {}).get(
+                                        "incremental_state")
+                                    if isinstance(state, dict):
+                                        pending = state.setdefault(
+                                            "pending_runtime_source_work", {})
+                                        pending[exc.graph["tasks"][1]["id"]] = exc.graph
+                                    raise
                                 value_slots.append({
                                     **slot, "plan": producer, "behavior_id": behavior_id,
                                     "local_name": runtime_value_local(behavior_id, name),
