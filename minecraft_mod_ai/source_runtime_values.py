@@ -507,6 +507,55 @@ def _live_value(expression, source_name, callback_params, symbols, required_java
     }
 
 
+def _preexisting_source_value(
+    behavior: Mapping, source_name: str, source_records,
+    required_java_type,
+):
+    """Compile an exact canonical source value without a new LLM decision.
+
+    The source record must explicitly bind its typed domain value to this
+    runtime identifier and its original requirement. Prose descriptions,
+    partial identifier similarity and a model-invented source classification
+    do not authorize a static replacement for gameplay data.
+    """
+    owner = str(behavior.get("requirement_id") or "")
+    matches = []
+    for entry in source_records:
+        if not isinstance(entry, Mapping):
+            continue
+        record = entry.get("record")
+        reference = entry.get("record_ref")
+        if not isinstance(record, Mapping) or not isinstance(reference, str):
+            continue
+        if not reference.startswith((
+            "resources_and_ui.data_resources[",
+            "resources_and_ui.assets[",
+        )):
+            continue
+        if (record.get("source_value_name") != source_name
+                or "source_value" not in record):
+            continue
+        if (not owner or record.get("source_requirement_id") != owner):
+            raise ValueError("SOURCE_RUNTIME_DATA_OWNER_MISMATCH: " + source_name)
+        matches.append((reference, record["source_value"]))
+    if not matches:
+        return None
+    if len(matches) != 1:
+        raise ValueError("SOURCE_RUNTIME_DATA_MULTIPLE_OWNERS: " + source_name)
+    reference, value = matches[0]
+    try:
+        payload = json.dumps(
+            value, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+    except (TypeError, ValueError) as exc:
+        raise ValueError("SOURCE_RUNTIME_DATA_CANONICAL_VALUE_INVALID") from exc
+    plan = _configuration_value(
+        payload, source_name, required_java_type)
+    return {
+        **plan, "provenance": "bound_canonical_source_value_unverified",
+        "source_record_ref": reference,
+    }
+
+
 def plan_runtime_value(
     router, *, behavior: Mapping, source_name: str, callback_params,
     binding=None, source_records=(), compiler_diagnostic="",
@@ -526,7 +575,10 @@ def plan_runtime_value(
     native = _runtime_owned_state_reference(source_name)
     if prior_plan is not None:
         if (isinstance(prior_plan, Mapping)
-                and prior_plan.get("provenance") == "model_authored_configuration_unverified"
+                and prior_plan.get("provenance") in {
+                    "model_authored_configuration_unverified",
+                    "bound_canonical_source_value_unverified",
+                }
                 and (writable or native or requires_live_observer_binding(binding))):
             raise ValueError("SOURCE_RUNTIME_VALUE_REPAIR_RUNTIME_OWNER_AS_CONFIGURATION")
         if (not isinstance(prior_plan, Mapping)
@@ -536,10 +588,14 @@ def plan_runtime_value(
                 or prior_plan.get("java_type") != required_java_type
                 or prior_plan.get("provenance") not in {
                     "model_authored_configuration_unverified",
+                    "bound_canonical_source_value_unverified",
                     "checked_callback_member_type_unverified",
                 }):
             raise ValueError("SOURCE_RUNTIME_VALUE_REPAIR_PLAN_IDENTITY_DRIFT")
-        if prior_plan["provenance"] == "model_authored_configuration_unverified":
+        if prior_plan["provenance"] in {
+                "model_authored_configuration_unverified",
+                "bound_canonical_source_value_unverified",
+        }:
             # A javac diagnostic cannot authorize a new semantic table.
             # Preserve the ORIGINAL authored bytes and let the real compiler
             # report a structural error instead of silently changing data.
@@ -547,6 +603,16 @@ def plan_runtime_value(
     if binding is not None and not isinstance(binding, Mapping):
         raise ValueError("SOURCE_RUNTIME_VALUE_SEMANTIC_BINDING_INVALID")
     runtime_owned = requires_live_observer_binding(binding)
+    if (prior_plan is None and not writable and not native
+            and not runtime_owned):
+        preexisting = _preexisting_source_value(
+            behavior, source_name, source_records, required_java_type)
+        if preexisting is not None:
+            return {
+                **preexisting,
+                "name": runtime_value_method(behavior_id, source_name),
+                "source_name": source_name, "runtime_verified": False,
+            }
     allowed = ["live_runtime_read"]
     if not writable and not native and not runtime_owned and prior_plan is None:
         allowed.append("authored_configuration")
