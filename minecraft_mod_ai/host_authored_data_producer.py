@@ -38,6 +38,23 @@ def _sha(data: Any) -> str:
     return hashlib.sha256(_json(data).encode("utf-8")).hexdigest()
 
 
+def _owned_data_records(
+    source_records: Sequence[Mapping[str, Any]], requirement: str,
+) -> list[dict[str, Any]]:
+    """Canonicalize actual same-owner source evidence before authoring/replay."""
+    accepted = [
+        {"record_ref": entry.get("record_ref"), "record": dict(entry["record"])}
+        for entry in source_records
+        if isinstance(entry, Mapping)
+        and isinstance(entry.get("record"), Mapping)
+        and (entry.get("record") or {}).get("source_requirement_id")
+            == requirement
+        and str(entry.get("record_ref") or "").startswith(
+            "resources_and_ui.data_resources[")
+    ]
+    return sorted(accepted, key=_json)
+
+
 def _root_for_type(router, context, required_java_type, identity: str) -> str:
     forced = _TYPE_TO_ROOT.get(required_java_type)
     if forced is not None:
@@ -103,16 +120,7 @@ def produce_requirement_design_data(
         raise ValueError("DESIGN_DATA_WRITABLE_VALUE_FORBIDDEN")
     if not callable(getattr(router, "generate_structured_data", None)):
         raise ValueError("DESIGN_DATA_AUTHOR_TRANSPORT_UNAVAILABLE")
-    candidates = [
-        {"record_ref": entry.get("record_ref"), "record": dict(entry["record"])}
-        for entry in source_records
-        if isinstance(entry, Mapping)
-        and isinstance(entry.get("record"), Mapping)
-        and (entry.get("record") or {}).get("source_requirement_id")
-            == requirement
-        and str(entry.get("record_ref") or "").startswith(
-            "resources_and_ui.data_resources[")
-    ]
+    candidates = _owned_data_records(source_records, requirement)
     context = {
         "schema": _DATA_SCHEMA,
         "original_source_quote": quote,
@@ -191,8 +199,9 @@ def verify_design_source_receipt(
     source_name: str,
     source_requirement_id: str,
     original_source_quote: str,
+    source_records: Sequence[Mapping[str, Any]] | None = None,
 ) -> None:
-    """Recompile the claimed data without invoking model or trusting a flag."""
+    """Recompile a source-bound plan and require unaltered input evidence."""
     from .source_runtime_values import _configuration_value
 
     fact = plan.get("design_source_receipt")
@@ -206,6 +215,10 @@ def verify_design_source_receipt(
     if (fact.get("source_value_origin") != "new_unverified_game_design"
             or fact.get("source_value_sha256") != _sha(fact.get("source_value"))):
         raise ValueError("DESIGN_DATA_SOURCE_DIGEST_MISMATCH")
+    if source_records is not None and fact.get(
+        "source_records_sha256"
+    ) != _sha(_owned_data_records(source_records, source_requirement_id)):
+        raise ValueError("DESIGN_DATA_SOURCE_EVIDENCE_DRIFT")
     root = fact.get("root_kind")
     value = fact["source_value"]
     actual_root = (
