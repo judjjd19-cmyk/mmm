@@ -39,6 +39,11 @@ def parse_one_java_statement(fragment: str) -> str:
     if not isinstance(fragment, str) or not fragment.strip():
         raise ValueError("JAVA_STATEMENT_REQUIRED")
     _, root = _parse("class MmmStatementFrame { void f() {\n" + fragment + "\n} }")
+    # Tree-sitter can yield one ERROR or partially recovered statement node.
+    # Cardinality alone is not a syntax certificate, especially when a
+    # JournaledConstructionRouter stores this validated candidate.
+    if root.has_error:
+        raise ValueError("JAVA_STATEMENT_SYNTAX_INVALID")
     owner = next((n for n in root.named_children if n.type == "class_declaration"), None)
     class_body = owner.child_by_field_name("body") if owner is not None else None
     methods = [n for n in class_body.named_children
