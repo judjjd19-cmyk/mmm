@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
+import re
 from collections.abc import Mapping
 
-from .source_runtime_values import _CONFIG_SCHEMA, _configuration_value
+from .source_runtime_values import _configuration_value
 from .java_region_parser import _parse
 
 _SOURCE_TABLE = "__mmmSourceData"
@@ -26,6 +28,158 @@ _SOURCE_BACKEND_SCHEMA = {
     "required": ["producer_kind"],
     "additionalProperties": False,
 }
+
+
+
+# Model output is a bounded, NON-RECURSIVE typed value tree.  Unlike a JSON
+# document hidden inside a string, this transport cannot contain malformed JSON
+# object/list syntax: the host alone owns nesting, encoding and Java lowering.
+# A page with more than this many nodes needs decomposition, never truncation.
+_SOURCE_DATA_NODE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "root_kind": {
+            "type": "string",
+            "enum": ["map", "list", "string", "integer", "number", "boolean"],
+        },
+        "root_text": {"type": "string", "maxLength": 128},
+        "nodes": {
+            "type": "array", "maxItems": 40,
+            "items": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "minLength": 1, "maxLength": 48},
+                    "kind": {
+                        "type": "string",
+                        "enum": ["map", "list", "string", "integer", "number", "boolean"],
+                    },
+                    "text": {"type": "string", "maxLength": 64},
+                },
+                "required": ["path", "kind", "text"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    "required": ["root_kind", "root_text", "nodes"],
+    "additionalProperties": False,
+}
+
+
+_INTEGER = re.compile(r"-?(?:0|[1-9][0-9]*)\Z")
+_NUMBER = re.compile(r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?\Z")
+
+
+def _source_atom(kind: str, text: str):
+    if kind == "map":
+        if text:
+            raise ValueError("SOURCE_DATA_CONTAINER_TEXT_FORBIDDEN")
+        return {}
+    if kind == "list":
+        if text:
+            raise ValueError("SOURCE_DATA_CONTAINER_TEXT_FORBIDDEN")
+        return []
+    if kind == "string":
+        return text
+    if kind == "boolean":
+        if text not in {"true", "false"}:
+            raise ValueError("SOURCE_DATA_BOOLEAN_INVALID")
+        return text == "true"
+    if kind == "integer":
+        if not _INTEGER.fullmatch(text):
+            raise ValueError("SOURCE_DATA_INTEGER_INVALID")
+        return int(text)
+    if kind == "number":
+        if not _NUMBER.fullmatch(text):
+            raise ValueError("SOURCE_DATA_NUMBER_INVALID")
+        value = float(text)
+        if not math.isfinite(value):
+            raise ValueError("SOURCE_DATA_NUMBER_NONFINITE")
+        return value
+    raise ValueError("SOURCE_DATA_NODE_TYPE_INVALID")
+
+
+def _source_pointer(pointer: str) -> tuple[str, ...]:
+    """Strict RFC 6901 pointer, with no implicit object/array guessing."""
+    if not pointer.startswith("/") or pointer == "/":
+        raise ValueError("SOURCE_DATA_POINTER_INVALID")
+    raw = pointer[1:].split("/")
+    if len(raw) > 10:
+        raise ValueError("SOURCE_DATA_DEPTH_REQUIRES_DECOMPOSITION")
+    parts = []
+    for part in raw:
+        if not part or re.search(r"~(?![01])", part):
+            raise ValueError("SOURCE_DATA_POINTER_INVALID")
+        parts.append(part.replace("~1", "/").replace("~0", "~"))
+    return tuple(parts)
+
+
+def _source_data_from_nodes(response: Mapping):
+    """Assemble a typed tree without parsing model-authored JSON text."""
+    from .fixed_template_generation import _validate_native_arguments
+    wire = _validate_native_arguments(response, _SOURCE_DATA_NODE_SCHEMA)
+    kind = wire["root_kind"]
+    rows = wire["nodes"]
+    if kind not in {"map", "list"}:
+        if rows:
+            raise ValueError("SOURCE_DATA_SCALAR_HAS_CHILDREN")
+        return _source_atom(kind, wire["root_text"])
+    if wire["root_text"]:
+        raise ValueError("SOURCE_DATA_CONTAINER_TEXT_FORBIDDEN")
+    if not rows:
+        raise ValueError("SOURCE_DATA_EMPTY_COLLECTION")
+
+    root = _source_atom(kind, "")
+    # Placeholder values are never published: any missing array index is fatal.
+    missing = object()
+    allocated: dict[tuple[str, ...], object] = {(): root}
+    encountered = set()
+    decoded = []
+    for row in rows:
+        path = _source_pointer(row["path"])
+        if path in encountered:
+            raise ValueError("SOURCE_DATA_DUPLICATE_PATH")
+        encountered.add(path)
+        decoded.append((path, row["kind"], row["text"]))
+    # Parent-first assembly is deterministic even when the model emits leaves
+    # before containers. Original sibling order is retained for mappings.
+    decoded.sort(key=lambda item: len(item[0]))
+    for path, item_kind, item_text in decoded:
+        parent_path, leaf = path[:-1], path[-1]
+        if parent_path not in allocated:
+            raise ValueError("SOURCE_DATA_MISSING_PARENT")
+        parent = allocated[parent_path]
+        value = _source_atom(item_kind, item_text)
+        if isinstance(parent, dict):
+            if leaf in parent:
+                raise ValueError("SOURCE_DATA_DUPLICATE_KEY")
+            parent[leaf] = value
+        elif isinstance(parent, list):
+            if not _INTEGER.fullmatch(leaf) or leaf.startswith("-") or leaf != str(int(leaf)):
+                raise ValueError("SOURCE_DATA_ARRAY_INDEX_INVALID")
+            index = int(leaf)
+            if index >= 512:
+                raise ValueError("SOURCE_DATA_ARRAY_REQUIRES_DECOMPOSITION")
+            while len(parent) <= index:
+                parent.append(missing)
+            if parent[index] is not missing:
+                raise ValueError("SOURCE_DATA_DUPLICATE_INDEX")
+            parent[index] = value
+        else:
+            raise ValueError("SOURCE_DATA_PARENT_NOT_CONTAINER")
+        allocated[path] = value
+    def check_complete(value):
+        if isinstance(value, dict):
+            if not value:
+                raise ValueError("SOURCE_DATA_EMPTY_COLLECTION")
+            for child in value.values():
+                check_complete(child)
+        elif isinstance(value, list):
+            if not value or any(child is missing for child in value):
+                raise ValueError("SOURCE_DATA_ARRAY_GAP_OR_EMPTY")
+            for child in value:
+                check_complete(child)
+    check_complete(root)
+    return root
 
 
 def source_data_candidate(unit: Mapping) -> bool:
@@ -85,11 +239,10 @@ def select_source_producer(router, unit: Mapping, *,
 
 def materialize_source_data(router, unit: Mapping, *,
                             original_requirement: str) -> dict:
-    """Obtain a typed immutable source value, not model-authored Java.
+    """Compile a typed model value tree into host-owned Java data.
 
-    The source record's immutable identity survives the data request. All Java
-    expressions are host-compiled; a model-provided source string can never be
-    smuggled through the transport.
+    No model-authored JSON text is parsed and no Java text from the model
+    reaches the source. Failed drafts are rejected BEFORE journal publication.
     """
     if not source_data_candidate(unit):
         raise ValueError("SOURCE_DATA_CANONICAL_RECORD_REQUIRED")
@@ -104,70 +257,75 @@ def materialize_source_data(router, unit: Mapping, *,
         "record": record,
         "original_requirement": original_requirement,
         "output_contract": (
-            "One actual nonempty JSON domain value (map, list or scalar) "
-            "with source identifiers, ordering and values preserved. "
-            "A worksheet description is not a data value."
+            "One typed domain value tree with source identifiers, values and "
+            "ordering preserved. No worksheet/transport fields or invented API. "
+            "For map/list root, root_text is empty and nodes use RFC6901 paths. "
+            "Every child, including list elements and nested containers, has "
+            "one row. For scalar root, nodes is empty. Container text is empty; "
+            "scalar text is a RAW unquoted value, not JSON syntax. "
+            "Large values must be decomposed rather than truncated."
         ),
     }
-    response = router.generate_structured_data(
-        "coder",
-        [{"role": "system", "content": (
-            "Materialize exactly the canonical source record's immutable DATA "
-            "as one JSON map, list or scalar. Use actual domain values. "
-            "Do not output Java, invented APIs, worksheet wrappers, implementation "
-            "notes or transport fields. Preserve identifiers from the source "
-            "and available content. Runtime state and native Minecraft registry "
-            "mutations are separate obligations."
-        )}, {"role": "user", "content": json.dumps(task, ensure_ascii=False)}],
-        data_name="materialize_source_data_" + digest,
-        parameters=_CONFIG_SCHEMA,
-    )
-    if not isinstance(response, Mapping) or set(response) != {"json_value"}:
-        raise ValueError("SOURCE_DATA_MODEL_SCHEMA_INVALID")
-    from .typed_resources import JsonResource
-    try:
-        document = JsonResource.parse(response["json_value"]).value
-    except (TypeError, ValueError) as exc:
-        raise ValueError("SOURCE_DATA_JSON_INVALID") from exc
-    if isinstance(document, Mapping) and set(document) <= {
-        "implementation_obligations", "record", "record_ref",
-        "original_requirement", "output_contract", "production_owner",
-        "source_requirement_id", "requirement_refs", "feature_work_order",
-    }:
-        raise ValueError("SOURCE_DATA_PROMPT_TRANSPORT_NOT_DOMAIN_DATA")
-    plan = _configuration_value(
-        response["json_value"], reference, None, task=task,
-    )
-    if not plan["expression"] or not plan["java_type"]:
-        raise ValueError("SOURCE_DATA_VALUE_REQUIRED")
-    # _configuration_value validates non-null, non-empty and bounded values.
-    # Parsing the complete Java expression in a method is an independent
-    # syntax boundary, not permission to mark gameplay verified.
-    method = (
-        "private void " + unit["name"] + "() {\n"
-        "    this." + _SOURCE_TABLE + ".put(" + json.dumps(reference)
-        + ", " + plan["expression"] + ");\n"
-        "}\n"
-    )
-    _, root = _parse("class MmmSourceDataFrame {\n"
-                   "private final java.util.Map<String,Object> " + _SOURCE_TABLE
-                   + " = new java.util.LinkedHashMap<>();\n"
-                   + method + "}")
-    if root.has_error:
-        raise ValueError("SOURCE_DATA_GENERATED_JAVA_SYNTAX_INVALID")
-    return {
-        "member_source": method,
-        "statement": ("this." + _SOURCE_TABLE + ".put(" + json.dumps(reference)
-                      + ", " + plan["expression"] + ");"),
-        "data_source_sha256": hashlib.sha256(
-            response["json_value"].encode("utf-8")).hexdigest(),
-        "source_record_ref": reference,
-        "java_type": plan["java_type"],
-        "key_types": plan["key_types"],
-        "item_types": plan["item_types"],
-        "provenance": "authored_configuration_unverified",
-        "runtime_verified": False,
-    }
+    messages = [
+        {"role": "system", "content": (
+            "Create canonical immutable domain DATA, not a serialized JSON "
+            "document, Java code or a worksheet. Return root_kind, root_text "
+            "and typed nodes only. Paths are JSON Pointers: /group, /group/0, "
+            "/map/key. A map/list node has empty text. For scalar node types, "
+            "text is the literal string, base-10 number, or true/false, with "
+            "no quotation marks or embedded JSON. Give all array elements "
+            "0..n-1 and all parents; preserve identifiers and ordering. "
+            "Never fabricate supposedly verified runtime observations."
+        )},
+        {"role": "user", "content": json.dumps(task, ensure_ascii=False)},
+    ]
+    def validate(wire):
+        document = _source_data_from_nodes(wire)
+        if isinstance(document, Mapping) and set(document) <= {
+            "implementation_obligations", "record", "record_ref",
+            "original_requirement", "output_contract", "production_owner",
+            "source_requirement_id", "requirement_refs", "feature_work_order",
+        }:
+            raise ValueError("SOURCE_DATA_PROMPT_TRANSPORT_NOT_DOMAIN_DATA")
+        payload = json.dumps(
+            document, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+        plan = _configuration_value(payload, reference, None, task=task)
+        if not plan["expression"] or not plan["java_type"]:
+            raise ValueError("SOURCE_DATA_VALUE_REQUIRED")
+        method = (
+            "private void " + unit["name"] + "() {\n"
+            "    this." + _SOURCE_TABLE + ".put(" + json.dumps(reference)
+            + ", " + plan["expression"] + ");\n"
+            "}\n"
+        )
+        _, root = _parse("class MmmSourceDataFrame {\n"
+                         "private final java.util.Map<String,Object> " + _SOURCE_TABLE
+                         + " = new java.util.LinkedHashMap<>();\n"
+                         + method + "}")
+        if root.has_error:
+            raise ValueError("SOURCE_DATA_GENERATED_JAVA_SYNTAX_INVALID")
+        return {
+            "member_source": method,
+            "statement": ("this." + _SOURCE_TABLE + ".put(" + json.dumps(reference)
+                          + ", " + plan["expression"] + ");"),
+            "data_source_sha256": hashlib.sha256(payload.encode("utf-8")).hexdigest(),
+            "source_record_ref": reference,
+            "java_type": plan["java_type"],
+            "key_types": plan["key_types"],
+            "item_types": plan["item_types"],
+            "provenance": "authored_configuration_unverified",
+            "runtime_verified": False,
+        }
+    from .construction_journal import JournaledConstructionRouter
+    data_name = "materialize_source_data_nodes_" + digest
+    if isinstance(router, JournaledConstructionRouter):
+        return router.generate_validated_structured_data(
+            "coder", messages, data_name=data_name,
+            parameters=_SOURCE_DATA_NODE_SCHEMA, validate=validate)
+    return validate(router.generate_structured_data(
+        "coder", messages, data_name=data_name,
+        parameters=_SOURCE_DATA_NODE_SCHEMA))
+
 
 
 def source_data_support_members() -> tuple[str, str]:
