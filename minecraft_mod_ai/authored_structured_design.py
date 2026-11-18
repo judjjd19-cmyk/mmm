@@ -1384,6 +1384,9 @@ def _generate_concern_pages(
     *,
     state_symbols: Any = None,
     base_context: Mapping[str, Any] | None = None,
+    initial_only: bool = False,
+    initial_override: tuple[list[dict[str, Any]], list[tuple[int, dict[str, Any]]]] | None = None,
+    additional_total_override: int | None = None,
 ) -> tuple[list[dict[str, Any]], list[tuple[int, dict[str, Any]]]]:
     if not pages:
         return [], []
@@ -1423,6 +1426,12 @@ def _generate_concern_pages(
             inputs=initial_inputs, expected_count=fixed_count,
         ) if type(fixed_count) is int else None
     )
+    if initial_override is not None:
+        authored_rows, results = deepcopy(initial_override)
+        # A second phase reuses the accepted first batch, not another model
+        # generation. Cardinality is now fixed by those exact accepted rows.
+        fixed_count = len(authored_rows)
+        saved_initial = results
     if saved_initial is not None:
         results = saved_initial
         for _, value in results:
@@ -1518,6 +1527,8 @@ def _generate_concern_pages(
             request, stage=initial_stage, inputs=initial_inputs,
             pages=raw_initial_results,
         )
+    if initial_only:
+        return authored_rows, results
     # The first fixed count is one transport page, not the semantic total.
     # Continue on a zero-cardinality signal, with every page admitted to the
     # complete host ledger. Do not send all prior rows back on every call:
@@ -1568,7 +1579,11 @@ def _generate_concern_pages(
             if request.checkpoint is not None and request.feature is not None
             else None
         )
-        if type(cached_total) is int and cached_total >= 0:
+        if additional_total_override is not None:
+            if type(additional_total_override) is not int or additional_total_override < 0:
+                raise ValueError("AUTHORED_STRUCTURED_BATCHED_TOTAL_INVALID")
+            additional_total = additional_total_override
+        elif type(cached_total) is int and cached_total >= 0:
             additional_total = cached_total
         else:
             if request.budget is not None:
@@ -1869,6 +1884,107 @@ def _ordered_bounded_planning_results(
     return [completed[task] for task in tasks]
 
 
+
+def _batched_concern_additional_record_totals(
+    request: _PlannerSectionRequest,
+    initial: Mapping[str, tuple[list[dict[str, Any]], list[tuple[int, dict[str, Any]]]]],
+    order: Sequence[str],
+) -> dict[str, int]:
+    """One host-owned cardinality decision per small group of concerns.
+
+    Initial rows are already concrete and checkpointable. Independent counts
+    are grouped to avoid asking a 9B model the same 'any more?' question
+    dozens of times for a single feature. Every concern remains distinct and
+    later continuation uses its own source/identity validator.
+    """
+    from .fixed_template_generation import generate_fixed_template_value
+    from .planning_section_dependencies import SECTION_DEPENDENCIES
+    from .task_template_catalog import load_record_template
+    from .model_output_atomicity_contract import effective_structured_output_token_ceiling
+
+    active = [name for name in order if initial[name][0]]
+    if not active:
+        return {}
+    prerequisites = {
+        key: request.completed[key]
+        for key in SECTION_DEPENDENCIES.get(request.section, ())
+        if key in request.completed
+    }
+    source_request = _feature_original_source_text(request.feature) or request.prompt
+    totals: dict[str, int] = {}
+    # Three short independent counts fit the same small-model decoder budget
+    # without handing it a whole worksheet. No cardinality limit is imposed on
+    # the feature or on any concern by the transport batch size.
+    for offset in range(0, len(active), 3):
+        names = active[offset:offset + 3]
+        evidence = {
+            "original_source": source_request,
+            "section": request.section,
+            "prerequisites": prerequisites,
+            "concerns": [{
+                "concern": name,
+                "fields": DETAIL_RECORDS[request.section][name].split(),
+                "task": load_record_template(
+                    f"feature/{request.section}/{name}").get("task", ""),
+                "first_page_records": deepcopy(initial[name][0]),
+            } for name in names],
+        }
+        schema = {
+            "type": "object",
+            "properties": {
+                name: {"type": "string", "pattern": r"^(0|[1-9][0-9]{0,17})$",
+                       "maxLength": 18}
+                for name in names
+            },
+            "required": names,
+            "additionalProperties": False,
+        }
+        stage = request.section + "::batched-additional-count-v1:" + str(offset)
+        saved = (
+            request.checkpoint.load_request_design_stage(
+                request.feature, request.shared_state_variables, stage, evidence)
+            if request.checkpoint is not None and request.feature is not None
+            else None
+        )
+        if (isinstance(saved, Mapping)
+                and set(saved) == set(names)
+                and all(type(saved.get(name)) is int and saved[name] >= 0
+                        for name in names)):
+            selected = dict(saved)
+        else:
+            if request.budget is not None:
+                request.budget.consume(
+                    f"structured.{request.section}.continuation_count_batch")
+            response = generate_fixed_template_value(
+                request.router, "planner", (
+                    {"role": "system", "content": (
+                        "For each independently named concern, count ONLY the "
+                        "distinct source-required records absent from its "
+                        "already accepted first page. A missing action for a "
+                        "different concern does not imply another record here. "
+                        "Return one count per named concern; no authoring or "
+                        "continuation is delegated to the model. The host owns "
+                        "all row identity, generation and verification."
+                    )},
+                    {"role": "user", "content": json.dumps(
+                        evidence, ensure_ascii=False, sort_keys=True,
+                        default=str)},
+                ),
+                response_schema=schema,
+                enable_tools=False,
+                description="Choose batched source-owned concern continuations.",
+                output_token_ceiling=effective_structured_output_token_ceiling(schema),
+            )
+            Draft202012Validator(schema).validate(response)
+            selected = {name: int(response[name]) for name in names}
+            if request.checkpoint is not None and request.feature is not None:
+                request.checkpoint.save_request_design_stage(
+                    request.feature, request.shared_state_variables, stage,
+                    evidence, selected)
+        totals.update(selected)
+    return totals
+
+
 def _regular_section_page_results(
     request: _PlannerSectionRequest,
     indexed: Sequence[tuple[int, Sequence[str]]],
@@ -1877,20 +1993,38 @@ def _regular_section_page_results(
     *,
     allow_parallel: bool,
 ) -> list[dict[str, Any]]:
-    def run(concern: str) -> tuple[str, list[tuple[int, dict[str, Any]]]]:
-        _rows, results = _generate_concern_pages(
-            request,
-            concern,
-            pages[concern],
+    # First accept all concern values as one independent wave. Only after
+    # those values exist may the host evaluate whether any concern needs more.
+    # This prevents one count-only model call per concern (180 on a two-feature
+    # Colab production trace) without changing each concern's semantic scope.
+    slots = request.slots if allow_parallel else 1
+
+    def initial(concern: str):
+        rows, results = _generate_concern_pages(
+            request, concern, pages[concern], initial_only=True)
+        return concern, (rows, results)
+
+    first = dict(_ordered_bounded_planning_results(
+        order, initial, slots=slots,
+        stage=f"authored-section-initial-{request.section}",
+    ))
+    totals = _batched_concern_additional_record_totals(request, first, order)
+
+    def continuation(concern: str):
+        rows, results = first[concern]
+        if not rows:
+            return concern, results
+        _rows, full_results = _generate_concern_pages(
+            request, concern, pages[concern],
+            initial_override=(rows, results),
+            additional_total_override=totals[concern],
         )
-        return concern, results
+        return concern, full_results
 
     groups = _ordered_bounded_planning_results(
-        order, run,
-        slots=request.slots if allow_parallel else 1,
-        stage=f"authored-section-{request.section}",
+        order, continuation, slots=slots,
+        stage=f"authored-section-continuation-{request.section}",
     )
-
     by_index: dict[int, dict[str, Any]] = {}
     for _concern, results in groups:
         by_index.update(dict(results))
