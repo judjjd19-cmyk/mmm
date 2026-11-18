@@ -110,6 +110,65 @@ def merge_checkpoint(
                 "PLANNER_CHECKPOINT_CONTENT_INVALIDATION_CONFLICT: "
                 + ", ".join(sorted(changed)))
 
+    # Invalidation works in BOTH directions. If another kernel already
+    # accepted a complete authored design, an older kernel cannot append new
+    # partial pages into that now-finalized plan. Likewise a new content
+    # catalog invalidates every producer bound to the previous catalog.
+    if not _equal(
+        baseline.get("structured_sections"), on_disk.get("structured_sections")
+    ):
+        stale_changes = [name for name in _DESIGN_INVALIDATED
+                         if not _equal(baseline.get(name), modified.get(name))]
+        if stale_changes:
+            raise CheckpointConcurrentConflict(
+                "PLANNER_CHECKPOINT_STALE_DESIGN_PRODUCER: "
+                + ", ".join(sorted(stale_changes)))
+    if not _equal(
+        baseline.get("catalog_sha256"), on_disk.get("catalog_sha256")
+    ):
+        stale_changes = [name for name in _CONTENT_INVALIDATED
+                         if not _equal(baseline.get(name), modified.get(name))]
+        if stale_changes:
+            raise CheckpointConcurrentConflict(
+                "PLANNER_CHECKPOINT_STALE_CONTENT_PRODUCER: "
+                + ", ".join(sorted(stale_changes)))
+
+    # A completed feature/section explicitly replaces all of its transient
+    # batch pages. Do not preserve concurrently published NEW pages in that
+    # retired namespace simply because the old writer never saw their keys.
+    for owner_map, retired_maps in (
+        ("request_designs",
+         ("request_design_sections", "request_design_stages")),
+        ("request_design_sections", ("request_design_stages",)),
+    ):
+        old_owners = baseline.get(owner_map, {})
+        new_owners = modified.get(owner_map, {})
+        if not (isinstance(old_owners, Mapping)
+                and isinstance(new_owners, Mapping)):
+            continue
+        for owner_key, value in new_owners.items():
+            if _equal(old_owners.get(owner_key, _MISSING), value):
+                continue
+            prefix = (str(owner_key) + "::") if owner_map == "request_designs" else str(owner_key) + "::"
+            for retired in retired_maps:
+                before = baseline.get(retired, {})
+                current = on_disk.get(retired, {})
+                candidate = modified.get(retired, {})
+                if not all(isinstance(x, Mapping) for x in
+                           (before, current, candidate)):
+                    continue
+                new_foreign = [
+                    key for key in current
+                    if key.startswith(prefix)
+                    and not _equal(current.get(key, _MISSING),
+                                   before.get(key, _MISSING))
+                    and key not in candidate
+                ]
+                if new_foreign:
+                    raise CheckpointConcurrentConflict(
+                        "PLANNER_CHECKPOINT_RETIRED_PARTIAL_CONFLICT: "
+                        + retired + "/" + ", ".join(sorted(new_foreign)[:5]))
+
     result = deepcopy(dict(on_disk))
     for name in sorted(set(baseline) | set(modified)):
         old = baseline.get(name, _MISSING)

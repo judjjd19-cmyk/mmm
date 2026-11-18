@@ -82,3 +82,44 @@ def test_failed_content_design_publication_is_not_visible_as_completed(tmp_path,
     with pytest.raises(CheckpointConcurrentConflict):
         current.save_content_design(catalog, {"modules": ["uncommitted"]})
     assert current.load_content_design(catalog) is None
+
+
+def test_old_partial_writer_cannot_resurrect_pages_after_global_design_accepted(tmp_path, monkeypatch):
+    stale = _instance(tmp_path, monkeypatch)
+    canonical = _instance(tmp_path, monkeypatch)
+    canonical.save_sections({"state_model": {"specification": {"variables": []}}})
+    with pytest.raises(CheckpointConcurrentConflict, match="STALE_DESIGN_PRODUCER"):
+        stale.save_request_design_stage(
+            _feature("old"), (), "state_model::variables", {}, {"obsolete": True},
+        )
+    reread = _instance(tmp_path, monkeypatch)
+    assert reread.load_request_design_stage(
+        _feature("old"), (), "state_model::variables", {}) is None
+
+
+def test_old_content_writer_cannot_cross_new_catalog(tmp_path, monkeypatch):
+    stale = _instance(tmp_path, monkeypatch)
+    current = _instance(tmp_path, monkeypatch)
+    old_catalog = {"id": "original"}
+    new_catalog = {"id": "different"}
+    current.save_content_design(new_catalog, {"modules": [{"id": "new"}]})
+    with pytest.raises(CheckpointConcurrentConflict, match="STALE_CONTENT_PRODUCER"):
+        stale.save_content_design(old_catalog, {"modules": [{"id": "obsolete"}]})
+    reread = _instance(tmp_path, monkeypatch)
+    assert reread.load_content_design(new_catalog) == {
+        "modules": [{"id": "new"}],
+    }
+
+
+def test_feature_finalization_conflicts_with_unknown_concurrent_partial(tmp_path, monkeypatch):
+    feature = _feature("shared")
+    stale = _instance(tmp_path, monkeypatch)
+    fresh = _instance(tmp_path, monkeypatch)
+    fresh.save_request_design_stage(
+        feature, (), "persistence::transfer", {}, {"fresh": True},
+    )
+    with pytest.raises(CheckpointConcurrentConflict, match="RETIRED_PARTIAL_CONFLICT"):
+        stale.save_request_design(feature, (), {"persistence": {"complete": True}})
+    reread = _instance(tmp_path, monkeypatch)
+    assert reread.load_request_design_stage(
+        feature, (), "persistence::transfer", {}) == {"fresh": True}
