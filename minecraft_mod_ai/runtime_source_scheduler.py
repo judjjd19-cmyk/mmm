@@ -182,10 +182,57 @@ def _inspected_chain_candidates(
     return list(candidates.values())
 
 
+def _canonical_state_producer_candidates(
+    source_name: str, verified_state_access: Sequence[Mapping[str, Any]],
+    required_java_type: str | None,
+) -> list[dict[str, Any]]:
+    """Create a new read producer using *actual materialized* typed state ABI.
+
+    This is not a guessed state getter. The exact method declaration must
+    exist in a prior source file, and its logical state must have a canonical
+    global/server/system owner. Scoped states require a checked owner context
+    and deliberately cannot be globalized by this path.
+    """
+    from .host_typed_state_access import verified_state_accessor_symbols
+
+    if not re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$]*", source_name):
+        return []
+    owners = {
+        str(contract["owner"]): contract.get("state_owners", {})
+        for contract in verified_state_access
+        if isinstance(contract, Mapping)
+        and isinstance(contract.get("owner"), str)
+        and isinstance(contract.get("state_owners"), Mapping)
+    }
+    available = verified_state_accessor_symbols(verified_state_access)
+    options = []
+    for ref, row in available.items():
+        if not (isinstance(row, Mapping) and row.get("kind") == "METHOD"
+                and row.get("name") == "readState_" + source_name
+                and row.get("parameters") == []
+                and isinstance(row.get("owner"), str)):
+            continue
+        owner = row["owner"]
+        if owners.get(owner, {}).get(source_name) not in {"global", "server", "system"}:
+            continue
+        if required_java_type is not None and row["return_type"] != required_java_type:
+            continue
+        options.append({
+            "java_type": row["return_type"],
+            "expression": owner + "." + row["name"] + "()",
+            "source_symbol_refs": [str(ref)],
+            "provenance": "host_composed_inspected_source_unverified",
+            "key_types": {}, "item_types": [],
+            "runtime_verified": False,
+        })
+    return options
+
+
 def execute_missing_runtime_producer(
     graph: Mapping[str, Any], *,
     callback_params: Sequence[Mapping[str, Any]],
     symbols: Mapping[str, Any],
+    verified_state_access: Sequence[Mapping[str, Any]] = (),
     accepted: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Actually materialize a Java producer from inspected receiver chains.
@@ -208,8 +255,12 @@ def execute_missing_runtime_producer(
         return {"callback_params": deepcopy(list(callback_params))}
 
     def author_checked_java_producer(task, _dependencies):
-        options = _inspected_chain_candidates(
-            name, callback_params, symbols, requirement)
+        options = [
+            *_inspected_chain_candidates(
+                name, callback_params, symbols, requirement),
+            *_canonical_state_producer_candidates(
+                name, verified_state_access, requirement),
+        ]
         if not options:
             raise SourceWorkExecutionBlocked(
                 task["id"], "INSPECTED_PRODUCER_PATH_NOT_MATERIALIZABLE")
