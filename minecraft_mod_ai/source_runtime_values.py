@@ -570,6 +570,7 @@ def _schedule_missing_runtime_value(
     binding, symbols, source_records, verified_state_access=(),
     inspected_planner=None, router=None, allow_source_authoring=False,
     compiler_diagnostic="", rejected_source_expression="",
+    allow_design_data=False,
 ):
     """Execute pending source work before failing into a report-only state."""
     from .runtime_source_graph import (
@@ -602,7 +603,9 @@ def _schedule_missing_runtime_value(
             graph, callback_params=callback_params, symbols=symbols or {},
             verified_state_access=verified_state_access,
             inspected_planner=inspected_planner,
-            router=router, allow_source_authoring=allow_source_authoring)
+            router=router, allow_source_authoring=allow_source_authoring,
+            behavior=behavior, source_records=source_records,
+            allow_design_data=allow_design_data)
     except SourceWorkExecutionBlocked as exc:
         # Missing authoring evidence remains a real producer obligation.
         # Never mark it implemented just because the scheduler attempted it.
@@ -642,6 +645,14 @@ def plan_runtime_value(
     from .construction_behavior_state import _runtime_owned_state_reference
     writable = source_name in (behavior.get("runtime_state_writes") or ())
     native = _runtime_owned_state_reference(source_name)
+    runtime_owned = requires_live_observer_binding(binding)
+    provisional_design = bool(
+        not writable and not native and not runtime_owned
+        and isinstance(behavior.get("source_quote"), str)
+        and behavior.get("source_quote", "").strip()
+        and isinstance(behavior.get("requirement_id"), str)
+        and behavior.get("requirement_id", "").strip()
+    )
     if prior_plan is not None:
         if (strict_source and isinstance(prior_plan, Mapping)
                 and prior_plan.get("provenance") == "model_authored_configuration_unverified"):
@@ -665,6 +676,7 @@ def plan_runtime_value(
                     "checked_materialized_static_member_unverified",
                     "host_composed_inspected_source_unverified",
                     "host_authored_checked_source_unverified",
+                    "host_authored_design_data_unverified",
                 }):
             raise ValueError("SOURCE_RUNTIME_VALUE_REPAIR_PLAN_IDENTITY_DRIFT")
         if prior_plan["provenance"] in {
@@ -694,6 +706,34 @@ def plan_runtime_value(
             exact = unique_inspected_runtime_read(
                 source_name, callback_params, symbols or {},
                 required_java_type, binding=binding)
+            if prior_plan.get("provenance") == "host_authored_design_data_unverified":
+                from .runtime_source_scheduler import (
+                    verify_runtime_source_execution_receipt,
+                )
+                verify_runtime_source_execution_receipt(
+                    prior_plan, behavior_id=behavior_id,
+                    source_name=source_name)
+                from .host_authored_data_producer import (
+                    verify_design_source_receipt,
+                )
+                verify_design_source_receipt(
+                    prior_plan, behavior_id=behavior_id,
+                    source_name=source_name,
+                    source_requirement_id=str(
+                        behavior.get("requirement_id") or ""),
+                    original_source_quote=str(
+                        behavior.get("source_quote") or "").strip(),
+                )
+                if not provisional_design:
+                    raise ValueError(
+                        "SOURCE_RUNTIME_DESIGN_PRODUCER_NO_LONGER_READONLY")
+                # Do not use compiler errors to silently change approved
+                # game data. A Java literal lowering/compiler bug belongs
+                # to host code, not another 9B semantic design sample.
+                if compiler_diagnostic:
+                    raise ValueError(
+                        "SOURCE_RUNTIME_DESIGN_DATA_COMPILER_REPAIR_REQUIRED")
+                return dict(prior_plan)
             if prior_plan.get("provenance") == "host_authored_checked_source_unverified":
                 from .runtime_source_scheduler import (
                     verify_runtime_source_execution_receipt,
@@ -727,7 +767,8 @@ def plan_runtime_value(
                     source_records=source_records,
                     verified_state_access=verified_state_access,
                     inspected_planner=inspected_planner,
-                    router=router, allow_source_authoring=allow_source_authoring)
+                    router=router, allow_source_authoring=allow_source_authoring,
+                    allow_design_data=provisional_design)
                 if (exact["expression"] != prior_plan.get("expression")
                         or exact.get("source_symbol_refs") != prior_plan.get("source_symbol_refs")):
                     raise ValueError("SOURCE_RUNTIME_REPAIR_PRODUCER_IDENTITY_DRIFT")
@@ -753,7 +794,6 @@ def plan_runtime_value(
             }
     if binding is not None and not isinstance(binding, Mapping):
         raise ValueError("SOURCE_RUNTIME_VALUE_SEMANTIC_BINDING_INVALID")
-    runtime_owned = requires_live_observer_binding(binding)
     if (prior_plan is None and not writable and not native
             and not runtime_owned):
         preexisting = _preexisting_source_value(
@@ -789,7 +829,8 @@ def plan_runtime_value(
             source_records=source_records,
             verified_state_access=verified_state_access,
             inspected_planner=inspected_planner,
-            router=router, allow_source_authoring=allow_source_authoring)
+            router=router, allow_source_authoring=allow_source_authoring,
+            allow_design_data=provisional_design)
     allowed = ["live_runtime_read"]
     if not writable and not native and not runtime_owned and prior_plan is None:
         allowed.append("authored_configuration")
@@ -1227,6 +1268,7 @@ def verify_materialized_runtime_values(
                 if plan.get("provenance") in {
                         "host_composed_inspected_source_unverified",
                         "host_authored_checked_source_unverified",
+                        "host_authored_design_data_unverified",
                 }:
                     from .runtime_source_scheduler import (
                         verify_runtime_source_execution_receipt,
