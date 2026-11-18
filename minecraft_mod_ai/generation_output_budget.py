@@ -458,8 +458,33 @@ def apply_request_generation_budget(
     metadata = getattr(request, "metadata", {})
     if isinstance(metadata, Mapping):
         ceiling = int(metadata.get("mmm_output_token_ceiling") or 0)
-        if ceiling > 0 and not dynamic_output_budget_enabled(config):
+        dynamic = dynamic_output_budget_enabled(config)
+        if ceiling > 0 and not dynamic:
             bounded["max_tokens"] = min(bounded["max_tokens"], ceiling)
+        elif (ceiling > 0 and dynamic
+              and metadata.get("role") == "planner"
+              and getattr(request, "response_format", None) == "json"
+              and not (getattr(request, "tools", ()) or ())
+              and isinstance(getattr(request, "response_schema", None), Mapping)):
+            # A planner *data* page carries a host-proven, finite JSON
+            # schema. Unlike Java code/edit actions, it cannot produce an
+            # arbitrary-length source file. Dynamic MiMo previously ignored
+            # this proof and sent max_tokens≈30K for 1–4K-token output pages.
+            # Verify the actual projected decoder schema before honoring the
+            # cap, so a spurious small metadata value cannot truncate a valid
+            # model response or silently discard required authored records.
+            from .model_output_atomicity_contract import (
+                effective_structured_output_token_ceiling,
+            )
+            required = effective_structured_output_token_ceiling(
+                request.response_schema, absolute_ceiling=None)
+            if ceiling < required:
+                raise GenerationOutputBudgetError(
+                    "PLANNER_DECODER_OUTPUT_CEILING_BELOW_SCHEMA: "
+                    f"required={required}, requested={ceiling}"
+                )
+            bounded["max_tokens"] = min(
+                bounded["max_tokens"], ceiling)
     return bounded
 
 
