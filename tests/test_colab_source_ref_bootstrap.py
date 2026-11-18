@@ -41,3 +41,21 @@ def test_colab_bootstrap_never_reverts_to_main_implicitly():
 def test_colab_default_executes_merged_main_not_a_frozen_repair_branch():
     configuration = _cell_source('RUN_MODE = "Full"')
     assert 'REPO_REF = "main"' in configuration
+
+
+
+def test_open_colab_revalidates_current_main_before_planning_and_building():
+    """A stale open notebook cannot spend 1200 model calls using old engine code."""
+    plan = _cell_source("# @title 5. 플랜 준비")
+    build = _cell_source("# @title 6. 제작 또는 Audit")
+    ast.parse(plan)
+    ast.parse(build)
+    assert "module.assert_setup_state(" in plan
+    assert "module.assert_checkout_contains_current_main(REPO_DIR, USED_COMMIT)" in plan
+    assert plan.index("module.assert_checkout_contains_current_main(") < plan.index(
+        "session = CompleteModAISession("
+    )
+    assert "module.assert_checkout_contains_current_main(REPO_DIR, USED_COMMIT)" in build
+    assert build.index("module.assert_checkout_contains_current_main(") < build.index(
+        "session.build("
+    )
