@@ -602,9 +602,18 @@ class PlannerCheckpoint:
         self, catalog: Mapping[str, Any], design: Mapping[str, Any]
     ) -> None:
         with self._lock:
-            self._select_catalog(catalog)
-            self._data["content_design"] = deepcopy(dict(design))
-            self._write()
+            # Every other checkpoint writer rolls back its accepted in-memory
+            # state when disk publication fails. This final content-design
+            # writer must do the same: a concurrent conflict must never leave
+            # an uncommitted "completed" design available to later load calls.
+            before = deepcopy(self._data)
+            try:
+                self._select_catalog(catalog)
+                self._data["content_design"] = deepcopy(dict(design))
+                self._write()
+            except BaseException:
+                self._data = before
+                raise
 
 
 __all__ = ["PlannerCheckpoint"]

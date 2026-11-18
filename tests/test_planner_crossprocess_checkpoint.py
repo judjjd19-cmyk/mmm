@@ -67,3 +67,18 @@ def test_stale_instances_can_merge_top_level_unrelated_records(tmp_path, monkeyp
     assert replay.load_request_scope() == {"requirements": [{"requirement_id": "A"}]}
     assert replay.load_request_design_stage(
         _feature("B"), (), "persistence::updates", {}) == {"b": True}
+
+def test_failed_content_design_publication_is_not_visible_as_completed(tmp_path, monkeypatch):
+    current = _instance(tmp_path, monkeypatch)
+    catalog = {"requirements": [], "schema_version": "test-source"}
+    current._select_catalog(catalog)
+    before = current.load_content_design(catalog)
+    assert before is None
+
+    def rejected():
+        raise CheckpointConcurrentConflict("PLANNER_CHECKPOINT_CONCURRENT_FIELD_CONFLICT")
+
+    monkeypatch.setattr(current, "_write", rejected)
+    with pytest.raises(CheckpointConcurrentConflict):
+        current.save_content_design(catalog, {"modules": ["uncommitted"]})
+    assert current.load_content_design(catalog) is None
