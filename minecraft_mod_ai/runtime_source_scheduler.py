@@ -523,48 +523,6 @@ def execute_missing_runtime_producer(
     if not isinstance(name, str) or not name:
         raise ValueError("SOURCE_WORK_NAME_REQUIRED")
 
-    def has_checked_live_inputs() -> bool:
-        """Check if the selected callback can supply *any* pure real getter.
-
-        Prefer compiling from an existing inspected receiver to asking the
-        small model to classify the same runtime value. This is based on
-        bytecode/member metadata, not on a particular user prompt or name.
-        The subsequent Java expression still undergoes exact symbol checks.
-        """
-        if not isinstance(symbols, Mapping):
-            return False
-        receiver_types = {
-            str(row.get("type")) for row in callback_params
-            if isinstance(row, Mapping) and row.get("type")
-        }
-        if not receiver_types:
-            return False
-        try:
-            from .runtime_source_graph import _receiver_owners
-            owners = set().union(*(
-                _receiver_owners(owner, symbols) for owner in receiver_types
-            ))
-        except (TypeError, ValueError):
-            return False
-        from .host_rule_source_plan import RuntimeSourcePlanner
-        planner = (
-            inspected_planner
-            if isinstance(inspected_planner, RuntimeSourcePlanner)
-            and inspected_planner.symbols is symbols
-            else RuntimeSourcePlanner(symbols)
-        )
-        # The Fabric index can contain hundreds of thousands of symbols.
-        # Query the already indexed receiver members, never scan the whole
-        # classpath once per missing runtime value (quadratic cost).
-        return any(
-            isinstance(row, Mapping)
-            and row.get("kind") in {"METHOD", "FIELD"}
-            and isinstance(row.get("return_type"), str)
-            and row["return_type"] != "void"
-            for owner in owners
-            for _reference, row in planner.members.get(owner, ())
-        )
-
     def exact_design_data_owner() -> bool:
         """Resolve an unmaterialized data work item from its actual owner.
 
@@ -595,7 +553,13 @@ def execute_missing_runtime_producer(
             row for row in candidates
             if row.get("source_value_name") == name
         ]
-        return len(exact) == 1 or len(candidates) == 1
+        if len(exact) > 1:
+            raise SourceWorkExecutionBlocked(
+                "runtime_producer", "DESIGN_DATA_EXACT_SOURCE_OWNER_AMBIGUOUS")
+        # Merely sharing a requirement ID or being the only resource in a
+        # worksheet does not prove that this data record produces THIS value.
+        # Without a named source owner, require a separate semantic decision.
+        return len(exact) == 1
 
     def verified_hook(task, _dependencies):
         if not callback_params:
@@ -621,8 +585,7 @@ def execute_missing_runtime_producer(
                 if allow_design_data and exact_design_data_owner()
                 else "live_derived"
             )
-            if (allow_design_data and mode != "new_readonly_design_data"
-                    and not has_checked_live_inputs()):
+            if allow_design_data and mode != "new_readonly_design_data":
                 if not isinstance(behavior, Mapping):
                     raise SourceWorkExecutionBlocked(
                         task["id"], "DESIGN_DATA_OWNER_REQUIRED")
