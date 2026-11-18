@@ -295,3 +295,32 @@ def test_invalid_state_binding_is_not_saved_before_validation(tmp_path, monkeypa
     assert resolved.request_scope["behavior_state_bindings"]["charge"][
         "observation"] == "actual runtime observation"
     assert list(tmp_path.rglob("state-bindings/*.json"))
+
+
+
+def test_journaled_scalar_group_does_not_replay_partial_invalid_decisions(tmp_path, monkeypatch):
+    from minecraft_mod_ai.construction_journal import JournaledConstructionRouter
+
+    monkeypatch.setenv("MMM_CONSTRUCTION_BEHAVIOR_CACHE_ROOT", str(tmp_path))
+    original = plan(reads=["charge"], writes=["charge"])
+    spec = {"language": "java", "target_path": "src/main/java/example/State.java"}
+    context = {"target": {"minecraft": "26.2"}, "prerequisite_hashes": {}}
+
+    bad = new_state_decisions()
+    bad[2] = {"type": "string"}
+    bad[4] = {"default": '{"accidentally":"serialized_collection"}'}
+    first = BindingRouter(bad)
+    with pytest.raises(ValueError):
+        reconcile_behavior_state(
+            JournaledConstructionRouter(first, tmp_path, spec, context),
+            original)
+    assert not list(tmp_path.rglob("state-bindings/*.json"))
+
+    second = BindingRouter(new_state_decisions())
+    accepted = reconcile_behavior_state(
+        JournaledConstructionRouter(second, tmp_path, spec, context),
+        original)
+    assert accepted.structured_sections["state_model"]["specification"][
+        "variables"][-1]["name"] == "charge"
+    assert len(second.calls) == 3
+    assert list(tmp_path.rglob("state-bindings/*.json"))
