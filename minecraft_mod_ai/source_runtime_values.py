@@ -584,6 +584,9 @@ def plan_runtime_value(
     writable = source_name in (behavior.get("runtime_state_writes") or ())
     native = _runtime_owned_state_reference(source_name)
     if prior_plan is not None:
+        if (strict_source and isinstance(prior_plan, Mapping)
+                and prior_plan.get("provenance") == "model_authored_configuration_unverified"):
+            raise ValueError("SOURCE_RUNTIME_LEGACY_GUESSED_DATA_REJECTED")
         if (isinstance(prior_plan, Mapping)
                 and prior_plan.get("provenance") in {
                     "model_authored_configuration_unverified",
@@ -606,16 +609,45 @@ def plan_runtime_value(
                 "model_authored_configuration_unverified",
                 "bound_canonical_source_value_unverified",
         }:
-            # A javac diagnostic cannot authorize a new semantic table.
-            # Preserve the ORIGINAL authored bytes and let the real compiler
-            # report a structural error instead of silently changing data.
+            # A compiler error is never evidence for reauthoring game data.
+            # In strict production, re-read the exact materialized source
+            # and reject a stale checkpoint if the value/owner has changed.
+            if strict_source:
+                current = _preexisting_source_value(
+                    behavior, source_name, source_records, required_java_type,
+                    strict_provenance=True)
+                if (current is None
+                        or current["expression"] != prior_plan["expression"]
+                        or current["java_type"] != prior_plan["java_type"]
+                        or current.get("source_record_ref")
+                           != prior_plan.get("source_record_ref")):
+                    raise ValueError(
+                        "SOURCE_RUNTIME_REPAIR_MATERIALIZED_SOURCE_DRIFT: " + source_name)
             return dict(prior_plan)
+        if strict_source:
+            from .runtime_source_graph import (
+                RuntimeSourceWorkRequired, exact_inspected_runtime_read,
+                pending_runtime_source_work,
+            )
+            exact = exact_inspected_runtime_read(
+                source_name, callback_params, symbols or {},
+                required_java_type, binding=binding)
+            if exact is None:
+                raise RuntimeSourceWorkRequired(pending_runtime_source_work(
+                    behavior, source_name, required_java_type=required_java_type,
+                    binding=binding, inspected_callback=callback_params,
+                    source_record_refs=[
+                        row.get("record_ref") for row in source_records
+                        if isinstance(row, Mapping)
+                    ],
+                ))
+            return {
+                **exact, "name": runtime_value_method(behavior_id, source_name),
+                "source_name": source_name, "runtime_verified": False,
+            }
     if binding is not None and not isinstance(binding, Mapping):
         raise ValueError("SOURCE_RUNTIME_VALUE_SEMANTIC_BINDING_INVALID")
     runtime_owned = requires_live_observer_binding(binding)
-    if strict_source and prior_plan is not None and prior_plan.get(
-            "provenance") == "model_authored_configuration_unverified":
-        raise ValueError("SOURCE_RUNTIME_LEGACY_GUESSED_DATA_REJECTED")
     if (prior_plan is None and not writable and not native
             and not runtime_owned):
         preexisting = _preexisting_source_value(
