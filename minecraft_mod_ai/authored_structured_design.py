@@ -1942,7 +1942,6 @@ def _batched_concern_additional_record_totals(
     from .fixed_template_generation import generate_fixed_template_value
     from .planning_section_dependencies import SECTION_DEPENDENCIES
     from .task_template_catalog import load_record_template
-    from .model_output_atomicity_contract import effective_structured_output_token_ceiling
 
     active = [name for name in order if initial[name][0]]
     if not active:
@@ -2015,7 +2014,6 @@ def _batched_concern_additional_record_totals(
                 response_schema=schema,
                 enable_tools=False,
                 description="Choose batched source-owned concern continuations.",
-                output_token_ceiling=effective_structured_output_token_ceiling(schema),
             )
             Draft202012Validator(schema).validate(response)
             selected = {name: int(response[name]) for name in names}
