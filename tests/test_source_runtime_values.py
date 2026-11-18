@@ -1093,3 +1093,73 @@ def test_source_receipt_rejects_invalid_recorded_producer_plan_before_java_trave
             source, [b], required_manifest={"b1": ["assigned_table"]},
             required_plans=plans,
         )
+
+
+
+def test_canonical_source_value_needs_no_second_model_inference():
+    """Source-owned typed data is compiled directly, not re-invented by 9B."""
+    from minecraft_mod_ai.source_runtime_values import plan_runtime_value
+
+    class NeverGenerate:
+        def generate_structured_data(self, *args, **kwargs):
+            raise AssertionError("already-authored source data must not be regenerated")
+
+    original = {
+        "behavior_id": "rule-1", "requirement_id": "req-1",
+        "source_quote": "Use a prepared collection",
+        "intent": "Consume the source", "effects": "Apply data",
+        "runtime_state_reads": ["collection"], "runtime_state_writes": [],
+    }
+    materialized = [{
+        "record_ref": "resources_and_ui.data_resources[2]",
+        "record": {
+            "source_requirement_id": "req-1",
+            "source_value_name": "collection",
+            "source_value": {"items": ["source-one", "source-two"]},
+        },
+    }]
+    result = plan_runtime_value(
+        NeverGenerate(), behavior=original, source_name="collection",
+        callback_params=[{"name": "world", "type": "example.World"}],
+        source_records=materialized, required_java_type="java.util.Map",
+    )
+    assert result["java_type"] == "java.util.Map"
+    assert result["provenance"] == "bound_canonical_source_value_unverified"
+    assert result["source_record_ref"] == "resources_and_ui.data_resources[2]"
+    assert '"source-one"' in result["expression"]
+    assert result["runtime_verified"] is False
+
+
+def test_canonical_value_binding_rejects_ambiguous_and_wrong_source_owners():
+    from minecraft_mod_ai.source_runtime_values import plan_runtime_value
+
+    class NeverGenerate:
+        def generate_structured_data(self, *args, **kwargs):
+            raise AssertionError("bad source evidence must not become a model guess")
+
+    b = {
+        "behavior_id": "rule-1", "requirement_id": "req-1",
+        "source_quote": "Use configured rate",
+        "intent": "Apply", "effects": "Apply",
+        "runtime_state_reads": ["rate"], "runtime_state_writes": [],
+    }
+    entry = {
+        "record_ref": "resources_and_ui.data_resources[0]",
+        "record": {
+            "source_requirement_id": "req-1",
+            "source_value_name": "rate", "source_value": 42,
+        },
+    }
+    with pytest.raises(ValueError, match="MULTIPLE_OWNERS"):
+        plan_runtime_value(
+            NeverGenerate(), behavior=b, source_name="rate",
+            callback_params=[], source_records=[
+                entry, {**entry, "record_ref": "resources_and_ui.data_resources[1]"}],
+        )
+    with pytest.raises(ValueError, match="OWNER_MISMATCH"):
+        plan_runtime_value(
+            NeverGenerate(), behavior=b, source_name="rate",
+            callback_params=[], source_records=[{
+                **entry, "record": {**entry["record"], "source_requirement_id": "req-2"},
+            }],
+        )
