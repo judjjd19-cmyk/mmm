@@ -565,6 +565,47 @@ def _preexisting_source_value(
     }
 
 
+def _schedule_missing_runtime_value(
+    *, behavior, source_name, callback_params, required_java_type,
+    binding, symbols, source_records,
+):
+    """Execute pending source work before failing into a report-only state."""
+    from .runtime_source_graph import (
+        RuntimeSourceWorkRequired, pending_runtime_source_work,
+    )
+    from .runtime_source_scheduler import (
+        SourceWorkExecutionBlocked, execute_missing_runtime_producer,
+    )
+
+    graph = pending_runtime_source_work(
+        behavior, source_name, required_java_type=required_java_type,
+        binding=binding, inspected_callback=callback_params,
+        source_record_refs=[
+            row.get("record_ref") for row in source_records
+            if isinstance(row, Mapping)
+        ],
+    )
+    try:
+        execution = execute_missing_runtime_producer(
+            graph, callback_params=callback_params, symbols=symbols or {})
+    except SourceWorkExecutionBlocked as exc:
+        # Missing authoring evidence remains a real producer obligation.
+        # Never mark it implemented just because the scheduler attempted it.
+        graph["blocking_reason"] = exc.reason
+        raise RuntimeSourceWorkRequired(graph) from exc
+    plan = dict(execution["last_result"])
+    if not plan.get("expression") or not plan.get("source_symbol_refs"):
+        raise ValueError("SOURCE_WORK_MATERIALIZED_EXPRESSION_REQUIRED")
+    return {
+        **plan,
+        "source_work_receipt": execution,
+        "name": runtime_value_method(
+            str(behavior["behavior_id"]), source_name),
+        "source_name": source_name,
+        "runtime_verified": False,
+    }
+
+
 def plan_runtime_value(
     router, *, behavior: Mapping, source_name: str, callback_params,
     binding=None, source_records=(), compiler_diagnostic="",
@@ -604,6 +645,7 @@ def plan_runtime_value(
                     "bound_canonical_source_value_unverified",
                     "checked_callback_member_type_unverified",
                     "checked_materialized_static_member_unverified",
+                    "host_composed_inspected_source_unverified",
                 }):
             raise ValueError("SOURCE_RUNTIME_VALUE_REPAIR_PLAN_IDENTITY_DRIFT")
         if prior_plan["provenance"] in {
@@ -633,6 +675,17 @@ def plan_runtime_value(
             exact = unique_inspected_runtime_read(
                 source_name, callback_params, symbols or {},
                 required_java_type, binding=binding)
+            if prior_plan.get("provenance") == "host_composed_inspected_source_unverified":
+                exact = _schedule_missing_runtime_value(
+                    behavior=behavior, source_name=source_name,
+                    callback_params=callback_params,
+                    required_java_type=required_java_type,
+                    binding=binding, symbols=symbols,
+                    source_records=source_records)
+                if (exact["expression"] != prior_plan.get("expression")
+                        or exact.get("source_symbol_refs") != prior_plan.get("source_symbol_refs")):
+                    raise ValueError("SOURCE_RUNTIME_REPAIR_PRODUCER_IDENTITY_DRIFT")
+                return exact
             if exact is None:
                 raise RuntimeSourceWorkRequired(pending_runtime_source_work(
                     behavior, source_name, required_java_type=required_java_type,
@@ -682,14 +735,12 @@ def plan_runtime_value(
                 **exact, "name": runtime_value_method(behavior_id, source_name),
                 "source_name": source_name, "runtime_verified": False,
             }
-        raise RuntimeSourceWorkRequired(pending_runtime_source_work(
-            behavior, source_name, required_java_type=required_java_type,
-            binding=binding, inspected_callback=callback_params,
-            source_record_refs=[
-                row.get("record_ref") for row in source_records
-                if isinstance(row, Mapping)
-            ],
-        ))
+        return _schedule_missing_runtime_value(
+            behavior=behavior, source_name=source_name,
+            callback_params=callback_params,
+            required_java_type=required_java_type,
+            binding=binding, symbols=symbols,
+            source_records=source_records)
     allowed = ["live_runtime_read"]
     if not writable and not native and not runtime_owned and prior_plan is None:
         allowed.append("authored_configuration")
