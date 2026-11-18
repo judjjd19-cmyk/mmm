@@ -675,6 +675,97 @@ def _structured_rows(
     return tuple(result)
 
 
+def _typed_sync_recipient_scope(
+    row: Mapping[str, Any],
+    declared: Mapping[str, Mapping[str, Any]],
+) -> str | None:
+    """Distinguish authorized state packets from source-owned sync work.
+
+    The worksheet's `recipients` field is free-form design metadata, not a
+    verified network packet. Only exact canonical owner/all recipients can
+    authorize transport. A player-owned variable addressed to the canonical
+    recipient type "player" is safely restricted to the receiving player's
+    *own* state; it never broadcasts. Other named service/UI recipients
+    remain source implementation work, not fabricated network packets.
+    """
+    import re
+
+    state_key = row.get("state")
+    if not isinstance(state_key, str) or not state_key.strip():
+        raise ValueError("TYPED_NETWORK_SYNC_STATE_REQUIRED")
+    state_key = state_key.strip()
+    raw = row.get("recipients")
+    recipients = (
+        (raw.strip(),)
+        if isinstance(raw, str) and raw.strip()
+        else tuple(raw)
+        if isinstance(raw, (list, tuple))
+        else ()
+    )
+    if not recipients or any(not isinstance(x, str) or not x.strip()
+                             for x in recipients):
+        raise ValueError(
+            f"TYPED_NETWORK_SYNC_RECIPIENT_UNSUPPORTED: {state_key!r}"
+        )
+    recipients = tuple(x.strip() for x in recipients)
+    valid_names = all(
+        re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", item)
+        for item in recipients
+    )
+    if not valid_names or len(set(recipients)) != len(recipients):
+        raise ValueError(
+            f"TYPED_NETWORK_SYNC_RECIPIENT_UNSUPPORTED: {state_key!r}"
+        )
+    if state_key not in declared:
+        if recipients in (("owner",), ("all",)):
+            # An explicit packet policy cannot refer to nonexistent state.
+            raise ValueError(
+                f"TYPED_NETWORK_SYNC_UNDECLARED_STATE: {state_key!r}"
+            )
+        # The native/API producer is not known to the typed state backend.
+        return None
+
+    owner = str(declared[state_key].get("owner") or "").strip()
+    if recipients == ("player",) and owner == "player":
+        # Narrow the recipient to this state's owning player, not arbitrary
+        # players. This is derived from *canonical state ownership*, not a
+        # model-selected Java API or an inferred game rule.
+        recipients = ("owner",)
+
+    if recipients == ("owner",):
+        if owner != "player":
+            if owner in {"server", "system", "global"}:
+                raise ValueError(
+                    f"TYPED_NETWORK_SYNC_RECIPIENT_UNSUPPORTED: {state_key!r}"
+                )
+            raise ValueError(
+                "TYPED_NETWORK_SYNC_OWNER_UNSUPPORTED: "
+                + state_key + " (" + owner + ") needs a verified scoped "
+                "owner-identity/membership transport"
+            )
+        return "owner"
+    if recipients == ("all",):
+        if owner not in {"server", "system", "global"}:
+            if owner == "player":
+                raise ValueError(
+                    f"TYPED_NETWORK_SYNC_RECIPIENT_UNSUPPORTED: {state_key!r}"
+                )
+            raise ValueError(
+                "TYPED_NETWORK_SYNC_OWNER_UNSUPPORTED: "
+                + state_key + " (" + owner + ") needs a verified scoped "
+                "owner-identity/membership transport"
+            )
+        return "all"
+
+    if any(item in {"owner", "all"} for item in recipients):
+        raise ValueError(
+            f"TYPED_NETWORK_SYNC_RECIPIENT_UNSUPPORTED: {state_key!r}"
+        )
+    # Specific service or UI identities have no exact packet/ownership ABI.
+    # They remain source work; treating them as 'all' leaks player state.
+    return None
+
+
 def _network_payload_guard(field: str, type_name: str) -> str:
     literal = json.dumps(field, ensure_ascii=True)
     if type_name in {"int", "long", "double"}:
@@ -784,49 +875,11 @@ def _network_policy_files(
                     f"TYPED_NETWORK_SYNC_RECORD_INVALID: synchronization[{index}]"
                 )
             state_key = str(row.get("state") or "").strip()
-            recipients = row.get("recipients")
-            # Design worksheets have used both scalar recipient labels and
-            # homogeneous recipient lists. Accept only the exact transport
-            # authority labels; descriptive prose never grants permission.
-            recipient_tuple = (
-                (recipients.strip(),)
-                if isinstance(recipients, str)
-                else tuple(recipients)
-                if isinstance(recipients, Sequence)
-                and not isinstance(recipients, (bytes, bytearray))
-                else ()
-            )
-            if recipient_tuple not in (("owner",), ("all",)):
-                # A canonical field with unknown recipients is an invalid
-                # network authorization; a free-form service-to-service row
-                # is a logical synchronization description, not a packet.
-                if state_key in declared:
-                    raise ValueError(
-                        f"TYPED_NETWORK_SYNC_RECIPIENT_UNSUPPORTED: {state_key!r}"
-                    )
+            # Classify worksheet descriptions against actual typed ownership.
+            # A non-packet row must be implemented by a separate source job.
+            scope = _typed_sync_recipient_scope(row, declared)
+            if scope is None:
                 continue
-            if state_key not in declared:
-                raise ValueError(
-                    f"TYPED_NETWORK_SYNC_UNDECLARED_STATE: {state_key!r}"
-                )
-            owner = str(declared[state_key].get("owner") or "").strip()
-            if owner == "player":
-                if recipient_tuple != ("owner",):
-                    raise ValueError(
-                        f"TYPED_NETWORK_SYNC_RECIPIENT_UNSUPPORTED: {state_key!r}"
-                    )
-            elif owner in {"global", "server", "system"}:
-                if recipient_tuple != ("all",):
-                    raise ValueError(
-                        f"TYPED_NETWORK_SYNC_RECIPIENT_UNSUPPORTED: {state_key!r}"
-                    )
-            else:
-                raise ValueError(
-                    "TYPED_NETWORK_SYNC_OWNER_UNSUPPORTED: "
-                    + state_key + " (" + owner + ") needs a verified scoped "
-                    "owner-identity/membership transport; a player UUID alone "
-                    "cannot authorize this state."
-                )
             requested.add(state_key)
         if not requested:
             # All rows describe semantic synchronization rather than packet
