@@ -284,3 +284,45 @@ def test_new_design_producer_cannot_be_mutated_through_callback_codegen():
         required_manifest=manifest, required_plans=planned)
     assert valid["runtime_verified"] is False
     assert len(valid["producers"]) == 1
+
+
+
+def test_invalid_multiplied_data_pages_never_poison_durable_source_journal(tmp_path):
+    """Only whole checked source values are checkpointed, never partial pages."""
+    from minecraft_mod_ai.construction_journal import JournaledConstructionRouter
+    spec = {"language": "java",
+            "target_path": "src/main/java/example/Feature.java"}
+    context = {"target": {"minecraft": "26.2"},
+               "prerequisite_hashes": {}}
+    behavior = _behavior()
+    args = dict(
+        behavior=behavior, source_name="phase_table",
+        callback_params=_params(), symbols={}, strict_source=True,
+        allow_source_authoring=True, required_java_type="java.util.Map",
+    )
+    broken = JournaledConstructionRouter(
+        DesignRouter(root_text='{"not":"a valid root"}'),
+        tmp_path, spec, context)
+    with pytest.raises(RuntimeSourceWorkRequired):
+        plan_runtime_value(broken, **args)
+    # The producer-classification decision was valid, but the data TREE
+    # never reached a validated aggregate and must not enter the journal.
+    assert len(broken.rows) == 1
+
+    valid_transport = DesignRouter()
+    fresh = JournaledConstructionRouter(
+        valid_transport, tmp_path, spec, context)
+    plan = plan_runtime_value(fresh, **args)
+    assert plan["design_source_receipt"]["source_value"] == {
+        "alpha": 2, "beta": 17}
+    assert len(fresh.rows) == 2
+    assert not any(name.startswith("runtime_producer_source_class_")
+                   for name in valid_transport.calls)
+
+    class NoInference:
+        def generate_structured_data(self, *args, **kwargs):
+            raise AssertionError("Canonical source tree must be replayed")
+    replay = JournaledConstructionRouter(
+        NoInference(), tmp_path, spec, context)
+    assert plan_runtime_value(replay, **args) == plan
+    assert replay.position == 2
