@@ -537,6 +537,18 @@ def execute_missing_runtime_producer(
         if not options:
             raise SourceWorkExecutionBlocked(
                 task["id"], "INSPECTED_PRODUCER_PATH_NOT_MATERIALIZABLE")
+        pinned = graph.get("binding")
+        pinned_ref = (pinned.get("verified_symbol_ref")
+                      if isinstance(pinned, Mapping) else None)
+        if pinned_ref is not None:
+            if not isinstance(pinned_ref, str) or not pinned_ref:
+                raise SourceWorkExecutionBlocked(
+                    task["id"], "VERIFIED_SOURCE_SYMBOL_REF_INVALID")
+            options = [row for row in options
+                       if pinned_ref in row.get("source_symbol_refs", ())]
+            if not options:
+                raise SourceWorkExecutionBlocked(
+                    task["id"], "VERIFIED_SOURCE_SYMBOL_REF_NOT_USED")
         if len(options) != 1:
             raise SourceWorkExecutionBlocked(
                 task["id"], "INSPECTED_PRODUCER_PATH_AMBIGUOUS")
