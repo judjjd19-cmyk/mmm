@@ -229,3 +229,68 @@ def test_compiler_repair_reuses_exact_inspected_member_without_reauthoring():
             callback_params=params,
             symbols={"demo.World": {"kind": "CLASS", "owner": "demo.World"}},
             prior_plan=initial, required_java_type="long", strict_source=True)
+
+
+
+def test_materialized_static_source_with_exact_callback_signature_is_host_bound():
+    from minecraft_mod_ai.runtime_source_graph import unique_inspected_runtime_read
+    symbols = {
+        "demo.World": {"kind": "CLASS", "owner": "demo.World"},
+        "demo.OwnedData": {
+            "kind": "CLASS", "owner": "demo.OwnedData",
+            "provenance": "materialized_source",
+            "source_path": "src/main/java/demo/OwnedData.java",
+            "source_hash": "a" * 64,
+        },
+        "ownedRate": {
+            "kind": "METHOD", "owner": "demo.OwnedData",
+            "name": "getRequiredRate", "access": 9, "static": True,
+            "return_type": "long", "parameters": ["demo.World"],
+        },
+    }
+    result = plan_runtime_value(
+        NoInference(), behavior=behavior(runtime_state_reads=["required_rate"]),
+        source_name="required_rate",
+        callback_params=[{"name": "world", "type": "demo.World"}],
+        symbols=symbols, strict_source=True, required_java_type="long")
+    assert result["expression"] == "demo.OwnedData.getRequiredRate(world)"
+    assert result["java_type"] == "long"
+    assert result["provenance"] == "checked_materialized_static_member_unverified"
+
+    # A source path or a guessed class name is not itself a verified owner.
+    unverified = dict(symbols)
+    unverified["demo.OwnedData"] = {
+        "kind": "CLASS", "owner": "demo.OwnedData"}
+    with pytest.raises(RuntimeSourceWorkRequired):
+        plan_runtime_value(
+            NoInference(),
+            behavior=behavior(runtime_state_reads=["required_rate"]),
+            source_name="required_rate",
+            callback_params=[{"name": "world", "type": "demo.World"}],
+            symbols=unverified, strict_source=True, required_java_type="long")
+
+
+def test_ambiguous_cross_module_getters_become_pending_source_work():
+    from minecraft_mod_ai.runtime_source_graph import unique_inspected_runtime_read
+    symbols = {
+        "demo.World": {"kind": "CLASS", "owner": "demo.World"},
+    }
+    for owner in ("demo.First", "demo.Second"):
+        symbols[owner] = {
+            "kind": "CLASS", "owner": owner,
+            "provenance": "materialized_source",
+            "source_path": "src/main/java/" + owner.replace(".", "/") + ".java",
+            "source_hash": "b" * 64,
+        }
+        symbols[owner + "#getConfiguredValue"] = {
+            "kind": "METHOD", "owner": owner,
+            "name": "getConfiguredValue", "access": 9, "static": True,
+            "parameters": [], "return_type": "long",
+        }
+    assert unique_inspected_runtime_read(
+        "configured_value", [], symbols, required_java_type="long") is None
+    with pytest.raises(RuntimeSourceWorkRequired):
+        plan_runtime_value(
+            NoInference(), behavior=behavior(runtime_state_reads=["configured_value"]),
+            source_name="configured_value", callback_params=[],
+            symbols=symbols, strict_source=True, required_java_type="long")
