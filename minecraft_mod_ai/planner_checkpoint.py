@@ -245,6 +245,11 @@ class PlannerCheckpoint:
             "content_progress": {},
             "content_design": None,
         }
+        # Capture the precise version this instance read, not merely the
+        # current in-memory dictionary. Other kernels may publish independent
+        # feature pages before this instance reaches its next save.
+        self._disk_snapshot = deepcopy(self._data)
+        self._disk_present = False
         if self.enabled:
             try:
                 saved = json.loads(self.path.read_text(encoding="utf-8"))
@@ -256,6 +261,8 @@ class PlannerCheckpoint:
                 and saved.get("identity_sha256") == self._key
             ):
                 self._data.update(saved)
+                self._disk_snapshot = deepcopy(self._data)
+                self._disk_present = True
             else:
                 # Reuse an expensive v1 design only when its original
                 # content-addressed identity is proven and no planner owner
@@ -276,23 +283,53 @@ class PlannerCheckpoint:
     def _write(self) -> None:
         if not self.enabled:
             return
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = self.path.with_name(
-            "." + self.path.name + "." + uuid.uuid4().hex + ".tmp"
+        from .checkpoint_transaction import (
+            CheckpointConcurrentConflict,
+            checkpoint_file_lock,
+            merge_checkpoint,
         )
-        try:
-            with temporary.open("w", encoding="utf-8") as handle:
-                json.dump(
-                    self._data, handle, sort_keys=True, ensure_ascii=False,
-                    separators=(",", ":"), allow_nan=False,
-                )
-                handle.write("\n")
-            # Serialization and file staging may be slow. Only the final rename
-            # shares the cancellation lock, so cancellation can finish promptly.
-            with model_execution_publication():
-                os.replace(temporary, self.path)
-        finally:
-            temporary.unlink(missing_ok=True)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with checkpoint_file_lock(self.path):
+            if self.path.exists():
+                if self.path.is_symlink() or not self.path.is_file():
+                    raise CheckpointConcurrentConflict(
+                        "PLANNER_CHECKPOINT_SOURCE_NOT_REGULAR_FILE")
+                try:
+                    observed = json.loads(self.path.read_text(encoding="utf-8"))
+                except (OSError, ValueError, UnicodeError) as exc:
+                    raise CheckpointConcurrentConflict(
+                        "PLANNER_CHECKPOINT_DISK_CORRUPT") from exc
+                if not isinstance(observed, dict):
+                    raise CheckpointConcurrentConflict(
+                        "PLANNER_CHECKPOINT_DISK_CORRUPT")
+            else:
+                if self._disk_present:
+                    raise CheckpointConcurrentConflict(
+                        "PLANNER_CHECKPOINT_DISAPPEARED")
+                observed = deepcopy(self._disk_snapshot)
+
+            merged = merge_checkpoint(
+                self._disk_snapshot, self._data, observed,
+            )
+            temporary = self.path.with_name(
+                "." + self.path.name + "." + uuid.uuid4().hex + ".tmp"
+            )
+            try:
+                with temporary.open("w", encoding="utf-8") as handle:
+                    json.dump(
+                        merged, handle, sort_keys=True, ensure_ascii=False,
+                        separators=(",", ":"), allow_nan=False,
+                    )
+                    handle.write("\n")
+                # Serialize/cross-check under the OS lock; publish only after
+                # both local and foreign accepted records are preserved.
+                with model_execution_publication():
+                    os.replace(temporary, self.path)
+            finally:
+                temporary.unlink(missing_ok=True)
+            self._data = merged
+            self._disk_snapshot = deepcopy(merged)
+            self._disk_present = True
 
     def load_sections(self) -> dict[str, Any] | None:
         value = self._data.get("structured_sections")

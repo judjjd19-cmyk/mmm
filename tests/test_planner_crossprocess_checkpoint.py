@@ -1,0 +1,69 @@
+"""Actual stale-kernel checkpoint writes must not erase accepted source work."""
+from __future__ import annotations
+
+import pytest
+
+from minecraft_mod_ai.planner_checkpoint import PlannerCheckpoint
+from minecraft_mod_ai.checkpoint_transaction import CheckpointConcurrentConflict
+
+
+def _instance(tmp_path, monkeypatch):
+    monkeypatch.setenv("MMM_PLAN_CHECKPOINT_DIR", str(tmp_path))
+    monkeypatch.setattr(
+        "minecraft_mod_ai.planner_checkpoint._planner_contract_fingerprint",
+        lambda: "source-code-owner-fingerprint",
+    )
+    return PlannerCheckpoint(prompt="Build a reusable gameplay engine", model_id="test-model")
+
+
+def _feature(name):
+    return {"requirement_id": name, "statement": "Preserve " + name}
+
+
+def test_two_stale_instances_merge_independent_source_pages(tmp_path, monkeypatch):
+    a = _instance(tmp_path, monkeypatch)
+    b = _instance(tmp_path, monkeypatch)
+    f1, f2 = _feature("a"), _feature("b")
+    a.save_request_design_stage(f1, (), "state_model::variables", {}, {"a": 1})
+    b.save_request_design_stage(f2, (), "persistence::transfer", {}, {"b": 2})
+    replay = _instance(tmp_path, monkeypatch)
+    assert replay.load_request_design_stage(f1, (), "state_model::variables", {}) == {"a": 1}
+    assert replay.load_request_design_stage(f2, (), "persistence::transfer", {}) == {"b": 2}
+    # The second kernel now includes the first kernel's accepted work.
+    assert b.load_request_design_stage(f1, (), "state_model::variables", {}) == {"a": 1}
+
+
+def test_two_stale_instances_cannot_overwrite_same_source_row(tmp_path, monkeypatch):
+    a = _instance(tmp_path, monkeypatch)
+    b = _instance(tmp_path, monkeypatch)
+    f = _feature("same")
+    a.save_request_design_stage(f, (), "state_model::variables", {}, {"value": "original"})
+    with pytest.raises(CheckpointConcurrentConflict, match="CONCURRENT_RECORD_CONFLICT"):
+        b.save_request_design_stage(
+            f, (), "state_model::variables", {}, {"value": "contradiction"})
+    replay = _instance(tmp_path, monkeypatch)
+    assert replay.load_request_design_stage(f, (), "state_model::variables", {}) == {
+        "value": "original",
+    }
+
+
+def test_conflicting_global_design_invalidation_cannot_revive_stale_work(tmp_path, monkeypatch):
+    a = _instance(tmp_path, monkeypatch)
+    b = _instance(tmp_path, monkeypatch)
+    a.save_request_design_stage(_feature("created"), (), "state_model::variables", {}, {"a": 1})
+    with pytest.raises(CheckpointConcurrentConflict, match="DESIGN_INVALIDATION_CONFLICT"):
+        b.save_sections({"state_model": {"specification": {}}})
+    replay = _instance(tmp_path, monkeypatch)
+    assert replay.load_request_design_stage(
+        _feature("created"), (), "state_model::variables", {}) == {"a": 1}
+
+
+def test_stale_instances_can_merge_top_level_unrelated_records(tmp_path, monkeypatch):
+    a = _instance(tmp_path, monkeypatch)
+    b = _instance(tmp_path, monkeypatch)
+    a.save_request_scope({"requirements": [{"requirement_id": "A"}]})
+    b.save_request_design_stage(_feature("B"), (), "persistence::updates", {}, {"b": True})
+    replay = _instance(tmp_path, monkeypatch)
+    assert replay.load_request_scope() == {"requirements": [{"requirement_id": "A"}]}
+    assert replay.load_request_design_stage(
+        _feature("B"), (), "persistence::updates", {}) == {"b": True}
