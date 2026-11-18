@@ -523,6 +523,43 @@ def execute_missing_runtime_producer(
     if not isinstance(name, str) or not name:
         raise ValueError("SOURCE_WORK_NAME_REQUIRED")
 
+    def has_checked_live_inputs() -> bool:
+        """Check if the selected callback can supply *any* pure real getter.
+
+        Prefer compiling from an existing inspected receiver to asking the
+        small model to classify the same runtime value. This is based on
+        bytecode/member metadata, not on a particular user prompt or name.
+        The subsequent Java expression still undergoes exact symbol checks.
+        """
+        if not isinstance(symbols, Mapping):
+            return False
+        receiver_types = {
+            str(row.get("type")) for row in callback_params
+            if isinstance(row, Mapping) and row.get("type")
+        }
+        if not receiver_types:
+            return False
+        try:
+            from .runtime_source_graph import _receiver_owners
+            owners = set().union(*(
+                _receiver_owners(owner, symbols) for owner in receiver_types
+            ))
+        except (TypeError, ValueError):
+            return False
+        return any(
+            isinstance(row, Mapping)
+            and row.get("kind") in {"METHOD", "FIELD"}
+            and row.get("owner") in owners
+            and bool(int(row.get("access") or 0) & 1)
+            and not row.get("static")
+            and not bool(int(row.get("access") or 0) & 8)
+            and not row.get("throws")
+            and (row.get("kind") == "FIELD" or not row.get("parameters"))
+            and isinstance(row.get("return_type"), str)
+            and row["return_type"] != "void"
+            for row in symbols.values()
+        )
+
     def verified_hook(task, _dependencies):
         if not callback_params:
             raise SourceWorkExecutionBlocked(
@@ -543,7 +580,7 @@ def execute_missing_runtime_producer(
             # bounded source WORK class; the host enforces ABI ownership and
             # the Java compiler for both paths.
             mode = "live_derived"
-            if allow_design_data:
+            if allow_design_data and not has_checked_live_inputs():
                 if not isinstance(behavior, Mapping):
                     raise SourceWorkExecutionBlocked(
                         task["id"], "DESIGN_DATA_OWNER_REQUIRED")
