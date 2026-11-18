@@ -285,9 +285,10 @@ def test_source_data_pages_must_progress_and_preserve_root():
     for pages in values:
         class Router:
             def __init__(self, rows):
-                self.rows=iter(rows)
+                self.rows=rows
             def generate_structured_data(self, role, messages, *, data_name, parameters):
-                return next(self.rows)
+                page = int(data_name.rsplit("_page_", 1)[1])
+                return self.rows[page]
         with pytest.raises(ValueError):
             materialize_source_data(Router(pages), _unit(),
                 original_requirement="Preserve source data")
