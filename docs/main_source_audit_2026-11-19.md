@@ -26,10 +26,49 @@ The source inventory at the start of this review consisted of **741 production P
 
 ## Not yet demonstrated
 
-- Full semantic/path coverage of all 741 Python source files, including dynamic imports and all catch/rollback branches. A broad exception inventory is only a *candidate* source review list; it cannot be treated as a bug count.
+- Full semantic/path coverage of all 1,630 tracked Python source files, including dynamic imports and all catch/rollback branches. A broad exception inventory is only a *candidate* source review list; it cannot be treated as a bug count.
 - Full source effect ownership across content expansion, state transfer, client/server authority, registries, network sync, GUI, asset rendering, JVM repair, and runtime gameplay for **arbitrary** requests.
 - Successful fresh full-system execution using the actual MiMo 9B model, generated Fabric Java and resources, Gradle build, Minecraft/Fabric GameTest and gameplay assertions.
 - Performance improvements measured on real 1,203-call Colab workloads. Fewer schema-page calls and corrected bounded decoder policy are code changes, **not** real-world speed guarantees.
 - Real model accuracy, semantics or native runtime observation cannot be established from AST parsing, Python unit checks, or an isolated JVM probe.
 
 **Verdict: source review and repair are ongoing.** A test passing, a successful hash calculation, or a static scan does not close any of the unverified release gates above.
+
+## Expanded complete tracked-file inventory (2026-11-19)
+
+The earlier 741-file figure above was the initially scoped production-source-only pass. This second pass enumerated **all 2,446 Git-tracked files at `93a144f4`**, including tests, notebooks, templates, workflows and tools, rather than silently excluding nonproduction files. A tracked-file inventory was built with relative path, actual SHA256, length, and source-structure metadata. The results below are **static inventory / syntax evidence, not complete semantic proof for every function**:
+
+| Coverage | Actual observation |
+| --- | --- |
+| All tracked files | 2,446 file contents were read / individually hashed |
+| Python | 1,630 files, 392,374 lines; AST parsed; 17,085 function definitions, 1,345 classes; zero parser failures |
+| YAML / YML | 614 + 44 = 658 files; all parsed with PyYAML `safe_load`; no parse failures |
+| JSON / notebook | 18 JSON and 2 notebook files; all parsed without duplicate-key/JSON exceptions |
+| High-risk syntax/name lint | Ruff F82/F811/F601/F602/E9: 2 F811 redefinition warnings; **zero F82 undefined-name reports** |
+| Bugbear inspection queue | 145 diagnostics: 64 B023 closure warnings, 42 B905 missing explicit `zip(strict=)`, 13 B904 exception-chain warnings, others; every diagnostic is **not** automatically a real defect |
+| Candidate exception handlers | 201 broad/early-return catch sites detected by AST; reasons include expected diagnostic fallback and real code risk, requiring manual path-by-path review |
+| Archive extraction | 4 `extractall` calls; inspected paths carry preceding member validation, **not** claimed to be penetration-tested |
+| Completion of model/Java/Gradle/Minecraft runtime | **Not verified** by static inspections |
+
+The custom YAML duplicate-key probe reported a merge-key tag in `templates/minecraft/dimension/registry.yaml`. Its own loader lacked YAML merge-key support: this was a **probe defect**, not source corruption. Confirmed by successful standard `yaml.safe_load`.
+
+### New source failures and repairs from the expanded review
+
+8. **Retired Gradle constant imports break executable resource inventory:** `download_resources.py` imported non-existent `GRADLE_VERSION`, `GRADLE_URL`, `GRADLE_SHA256` from `runner.py`. It now resolves the immutable HOST platform and its target-specific Gradle distribution. Executed directly with the default HOST target and observed Minecraft 26.2 / Gradle 9.5.1.
+9. **Real item recipe generation TypeError:** `extended_content_generator._item_resources` contained an expression `+ "\\n"` detached from the recipe value assignment; the unary plus on a string failed whenever an ingredients list was present. It now writes the text with a trailing newline; direct function invocation materialized parseable recipe JSON.
+10. **Single-job artifact graph bypassed self-dependency validation:** `artifact_graph_executor.execute_artifact_graph` now rejects same-job `requires ∩ produces` and duplicate outputs before its single-job fast path, not just during approval-time validation.
+11. **Silent type/arity loss:** several construction/Typed PlanIR/port/resource producer-consumer pairings used `zip` without checking required equal lengths. These proven 1:1 contracts now use `strict=True`; `try/finally` handler pairing explicitly excludes the distinct finally block. Intentionally sliding-window `zip` loops were **not** blindly changed.
+12. **Cross-kernel checkpoint last-writer-wins:** `planner_checkpoint._write` used only an instance-local thread lock and atomic rename. The new `checkpoint_transaction` module holds an OS file lock over re-read, three-way merge and publication; independent features merge, conflicting edits fail closed.
+13. **Stale semantic work resurrection after canonical finalization:** symmetric design/catalog invalidation checks and completed-feature prefix checks reject an outdated worker reintroducing partial records from a previous source/catalog generation.
+14. **False local completion after disk error:** `save_content_design` restores in-memory state when its publication fails, just as other writers roll back.
+
+### Remaining high-priority source-review gates
+
+- **File completeness is not semantic completeness**: examining contents/AST for all 2,446 tracked files does not prove all 17,085 functions correct on all execution paths. The current source inspection has concentrated on high-risk generation, import, persistence, scheduler, network and runtime-source ownership code.
+- **Checkpoint cross-process lifecycle**: read-only instances may still use their own cache until a write triggers disk merge; check for duplicate inference and semantics of overlapping same-feature authoring jobs on real Colab kernels. Actual multi-process stress on the production filesystem remains unverified.
+- **Real 26.2 Fabric schema and generated Java**: native registry, recipe, GUI, packet ownership, Java source graph and client/server registration need actual pinned classpath compilation and authoritative GameTest. Correct JSON syntax and Python rendering are not equivalent to compatible Minecraft resources.
+- **Native runtime source/producer semantics**: generic source observer, writable world/entity/player state, custom event/mixin source, source network adapters and user-visible gameplay need end-to-end verification; discovered static getters or generated Java files alone cannot certify gameplay.
+- **Performance under actual model**: prior generation reached 1,203 LLM calls; this scan/repair did not establish a lower total, nor complete MiMo 9B production.
+- **Environment constraint during this pass**: the connected Windows test environment selected Java 8 without `javac`; Java module `-m` and `javac` integration tests therefore cannot be called checked. The source-only/Python regressions are evidence strictly for those paths.
+
+Verdict remains **NOT COMPLETE**. No CI/local Python test result upgrades unresolved authoring, Java compilation, target compatibility or Minecraft gameplay status to complete.
