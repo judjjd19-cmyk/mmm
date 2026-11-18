@@ -150,3 +150,49 @@ def test_metadata_key_order_after_reload_does_not_change_member_request_identity
     assert second.generate_java_source("coder", [{"role": "user", "content": json.dumps(reloaded)}],
         data_name="ping_body", source_frame=FRAME) == expected
     assert backend.calls == 0
+
+
+
+def test_stale_independent_journal_instances_cannot_overwrite_committed_data(tmp_path):
+    """Replicate two notebook kernels loading an empty journal before either writes."""
+    class DataBackend:
+        def __init__(self, value):
+            self.value = value
+            self.calls = 0
+
+        def generate_structured_data(self, *args, **kwargs):
+            self.calls += 1
+            return {"value": self.value}
+
+    first_model = DataBackend(11)
+    stale_model = DataBackend(22)
+    first = journal(tmp_path, first_model)
+    stale = journal(tmp_path, stale_model)
+    kwargs = {
+        "data_name": "shared",
+        "parameters": {
+            "type": "object",
+            "properties": {"value": {"type": "integer"}},
+            "required": ["value"], "additionalProperties": False,
+        },
+    }
+    assert first.generate_structured_data("coder", MESSAGES, **kwargs) == {"value": 11}
+    with pytest.raises(ValueError, match="CONSTRUCTION_INFERENCE_CONCURRENT_CONFLICT"):
+        stale.generate_structured_data("coder", MESSAGES, **kwargs)
+    replay_model = DataBackend(999)
+    assert journal(tmp_path, replay_model).generate_structured_data(
+        "coder", MESSAGES, **kwargs) == {"value": 11}
+    assert replay_model.calls == 0
+
+
+def test_stale_member_journal_cannot_overwrite_other_process_source(tmp_path):
+    first = journal(tmp_path, Backend())
+    stale = journal(tmp_path, Backend())
+    first.generate_java_source(
+        "coder", MESSAGES, data_name="ping_body", source_frame=FRAME)
+    with pytest.raises(ValueError, match="CONSTRUCTION_INFERENCE_CONCURRENT_CONFLICT"):
+        stale.generate_java_source(
+            "coder", MESSAGES, data_name="ping_body", source_frame=FRAME)
+    # Both types of journal receipt have the same cross-process CAS semantics.
+    assert journal(tmp_path, Backend(error=AssertionError("replayed"))).generate_java_source(
+        "coder", MESSAGES, data_name="ping_body", source_frame=FRAME)
