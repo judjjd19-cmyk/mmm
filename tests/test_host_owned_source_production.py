@@ -327,3 +327,55 @@ def test_repair_cannot_exchange_one_verified_static_owner_for_another():
             NoInference(), behavior=b, source_name="required_rate",
             callback_params=params, symbols=symbols("demo.NewOwner"),
             required_java_type="long", strict_source=True, prior_plan=initial)
+
+
+
+def test_inspected_materialized_static_getter_compiles_and_runs_in_jvm(tmp_path):
+    """Execute the host-lowered producer through a real compiled callback receiver."""
+    from test_host_rule_feature import compile_run
+    world_type = "net.minecraft.server.level.ServerLevel"
+    symbols = {
+        world_type: {"kind": "CLASS", "owner": world_type},
+        "example.OwnedData": {
+            "kind": "CLASS", "owner": "example.OwnedData",
+            "provenance": "materialized_source",
+            "source_path": "src/main/java/example/OwnedData.java",
+            "source_hash": "c" * 64,
+        },
+        "precompiled": {
+            "kind": "METHOD", "owner": "example.OwnedData",
+            "name": "getWorldTime", "access": 9, "static": True,
+            "return_type": "long", "parameters": [world_type],
+        },
+    }
+    result = plan_runtime_value(
+        NoInference(), behavior=behavior(),
+        source_name="world_time",
+        callback_params=[{"name": "world", "type": world_type}],
+        symbols=symbols, required_java_type="long", strict_source=True)
+    assert result["expression"] == "example.OwnedData.getWorldTime(world)"
+    source = (
+        "package example;"
+        "public final class Bridge implements net.fabricmc.api.ModInitializer {"
+        "public void onInitialize() {}"
+        "public long sampled(" + world_type + " world) { return "
+        + result["expression"] + "; }"
+        "}"
+    )
+    compile_run(
+        tmp_path, source,
+        "var world = new ServerLevel(); "
+        "world.time = 12L; "
+        "check(new Bridge().sampled(world) == 24L); "
+        "world.time = 25L; "
+        "check(new Bridge().sampled(world) == 50L);",
+        extra_sources={
+            "example/OwnedData.java": (
+                "package example;"
+                "public final class OwnedData {"
+                "public static long getWorldTime(" + world_type
+                + " world) { return world.getGameTime() * 2L; }"
+                "}"
+            ),
+        },
+    )
