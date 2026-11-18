@@ -546,18 +546,23 @@ def execute_missing_runtime_producer(
             ))
         except (TypeError, ValueError):
             return False
+        from .host_rule_source_plan import RuntimeSourcePlanner
+        planner = (
+            inspected_planner
+            if isinstance(inspected_planner, RuntimeSourcePlanner)
+            and inspected_planner.symbols is symbols
+            else RuntimeSourcePlanner(symbols)
+        )
+        # The Fabric index can contain hundreds of thousands of symbols.
+        # Query the already indexed receiver members, never scan the whole
+        # classpath once per missing runtime value (quadratic cost).
         return any(
             isinstance(row, Mapping)
             and row.get("kind") in {"METHOD", "FIELD"}
-            and row.get("owner") in owners
-            and bool(int(row.get("access") or 0) & 1)
-            and not row.get("static")
-            and not bool(int(row.get("access") or 0) & 8)
-            and not row.get("throws")
-            and (row.get("kind") == "FIELD" or not row.get("parameters"))
             and isinstance(row.get("return_type"), str)
             and row["return_type"] != "void"
-            for row in symbols.values()
+            for owner in owners
+            for _reference, row in planner.members.get(owner, ())
         )
 
     def verified_hook(task, _dependencies):
