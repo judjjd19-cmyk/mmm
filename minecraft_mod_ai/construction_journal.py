@@ -149,16 +149,28 @@ class JournaledConstructionRouter:
         self.path = root / ".mmm" / "construction_inference" / (self.binding + ".json")
         self.position = 0
         with _LOCK:
-            if self.path.exists():
-                envelope = json.loads(self.path.read_text(encoding="utf-8"))
-                if envelope.get("binding") != self.binding or not isinstance(envelope.get("rows"), list):
-                    raise ValueError("CONSTRUCTION_INFERENCE_JOURNAL_INVALID")
-                rows = envelope["rows"]
-                if envelope.get("digest") != _sha(rows):
-                    raise ValueError("CONSTRUCTION_INFERENCE_JOURNAL_CORRUPT")
-                self.rows = rows
-            else:
-                self.rows = []
+            with _journal_file_guard(self.path):
+                self.rows = self._disk_rows()
+
+    def _disk_rows(self):
+        if not self.path.exists():
+            return []
+        envelope = json.loads(self.path.read_text(encoding="utf-8"))
+        if envelope.get("binding") != self.binding or not isinstance(envelope.get("rows"), list):
+            raise ValueError("CONSTRUCTION_INFERENCE_JOURNAL_INVALID")
+        rows = envelope["rows"]
+        if envelope.get("digest") != _sha(rows):
+            raise ValueError("CONSTRUCTION_INFERENCE_JOURNAL_CORRUPT")
+        return rows
+
+    def _refresh_rows(self):
+        """Reuse another kernel's accepted prefix before starting new inference."""
+        with _journal_file_guard(self.path):
+            disk_rows = self._disk_rows()
+            if disk_rows != self.rows:
+                if disk_rows[:len(self.rows)] != self.rows:
+                    raise ValueError("CONSTRUCTION_INFERENCE_CONCURRENT_CONFLICT")
+                self.rows = disk_rows
 
     def __getattr__(self, name):
         return getattr(self.router, name)
@@ -180,6 +192,7 @@ class JournaledConstructionRouter:
                          "data_name": data_name, "parameters": parameters,
                          "kwargs": kwargs})
         with _LOCK:
+            self._refresh_rows()
             index = self.position
             if index < len(self.rows):
                 row = self.rows[index]
@@ -211,15 +224,7 @@ class JournaledConstructionRouter:
         # guard is also required: each Python process has a different _LOCK,
         # and another JournaledConstructionRouter may have a stale snapshot.
         with _journal_file_guard(self.path):
-            if self.path.exists():
-                disk = json.loads(self.path.read_text(encoding="utf-8"))
-                disk_rows = disk.get("rows")
-                if (disk.get("binding") != self.binding
-                        or not isinstance(disk_rows, list)
-                        or disk.get("digest") != _sha(disk_rows)):
-                    raise ValueError("CONSTRUCTION_INFERENCE_JOURNAL_CORRUPT")
-            else:
-                disk_rows = []
+            disk_rows = self._disk_rows()
             if disk_rows != self.rows:
                 raise ValueError(
                     "CONSTRUCTION_INFERENCE_CONCURRENT_CONFLICT: "
@@ -246,6 +251,7 @@ class JournaledConstructionRouter:
                          "data_name": data_name, "source_frame": source_frame,
                          "kwargs": kwargs})
         with _LOCK:
+            self._refresh_rows()
             index = self.position
             if index < len(self.rows):
                 row = self.rows[index]
