@@ -373,6 +373,21 @@ def execute_artifact_graph(
         execution_context(context, job)
     if len({job.job_id for job in ordered_jobs}) != len(ordered_jobs):
         raise ArtifactGraphError("ARTIFACT_DUPLICATE_JOB_ID")
+    # Unlike the approval-time graph validator, this public execution
+    # boundary accepts externally published ports. It still must reject
+    # every intrinsic producer/consumer cycle. In particular the optimized
+    # single-job path below previously bypassed indegree scheduling and
+    # executed a job that required its own not-yet-produced output.
+    for job in ordered_jobs:
+        overlap = sorted(set(job.requires) & set(job.produces))
+        if overlap:
+            raise ArtifactGraphError(
+                f"ARTIFACT_GRAPH_SELF_DEPENDENCY: {job.job_id}: {overlap}"
+            )
+        if len(job.produces) != len(set(job.produces)):
+            raise ArtifactGraphError(
+                f"ARTIFACT_GRAPH_DUPLICATE_OUTPUT: {job.job_id}"
+            )
     registry = port_registry or PortRegistry()
     if context and context.get("resolved_version_context"):
         from .resolved_version_context import ResolvedVersionContext

@@ -353,3 +353,33 @@ def test_graph_validation_accepts_sha_bound_regular_artifact(tmp_path):
         }},
         context={}, registry=PortRegistry(), base_dir=tmp_path,
     )
+
+
+def test_direct_executor_rejects_self_dependency_without_executing_single_job(monkeypatch):
+    """The fast single-job path may not publish a port it already requires."""
+    import minecraft_mod_ai.artifact_graph_executor as executor
+
+    def fail_if_called(*args, **kwargs):
+        raise AssertionError("self-dependent job must never run")
+
+    monkeypatch.setattr(executor, "execute_artifact_template", fail_if_called)
+    job = ArtifactJob(
+        job_id="cyclic",
+        template_id="test/cycle",
+        owner_module="module",
+        requires=("port.same",),
+        produces=("port.same",),
+    )
+    with pytest.raises(ArtifactGraphError, match="ARTIFACT_GRAPH_SELF_DEPENDENCY"):
+        execute_artifact_graph([job])
+
+
+def test_direct_executor_rejects_duplicate_output_ports():
+    job = ArtifactJob(
+        job_id="duplicate_port",
+        template_id="test/producer",
+        owner_module="module",
+        produces=("port.same", "port.same"),
+    )
+    with pytest.raises(ArtifactGraphError, match="ARTIFACT_GRAPH_DUPLICATE_OUTPUT"):
+        execute_artifact_graph([job])
