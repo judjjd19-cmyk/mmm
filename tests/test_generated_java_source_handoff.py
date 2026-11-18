@@ -49,7 +49,9 @@ def _dispatch(tmp_path, monkeypatch, *, change_initial=False, change_output=Fals
         if name == prerequisite:
             path = tmp_path / name
             path.parent.mkdir(parents=True)
-            path.write_text(source)
+            # Keep written bytes identical to the source-hash authority on
+            # Windows too; text mode would translate LF to CRLF.
+            path.write_bytes(source.encode("utf-8"))
     spec = {"leaf_id": leaf, "context_id": "fixture", "language": "java", "side": "COMMON",
             "target_path": relative, "operation": "CREATE_FILE", "bindings": {
                 "content_dependency_paths_json": json.dumps([prerequisite])}}
@@ -71,7 +73,9 @@ def _dispatch(tmp_path, monkeypatch, *, change_initial=False, change_output=Fals
         for name, source in SOURCES.items():
             path = tmp_path / name
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(source)
+            # Keep written bytes identical to the source-hash authority on
+            # Windows too; text mode would translate LF to CRLF.
+            path.write_bytes(source.encode("utf-8"))
         if change_initial:
             path = tmp_path / prerequisite
             path.write_text(path.read_text() + "// changed after initial admission\n")
