@@ -390,11 +390,19 @@ def reconcile_behavior_state(router, plan):
     with checkpoint.claim():
         stored = _read_checkpoint(path, identity) if path is not None else {}
         accepted = {name: json.loads(value) for name, value in stored.items()}
+        # Scalar binding is a multi-decision transaction. Let its validated
+        # state-bindings checkpoint own durability, not the construction
+        # inference journal's individual unchecked field decisions. Otherwise
+        # an invalid owner/default is replayed forever after downstream
+        # validation rejects the complete state.
+        from .construction_journal import JournaledConstructionRouter
+        decision_router = (router.router if isinstance(
+            router, JournaledConstructionRouter) else router)
         for name in sorted(uses):
             binding = accepted.get(name)
             newly_generated = binding is None
             if newly_generated:
-                binding = _binding(router, name, uses[name], variables)
+                binding = _binding(decision_router, name, uses[name], variables)
             # The durable checkpoint is a publication boundary. Previously
             # _save_checkpoint ran BEFORE validation, permanently caching a
             # bad owner/binding or an incompatible state default.
