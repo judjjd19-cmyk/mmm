@@ -278,3 +278,55 @@ def test_unknown_texture_not_misreported_as_generated_source():
                               "purpose": "New texture", "production_owner": "tank"})
     work = source_platform_work(plan, host_target("26.2"), deterministic_kinds=())
     assert not any(row.record_ref == "resources_and_ui.assets[1]" for row in work)
+
+
+
+def test_unverified_network_worksheet_rows_become_actual_source_jobs():
+    """Typed packets and source-owned API work are disjoint even when mixed."""
+    from minecraft_mod_ai.source_platform_work import (
+        source_platform_work, fully_routed_source_platform_refs,
+    )
+
+    plan = _plan()
+    owner = plan.request_scope["requirements"][0]["requirement_id"]
+    plan.structured_sections["state_model"] = {
+        "specification": {
+            "variables": [{
+                "name": "pressure", "owner": "player", "type": "int",
+                "default": "0", "unit": "unit", "domain": "nonnegative",
+            }],
+            "invariants": [], "transitions": [], "updates": [],
+            "initialization": [], "cleanup": [], "concurrency": [],
+            "inapplicable_concerns": [],
+        },
+        "constraint_evidence_refs": [],
+    }
+    sync = [
+        {"state": "pressure", "recipients": ["player"], "trigger": "change",
+         "source_requirement_id": owner},
+        {"state": "external.machine_rate", "recipients": ["player"],
+         "trigger": "change", "source_requirement_id": owner},
+        {"state": "pressure", "recipients": ["DisplayPanel"],
+         "trigger": "change", "source_requirement_id": owner},
+    ]
+    plan.structured_sections["authority_and_network"] = {
+        "specification": {"synchronization": sync},
+        "constraint_evidence_refs": [],
+    }
+    work = source_platform_work(plan, host_target("26.2"), deterministic_kinds=())
+    routed = [row for row in work
+              if row.concern_ref == "authority_and_network.synchronization"]
+    assert [row.record_ref for row in routed] == [
+        "authority_and_network.synchronization[1]",
+        "authority_and_network.synchronization[2]",
+    ]
+    assert all(row.side == "COMMON" and row.requirement_id == owner for row in routed)
+    assert "authority_and_network.synchronization" not in (
+        fully_routed_source_platform_refs(plan, work))
+    assert all(routed[i].record == sync[i+1] for i in range(2))
+    # When no row authorizes typed packet generation, all source-owned rows
+    # cover the concern, but *assignment* alone still is not implementation.
+    sync[0]["recipients"] = ["DisplayPanel"]
+    work = source_platform_work(plan, host_target("26.2"), deterministic_kinds=())
+    assert "authority_and_network.synchronization" in (
+        fully_routed_source_platform_refs(plan, work))
