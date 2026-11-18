@@ -419,20 +419,31 @@ def generate_fixed_template_value(
 
     if not isinstance(response_schema, Mapping):
         raise TypeError("fixed-template generation requires a response_schema mapping")
-    assert_atomic_model_schema(
-        response_schema,
-        surface=f"fixed template for role {role!r}",
-    )
-
     if role == "planner":
-        # Planner output is data, never an action. No semantic prelude, tool stage,
-        # media/tool transport, native function call, or repair frontier is reachable.
-        generate_text = _structured_text_generator(router)
+        # Model transport uses the projected decoder schema; the original
+        # logical host schema (including allOf and cross-field constraints)
+        # remains the final validation authority. Checking the unprojected
+        # schema as if it were a decoder rejects legitimate host-only rules
+        # before inference can ever begin.
+        from jsonschema import Draft202012Validator
         from .model_output_atomicity_contract import (
             effective_model_transport_schema,
         )
-
+        Draft202012Validator.check_schema(response_schema)
         effective_schema = effective_model_transport_schema(response_schema)
+        assert_atomic_model_schema(
+            effective_schema, surface=f"fixed planner template",
+        )
+        # Planner output is data, never an action. No semantic prelude,
+        # native function call, or unconstrained source authoring.
+        generate_text = _structured_text_generator(router)
+    else:
+        assert_atomic_model_schema(
+            response_schema,
+            surface=f"fixed template for role {role!r}",
+        )
+
+    if role == "planner":
         try:
             # A caller may prove a larger, *still finite* single-record
             # decoder budget before inference. This is used for atomic
