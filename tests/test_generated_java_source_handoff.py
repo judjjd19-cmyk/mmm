@@ -202,8 +202,11 @@ public class Helper { public static void run(){ new api.Client(); } }
     for name, code in sources.items():
         path = tmp_path / name
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(code)
-        records.append({"path": name, "sha256": hashlib.sha256(code.encode()).hexdigest(),
+        # A receipt hashes the exact bytes admitted on disk. Path.write_text
+        # rewrites LF to CRLF on Windows, creating a false provenance drift
+        # before the intended transitive client-side violation is checked.
+        path.write_bytes(code.encode("utf-8"))
+        records.append({"path": name, "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
                         "authority": "materialized_prerequisite_source"})
     with pytest.raises(ValueError, match="SIDE_VIOLATION"):
         validate_side("public class Entry { void run(){demo.Helper.run();} }",
