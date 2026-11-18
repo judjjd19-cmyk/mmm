@@ -229,3 +229,58 @@ def test_replay_rejects_changed_materialized_source_evidence():
             source_records=changed, strict_source=True,
             allow_source_authoring=True, required_java_type="java.util.Map",
             prior_plan=plan)
+
+
+
+def _wired_design_java(behavior, plan, *, mutate=False):
+    import hashlib
+    from minecraft_mod_ai.source_runtime_values import runtime_value_local
+    bid = behavior["behavior_id"]
+    suffix = hashlib.sha256(bid.encode()).hexdigest()[:20]
+    local = runtime_value_local(bid, "phase_table")
+    effect = (
+        local + '.put("unauthorized", 8L);'
+        if mutate else
+        "java.util.Map copy = new java.util.HashMap(" + local +
+        "); copy.put(\"authored\", 8L); world.applyData(copy);"
+    )
+    java = (
+        "package example; public class Feature {"
+        "private " + plan["java_type"] + " " + plan["name"] +
+        "(World world) {return " + plan["expression"] + ";}"
+        "private boolean matchesBehavior" + suffix +
+        "(World world, java.util.Map " + local + "){return " +
+        local + '.containsKey("alpha");}'
+        "private boolean applyBehavior" + suffix +
+        "(World world, java.util.Map " + local + "){" +
+        effect + "return true;}"
+        "private void handleBehavior" + suffix + "(World world){"
+        "final java.util.Map " + local + " = this." + plan["name"] +
+        "(world); if (!this.matchesBehavior" + suffix + "(world," +
+        local + ")) return; this.applyBehavior" + suffix +
+        "(world," + local + ");}}"
+    )
+    return java
+
+
+def test_new_design_producer_cannot_be_mutated_through_callback_codegen():
+    """Check source-to-consumer verifier, not merely the Java literal maker."""
+    from minecraft_mod_ai.source_runtime_values import (
+        verify_materialized_runtime_values,
+    )
+    behavior = _behavior()
+    plan = plan_runtime_value(
+        DesignRouter(), behavior=behavior, source_name="phase_table",
+        callback_params=_params(), symbols={}, strict_source=True,
+        allow_source_authoring=True, required_java_type="java.util.Map")
+    manifest = {behavior["behavior_id"]: ["phase_table"]}
+    planned = {behavior["behavior_id"]: {"phase_table": plan}}
+    with pytest.raises(ValueError, match="IMMUTABLE_CONFIGURATION_MUTATED"):
+        verify_materialized_runtime_values(
+            _wired_design_java(behavior, plan, mutate=True), [behavior],
+            required_manifest=manifest, required_plans=planned)
+    valid = verify_materialized_runtime_values(
+        _wired_design_java(behavior, plan), [behavior],
+        required_manifest=manifest, required_plans=planned)
+    assert valid["runtime_verified"] is False
+    assert len(valid["producers"]) == 1
