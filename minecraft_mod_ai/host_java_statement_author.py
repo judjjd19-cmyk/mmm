@@ -450,10 +450,9 @@ def author_java_callback_statements(
                         validate=validate_statement_response,
                     )
                 else:
-                    response = validate_statement_response(
-                        router.generate_structured_data(
-                            "coder", prompt, data_name=action_name,
-                            parameters=_STATEMENT_SCHEMA))
+                    response = router.generate_structured_data(
+                        "coder", prompt, data_name=action_name,
+                        parameters=_STATEMENT_SCHEMA)
             except (ValueError, StructuredOutputValidationError) as exc:
                 last_error = (f"{type(exc).__name__}: {exc}; "
                               "one block-level Java statement only")
