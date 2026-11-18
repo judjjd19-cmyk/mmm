@@ -642,6 +642,12 @@ def plan_runtime_value(
                         if isinstance(row, Mapping)
                     ],
                 ))
+            if (prior_plan.get("expression") != exact["expression"]
+                    or (prior_plan.get("source_symbol_ref") is not None
+                        and prior_plan["source_symbol_ref"] != exact["source_symbol_ref"])):
+                # A javac error cannot authorize replacing the observed
+                # semantic owner with a different static/callback getter.
+                raise ValueError("SOURCE_RUNTIME_REPAIR_PRODUCER_IDENTITY_DRIFT")
             return {
                 **exact, "name": runtime_value_method(behavior_id, source_name),
                 "source_name": source_name, "runtime_verified": False,
