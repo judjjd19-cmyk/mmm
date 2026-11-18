@@ -1190,6 +1190,12 @@ def verify_materialized_runtime_values(
                     raise ValueError(
                         "SOURCE_RUNTIME_VALUE_ORIGINAL_PLAN_INVALID: "
                         + owner + "/" + name)
+                if plan.get("provenance") == "host_composed_inspected_source_unverified":
+                    from .runtime_source_scheduler import (
+                        verify_runtime_source_execution_receipt,
+                    )
+                    verify_runtime_source_execution_receipt(
+                        plan, behavior_id=owner, source_name=name)
     obligations = []
     for behavior in behaviors:
         behavior_id = str(behavior.get("behavior_id") or "")
