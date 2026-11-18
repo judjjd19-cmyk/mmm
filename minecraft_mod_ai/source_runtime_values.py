@@ -158,7 +158,7 @@ def _materialize_paged_runtime_configuration(
     not author a JSON document inside an escaped JSON string.
     """
     from .source_platform_data_compiler import (
-        _collect_source_data_pages, _source_data_from_nodes,
+        _validated_source_data_inference, _source_data_from_nodes,
         _SOURCE_DATA_NODE_SCHEMA,
     )
     from .construction_journal import JournaledConstructionRouter
@@ -185,12 +185,13 @@ def _materialize_paged_runtime_configuration(
 
     if isinstance(router, JournaledConstructionRouter):
         def infer(delegate):
-            combined = _collect_source_data_pages(delegate, messages, name)
-            return combined, validate(combined)
+            return _validated_source_data_inference(
+                delegate, messages, name, validate)
         return router.generate_validated_structured_data(
             "coder", messages, data_name=name,
             parameters=_SOURCE_DATA_NODE_SCHEMA, validate=validate, infer=infer)
-    return validate(_collect_source_data_pages(router, messages, name))
+    return _validated_source_data_inference(
+        router, messages, name, validate)[1]
 
 
 
