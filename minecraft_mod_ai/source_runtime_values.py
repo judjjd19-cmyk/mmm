@@ -568,6 +568,7 @@ def _preexisting_source_value(
 def _schedule_missing_runtime_value(
     *, behavior, source_name, callback_params, required_java_type,
     binding, symbols, source_records, verified_state_access=(),
+    inspected_planner=None,
 ):
     """Execute pending source work before failing into a report-only state."""
     from .runtime_source_graph import (
@@ -594,7 +595,8 @@ def _schedule_missing_runtime_value(
     try:
         execution = execute_missing_runtime_producer(
             graph, callback_params=callback_params, symbols=symbols or {},
-            verified_state_access=verified_state_access)
+            verified_state_access=verified_state_access,
+            inspected_planner=inspected_planner)
     except SourceWorkExecutionBlocked as exc:
         # Missing authoring evidence remains a real producer obligation.
         # Never mark it implemented just because the scheduler attempted it.
@@ -619,6 +621,7 @@ def plan_runtime_value(
     required_java_type=None, symbols=None, prior_plan=None,
     strict_source: bool = False,
     verified_state_access=(),
+    inspected_planner=None,
 ):
     """Materialize one real typed value expression with explicit provenance.
 
@@ -690,7 +693,8 @@ def plan_runtime_value(
                     required_java_type=required_java_type,
                     binding=binding, symbols=symbols,
                     source_records=source_records,
-                    verified_state_access=verified_state_access)
+                    verified_state_access=verified_state_access,
+                    inspected_planner=inspected_planner)
                 if (exact["expression"] != prior_plan.get("expression")
                         or exact.get("source_symbol_refs") != prior_plan.get("source_symbol_refs")):
                     raise ValueError("SOURCE_RUNTIME_REPAIR_PRODUCER_IDENTITY_DRIFT")
@@ -750,7 +754,8 @@ def plan_runtime_value(
             required_java_type=required_java_type,
             binding=binding, symbols=symbols,
             source_records=source_records,
-            verified_state_access=verified_state_access)
+            verified_state_access=verified_state_access,
+            inspected_planner=inspected_planner)
     allowed = ["live_runtime_read"]
     if not writable and not native and not runtime_owned and prior_plan is None:
         allowed.append("authored_configuration")
