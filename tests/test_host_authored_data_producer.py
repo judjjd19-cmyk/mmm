@@ -194,3 +194,38 @@ def test_unsupported_container_text_cannot_be_published_as_source_data():
             router, behavior=_behavior(), source_name="phase_table",
             callback_params=_params(), symbols={}, strict_source=True,
             allow_source_authoring=True, required_java_type="java.util.Map")
+
+
+
+def test_replay_rejects_changed_materialized_source_evidence():
+    """A stale source receipt cannot survive changes to a same-owner resource."""
+    behavior = _behavior()
+    current = [{
+        "record_ref": "resources_and_ui.data_resources[0]",
+        "record": {
+            "source_requirement_id": "r-design",
+            "kind": "source",
+            "purpose": "Original author-controlled phase rules",
+        },
+    }]
+    router = DesignRouter()
+    plan = plan_runtime_value(
+        router, behavior=behavior, source_name="phase_table",
+        callback_params=_params(), symbols={},
+        source_records=current, strict_source=True,
+        allow_source_authoring=True, required_java_type="java.util.Map")
+    assert plan_runtime_value(
+        router, behavior=behavior, source_name="phase_table",
+        callback_params=_params(), symbols={},
+        source_records=deepcopy(current), strict_source=True,
+        allow_source_authoring=True, required_java_type="java.util.Map",
+        prior_plan=plan) == plan
+    changed = deepcopy(current)
+    changed[0]["record"]["purpose"] = "Updated phase rules and timing"
+    with pytest.raises(ValueError, match="DESIGN_DATA_SOURCE_EVIDENCE_DRIFT"):
+        plan_runtime_value(
+            router, behavior=behavior, source_name="phase_table",
+            callback_params=_params(), symbols={},
+            source_records=changed, strict_source=True,
+            allow_source_authoring=True, required_java_type="java.util.Map",
+            prior_plan=plan)
