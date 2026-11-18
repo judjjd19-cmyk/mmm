@@ -7,14 +7,51 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+from contextlib import contextmanager
 from pathlib import Path
 from threading import RLock
 from uuid import uuid4
+
+if os.name == "nt":
+    import msvcrt
+else:
+    import fcntl
 
 from .construction_state import PROTOCOL_VERSION
 from .model_concurrency import model_execution_publication
 
 _LOCK = RLock()
+
+
+@contextmanager
+def _journal_file_guard(path: Path):
+    """Cross-process short publication lock for this exact journal identity.
+
+    Thread locks alone cannot protect two independent Colab kernels or
+    Windows workers. Inference stays outside the lock; disk verification,
+    compare-and-publish stay inside it.
+    """
+    lock_path = path.with_name(path.name + ".lock")
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open("a+b") as lock_file:
+        if os.name == "nt":
+            lock_file.seek(0, os.SEEK_END)
+            if lock_file.tell() == 0:
+                lock_file.write(b"\x00")
+                lock_file.flush()
+            lock_file.seek(0)
+            msvcrt.locking(lock_file.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            if os.name == "nt":
+                lock_file.seek(0)
+                msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
 
 
 def _json(value):
@@ -170,14 +207,32 @@ class JournaledConstructionRouter:
     def _publish(self, identity, serialized):
         rows = [*self.rows, {"input_sha256": identity, "response_json": serialized}]
         envelope = {"binding": self.binding, "rows": rows, "digest": _sha(rows)}
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_name("." + self.path.name + "." + uuid4().hex + ".tmp")
-        try:
-            tmp.write_text(_json(envelope), encoding="utf-8")
-            with model_execution_publication():
-                tmp.replace(self.path)
-        finally:
-            tmp.unlink(missing_ok=True)
+        # Both inference entrypoints call this with _LOCK held. The filesystem
+        # guard is also required: each Python process has a different _LOCK,
+        # and another JournaledConstructionRouter may have a stale snapshot.
+        with _journal_file_guard(self.path):
+            if self.path.exists():
+                disk = json.loads(self.path.read_text(encoding="utf-8"))
+                disk_rows = disk.get("rows")
+                if (disk.get("binding") != self.binding
+                        or not isinstance(disk_rows, list)
+                        or disk.get("digest") != _sha(disk_rows)):
+                    raise ValueError("CONSTRUCTION_INFERENCE_JOURNAL_CORRUPT")
+            else:
+                disk_rows = []
+            if disk_rows != self.rows:
+                raise ValueError(
+                    "CONSTRUCTION_INFERENCE_CONCURRENT_CONFLICT: "
+                    "another process published a new inference position"
+                )
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.path.with_name("." + self.path.name + "." + uuid4().hex + ".tmp")
+            try:
+                tmp.write_text(_json(envelope), encoding="utf-8")
+                with model_execution_publication():
+                    tmp.replace(self.path)
+            finally:
+                tmp.unlink(missing_ok=True)
         self.rows = rows
         self.position += 1
 
