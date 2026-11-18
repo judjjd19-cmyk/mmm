@@ -135,10 +135,15 @@ def test_source_owned_runtime_producer_work_reaches_typed_handler(monkeypatch, m
         # producer has not been materialized. It must reach the producer
         # authoring boundary, where a fabricated accessor is rejected by
         # inspected symbol/type checks (not replaced with random source sites).
-        with pytest.raises(ValueError, match="SOURCE_RUNTIME_LIVE_TYPE_NOT_INSPECTED"):
+        from minecraft_mod_ai.runtime_source_graph import RuntimeSourceWorkRequired
+        with pytest.raises(RuntimeSourceWorkRequired) as pending:
             compose_first_pass_java(
                 Router(), spec, [], construction_context=context,
                 behaviors=[behavior])
+        assert pending.value.graph["source_name"] == "required_limit"
+        obligations = context["incremental_state"]["pending_runtime_source_work"]
+        assert len(obligations) == 1
+        assert next(iter(obligations.values()))["tasks"][2]["status"] == "blocked"
         return
     source = compose_first_pass_java(Router(), spec, [], construction_context=context, behaviors=[behavior])
     validate_registered_event_sources(source, [behavior], [event])
