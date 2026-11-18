@@ -504,3 +504,40 @@ def test_source_connection_cannot_use_unverified_internal_helper_or_detached_ali
         'java.util.Map alias; alias = data; alias.put("key", "value");',
         source_connection=True,
     )
+
+
+
+def test_journal_never_publishes_invalid_java_statement_before_semantic_check(tmp_path):
+    from minecraft_mod_ai.construction_journal import JournaledConstructionRouter
+    spec = {"language": "java", "target_path": "src/main/java/example/Callback.java"}
+    context = {"target": {"minecraft": "26.2"}, "prerequisite_hashes": {}}
+    invalid = FakeStatementRouter([
+        "private void invented() { }",
+        "private void invented() { }",
+    ])
+    with pytest.raises(ValueError, match="JAVA_CALLBACK_ATOMIC_STATEMENT_INVALID"):
+        author_java_callback_statements(
+            JournaledConstructionRouter(invalid, tmp_path, spec, context),
+            _messages(), data_name="atomic_journal_statement", frame=_FRAME,
+            require_effect=True,
+        )
+
+    valid = FakeStatementRouter([
+        "example.VerifiedApi.apply(entity);",
+        "return 1;",
+    ])
+    accepted = author_java_callback_statements(
+        JournaledConstructionRouter(valid, tmp_path, spec, context),
+        _messages(), data_name="atomic_journal_statement", frame=_FRAME,
+        require_effect=True,
+    )
+    assert "example.VerifiedApi.apply(entity);" in accepted
+    assert len(valid.calls) == 2
+
+    replay = FakeStatementRouter([])
+    assert author_java_callback_statements(
+        JournaledConstructionRouter(replay, tmp_path, spec, context),
+        _messages(), data_name="atomic_journal_statement", frame=_FRAME,
+        require_effect=True,
+    ) == accepted
+    assert replay.calls == []
