@@ -290,3 +290,30 @@ def test_global_state_producer_java_executes_live_state_updates(tmp_path):
     assert subprocess.run(
         ["java", "-cp", str(tmp_path), "example.Probe"],
         capture_output=True, text=True, timeout=20).returncode == 0
+
+
+
+def test_producer_attestation_is_replayed_by_the_real_final_proof_gate():
+    from copy import deepcopy
+    from minecraft_mod_ai.runtime_source_scheduler import (
+        verify_runtime_source_execution_receipt,
+    )
+    plan = plan_runtime_value(
+        NeverInfer(), behavior=_behavior(), source_name="season_start_times",
+        callback_params=_callback(), symbols=_symbols(), strict_source=True,
+        required_java_type="java.util.Map")
+    verify_runtime_source_execution_receipt(
+        plan, behavior_id="b-source", source_name="season_start_times")
+    tampered = deepcopy(plan)
+    producer = next(key for key in tampered["source_work_receipt"]["receipts"]
+                    if key.startswith("runtime_producer:"))
+    tampered["source_work_receipt"]["receipts"][producer]["result"][
+        "expression"] = "java.util.Map.of()"
+    with pytest.raises(ValueError, match="SOURCE_WORK_EXECUTION_RECEIPT_INVALID"):
+        verify_runtime_source_execution_receipt(
+            tampered, behavior_id="b-source", source_name="season_start_times")
+    unowned = deepcopy(plan)
+    unowned["source_work_receipt"]["graph"]["source_name"] = "a_different_state"
+    with pytest.raises(ValueError, match="SOURCE_WORK_EXECUTION_OWNER_DRIFT"):
+        verify_runtime_source_execution_receipt(
+            unowned, behavior_id="b-source", source_name="season_start_times")
