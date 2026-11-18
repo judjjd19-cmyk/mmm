@@ -3,6 +3,7 @@ import json
 import pytest
 
 from minecraft_mod_ai.java_region_parser import _parse
+from minecraft_mod_ai.structured_output import StructuredOutputValidationError
 from minecraft_mod_ai.source_platform_data_compiler import (
     source_data_candidate, select_source_producer,
     materialize_source_data, source_data_support_members,
@@ -181,7 +182,7 @@ def test_invalid_source_data_tree_fails_closed_before_java_emission(bad_wire):
     class BadRouter:
         def generate_structured_data(self, role, messages, *, data_name, parameters):
             return bad_wire
-    with pytest.raises(ValueError):
+    with pytest.raises((ValueError, StructuredOutputValidationError)):
         materialize_source_data(BadRouter(), _unit(),
             original_requirement="Any actual source configuration")
 
