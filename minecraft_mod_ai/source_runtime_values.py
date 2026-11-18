@@ -569,6 +569,7 @@ def _schedule_missing_runtime_value(
     *, behavior, source_name, callback_params, required_java_type,
     binding, symbols, source_records, verified_state_access=(),
     inspected_planner=None, router=None, allow_source_authoring=False,
+    compiler_diagnostic="", rejected_source_expression="",
 ):
     """Execute pending source work before failing into a report-only state."""
     from .runtime_source_graph import (
@@ -592,6 +593,10 @@ def _schedule_missing_runtime_value(
         json.dumps(verified_state_access, sort_keys=True,
                    ensure_ascii=False, default=str).encode("utf-8")
     ).hexdigest()
+    if compiler_diagnostic:
+        graph["compiler_diagnostic"] = str(compiler_diagnostic)[:1200]
+        graph["rejected_source_expression"] = str(
+            rejected_source_expression)[:2048]
     try:
         execution = execute_missing_runtime_producer(
             graph, callback_params=callback_params, symbols=symbols or {},
@@ -689,10 +694,31 @@ def plan_runtime_value(
             exact = unique_inspected_runtime_read(
                 source_name, callback_params, symbols or {},
                 required_java_type, binding=binding)
-            if prior_plan.get("provenance") in {
-                    "host_composed_inspected_source_unverified",
-                    "host_authored_checked_source_unverified",
-            }:
+            if prior_plan.get("provenance") == "host_authored_checked_source_unverified":
+                from .runtime_source_scheduler import (
+                    verify_runtime_source_execution_receipt,
+                )
+                verify_runtime_source_execution_receipt(
+                    prior_plan, behavior_id=behavior_id, source_name=source_name)
+                if not compiler_diagnostic:
+                    return dict(prior_plan)
+                if not allow_source_authoring:
+                    raise ValueError("SOURCE_RUNTIME_REPAIR_AUTHOR_BACKEND_REQUIRED")
+                correction = _schedule_missing_runtime_value(
+                    behavior=behavior, source_name=source_name,
+                    callback_params=callback_params,
+                    required_java_type=required_java_type,
+                    binding=binding, symbols=symbols,
+                    source_records=source_records,
+                    verified_state_access=verified_state_access,
+                    inspected_planner=inspected_planner,
+                    router=router, allow_source_authoring=True,
+                    compiler_diagnostic=compiler_diagnostic,
+                    rejected_source_expression=prior_plan["expression"])
+                if correction["expression"] == prior_plan["expression"]:
+                    raise ValueError("SOURCE_RUNTIME_REPAIR_NO_SEMANTIC_PROGRESS")
+                return correction
+            if prior_plan.get("provenance") == "host_composed_inspected_source_unverified":
                 exact = _schedule_missing_runtime_value(
                     behavior=behavior, source_name=source_name,
                     callback_params=callback_params,
