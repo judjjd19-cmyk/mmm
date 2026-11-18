@@ -145,14 +145,24 @@ def source_platform_work(plan, adapter, *, deterministic_kinds=None) -> tuple[So
             continue
         owner = row.get("source_requirement_id")
         if owner not in eligible:
-            continue
+            # A descriptive worksheet row that cannot be compiled as an
+            # authorized packet needs a *real* owner. Dropping it would
+            # certify a false network implementation without any source work.
+            raise ValueError(
+                "SOURCE_NETWORK_SYNC_REQUIREMENT_OWNER_UNVERIFIED: "
+                + f"authority_and_network.synchronization[{index}]"
+            )
         if "COMMON" not in source_jobs:
             source_jobs["COMMON"] = _registered_source_job(context, COMMON_LEAF)
-        if source_jobs["COMMON"]:
-            work.append(SourcePlatformRecord(
-                f"authority_and_network.synchronization[{index}]",
-                owner, "COMMON", row,
-            ))
+        if not source_jobs["COMMON"]:
+            raise ValueError(
+                "SOURCE_NETWORK_SYNC_PRODUCER_BACKEND_UNAVAILABLE: "
+                + f"authority_and_network.synchronization[{index}]"
+            )
+        work.append(SourcePlatformRecord(
+            f"authority_and_network.synchronization[{index}]",
+            owner, "COMMON", row,
+        ))
     return tuple(work)
 
 
