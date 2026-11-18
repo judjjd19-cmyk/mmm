@@ -44,7 +44,7 @@ _SOURCE_DATA_NODE_SCHEMA = {
         },
         "root_text": {"type": "string", "maxLength": 128},
         "nodes": {
-            "type": "array", "maxItems": 40,
+            "type": "array", "maxItems": 512,
             "items": {
                 "type": "object",
                 "properties": {
@@ -67,6 +67,80 @@ _SOURCE_DATA_NODE_SCHEMA = {
 
 _INTEGER = re.compile(r"-?(?:0|[1-9][0-9]*)\Z")
 _NUMBER = re.compile(r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?\Z")
+
+
+# Unlike the host's aggregate node schema, this schema is sent to the model.
+# Three nodes keep the same effective llama.cpp decoder well below the global
+# 4096-token atomic output limit. Each page is independently schema-enforced.
+_SOURCE_DATA_PAGE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "root_kind": _SOURCE_DATA_NODE_SCHEMA["properties"]["root_kind"],
+        "root_text": _SOURCE_DATA_NODE_SCHEMA["properties"]["root_text"],
+        "nodes": {
+            "type": "array", "minItems": 0, "maxItems": 3,
+            "items": _SOURCE_DATA_NODE_SCHEMA["properties"]["nodes"]["items"],
+        },
+        "has_more": {"type": "boolean"},
+    },
+    "required": ["root_kind", "root_text", "nodes", "has_more"],
+    "additionalProperties": False,
+}
+
+
+def _collect_source_data_pages(delegate, messages, data_name):
+    """Page real model inference; reject all cross-page inconsistencies.
+
+    The journal receives only the fully validated aggregate, never a broken
+    partial page. No stringified JSON can cross this boundary.
+    """
+    from .fixed_template_generation import _validate_native_arguments
+    from .model_output_atomicity_contract import (
+        effective_model_transport_schema, structured_output_token_ceiling,
+    )
+    from .execution_contract_policy import PLANNER_RECORD_PAGE_OUTPUT_TOKEN_CEILING
+
+    structured_output_token_ceiling(
+        effective_model_transport_schema(_SOURCE_DATA_PAGE_SCHEMA),
+        absolute_ceiling=PLANNER_RECORD_PAGE_OUTPUT_TOKEN_CEILING,
+    )
+    nodes = []
+    used_paths = set()
+    root_kind = root_text = None
+    for page_idx in range(171):
+        page_context = {
+            "page": page_idx, "previous_root_kind": root_kind,
+            "accepted_node_paths": sorted(used_paths),
+            "accepted_nodes_count": len(nodes),
+        }
+        page = delegate.generate_structured_data(
+            "coder",
+            [*messages, {"role": "user", "content": json.dumps(
+                page_context, ensure_ascii=False, sort_keys=True)}],
+            data_name=data_name + "_page_" + str(page_idx),
+            parameters=_SOURCE_DATA_PAGE_SCHEMA,
+        )
+        page = _validate_native_arguments(page, _SOURCE_DATA_PAGE_SCHEMA)
+        if root_kind is None:
+            root_kind, root_text = page["root_kind"], page["root_text"]
+        elif (page["root_kind"], page["root_text"]) != (root_kind, root_text):
+            raise ValueError("SOURCE_DATA_PAGE_ROOT_DRIFT")
+        fresh = page["nodes"]
+        if root_kind in {"map", "list"}:
+            if not fresh:
+                raise ValueError("SOURCE_DATA_PAGE_EMPTY_PROGRESS")
+            for node in fresh:
+                if node["path"] in used_paths:
+                    raise ValueError("SOURCE_DATA_PAGE_DUPLICATE_PATH")
+                used_paths.add(node["path"])
+            nodes.extend(fresh)
+            if len(nodes) > 512:
+                raise ValueError("SOURCE_DATA_REQUIRES_DECOMPOSITION")
+        elif fresh or page["has_more"]:
+            raise ValueError("SOURCE_DATA_SCALAR_PAGE_INVALID")
+        if not page["has_more"]:
+            return {"root_kind": root_kind, "root_text": root_text, "nodes": nodes}
+    raise ValueError("SOURCE_DATA_PAGES_REQUIRE_DECOMPOSITION")
 
 
 def _source_atom(kind: str, text: str):
@@ -317,14 +391,15 @@ def materialize_source_data(router, unit: Mapping, *,
             "runtime_verified": False,
         }
     from .construction_journal import JournaledConstructionRouter
-    data_name = "materialize_source_data_nodes_" + digest
+    data_name = "materialize_source_data_paged_nodes_" + digest
     if isinstance(router, JournaledConstructionRouter):
+        def infer(delegate):
+            combined = _collect_source_data_pages(delegate, messages, data_name)
+            return combined, validate(combined)
         return router.generate_validated_structured_data(
             "coder", messages, data_name=data_name,
-            parameters=_SOURCE_DATA_NODE_SCHEMA, validate=validate)
-    return validate(router.generate_structured_data(
-        "coder", messages, data_name=data_name,
-        parameters=_SOURCE_DATA_NODE_SCHEMA))
+            parameters=_SOURCE_DATA_NODE_SCHEMA, validate=validate, infer=infer)
+    return validate(_collect_source_data_pages(router, messages, data_name))
 
 
 
