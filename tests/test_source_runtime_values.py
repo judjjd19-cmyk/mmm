@@ -849,34 +849,47 @@ def test_runtime_symbolic_scalar_is_rejected_by_host_required_map_contract_and_r
     assert replay.calls == []
 
 
-@pytest.mark.parametrize("rows,kind,expected", [
-    ([{"key": "a", "value_json": "1"},
-      {"key": "a", "value_json": "2"}], "map", "DUPLICATE_KEY"),
-    ([{"key": "1", "value_json": "1"}], "list", "INDEX_INVALID"),
-    ([{"key": "a", "value_json": "registry_alias"}], "map", "VALUE_INVALID"),
-    ([{"key": "a", "value_json": '{"null":null}'}], "map", "NULL_UNSUPPORTED"),
-    ([{"key": "a", "value_json": "[]"}], "map", "EMPTY_COLLECTION"),
-    ([{"key": "a", "value_json": 'NaN'}], "map", "VALUE_INVALID"),
-    ([{"key": "a", "value_json": "1"}], "unexpected", "KIND_INVALID"),
-    ([{"key": "a", "value_json": "1", "node": "/a"}], "map", "ROW_INVALID"),
+@pytest.mark.parametrize("malformed", [
+    {"root_kind": "map", "root_text": "", "nodes": [
+        {"path": "/k", "kind": "string", "text": "a"},
+        {"path": "/k", "kind": "string", "text": "b"},
+    ], "has_more": False},
+    {"root_kind": "map", "root_text": "", "nodes": [
+        {"path": "/a/1", "kind": "string", "text": "gap"},
+        {"path": "/a", "kind": "list", "text": ""},
+    ], "has_more": False},
+    {"root_kind": "map", "root_text": "", "nodes": [
+        {"path": "/a", "kind": "map", "text": ""},
+    ], "has_more": False},
+    {"root_kind": "map", "root_text": "", "nodes": [
+        {"path": "/a", "kind": "null", "text": ""},
+    ], "has_more": False},
+    {"root_kind": "number", "root_text": "NaN", "nodes": [],
+     "has_more": False},
 ])
-def test_flat_data_repair_rejects_malformed_unsafe_or_reflected_payload(rows, kind, expected):
-    from minecraft_mod_ai.source_runtime_values import _configuration_data_from_entries
-    with pytest.raises(ValueError, match="SOURCE_RUNTIME_DATA_(?:ENTRIES_)?"+expected):
-        _configuration_data_from_entries(rows, kind)
+def test_runtime_model_rejects_invalid_typed_tree_before_journaling(malformed):
+    from minecraft_mod_ai.structured_output import StructuredOutputValidationError
+
+    class MalformedRouter(DataRouter):
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            if data_name.startswith("runtime_value_config_"):
+                return malformed
+            return super().generate_structured_data(
+                role, messages, data_name=data_name, parameters=parameters)
+
+    with pytest.raises((ValueError, StructuredOutputValidationError)):
+        plan_runtime_value(
+            MalformedRouter(), behavior=behavior(), source_name="assigned_table",
+            callback_params=[{"name": "world", "type": "example.World"}])
 
 
-def test_flat_data_schema_is_closed_and_bound_for_llama_sampling():
-    from minecraft_mod_ai.source_runtime_values import _CONFIG_ENTRIES_REPAIR_SCHEMA
+def test_runtime_page_schema_is_closed_and_within_decoder_budget():
+    from minecraft_mod_ai.source_platform_data_compiler import _SOURCE_DATA_PAGE_SCHEMA
     from minecraft_mod_ai.model_output_atomicity_contract import (
-        _assert_closed_object_schemas, _assert_no_host_only_model_constraints)
-    from minecraft_mod_ai.llama_schema_transport import project_llama_transport_schema
-    schema = _CONFIG_ENTRIES_REPAIR_SCHEMA
-    _assert_closed_object_schemas(schema)
-    _assert_no_host_only_model_constraints(schema, surface="runtime_value_repair")
-    projection = project_llama_transport_schema(schema)
-    assert projection["properties"]["entries"]["maxItems"] == 32
-    assert projection["properties"]["entries"]["items"]["additionalProperties"] is False
+        assert_atomic_model_schema, effective_structured_output_token_ceiling)
+    assert_atomic_model_schema(_SOURCE_DATA_PAGE_SCHEMA, surface="runtime-page")
+    assert effective_structured_output_token_ceiling(_SOURCE_DATA_PAGE_SCHEMA) <= 4096
+
 
 
 def test_repeated_rejected_runtime_data_cannot_consume_long_retry_sequence():
@@ -901,15 +914,17 @@ def test_repeated_rejected_runtime_data_cannot_consume_long_retry_sequence():
     assert sum(name.startswith("runtime_value_config_") for name, *_ in router.calls) == 2
 
 
-def test_production_36_recursive_tree_echo_is_not_a_valid_repair_answer():
-    from minecraft_mod_ai.source_runtime_values import _CONFIG_ENTRIES_REPAIR_SCHEMA
+def test_production_36_recursive_tree_echo_is_not_a_valid_typed_model_page():
+    from minecraft_mod_ai.source_platform_data_compiler import _SOURCE_DATA_PAGE_SCHEMA
     from minecraft_mod_ai.fixed_template_generation import _validate_native_arguments
     from minecraft_mod_ai.structured_output import StructuredOutputValidationError
     repeated = [{"path": "", "kind": "object", "text": ""}]
     repeated.extend({"path": f"/nodes/{i}", "kind": "object", "text": ""}
                     for i in range(511))
     with pytest.raises((StructuredOutputValidationError, ValueError)):
-        _validate_native_arguments({"nodes": repeated}, _CONFIG_ENTRIES_REPAIR_SCHEMA)
+        _validate_native_arguments({
+            "root_kind":"map", "root_text":"", "nodes": repeated, "has_more":False,
+        }, _SOURCE_DATA_PAGE_SCHEMA)
 
 
 def test_explicit_world_state_read_cannot_be_recast_as_author_configuration():
