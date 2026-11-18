@@ -310,7 +310,8 @@ def test_journaled_scalar_group_does_not_replay_partial_invalid_decisions(tmp_pa
     bad[2] = {"type": "string"}
     bad[4] = {"default": '{"accidentally":"serialized_collection"}'}
     first = BindingRouter(bad)
-    with pytest.raises(ValueError):
+    from minecraft_mod_ai.structured_output import StructuredOutputValidationError
+    with pytest.raises((ValueError, StructuredOutputValidationError)):
         reconcile_behavior_state(
             JournaledConstructionRouter(first, tmp_path, spec, context),
             original)
