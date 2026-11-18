@@ -72,14 +72,6 @@ _KIND_SCHEMA = {
     "required": ["source_kind"],
     "additionalProperties": False,
 }
-_CONFIG_SCHEMA = {
-    "type": "object",
-    "properties": {
-        "json_value": {"type": "string", "minLength": 1, "maxLength": 8192},
-    },
-    "required": ["json_value"],
-    "additionalProperties": False,
-}
 _LIVE_SCHEMA = {
     "type": "object",
     "properties": {
@@ -88,67 +80,6 @@ _LIVE_SCHEMA = {
     "required": ["expression"],
     "additionalProperties": False,
 }
-
-# The model must never construct a recursive JSON syntax tree.
-# A bounded flat table has no parent relationships and its closed schema
-# cannot invite recursive schema reflection (production failure 36).
-_CONFIG_ENTRIES_REPAIR_SCHEMA = {
-    "type": "object",
-    "properties": {
-        "container": {"type": "string", "enum": ["map", "list"]},
-        "entries": {
-            "type": "array", "minItems": 1, "maxItems": 32,
-            "items": {
-                "type": "object",
-                "properties": {
-                    "key": {"type": "string", "minLength": 1, "maxLength": 128},
-                    "value_json": {"type": "string", "minLength": 1, "maxLength": 2048},
-                },
-                "required": ["key", "value_json"],
-                "additionalProperties": False,
-            },
-        },
-    },
-    "required": ["container", "entries"],
-    "additionalProperties": False,
-}
-
-
-def _configuration_data_from_entries(rows, container):
-    """Host materializes a bounded flat map/list, never model-authored syntax."""
-    if container not in {"map", "list"}:
-        raise ValueError("SOURCE_RUNTIME_DATA_ENTRIES_KIND_INVALID")
-    if (not isinstance(rows, list) or not 1 <= len(rows) <= 32):
-        raise ValueError("SOURCE_RUNTIME_DATA_ENTRIES_SIZE_INVALID")
-    result = {} if container == "map" else []
-    for index, row in enumerate(rows):
-        if (not isinstance(row, Mapping)
-                or set(row) != {"key", "value_json"}):
-            raise ValueError("SOURCE_RUNTIME_DATA_ENTRIES_ROW_INVALID")
-        key, payload = row["key"], row["value_json"]
-        if (not isinstance(key, str) or not 1 <= len(key) <= 128
-                or not key.strip() or not isinstance(payload, str)
-                or not 1 <= len(payload) <= 2048):
-            raise ValueError("SOURCE_RUNTIME_DATA_ENTRIES_FIELD_INVALID")
-        try:
-            value = JsonResource.parse(payload).value
-        except (ValueError, TypeError) as exc:
-            raise ValueError("SOURCE_RUNTIME_DATA_ENTRIES_VALUE_INVALID") from exc
-        # Enforce the same non-null / nonempty / bounded Java ABI for every
-        # child, even if the parent collection passes its JSON schema.
-        _java_literal(value)
-        if container == "map":
-            if key in result:
-                raise ValueError("SOURCE_RUNTIME_DATA_ENTRIES_DUPLICATE_KEY")
-            result[key] = value
-        else:
-            if key != str(index):
-                raise ValueError("SOURCE_RUNTIME_DATA_ENTRIES_INDEX_INVALID")
-            result.append(value)
-    _java_literal(result)
-    return result
-
-
 
 def _materialize_paged_runtime_configuration(
         router, config_task, *, request_id, source_name, required_java_type):
