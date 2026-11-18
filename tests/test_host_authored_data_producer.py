@@ -326,3 +326,38 @@ def test_invalid_multiplied_data_pages_never_poison_durable_source_journal(tmp_p
         NoInference(), tmp_path, spec, context)
     assert plan_runtime_value(replay, **args) == plan
     assert replay.position == 2
+
+
+
+def test_exact_owned_data_resource_wins_over_unrelated_inspected_getter():
+    """A live world clock is not an implementation of authored source data."""
+    router = DesignRouter()
+    behavior = _behavior()
+    source_records = [{
+        "record_ref": "resources_and_ui.data_resources[0]",
+        "record": {
+            "source_requirement_id": behavior["requirement_id"],
+            "kind": "content",
+            "source_value_name": "phase_table",
+            "purpose": "Provide an original phase data table",
+        },
+    }]
+    symbols = {
+        "example.World": {"kind": "CLASS", "owner": "example.World"},
+        "example.World#getGameTime": {
+            "kind": "METHOD", "owner": "example.World",
+            "name": "getGameTime", "return_type": "long",
+            "parameters": [], "access": 1,
+        },
+    }
+    plan = plan_runtime_value(
+        router, behavior=behavior, source_name="phase_table",
+        callback_params=_params(), symbols=symbols,
+        source_records=source_records,
+        strict_source=True, allow_source_authoring=True,
+        required_java_type="java.util.Map")
+    assert plan["provenance"] == "host_authored_design_data_unverified"
+    assert plan["key_types"]["alpha"] == "long"
+    assert all(not name.startswith(("runtime_producer_atom_",
+                                    "runtime_producer_source_class_"))
+               for name in router.calls)
