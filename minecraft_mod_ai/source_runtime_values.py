@@ -567,7 +567,7 @@ def _preexisting_source_value(
 
 def _schedule_missing_runtime_value(
     *, behavior, source_name, callback_params, required_java_type,
-    binding, symbols, source_records,
+    binding, symbols, source_records, verified_state_access=(),
 ):
     """Execute pending source work before failing into a report-only state."""
     from .runtime_source_graph import (
@@ -585,9 +585,16 @@ def _schedule_missing_runtime_value(
             if isinstance(row, Mapping)
         ],
     )
+    # The exact materialized declaration catalog is part of the scheduler
+    # input identity. A change to the state source invalidates prior receipts.
+    graph["verified_state_access_sha256"] = hashlib.sha256(
+        json.dumps(verified_state_access, sort_keys=True,
+                   ensure_ascii=False, default=str).encode("utf-8")
+    ).hexdigest()
     try:
         execution = execute_missing_runtime_producer(
-            graph, callback_params=callback_params, symbols=symbols or {})
+            graph, callback_params=callback_params, symbols=symbols or {},
+            verified_state_access=verified_state_access)
     except SourceWorkExecutionBlocked as exc:
         # Missing authoring evidence remains a real producer obligation.
         # Never mark it implemented just because the scheduler attempted it.
@@ -611,6 +618,7 @@ def plan_runtime_value(
     binding=None, source_records=(), compiler_diagnostic="",
     required_java_type=None, symbols=None, prior_plan=None,
     strict_source: bool = False,
+    verified_state_access=(),
 ):
     """Materialize one real typed value expression with explicit provenance.
 
@@ -681,7 +689,8 @@ def plan_runtime_value(
                     callback_params=callback_params,
                     required_java_type=required_java_type,
                     binding=binding, symbols=symbols,
-                    source_records=source_records)
+                    source_records=source_records,
+                    verified_state_access=verified_state_access)
                 if (exact["expression"] != prior_plan.get("expression")
                         or exact.get("source_symbol_refs") != prior_plan.get("source_symbol_refs")):
                     raise ValueError("SOURCE_RUNTIME_REPAIR_PRODUCER_IDENTITY_DRIFT")
@@ -740,7 +749,8 @@ def plan_runtime_value(
             callback_params=callback_params,
             required_java_type=required_java_type,
             binding=binding, symbols=symbols,
-            source_records=source_records)
+            source_records=source_records,
+            verified_state_access=verified_state_access)
     allowed = ["live_runtime_read"]
     if not writable and not native and not runtime_owned and prior_plan is None:
         allowed.append("authored_configuration")
