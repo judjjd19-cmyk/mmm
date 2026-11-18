@@ -291,6 +291,7 @@ def test_unverified_network_worksheet_rows_become_actual_source_jobs():
     owner = plan.request_scope["requirements"][0]["requirement_id"]
     plan.structured_sections["state_model"] = {
         "specification": {
+            **{name: [] for name in DETAIL_RECORDS["state_model"]},
             "variables": [{
                 "name": "pressure", "owner": "player", "type": "int",
                 "default": "0", "unit": "unit", "domain": "nonnegative",
@@ -310,7 +311,11 @@ def test_unverified_network_worksheet_rows_become_actual_source_jobs():
          "trigger": "change", "source_requirement_id": owner},
     ]
     plan.structured_sections["authority_and_network"] = {
-        "specification": {"synchronization": sync},
+        "specification": {
+            **{name: [] for name in DETAIL_RECORDS["authority_and_network"]},
+            "synchronization": sync,
+            "inapplicable_concerns": [],
+        },
         "constraint_evidence_refs": [],
     }
     work = source_platform_work(plan, host_target("26.2"), deterministic_kinds=())
