@@ -139,87 +139,48 @@ def runtime_value_local(behavior_id: str, source_name: str) -> str:
 
 
 def _request(router, schema, task, *, name: str, instruction: str, lower,
-             repair_attempts: int = 0, reference_repair_schema=None):
-    """Validate before journaling, and retry only bounded rejected model drafts."""
+             repair_attempts: int = 0):
+    """Validate each semantic decision before durable journal publication."""
     messages = [
         {"role": "system", "content": instruction},
         {"role": "user", "content": json.dumps(task, ensure_ascii=False, default=str)},
     ]
 
     def validate(result):
-        try:
-            return lower(_validate_native_arguments(result, schema))
-        except (ValueError, StructuredOutputValidationError) as error:
-            error.failed_response = json.dumps(result, ensure_ascii=False)
-            raise
+        return lower(_validate_native_arguments(result, schema))
 
     def infer(delegate):
         failure = None
-        document_repair = False
         rejected_payloads = set()
         for attempt in range(repair_attempts + 1):
-            if (reference_repair_schema is not None and failure is not None
-                    and str(failure).startswith("SOURCE_RUNTIME_DATA_REFERENCE_NOT_VALUE")):
-                document_repair = True
             attempt_messages = messages
             if failure is not None:
-                # Do not resend a large rejected answer or create a new
-                # semantic requirement: the original task remains authoritative.
-                attempt_messages = [*messages, {"role": "system", "content": (
-                    "Your last JSON value was rejected by the deterministic host "
-                    "validator (" + str(failure).split(":")[0][:120] + "). "
-                    "Generate a DIFFERENT, concrete value for only "
-                    + str(task.get("requested_value_name", task.get("missing_value", "")))
-                    + ". Do not copy request metadata, behavior definitions, "
-                    "source-record envelopes or unknown/null defaults. Keep the "
-                    "original requirement and materialized evidence authoritative."
-                )}]
-            attempt_schema = (
-                reference_repair_schema if document_repair else schema
-            )
-            if document_repair:
-                attempt_messages = [*attempt_messages, {
-                    "role": "system", "content": (
-                        "The prior result was only a symbolic resource identifier, "
-                        "not executable game data. Produce a bounded FLAT collection "
-                        "of entries, not a JSON schema, syntax tree, or registry name. "
-                        "Each entry key is a real data key (or zero-based list index); "
-                        "value_json is the corresponding JSON value serialized once. "
-                        "Use only the original requirement and source-owned design "
-                        "facts. Do not duplicate prompt or schema field names. "
-                        "Do not fabricate a supposedly verified runtime read."
-                    ),
-                }]
+                attempt_messages = [
+                    *messages, {"role": "system", "content": (
+                        "The prior response failed host validation (" +
+                        str(failure).split(":")[0][:120] + "). "
+                        "Correct the same original typed decision without "
+                        "inventing additional obligations or source evidence."
+                    )},
+                ]
             result = delegate.generate_structured_data(
-                "coder", attempt_messages, data_name=name,
-                parameters=attempt_schema)
+                "coder", attempt_messages,
+                data_name=name + "_attempt_" + str(attempt),
+                parameters=schema)
             fingerprint = json.dumps(
                 result, ensure_ascii=False, sort_keys=True, default=str)
             if fingerprint in rejected_payloads:
-                # Preserve the actual validation diagnostic for owner repair
-                # and existing callers; mark repeat separately without
-                # replacing the cause with a generic stagnation code.
                 raise ValueError(
                     str(failure) + " (identical rejected model response)"
                 ) from failure
             try:
-                if document_repair:
-                    checked = _validate_native_arguments(result, attempt_schema)
-                    materialized = _configuration_data_from_entries(
-                        checked["entries"], checked["container"])
-                    # Publish only the canonical original contract.  Replaying
-                    # accepted work never depends on the transient repair ABI.
-                    result = {"json_value": json.dumps(
-                        materialized, ensure_ascii=False, allow_nan=False,
-                        separators=(",", ":"),
-                    )}
                 return result, validate(result)
             except (ValueError, StructuredOutputValidationError) as error:
                 rejected_payloads.add(fingerprint)
                 failure = error
                 if attempt == repair_attempts:
                     raise
-        raise AssertionError("SOURCE_RUNTIME_DATA_REPAIR_UNREACHABLE")
+        raise AssertionError("SOURCE_RUNTIME_DECISION_RETRY_UNREACHABLE")
 
     from .construction_journal import JournaledConstructionRouter
     if isinstance(router, JournaledConstructionRouter):
@@ -230,6 +191,7 @@ def _request(router, schema, task, *, name: str, instruction: str, lower,
         return infer(router)[1]
     return validate(router.generate_structured_data(
         "coder", messages, data_name=name, parameters=schema))
+
 
 
 def _java_literal(value, *, depth=0, budget=None):
