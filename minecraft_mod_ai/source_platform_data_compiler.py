@@ -109,9 +109,19 @@ def _collect_source_data_pages(delegate, messages, data_name):
     root_kind = root_text = None
     for page_idx in range(171):
         page_context = {
-            "page": page_idx, "previous_root_kind": root_kind,
-            "accepted_node_paths": sorted(used_paths),
+            "page": page_idx,
+            "previous_root_kind": root_kind,
             "accepted_nodes_count": len(nodes),
+            "accepted_node_paths": sorted(used_paths),
+            # Paths alone cannot tell the next page whether an already
+            # materialized parent is a map or list. Carry every container's
+            # immutable type and recent scalar decisions into continuation,
+            # without duplicating the entire generated value payload.
+            "accepted_containers": [
+                {"path": node["path"], "kind": node["kind"]}
+                for node in nodes if node["kind"] in {"map", "list"}
+            ],
+            "recent_accepted_nodes": nodes[-16:],
         }
         page = delegate.generate_structured_data(
             "coder",
@@ -356,7 +366,9 @@ def materialize_source_data(router, unit: Mapping, *,
             "ordering preserved. No worksheet/transport fields or invented API. "
             "For map/list root, root_text is empty and nodes use RFC6901 paths. "
             "Every child, including list elements and nested containers, has "
-            "one row. For scalar root, nodes is empty. Container text is empty; "
+            "one row. Follow previous accepted container types and node paths "
+            "from the continuation context without renaming or duplicating them. "
+            "For scalar root, nodes is empty. Container text is empty; "
             "scalar text is a RAW unquoted value, not JSON syntax. "
             "Large values must be decomposed rather than truncated."
         ),
