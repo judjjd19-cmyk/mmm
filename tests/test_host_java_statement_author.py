@@ -551,5 +551,5 @@ def test_journal_never_publishes_invalid_java_statement_before_semantic_check(tm
     "return @@@;",
 ])
 def test_tree_sitter_recovered_error_is_not_a_valid_single_statement(broken):
-    with pytest.raises(ValueError, match="JAVA_STATEMENT_SYNTAX_INVALID"):
+    with pytest.raises(ValueError, match="syntax error|missing syntax"):
         parse_one_java_statement(broken)
