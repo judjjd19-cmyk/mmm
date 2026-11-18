@@ -167,7 +167,8 @@ def fully_routed_source_platform_refs(plan, work) -> frozenset[str]:
         plan.content_design if isinstance(plan.content_design, Mapping) else {},
     )
     routed.update(f"resources_and_ui.data_resources[{i}]" for i in proven)
-    candidates = {row.concern_ref for row in work}
+    candidates = {row.concern_ref for row in work
+                  if row.concern_ref.startswith("resources_and_ui.")}
     if rows.get("data_resources") and proven:
         candidates.add("resources_and_ui.data_resources")
     fully_routed = {
