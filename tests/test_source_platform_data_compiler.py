@@ -58,8 +58,14 @@ class StaticDataRouter:
         self.calls = []
 
     def generate_structured_data(self, role, messages, *, data_name, parameters):
+        index = len(self.calls)
         self.calls.append((role, messages, data_name, parameters))
-        return _wire(self.data)
+        wire = _wire(self.data)
+        offset = index * 3
+        all_nodes = wire["nodes"]
+        wire["nodes"] = all_nodes[offset:offset + 3]
+        wire["has_more"] = offset + 3 < len(all_nodes)
+        return wire
 
 
 def _unit(kind="registry", owner="authoritative_registry_data"):
@@ -93,7 +99,7 @@ def test_materialize_actual_registry_values_and_expose_a_reader():
     assert "mmmSourceRecordData(String recordRef)" in source
     assert generated["provenance"] == "authored_configuration_unverified"
     assert generated["runtime_verified"] is False
-    assert len(router.calls) == 1
+    assert len(router.calls) >= 1
 
 
 def test_generic_source_producer_classification_does_not_key_on_kind_or_owner():
@@ -195,7 +201,7 @@ def test_unordered_nodes_reassemble_parent_first_and_preserve_pointer_escapes():
     ]}
     class Router:
         def generate_structured_data(self, role, messages, *, data_name, parameters):
-            return wire
+            return {**wire, "has_more": False}
     output = materialize_source_data(Router(), _unit(),
         original_requirement="Preserve source keys and array order")
     assert "a/b" in output["member_source"]
@@ -222,11 +228,11 @@ def test_source_node_model_schema_is_closed_and_finitely_transportable():
         assert_atomic_model_schema, effective_model_transport_schema,
         structured_output_token_ceiling,
     )
-    from minecraft_mod_ai.source_platform_data_compiler import _SOURCE_DATA_NODE_SCHEMA
-    assert_atomic_model_schema(_SOURCE_DATA_NODE_SCHEMA, surface="source-data nodes")
-    schema = effective_model_transport_schema(_SOURCE_DATA_NODE_SCHEMA)
+    from minecraft_mod_ai.source_platform_data_compiler import _SOURCE_DATA_PAGE_SCHEMA
+    assert_atomic_model_schema(_SOURCE_DATA_PAGE_SCHEMA, surface="source-data page")
+    schema = effective_model_transport_schema(_SOURCE_DATA_PAGE_SCHEMA)
     bound = structured_output_token_ceiling(schema, absolute_ceiling=None)
-    assert 0 < bound < 32_448
+    assert 0 < bound <= 4_096
 
 
 def test_source_data_accepts_log_scale_nested_domain_without_double_json():
@@ -248,3 +254,49 @@ def test_source_data_accepts_log_scale_nested_domain_without_double_json():
     assert compiled["java_type"] == "java.util.Map"
     assert "twelve" in compiled["member_source"]
     assert "270L" in compiled["member_source"]
+
+
+
+def test_source_data_pages_must_progress_and_preserve_root():
+    values = [
+        [
+            {"root_kind":"map","root_text":"","nodes":[
+                {"path":"/alpha","kind":"string","text":"one"},
+            ],"has_more":True},
+            {"root_kind":"list","root_text":"","nodes":[
+                {"path":"/beta","kind":"string","text":"two"},
+            ],"has_more":False},
+        ],
+        [
+            {"root_kind":"map","root_text":"","nodes":[
+                {"path":"/alpha","kind":"string","text":"one"},
+            ],"has_more":True},
+            {"root_kind":"map","root_text":"","nodes":[
+                {"path":"/alpha","kind":"string","text":"two"},
+            ],"has_more":False},
+        ],
+        [
+            {"root_kind":"map","root_text":"","nodes":[
+                {"path":"/alpha","kind":"string","text":"one"},
+            ],"has_more":True},
+            {"root_kind":"map","root_text":"","nodes":[],"has_more":False},
+        ],
+    ]
+    for pages in values:
+        class Router:
+            def __init__(self, rows):
+                self.rows=iter(rows)
+            def generate_structured_data(self, role, messages, *, data_name, parameters):
+                return next(self.rows)
+        with pytest.raises(ValueError):
+            materialize_source_data(Router(pages), _unit(),
+                original_requirement="Preserve source data")
+
+
+def test_paged_source_data_uses_unique_model_request_ids():
+    router=StaticDataRouter({"items": list(range(12))})
+    materialize_source_data(router, _unit(),
+        original_requirement="Retain ordered items")
+    assert len(router.calls) > 3
+    assert len({row[2] for row in router.calls}) == len(router.calls)
+    assert all(row[3]["properties"]["nodes"]["maxItems"] == 3 for row in router.calls)

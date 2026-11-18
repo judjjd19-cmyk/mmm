@@ -649,7 +649,9 @@ def test_host_source_data_record_generates_real_java_reader_not_model_statements
                 return {"producer_kind": "immutable_data"}
             if data_name.startswith("materialize_source_data_"):
                 self.data_calls.append((data_name, parameters))
-                return {
+                index = sum(name.startswith("materialize_source_data_")
+                            for name, _ in self.data_calls) - 1
+                data = {
                     "root_kind": "map", "root_text": "",
                     "nodes": [
                         {"path": "/groups", "kind": "list", "text": ""},
@@ -661,6 +663,10 @@ def test_host_source_data_record_generates_real_java_reader_not_model_statements
                          "text": "example:thing"},
                     ],
                 }
+                nodes = data["nodes"]
+                data["nodes"] = nodes[index * 3:index * 3 + 3]
+                data["has_more"] = index * 3 + 3 < len(nodes)
+                return data
             if data_name == "submit_java_construction_plan_count":
                 return {"count": 0}
             if data_name.startswith("submit_java_declaration_"):
@@ -708,6 +714,6 @@ def test_host_source_data_record_generates_real_java_reader_not_model_statements
     with pytest.raises(ValueError, match="SOURCE_PLATFORM_DATA_MATERIALIZATION_UNVERIFIED"):
         verify_source_platform_source(corrupted, spec)
     assert sum(name.startswith("materialize_source_data_")
-               for name, _ in router.data_calls) == 1
+               for name, _ in router.data_calls) >= 2
     assert sum(name.startswith("select_source_producer_")
                for name, _ in router.data_calls) == 1
