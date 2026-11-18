@@ -7,22 +7,33 @@ import json
 from pathlib import Path
 
 from minecraft_mod_ai.model_registry import ModelRegistry
-from minecraft_mod_ai.runner import GRADLE_SHA256, GRADLE_URL, GRADLE_VERSION
+from minecraft_mod_ai.host_version_catalog import host_target
 
 
-def resource_manifest() -> dict[str, object]:
+def resource_manifest(minecraft_version: str = "auto") -> dict[str, object]:
+    """Report an actual immutable HOST build toolchain, not retired globals.
+
+    Gradle is selected per resolved Minecraft target; there is no single
+    global GRADLE_VERSION/SHA256/URL in the BuildRunner. The catalog supplies
+    a checked coherent target and its exact pinned distribution.
+    """
+    target = host_target(minecraft_version)
+    target.validate()
     return {
         "model_registry": ModelRegistry().to_public_dict(),
         "build_tool": {
             "name": "Gradle",
-            "version": GRADLE_VERSION,
-            "url": GRADLE_URL,
-            "sha256": GRADLE_SHA256,
+            "version": target.gradle,
+            "url": target.gradle_distribution_url,
+            "sha256": target.gradle_sha256,
         },
         "minecraft_target": {
             "selection": "host-selected PlatformLock",
+            "minecraft_version": target.minecraft_version,
+            "loader": target.loader,
+            "context_id": target.version_context.context_id,
             "historical_default": None,
-            "discovery": "platform provider receipt",
+            "discovery": "immutable HOST target receipt",
         },
     }
 
@@ -104,6 +115,8 @@ def download_models(
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--profile", default="t4_local")
+    parser.add_argument("--minecraft-version", default="auto",
+                        help="Pinned HOST Minecraft version for toolchain inventory")
     parser.add_argument("--download", action="store_true")
     parser.add_argument("--cache-dir")
     parser.add_argument("--script", nargs="?", const="download_models.sh")
@@ -114,7 +127,7 @@ def main() -> None:
     if args.download:
         print(json.dumps(download_models(profile=args.profile, cache_dir=args.cache_dir), indent=2))
         return
-    print(json.dumps(resource_manifest(), ensure_ascii=False, indent=2))
+    print(json.dumps(resource_manifest(args.minecraft_version), ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":
