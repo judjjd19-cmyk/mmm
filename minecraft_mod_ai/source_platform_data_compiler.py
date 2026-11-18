@@ -143,6 +143,27 @@ def _collect_source_data_pages(delegate, messages, data_name):
     raise ValueError("SOURCE_DATA_PAGES_REQUIRE_DECOMPOSITION")
 
 
+
+def _validated_source_data_inference(delegate, messages, data_name, validate):
+    """At most one fresh attempt after a rejected *whole* typed data tree.
+
+    No partial tree or invalid candidate is journaled. A second rejection
+    propagates the original type of host-validation failure.
+    """
+    from .structured_output import StructuredOutputValidationError
+    last_error = None
+    for attempt in range(2):
+        try:
+            combined = _collect_source_data_pages(
+                delegate, messages, data_name + "_attempt_" + str(attempt))
+            return combined, validate(combined)
+        except (ValueError, StructuredOutputValidationError) as error:
+            last_error = error
+    assert last_error is not None
+    raise last_error
+
+
+
 def _source_atom(kind: str, text: str):
     if kind == "map":
         if text:
@@ -394,12 +415,13 @@ def materialize_source_data(router, unit: Mapping, *,
     data_name = "materialize_source_data_paged_nodes_" + digest
     if isinstance(router, JournaledConstructionRouter):
         def infer(delegate):
-            combined = _collect_source_data_pages(delegate, messages, data_name)
-            return combined, validate(combined)
+            return _validated_source_data_inference(
+                delegate, messages, data_name, validate)
         return router.generate_validated_structured_data(
             "coder", messages, data_name=data_name,
             parameters=_SOURCE_DATA_NODE_SCHEMA, validate=validate, infer=infer)
-    return validate(_collect_source_data_pages(router, messages, data_name))
+    return _validated_source_data_inference(
+        router, messages, data_name, validate)[1]
 
 
 
