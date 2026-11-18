@@ -1,0 +1,145 @@
+"""Generic complete-concern producer integration, not a prompt-specific fixture."""
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from minecraft_mod_ai import authored_structured_design as design
+from minecraft_mod_ai.planning_detail_slots import DETAIL_RECORDS
+from minecraft_mod_ai.worksheet_atomic_chunker import pack_section_concerns
+from minecraft_mod_ai.worksheet_concern_batch_author import (
+    full_concern_transport_schema, try_author_full_concern_rows,
+)
+
+
+class FullRowRouter:
+    def __init__(self):
+        self.calls = 0
+        self.sources = []
+
+    def generate_text(self, role, messages, **kwargs):
+        self.calls += 1
+        assert role == "planner"
+        self.sources.append(messages[-1]["content"])
+        schema = kwargs["response_schema"]
+        name = next(iter(schema["properties"]))
+        rows = schema["properties"][name]
+        count = rows["minItems"]
+        fields = rows["items"]["properties"]
+        assert rows["maxItems"] == count
+        # This test models exactly one successful bounded model completion
+        # and checks the host's real page reconstruction.
+        return json.dumps({name: [
+            {key: f"{key}_row_{self.calls}_{i}" for key in fields}
+            for i in range(count)
+        ]})
+
+
+def _request(router, section, concern, count=1):
+    all_counts = {key: 0 for key in DETAIL_RECORDS[section]}
+    all_counts[concern] = count
+    chunks = pack_section_concerns(section, record_counts=all_counts)
+    return design._PlannerSectionRequest(
+        router=router, prompt="Implement all source-owned work from the user",
+        section=section, completed={}, media_paths=(), chunks=chunks,
+        slots=1, record_counts=all_counts,
+    )
+
+
+@pytest.mark.parametrize("section,concern", [
+    ("verification", "invariant_cases"),
+    ("behavior_contract", "outputs"),
+    ("algorithm", "edge_cases"),
+])
+def test_full_row_author_replaces_all_columns_without_discarding_any(section, concern):
+    router = FullRowRouter()
+    request = _request(router, section, concern)
+    pages = [(i, chunk) for i, chunk in enumerate(request.chunks, 1)
+             if chunk[0] == concern]
+    if len(pages) < 2:
+        pytest.skip("This concern is one atomic page in this schema revision")
+    schema = full_concern_transport_schema(
+        section, concern, pages, record_count=1)
+    assert schema is not None
+    fields = DETAIL_RECORDS[section][concern].split()
+    assert list(schema["properties"][concern]["items"]["properties"]) == fields
+    rows, projections = design._generate_concern_pages(
+        request, concern, pages, initial_only=True)
+    assert len(rows) == 1
+    assert len(projections) == len(pages)
+    assert router.calls == 1
+    assert set(rows[0]) == set(fields)
+    assert all(len(value[concern]) == 1 for _, value in projections)
+    assert "Implement all source-owned work" in router.sources[0]
+
+
+def test_full_row_author_preserves_unbounded_continuation_and_source_ledger():
+    router = FullRowRouter()
+    request = _request(router, "verification", "invariant_cases", 2)
+    pages = [(i, page) for i, page in enumerate(request.chunks, 1)
+             if page[0] == "invariant_cases"]
+    initial, initial_results = design._generate_concern_pages(
+        request, "invariant_cases", pages, initial_only=True)
+    assert len(initial) == 2
+    final, projected = design._generate_concern_pages(
+        request, "invariant_cases", pages,
+        initial_override=(initial, initial_results),
+        additional_total_override=3)
+    assert router.calls == 2
+    assert len(final) == 5
+    fields = DETAIL_RECORDS["verification"]["invariant_cases"].split()
+    assert all(set(row) == set(fields) for row in final)
+    assert all(len(page["invariant_cases"]) == 5 for _, page in projected)
+
+
+def test_context_pressure_reuses_original_lossless_field_page_path(monkeypatch):
+    from minecraft_mod_ai.llama_finish_reason_contract import (
+        CONTEXT_PRESSURE, LlamaCompletionBoundaryError,
+    )
+    class ContextBoundRouter:
+        def __init__(self): self.calls = 0
+        def generate_text(self, *args, **kwargs):
+            self.calls += 1
+            raise LlamaCompletionBoundaryError(
+                "out of model context", kind=CONTEXT_PRESSURE)
+    router = ContextBoundRouter()
+    request = _request(router, "verification", "invariant_cases")
+    pages = [(i, page) for i, page in enumerate(request.chunks, 1)
+             if page[0] == "invariant_cases"]
+    projected_calls = []
+    def existing_field_path(_router, _prompt, *, page, record_counts, **_kwargs):
+        fields = page.concerns.field_projection["invariant_cases"]
+        projected_calls.append(fields)
+        return {"invariant_cases": [{key: key + "_complete" for key in fields}]}
+    monkeypatch.setattr(design, "_generate_authored_chunk", existing_field_path)
+    rows, projected = design._generate_concern_pages(
+        request, "invariant_cases", pages, initial_only=True)
+    assert router.calls == 1
+    assert len(projected_calls) == len(pages)
+    assert len(rows) == 1
+    assert set(rows[0]) == set(
+        DETAIL_RECORDS["verification"]["invariant_cases"].split())
+    assert len(projected) == len(pages)
+
+
+def test_unverified_or_missing_full_row_is_never_accepted():
+    from minecraft_mod_ai.worksheet_concern_batch_author import (
+        try_author_full_concern_rows,
+    )
+    class BadRouter:
+        def generate_text(self, role, messages, **kwargs):
+            schema = kwargs["response_schema"]
+            name = next(iter(schema["properties"]))
+            fields = list(schema["properties"][name]["items"]["properties"])
+            return json.dumps({name: [{
+                key: "TODO" for key in fields[:-1]
+            }]})
+    router = BadRouter()
+    request = _request(router, "verification", "invariant_cases")
+    pages = [(i, page) for i, page in enumerate(request.chunks, 1)
+             if page[0] == "invariant_cases"]
+    with pytest.raises((ValueError, Exception)):
+        # No case may convert an incomplete response into an accepted batch.
+        try_author_full_concern_rows(
+            request, "invariant_cases", pages, record_count=1)
