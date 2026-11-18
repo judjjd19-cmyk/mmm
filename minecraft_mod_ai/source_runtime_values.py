@@ -509,7 +509,7 @@ def _live_value(expression, source_name, callback_params, symbols, required_java
 
 def _preexisting_source_value(
     behavior: Mapping, source_name: str, source_records,
-    required_java_type,
+    required_java_type, *, strict_provenance: bool = False,
 ):
     """Compile an exact canonical source value without a new LLM decision.
 
@@ -537,6 +537,15 @@ def _preexisting_source_value(
             continue
         if (not owner or record.get("source_requirement_id") != owner):
             raise ValueError("SOURCE_RUNTIME_DATA_OWNER_MISMATCH: " + source_name)
+        if strict_provenance:
+            from .source_platform_data_compiler import _canonical_source_data_payload
+            verified = _canonical_source_data_payload({
+                "source_platform_record": record,
+                "source_platform_record_ref": reference,
+            })
+            if verified is None:
+                raise ValueError(
+                    "SOURCE_RUNTIME_UNMATERIALIZED_CANONICAL_VALUE: " + reference)
         matches.append((reference, record["source_value"]))
     if not matches:
         return None
@@ -560,6 +569,7 @@ def plan_runtime_value(
     router, *, behavior: Mapping, source_name: str, callback_params,
     binding=None, source_records=(), compiler_diagnostic="",
     required_java_type=None, symbols=None, prior_plan=None,
+    strict_source: bool = False,
 ):
     """Materialize one real typed value expression with explicit provenance.
 
@@ -603,16 +613,44 @@ def plan_runtime_value(
     if binding is not None and not isinstance(binding, Mapping):
         raise ValueError("SOURCE_RUNTIME_VALUE_SEMANTIC_BINDING_INVALID")
     runtime_owned = requires_live_observer_binding(binding)
+    if strict_source and prior_plan is not None and prior_plan.get(
+            "provenance") == "model_authored_configuration_unverified":
+        raise ValueError("SOURCE_RUNTIME_LEGACY_GUESSED_DATA_REJECTED")
     if (prior_plan is None and not writable and not native
             and not runtime_owned):
         preexisting = _preexisting_source_value(
-            behavior, source_name, source_records, required_java_type)
+            behavior, source_name, source_records, required_java_type,
+            strict_provenance=strict_source)
         if preexisting is not None:
             return {
                 **preexisting,
                 "name": runtime_value_method(behavior_id, source_name),
                 "source_name": source_name, "runtime_verified": False,
             }
+    if strict_source and prior_plan is None:
+        # Model-selected 'authored_configuration' is not proof of an actual
+        # source. The production graph consumes only materialized values or an
+        # exact checked callback member, not a guessed JSON tree.
+        from .runtime_source_graph import (
+            RuntimeSourceWorkRequired, exact_inspected_runtime_read,
+            pending_runtime_source_work,
+        )
+        exact = exact_inspected_runtime_read(
+            source_name, callback_params, symbols or {},
+            required_java_type, binding=binding)
+        if exact is not None:
+            return {
+                **exact, "name": runtime_value_method(behavior_id, source_name),
+                "source_name": source_name, "runtime_verified": False,
+            }
+        raise RuntimeSourceWorkRequired(pending_runtime_source_work(
+            behavior, source_name, required_java_type=required_java_type,
+            binding=binding, inspected_callback=callback_params,
+            source_record_refs=[
+                row.get("record_ref") for row in source_records
+                if isinstance(row, Mapping)
+            ],
+        ))
     allowed = ["live_runtime_read"]
     if not writable and not native and not runtime_owned and prior_plan is None:
         allowed.append("authored_configuration")
