@@ -1,0 +1,196 @@
+"""No prompt-specific source tables: execute missing read-only design data jobs."""
+from copy import deepcopy
+import shutil
+import subprocess
+
+import pytest
+
+from minecraft_mod_ai.runtime_source_graph import RuntimeSourceWorkRequired
+from minecraft_mod_ai.runtime_source_scheduler import (
+    verify_runtime_source_execution_receipt,
+)
+from minecraft_mod_ai.source_runtime_values import plan_runtime_value
+from minecraft_mod_ai.host_authored_data_producer import (
+    verify_design_source_receipt,
+)
+
+
+def _behavior():
+    return {
+        "behavior_id": "b-design",
+        "requirement_id": "r-design",
+        "source_quote": "Implement an original game design with timed phases and player actions",
+        "intent": "Read one design-owned table when the event fires",
+        "effects": "Update the visible gameplay mode",
+        "runtime_state_reads": ["phase_table"],
+        "runtime_state_writes": [],
+    }
+
+
+def _params():
+    return [{"name": "world", "type": "example.World"}]
+
+
+class DesignRouter:
+    def __init__(self, *, root_kind="map", root_text="", nodes=None):
+        self.calls = []
+        self.root_kind = root_kind
+        self.root_text = root_text
+        self.nodes = nodes if nodes is not None else [
+            {"path": "/alpha", "kind": "integer", "text": "2"},
+            {"path": "/beta", "kind": "integer", "text": "17"},
+        ]
+
+    def generate_structured_data(self, role, messages, *, data_name, parameters):
+        self.calls.append(data_name)
+        assert role == "coder"
+        if data_name.startswith("runtime_producer_source_class_"):
+            assert "new_readonly_design_data" in parameters[
+                "properties"]["producer"]["enum"]
+            return {"producer": "new_readonly_design_data"}
+        if data_name.startswith("design_data_root_kind_"):
+            return {"root_kind": self.root_kind}
+        if data_name.startswith("design_data_nodes_"):
+            assert parameters["properties"]["root_kind"]["const"] == self.root_kind
+            if self.root_kind in {"map", "list"}:
+                assert parameters["properties"]["root_text"]["const"] == ""
+            return {
+                "root_kind": self.root_kind,
+                "root_text": self.root_text,
+                "nodes": self.nodes,
+                "has_more": False,
+            }
+        raise AssertionError("unexpected model work: " + data_name)
+
+
+def test_original_source_owned_unbound_data_is_actually_authored_and_compiled():
+    router = DesignRouter()
+    behavior = _behavior()
+    plan = plan_runtime_value(
+        router, behavior=behavior, source_name="phase_table",
+        callback_params=_params(), symbols={},
+        binding={
+            "binding": "world_state", "observation": "phase_table",
+            "semantic_status": "host_classified_unbound_read",
+            "original_name": "phase_table",
+        }, source_records=[], strict_source=True,
+        allow_source_authoring=True, required_java_type="java.util.Map")
+    assert plan["expression"].startswith("java.util.Map")
+    assert '"alpha"' in plan["expression"]
+    assert "17L" in plan["expression"]
+    assert plan["provenance"] == "host_authored_design_data_unverified"
+    assert plan["java_type"] == "java.util.Map"
+    assert plan["key_types"] == {"alpha": "long", "beta": "long"}
+    assert plan["runtime_verified"] is False
+    assert len(router.calls) == 2
+    receipt = plan["design_source_receipt"]
+    assert receipt["source_requirement_id"] == behavior["requirement_id"]
+    assert receipt["source_value_origin"] == "new_unverified_game_design"
+    assert receipt["source_value"] == {"alpha": 2, "beta": 17}
+    verify_runtime_source_execution_receipt(
+        plan, behavior_id="b-design", source_name="phase_table")
+    verify_design_source_receipt(
+        plan, behavior_id="b-design", source_name="phase_table",
+        source_requirement_id="r-design",
+        original_source_quote=behavior["source_quote"])
+
+    # An interrupted writer may resume from the exact same source receipt.
+    replay = plan_runtime_value(
+        router, behavior=behavior, source_name="phase_table",
+        callback_params=_params(), symbols={},
+        binding={"binding": "world_state",
+                 "semantic_status": "host_classified_unbound_read",
+                 "original_name": "phase_table"},
+        source_records=[], strict_source=True, allow_source_authoring=True,
+        required_java_type="java.util.Map", prior_plan=plan)
+    assert replay == plan
+    assert len(router.calls) == 2
+
+
+def test_new_design_data_producer_runs_in_actual_jvm(tmp_path):
+    if not shutil.which("javac") or not shutil.which("java"):
+        pytest.skip("JDK not installed")
+    behavior = _behavior()
+    plan = plan_runtime_value(
+        DesignRouter(), behavior=behavior, source_name="phase_table",
+        callback_params=_params(), symbols={}, strict_source=True,
+        allow_source_authoring=True, required_java_type="java.util.Map")
+    java = {
+        "example/World.java": "package example; public class World {}",
+        "example/DataOwner.java": (
+            "package example; public class DataOwner {"
+            "public java.util.Map value(World world){return "
+            + plan["expression"] + ";}}"),
+        "example/Probe.java": (
+            "package example; public class Probe {"
+            "public static void main(String[] args){"
+            "java.util.Map x=new DataOwner().value(new World());"
+            'if(!x.get("alpha").equals(2L)) throw new AssertionError();'
+            'if(!x.get("beta").equals(17L)) throw new AssertionError();'
+            "}}"),
+    }
+    sources = []
+    for name, body in java.items():
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(body, encoding="utf-8")
+        sources.append(str(path))
+    compiled = subprocess.run(
+        ["javac", "-proc:none", "-d", str(tmp_path), *sources],
+        capture_output=True, text=True, timeout=45)
+    assert compiled.returncode == 0, compiled.stderr
+    ran = subprocess.run(
+        ["java", "-cp", str(tmp_path), "example.Probe"],
+        capture_output=True, text=True, timeout=20)
+    assert ran.returncode == 0, ran.stderr
+
+
+@pytest.mark.parametrize("runtime_binding,mutating", [
+    ({"binding": "world_state", "semantic_status": "host_native_runtime_owner",
+      "original_name": "phase_table"}, False),
+    ({"binding": "world_state", "semantic_status": "model_authored_unverified",
+      "original_name": "phase_table"}, False),
+    ({"binding": "world_state", "semantic_status": "host_classified_unbound_read",
+      "original_name": "phase_table"}, True),
+])
+def test_explicit_live_owner_or_writable_source_never_becomes_static_data(
+        runtime_binding, mutating):
+    behavior = _behavior()
+    if mutating:
+        behavior["runtime_state_writes"] = ["phase_table"]
+    router = DesignRouter()
+    with pytest.raises(RuntimeSourceWorkRequired):
+        plan_runtime_value(
+            router, behavior=behavior, source_name="phase_table",
+            callback_params=_params(), symbols={},
+            binding=runtime_binding, strict_source=True,
+            allow_source_authoring=True, required_java_type="java.util.Map")
+    assert not any(name.startswith("design_data_nodes_")
+                   for name in router.calls)
+
+
+def test_forged_design_data_bytes_and_owner_cannot_survive_replay():
+    behavior = _behavior()
+    plan = plan_runtime_value(
+        DesignRouter(), behavior=behavior, source_name="phase_table",
+        callback_params=_params(), symbols={}, strict_source=True,
+        allow_source_authoring=True, required_java_type="java.util.Map")
+    tampered = deepcopy(plan)
+    tampered["design_source_receipt"]["source_value"]["alpha"] = 25
+    with pytest.raises(ValueError):
+        verify_runtime_source_execution_receipt(
+            tampered, behavior_id="b-design", source_name="phase_table")
+    with pytest.raises(ValueError):
+        verify_design_source_receipt(
+            plan, behavior_id="b-design", source_name="phase_table",
+            source_requirement_id="r-other",
+            original_source_quote=behavior["source_quote"])
+
+
+def test_unsupported_container_text_cannot_be_published_as_source_data():
+    router = DesignRouter(root_text='{"fake":"metadata"}')
+    with pytest.raises(RuntimeSourceWorkRequired):
+        plan_runtime_value(
+            router, behavior=_behavior(), source_name="phase_table",
+            callback_params=_params(), symbols={}, strict_source=True,
+            allow_source_authoring=True, required_java_type="java.util.Map")
