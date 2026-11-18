@@ -653,3 +653,92 @@ def test_network_client_clears_old_session_data_and_rejects_bad_snapshot(version
     assert "ClientPlayConnectionEvents.DISCONNECT.register(" in source
     assert "update(new JsonObject())" in source
     assert "catch (RuntimeException invalidPayload)" in source
+
+
+
+@pytest.mark.parametrize("version", ["1.21.1", "26.2"])
+def test_player_recipient_is_narrowed_to_canonical_owning_player(version):
+    """A design's 'player' recipient is never a broadcast authorization."""
+    from minecraft_mod_ai.typed_plan_production import _network_policy_files
+
+    section = {
+        "specification": {
+            "variables": [
+                {"name": "batch_status", "owner": "player", "type": "string",
+                 "default": "idle", "unit": "status", "domain": "idle|ready"},
+                {"name": "private_tag", "owner": "player", "type": "string",
+                 "default": "hidden", "unit": "token", "domain": "internal"},
+            ],
+            "invariants": [], "transitions": [], "updates": [],
+            "initialization": [], "cleanup": [], "concurrency": [],
+            "inapplicable_concerns": [],
+        },
+        "constraint_evidence_refs": [],
+    }
+    files = _network_policy_files(
+        package_name="proof", mod_id="proofmod", state_section=section,
+        config={"__covers": ["authority_and_network.synchronization"],
+                "sync_interval_ticks": 20, "max_payload_bytes": 4096},
+        minecraft_version=version,
+        synchronization_records=[
+            {"state": "batch_status", "recipients": ["player"],
+             "trigger": "changed"},
+            {"state": "player.inventory.unknown_count",
+             "recipients": ["player"], "trigger": "changed"},
+            {"state": "Server coordination result",
+             "recipients": ["RenderScreen", "ServerService"],
+             "trigger": "changed"},
+        ],
+    )
+    server = files["src/main/java/proof/AuthoredNetworkSync.java"]
+    assert 'getState("batch_status", context)' in server
+    assert 'getState("private_tag", context)' not in server
+    assert 'getState("player.inventory.unknown_count"' not in server
+    assert "ServerPlayNetworking.send" in server
+
+
+def test_description_without_packet_receipt_uses_server_only_policy():
+    from minecraft_mod_ai.typed_plan_production import _network_policy_files
+    state = {
+        "specification": {
+            "variables": [
+                {"name": "state_a", "owner": "player", "type": "int",
+                 "default": "0", "unit": "count", "domain": ">=0"},
+            ],
+            "invariants": [], "transitions": [], "updates": [],
+            "initialization": [], "cleanup": [], "concurrency": [],
+            "inapplicable_concerns": [],
+        },
+        "constraint_evidence_refs": [],
+    }
+    files = _network_policy_files(
+        package_name="example", mod_id="example", state_section=state,
+        config={"__covers": ["authority_and_network.synchronization"],
+                "sync_interval_ticks": 20, "max_payload_bytes": 4096},
+        minecraft_version="26.2",
+        synchronization_records=[
+            {"state": "state_a", "recipients": ["PresentationService"],
+             "trigger": "change"},
+            {"state": "external.item_state", "recipients": ["player"],
+             "trigger": "change"},
+        ],
+    )
+    server, = files.values()
+    assert "clientboundStateTransportEnabled()" in server
+    assert "return false;" in server
+    assert "ServerPlayNetworking.send" not in server
+
+
+def test_unverified_broadcast_or_malformed_receiver_cannot_leak_state():
+    from minecraft_mod_ai.typed_plan_production import _typed_sync_recipient_scope
+    rows = {"private": {"owner": "player"}, "remote": {"owner": "ship"}}
+    for bad in (["all"], ["owner", "player"], ["all players"], [],
+                [{"impossible": True}]):
+        with pytest.raises(ValueError):
+            _typed_sync_recipient_scope({"state": "private", "recipients": bad}, rows)
+    with pytest.raises(ValueError, match="OWNER_UNSUPPORTED"):
+        _typed_sync_recipient_scope(
+            {"state": "remote", "recipients": ["owner"]}, rows)
+    with pytest.raises(ValueError, match="UNDECLARED_STATE"):
+        _typed_sync_recipient_scope(
+            {"state": "missing", "recipients": ["all"]}, rows)
