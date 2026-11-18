@@ -76,10 +76,15 @@ def full_concern_transport_schema(
     try:
         assert_atomic_model_schema(
             schema, surface="full concern " + section + "." + concern)
-        bound = effective_structured_output_token_ceiling(schema)
+        bound = effective_structured_output_token_ceiling(
+            schema, absolute_ceiling=None)
     except ValueError:
         return None
-    if bound > PLANNER_RECORD_PAGE_OUTPUT_TOKEN_CEILING:
+    # A full record cannot request more than four ordinary planner pages'
+    # decoder budget. The same record is always recoverable through the
+    # unchanged field-page route if this transport exceeds the bounded
+    # context available to a small model.
+    if bound > 4 * PLANNER_RECORD_PAGE_OUTPUT_TOKEN_CEILING:
         return None
     return schema
 
@@ -169,6 +174,11 @@ def try_author_full_concern_rows(
             router, "planner", messages, response_schema=schema,
             media_paths=request.media_paths, enable_tools=False,
             description="Author one complete bounded concern record batch.",
+            output_token_ceiling=__import__(
+                "minecraft_mod_ai.model_output_atomicity_contract",
+                fromlist=["effective_structured_output_token_ceiling"],
+            ).effective_structured_output_token_ceiling(
+                schema, absolute_ceiling=None),
         )
     except Exception as exc:
         boundary = completion_boundary_error(exc)
