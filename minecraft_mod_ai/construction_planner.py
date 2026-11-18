@@ -73,6 +73,15 @@ def _next_source_quote_bounds(source, quote, claimed):
     return fallback
 
 
+class _InvalidGroundedBehaviorDecision(ValueError):
+    """A syntactically valid model decision is NOT a publishable source fact."""
+
+    def __init__(self, reason, result):
+        super().__init__("CONSTRUCTION_BEHAVIOR_SOURCE_UNGROUNDED: " + reason)
+        self.reason = reason
+        self.result = dict(result)
+
+
 def author_behavior_requirements(scope, router, *, checkpoint=None):
     result = []
     saved = scope.get("behavior_requirements")
@@ -145,9 +154,54 @@ def author_behavior_requirements(scope, router, *, checkpoint=None):
                     # already claimed source spans and rediscover old actions.
                     "previous_behaviors": prior,
                 }, ensure_ascii=False)}]
-            row = _validate_native_arguments(router.generate_structured_data(
-                "planner", messages, data_name="construction_behavior_next",
-                parameters=_BEHAVIOR_SCHEMA), _BEHAVIOR_SCHEMA)
+            def validate_source_before_publication(candidate):
+                row = _validate_native_arguments(candidate, _BEHAVIOR_SCHEMA)
+                if row["status"] != "behavior":
+                    return row
+                intent, quote = row["intent"].strip(), row["source_quote"]
+                bounds = _next_source_quote_bounds(source_text, quote, anchored)
+                if not intent or not row["effects"].strip() or bounds is None:
+                    raise _InvalidGroundedBehaviorDecision(
+                        "ungrounded_model_response", row)
+                if (bounds[0], bounds[1], intent.casefold()) in seen:
+                    raise _InvalidGroundedBehaviorDecision(
+                        "duplicate_source_behavior", row)
+                return row
+
+            from .construction_journal import JournaledConstructionRouter
+            try:
+                if isinstance(router, JournaledConstructionRouter):
+                    # The source quote, behavior identity and declared effects
+                    # must be accepted BEFORE durable model publication, not
+                    # after a malformed row has poisoned the replay journal.
+                    row = router.generate_validated_structured_data(
+                        "planner", messages,
+                        data_name="construction_behavior_next",
+                        parameters=_BEHAVIOR_SCHEMA,
+                        validate=validate_source_before_publication,
+                    )
+                else:
+                    row = validate_source_before_publication(
+                        router.generate_structured_data(
+                            "planner", messages,
+                            data_name="construction_behavior_next",
+                            parameters=_BEHAVIOR_SCHEMA,
+                        )
+                    )
+            except _InvalidGroundedBehaviorDecision as exc:
+                stop_reason = exc.reason
+                row = exc.result
+                print("CONSTRUCTION_BEHAVIOR_SOURCE_RECOVERY: " +
+                      json.dumps({
+                          "requirement_id": parent,
+                          "reason": stop_reason,
+                          "source_text": source_text[:300],
+                          "model_intent": str(row.get("intent") or "")[:160],
+                          "model_quote": str(row.get("source_quote") or "")[:160],
+                      }, ensure_ascii=False), flush=True)
+                # Unclaimed source is emitted as explicit unresolved work.
+                # Never journal the invalid semantic choice as successful.
+                break
             if row["status"] == "complete":
                 stop_reason = "model_complete"
                 break
