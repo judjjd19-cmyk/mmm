@@ -214,3 +214,37 @@ def test_nested_source_data_values_do_not_alias_model_transport():
         original_requirement="Preserve nested values")
     assert output["java_type"] == "java.util.Map"
     assert "java.util.List.of(" in output["member_source"]
+
+
+
+def test_source_node_model_schema_is_closed_and_finitely_transportable():
+    from minecraft_mod_ai.model_output_atomicity_contract import (
+        assert_atomic_model_schema, effective_model_transport_schema,
+        structured_output_token_ceiling,
+    )
+    from minecraft_mod_ai.source_platform_data_compiler import _SOURCE_DATA_NODE_SCHEMA
+    assert_atomic_model_schema(_SOURCE_DATA_NODE_SCHEMA, surface="source-data nodes")
+    schema = effective_model_transport_schema(_SOURCE_DATA_NODE_SCHEMA)
+    bound = structured_output_token_ceiling(schema, absolute_ceiling=None)
+    assert 0 < bound < 32_448
+
+
+def test_source_data_accepts_log_scale_nested_domain_without_double_json():
+    record = {
+        "ids": ["first", "second", "third", "fourth"],
+        "cycle": ["first", "second", "third", "fourth"],
+        "start": {"first": 0, "second": 90, "third": 180, "fourth": 270},
+        "members": {
+            "first": ["one", "two", "three"],
+            "second": ["four", "five", "six"],
+            "third": ["seven", "eight", "nine"],
+            "fourth": ["ten", "eleven", "twelve"],
+        },
+    }
+    wire = _wire(record)
+    assert len(wire["nodes"]) == 32
+    compiled = materialize_source_data(StaticDataRouter(record), _unit(),
+        original_requirement="Retain all authored values and relationships")
+    assert compiled["java_type"] == "java.util.Map"
+    assert "twelve" in compiled["member_source"]
+    assert "270L" in compiled["member_source"]
