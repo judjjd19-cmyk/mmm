@@ -135,6 +135,14 @@ def _load_compatible_legacy_checkpoint(
         f"minecraft_mod_ai/templates/{name}"
         for name in ("feature", "criterion", "prompt", "response")
     )
+    # A legacy v1 receipt has no transitive implementation fingerprint.
+    # Direct owner-file checks could certify a stale design after a newly
+    # imported decoder/worksheet helper changed. There is no sound way to
+    # reconstruct its original transitive graph from the receipt alone, so
+    # only reuse v1 when the ENTIRE installed Python package is unchanged
+    # since its source revision. Current v2 checkpoints retain the precise
+    # transitive owner graph and do not pay this conservative migration cost.
+    owner_paths.append("minecraft_mod_ai")
     for revision in history:
         if len(revision) != 40 or any(c not in "0123456789abcdef" for c in revision):
             continue
