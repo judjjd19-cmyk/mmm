@@ -1,0 +1,237 @@
+"""Executable, source-neutral DAG for producing missing runtime values.
+
+The scheduler does not accept a planner label or a JSON shape as a producer.
+Its first implementation backend *creates* a checked Java read expression by
+composing zero-argument members on actual callback receivers. The owning Java
+method is then emitted by first_pass_java_source and compiled by the existing
+construction compiler. A failed/ambiguous source is never marked complete.
+Other real source-authoring backends can register executors with the same
+dependency contract without changing game-specific prompts.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from collections.abc import Callable, Mapping, Sequence
+from copy import deepcopy
+from typing import Any
+
+
+class SourceWorkExecutionBlocked(ValueError):
+    def __init__(self, node: str, reason: str):
+        self.node = node
+        self.reason = reason
+        super().__init__("SOURCE_WORK_EXECUTION_BLOCKED: " + node + ": " + reason)
+
+
+def execute_source_work_dag(
+    graph: Mapping[str, Any],
+    executors: Mapping[str, Callable[[Mapping[str, Any], Mapping[str, Any]], Mapping[str, Any]]],
+    *,
+    accepted: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Execute in dependency order, reusing only hash-bound validated receipts.
+
+    The executor result is not itself a gameplay certificate. Status is
+    'source_materialized' or 'verified_abi', never 'runtime_verified'. No job is
+    acknowledged unless its actual output and dependency identities are bound.
+    Unresolved work propagates as a blocking error with the pending DAG intact.
+    """
+    if graph.get("schema_version") != "mmm/runtime-source-work-v1":
+        raise ValueError("SOURCE_WORK_GRAPH_SCHEMA_INVALID")
+    tasks = graph.get("tasks")
+    if not isinstance(tasks, list) or not tasks:
+        raise ValueError("SOURCE_WORK_GRAPH_TASKS_REQUIRED")
+    records: dict[str, dict[str, Any]] = {}
+    saved = accepted or {}
+    if not isinstance(saved, Mapping):
+        raise ValueError("SOURCE_WORK_ACCEPTED_RECEIPTS_INVALID")
+    seen: set[str] = set()
+    for task in tasks:
+        if not isinstance(task, Mapping):
+            raise ValueError("SOURCE_WORK_TASK_INVALID")
+        identity = task.get("id")
+        kind = task.get("kind")
+        deps = task.get("depends_on")
+        if (not isinstance(identity, str) or not identity
+                or identity in seen or not isinstance(kind, str)
+                or not isinstance(deps, list) or any(
+                    not isinstance(dep, str) or dep not in seen for dep in deps
+                )):
+            raise ValueError("SOURCE_WORK_DEPENDENCY_CYCLE_OR_UNKNOWN")
+        seen.add(identity)
+        digest = hashlib.sha256(json.dumps({
+            "task": task, "graph_source": {
+                key: graph.get(key) for key in (
+                    "behavior_id", "source_name", "required_java_type",
+                    "original_source_quote", "source_requirement_id",
+                    "available_source_record_refs", "inspected_receiver_types",
+                    "binding",
+                )
+            },
+            "dependencies": {dep: records[dep]["result_sha256"] for dep in deps},
+        }, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()
+        prior = saved.get(identity)
+        if isinstance(prior, Mapping) and prior.get("input_sha256") == digest:
+            if (prior.get("runtime_verified") is False
+                    and prior.get("status") in {"verified_abi", "source_materialized"}
+                    and isinstance(prior.get("result"), Mapping)):
+                check = hashlib.sha256(json.dumps(
+                    prior["result"], sort_keys=True, ensure_ascii=False, default=str
+                ).encode()).hexdigest()
+                if check == prior.get("result_sha256"):
+                    records[identity] = deepcopy(dict(prior))
+                    continue
+        handler = executors.get(kind)
+        if not callable(handler):
+            raise SourceWorkExecutionBlocked(identity, "NO_EXECUTABLE_SOURCE_BACKEND")
+        result = handler(task, {dep: records[dep]["result"] for dep in deps})
+        if not isinstance(result, Mapping) or not result:
+            raise SourceWorkExecutionBlocked(identity, "SOURCE_PRODUCER_NO_RESULT")
+        status = "source_materialized" if kind == "runtime_producer" else "verified_abi"
+        materialized = deepcopy(dict(result))
+        records[identity] = {
+            "task_id": identity, "kind": kind, "input_sha256": digest,
+            "result": materialized,
+            "result_sha256": hashlib.sha256(json.dumps(
+                materialized, sort_keys=True, ensure_ascii=False,
+                default=str).encode()).hexdigest(),
+            "status": status, "runtime_verified": False,
+        }
+    if set(saved) - seen:
+        raise ValueError("SOURCE_WORK_ACCEPTED_TASK_UNKNOWN")
+    return {
+        "schema": "mmm/runtime-source-execution-v1",
+        "receipts": records,
+        "last_result": records[tasks[-1]["id"]]["result"],
+        "runtime_verified": False,
+    }
+
+
+def _inspected_chain_candidates(
+    source_name: str, callback_params: Sequence[Mapping[str, Any]],
+    symbols: Mapping[str, Any], required_java_type: str | None,
+) -> list[dict[str, Any]]:
+    """Compile only unique, complete and *inspected* receiver-to-getter paths.
+
+    A candidate is derived from the target symbols, not Java text proposed by
+    the model. Constructor/static/effect calls and implicit casts are excluded.
+    No path with a non-value terminal or a guessed return type is admitted.
+    """
+    from .host_rule_source_plan import RuntimeSourcePlanner
+    from .source_runtime_values import _live_value
+    from .runtime_source_graph import _receiver_owners
+
+    params = [
+        row for row in callback_params
+        if isinstance(row, Mapping)
+        and isinstance(row.get("name"), str)
+        and isinstance(row.get("type"), str)
+        and re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$]*", row["name"])
+    ]
+    if not params or not symbols:
+        return []
+    planner = RuntimeSourcePlanner(symbols)
+    candidates: dict[str, dict[str, Any]] = {}
+    for path in planner.plans(source_name, [row["type"] for row in params]):
+        index, refs = path.get("input_index"), path.get("symbol_refs")
+        if (type(index) is not int or index < 0 or index >= len(params)
+                or not isinstance(refs, list) or len(refs) < 2
+                or path.get("entity_owner")):
+            continue
+        current = params[index]["type"]
+        expression = params[index]["name"]
+        for ref in refs:
+            row = symbols.get(ref)
+            if not isinstance(row, Mapping):
+                break
+            kind = row.get("kind")
+            name = row.get("name")
+            owner = row.get("owner")
+            if (kind not in {"METHOD", "FIELD"}
+                    or not isinstance(name, str)
+                    or not re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$]*", name)
+                    or not isinstance(owner, str)
+                    or owner not in _receiver_owners(current, symbols)
+                    or not int(row.get("access") or 0) & 1
+                    or row.get("static") is True
+                    or int(row.get("access") or 0) & 8
+                    or row.get("throws")
+                    or kind == "METHOD" and row.get("parameters")
+                    or not isinstance(row.get("return_type"), str)
+                    or row["return_type"] == "void"
+                    or name.startswith(("set", "add", "remove", "delete",
+                                        "put", "clear", "update", "create"))):
+                break
+            expression += "." + name + ("()" if kind == "METHOD" else "")
+            current = row["return_type"]
+        else:
+            if required_java_type is not None and current != required_java_type:
+                continue
+            try:
+                plan = _live_value(
+                    expression, source_name, params, symbols, required_java_type)
+            except ValueError:
+                continue
+            candidates[expression] = {
+                **plan, "source_symbol_refs": list(refs),
+                "provenance": "host_composed_inspected_source_unverified",
+                "runtime_verified": False,
+            }
+    return list(candidates.values())
+
+
+def execute_missing_runtime_producer(
+    graph: Mapping[str, Any], *,
+    callback_params: Sequence[Mapping[str, Any]],
+    symbols: Mapping[str, Any],
+    accepted: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Actually materialize a Java producer from inspected receiver chains.
+
+    This runs the DAG rather than merely reporting it. The caller emits its
+    resulting expression as a *real Java method*, and the existing compiler,
+    source-wire verifier and runtime gate must accept the resulting module.
+    If the code cannot be derived, this stage is genuinely blocked and the
+    caller keeps its original source-work graph for another authoring backend.
+    """
+    name = graph.get("source_name")
+    requirement = graph.get("required_java_type")
+    if not isinstance(name, str) or not name:
+        raise ValueError("SOURCE_WORK_NAME_REQUIRED")
+
+    def verified_hook(task, _dependencies):
+        if not callback_params:
+            raise SourceWorkExecutionBlocked(
+                task["id"], "OCCURRENCE_CALLBACK_ABI_NOT_SELECTED")
+        return {"callback_params": deepcopy(list(callback_params))}
+
+    def author_checked_java_producer(task, _dependencies):
+        options = _inspected_chain_candidates(
+            name, callback_params, symbols, requirement)
+        if not options:
+            raise SourceWorkExecutionBlocked(
+                task["id"], "INSPECTED_PRODUCER_PATH_NOT_MATERIALIZABLE")
+        if len(options) != 1:
+            raise SourceWorkExecutionBlocked(
+                task["id"], "INSPECTED_PRODUCER_PATH_AMBIGUOUS")
+        return options[0]
+
+    def wire_consumer(task, dependencies):
+        producer = next((row for row in dependencies.values()
+                         if isinstance(row, Mapping)
+                         and row.get("source_symbol_refs")), None)
+        if producer is None:
+            raise SourceWorkExecutionBlocked(task["id"], "PRODUCER_NOT_MATERIALIZED")
+        # Return the exact method-body expression. The first-pass composer
+        # generates the signature and dispatch, and javac validates it.
+        return dict(producer)
+
+    return execute_source_work_dag(
+        graph, {
+            "occurrence_hook": verified_hook,
+            "runtime_producer": author_checked_java_producer,
+            "runtime_consumer": wire_consumer,
+        }, accepted=accepted,
+    )
