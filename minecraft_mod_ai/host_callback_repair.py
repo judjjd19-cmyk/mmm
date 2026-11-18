@@ -104,6 +104,7 @@ def repair_callback_body(router, *, raw, node, original, frame, diagnostic,
             required_java_type=required_type,
             symbols=symbols, prior_plan=prior, strict_source=True,
             verified_state_access=frame.get("host_state_access") or (),
+            allow_source_authoring=True,
         )
         revised = frame["prefix"] + "return " + planned["expression"] + ";" + frame["suffix"]
         if revised == original:
