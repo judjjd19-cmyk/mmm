@@ -112,6 +112,7 @@ def execute_source_work_dag(
 def _inspected_chain_candidates(
     source_name: str, callback_params: Sequence[Mapping[str, Any]],
     symbols: Mapping[str, Any], required_java_type: str | None,
+    *, inspected_planner=None,
 ) -> list[dict[str, Any]]:
     """Compile only unique, complete and *inspected* receiver-to-getter paths.
 
@@ -132,7 +133,15 @@ def _inspected_chain_candidates(
     ]
     if not params or not symbols:
         return []
-    planner = RuntimeSourcePlanner(symbols)
+    # The host already indexed the 872k-symbol Fabric classpath once for
+    # callback selection. Reuse the same index here; rebuilding it for every
+    # missing value is a large quadratic production cost.
+    planner = (
+        inspected_planner
+        if isinstance(inspected_planner, RuntimeSourcePlanner)
+        and inspected_planner.symbols is symbols
+        else RuntimeSourcePlanner(symbols)
+    )
     candidates: dict[str, dict[str, Any]] = {}
     for path in planner.plans(source_name, [row["type"] for row in params]):
         index, refs = path.get("input_index"), path.get("symbol_refs")
@@ -233,6 +242,7 @@ def execute_missing_runtime_producer(
     callback_params: Sequence[Mapping[str, Any]],
     symbols: Mapping[str, Any],
     verified_state_access: Sequence[Mapping[str, Any]] = (),
+    inspected_planner=None,
     accepted: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Actually materialize a Java producer from inspected receiver chains.
@@ -257,7 +267,8 @@ def execute_missing_runtime_producer(
     def author_checked_java_producer(task, _dependencies):
         options = [
             *_inspected_chain_candidates(
-                name, callback_params, symbols, requirement),
+                name, callback_params, symbols, requirement,
+                inspected_planner=inspected_planner),
             *_canonical_state_producer_candidates(
                 name, verified_state_access, requirement),
         ]
