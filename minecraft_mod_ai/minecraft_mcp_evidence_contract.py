@@ -264,7 +264,7 @@ def collect_external_minecraft_evidence(
             raise SpecValidationError(
                 "External MCP batch changed deterministic result cardinality."
             )
-        bundles_by_identity = dict(zip(identities, bundles))
+        bundles_by_identity = dict(zip(identities, bundles, strict=True))
 
     pass_count = 0
     for domain_id, query_sha256, capability, identity in logical_owners:

@@ -405,7 +405,7 @@ def bind_operation(router, state, *, goal, payload, nodes, source_units, pinned_
         schema['properties']['input_refs']['maxItems'] = len(inputs)
         current['selected_api'] = symbol_record(key, row)
         current['signature_inputs'] = [{**slot, 'value_purpose': purpose}
-                                       for slot, purpose in zip(input_slots, choice['input_purposes'])]
+                                       for slot, purpose in zip(input_slots, choice['input_purposes'], strict=True)]
         current['api_use_claim'] = {
             'intended_contribution': choice['intended_contribution'],
             'author': draft.get('binding_author', 'model'), 'semantic_status': 'unverified'}

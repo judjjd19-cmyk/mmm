@@ -129,7 +129,7 @@ def build_target_symbols(classpath, *, java_version: int, namespace: str, classp
                     source_namespace, row["source_path"]) for key, row in result.items()}
         mapped = MinecraftAPIExtractor(java_version=java_version).apply_mappings(original, mapping, namespace.lower())
         remapped = {}
-        for before, after in zip(original.values(), mapped.values()):
+        for before, after in zip(original.values(), mapped.values(), strict=True):
             row = deepcopy(result[before.qualified_name])
             owner = canonical_type_name(after.owner)
             row.update(owner=owner, name=after.name, namespace=namespace,
@@ -142,7 +142,7 @@ def build_target_symbols(classpath, *, java_version: int, namespace: str, classp
                 row.update(descriptor=after.descriptor, parameters=parameters, return_type=returns)
             remapped[owner if after.kind=="CLASS" else owner+"#"+after.name+after.descriptor] = row
         owner_names = {canonical_type_name(before.owner): canonical_type_name(after.owner)
-                       for before, after in zip(original.values(), mapped.values()) if before.kind == 'CLASS'}
+                       for before, after in zip(original.values(), mapped.values(), strict=True) if before.kind == 'CLASS'}
         for row in remapped.values():
             row['superclass'] = owner_names.get(row.get('superclass', ''), row.get('superclass', ''))
             row['interfaces'] = [owner_names.get(value, value) for value in row.get('interfaces', ())]

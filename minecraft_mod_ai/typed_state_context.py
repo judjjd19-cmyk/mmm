@@ -134,7 +134,7 @@ def bind_player_state_context(plan, state_section, capabilities):
             target = functions.get(node["function"])
             if target is None or target["id"] in actors:
                 continue
-            for parameter, argument in zip(target["parameters"], node["args"]):
+            for parameter, argument in zip(target["parameters"], node["args"], strict=True):
                 if parameter["type"] == "object" and argument == {
                     "op": "ref",
                     "name": actor,

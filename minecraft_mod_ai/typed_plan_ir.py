@@ -332,7 +332,7 @@ class _Validator:
             params, result = self.signatures[function]
             if len(args) != len(params):
                 raise _error(f"{where}: function argument count mismatch")
-            for index, (arg, expected) in enumerate(zip(args, params)):
+            for index, (arg, expected) in enumerate(zip(args, params, strict=True)):
                 actual = self.expression(arg, env, f"{where}.args[{index}]", caller)
                 _require_type(expected, actual, f"{where}.args[{index}]")
             self.calls.setdefault(caller, set()).add(function)
@@ -346,7 +346,7 @@ class _Validator:
             args = list(_sequence(node["args"], where + ".args"))
             if len(args) != len(contract["parameters"]):
                 raise _error(f"{where}: capability argument count mismatch")
-            for index, (arg, expected) in enumerate(zip(args, contract["parameters"])):
+            for index, (arg, expected) in enumerate(zip(args, contract["parameters"], strict=True)):
                 actual = self.expression(arg, env, f"{where}.args[{index}]", caller)
                 _require_type(expected, actual, f"{where}.args[{index}]")
             return contract["return_type"]
@@ -510,7 +510,7 @@ class _Validator:
             param_types, return_type = self.signatures[function_id]
             env = {
                 str(param["name"]): param_type
-                for param, param_type in zip(function["parameters"], param_types)
+                for param, param_type in zip(function["parameters"], param_types, strict=True)
             }
             covers = _sequence(function["covers"], f"typed_plan_ir.functions[{index}].covers")
             if any(not isinstance(item, str) or not item.strip() for item in covers):

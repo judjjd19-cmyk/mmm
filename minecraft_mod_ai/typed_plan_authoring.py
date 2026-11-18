@@ -1851,6 +1851,7 @@ def author_semantic_game_dispatch(
                             _capability_parameter_constraints(
                                 contract, contract["parameters"], capability_id=cap_id,
                             ),
+                            strict=True,
                         ))
                         if type_name != "object"
                     },

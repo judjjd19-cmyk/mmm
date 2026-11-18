@@ -112,7 +112,7 @@ class RuleProgram:
         if op == "field":
             return receiver + "." + identifier(row["name"])
         args = ", ".join("((" + kind + ") " + value + ")"
-                         for kind, value in zip(parameter_types(row), sources))
+                         for kind, value in zip(parameter_types(row), sources, strict=True))
         return receiver + ("" if op == "new" else "." + identifier(row["name"])) + "(" + args + ")"
 
     def observation_navigation(self, reference, receiver, *, purpose=""):

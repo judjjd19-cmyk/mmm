@@ -582,7 +582,7 @@ def validate_texture(
                 mask.paste(255, (x, y, x + width, y + height))
             if any(
                 a and not allowed
-                for a, allowed in zip(_pixels(raw.getchannel("A")), _pixels(mask))
+                for a, allowed in zip(_pixels(raw.getchannel("A")), _pixels(mask), strict=True)
             ):
                 raise ValueError("UV/GUI pixels escape canonical regions.")
             mask.close()
