@@ -142,7 +142,7 @@ def test_unverified_or_missing_full_row_is_never_accepted():
     request = _request(router, "verification", "invariant_cases")
     pages = [(i, page) for i, page in enumerate(request.chunks, 1)
              if page[0] == "invariant_cases"]
-    with pytest.raises((ValueError, Exception)):
-        # No case may convert an incomplete response into an accepted batch.
-        try_author_full_concern_rows(
-            request, "invariant_cases", pages, record_count=1)
+    # No case may convert a malformed model response into an accepted
+    # complete-row checkpoint. The caller must run the original field pages.
+    assert try_author_full_concern_rows(
+        request, "invariant_cases", pages, record_count=1) is None
