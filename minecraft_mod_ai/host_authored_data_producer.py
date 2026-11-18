@@ -1,0 +1,231 @@
+"""Executable design-time producer for a missing read-only value.
+
+This backend is *not* a source inspection result. It creates finite, typed,
+unverified GAME DESIGN DATA, owned by an exact original requirement. It is
+eligible only when the host has already classified a value as a provisional
+read-only source (no canonical state writer, native runtime owner, or pinned
+live symbol). A registry, texture, world save or live object cannot be replaced
+with this data producer. Every byte and the resulting Java expression are
+re-derived and checked on checkpoint replay.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+from collections.abc import Mapping, Sequence
+from typing import Any
+
+
+_DATA_SCHEMA = "mmm/host-authored-design-data-v1"
+_TYPE_TO_ROOT = {
+    "java.util.Map": "map",
+    "java.util.List": "list",
+    "java.lang.String": "string",
+    "long": "integer",
+    "double": "number",
+    "boolean": "boolean",
+}
+
+
+def _json(data: Any) -> str:
+    return json.dumps(
+        data, ensure_ascii=False, sort_keys=True, allow_nan=False,
+        separators=(",", ":"),
+    )
+
+
+def _sha(data: Any) -> str:
+    return hashlib.sha256(_json(data).encode("utf-8")).hexdigest()
+
+
+def _root_for_type(router, context, required_java_type, identity: str) -> str:
+    forced = _TYPE_TO_ROOT.get(required_java_type)
+    if forced is not None:
+        return forced
+    if required_java_type is not None:
+        raise ValueError("DESIGN_DATA_REQUIRED_TYPE_UNSUPPORTED: " + str(
+            required_java_type))
+    # Only a TYPE decision, not an invented Java identifier or serializer.
+    schema = {
+        "type": "object",
+        "properties": {
+            "root_kind": {
+                "type": "string",
+                "enum": list(_TYPE_TO_ROOT.values()),
+            },
+        },
+        "required": ["root_kind"], "additionalProperties": False,
+    }
+    decision = router.generate_structured_data(
+        "coder", [
+            {"role": "system", "content": (
+                "Choose one host-owned JSON data type for the explicitly "
+                "unbound READ-ONLY design value. Do not invent a native or "
+                "runtime observation. The host generates all Java code."
+            )},
+            {"role": "user", "content": _json(context)},
+        ],
+        data_name="design_data_root_kind_" + identity,
+        parameters=schema,
+    )
+    from .fixed_template_generation import _validate_native_arguments
+    value = _validate_native_arguments(decision, schema)
+    return value["root_kind"]
+
+
+def produce_requirement_design_data(
+    router, *,
+    behavior: Mapping[str, Any],
+    source_name: str,
+    required_java_type: str | None,
+    source_records: Sequence[Mapping[str, Any]],
+) -> dict[str, Any]:
+    """Actually generate a typed Java value; no inferred external source fact.
+
+    This is an explicit, NEW gameplay design decision. Both identity and the
+    original request text survive compilation and replay, so model output
+    cannot later be relabeled as a verified Minecraft runtime observation.
+    """
+    from .source_platform_data_compiler import (
+        _collect_source_data_pages, _source_data_from_nodes,
+    )
+    from .source_runtime_values import _configuration_value
+
+    requirement = str(behavior.get("requirement_id") or "").strip()
+    behavior_id = str(behavior.get("behavior_id") or "").strip()
+    quote = str(behavior.get("source_quote") or "").strip()
+    if not (requirement and behavior_id and quote and source_name
+            and isinstance(source_name, str)):
+        raise ValueError("DESIGN_DATA_EXACT_SOURCE_REQUIREMENT_REQUIRED")
+    if source_name not in (behavior.get("runtime_state_reads") or ()):
+        raise ValueError("DESIGN_DATA_UNDECLARED_VALUE")
+    if source_name in (behavior.get("runtime_state_writes") or ()):
+        raise ValueError("DESIGN_DATA_WRITABLE_VALUE_FORBIDDEN")
+    if not callable(getattr(router, "generate_structured_data", None)):
+        raise ValueError("DESIGN_DATA_AUTHOR_TRANSPORT_UNAVAILABLE")
+    candidates = [
+        {"record_ref": entry.get("record_ref"), "record": dict(entry["record"])}
+        for entry in source_records
+        if isinstance(entry, Mapping)
+        and isinstance(entry.get("record"), Mapping)
+        and (entry.get("record") or {}).get("source_requirement_id")
+            == requirement
+        and str(entry.get("record_ref") or "").startswith(
+            "resources_and_ui.data_resources[")
+    ]
+    context = {
+        "schema": _DATA_SCHEMA,
+        "original_source_quote": quote,
+        "source_requirement_id": requirement,
+        "behavior_intent": str(behavior.get("intent") or ""),
+        "behavior_effect": str(behavior.get("effects") or ""),
+        "missing_readonly_value": source_name,
+        "required_java_type": required_java_type,
+        "source_owned_data_records": candidates,
+    }
+    identity = hashlib.sha256(
+        _json([requirement, behavior_id, source_name, quote,
+               required_java_type, candidates]).encode()
+    ).hexdigest()[:20]
+    root = _root_for_type(router, context, required_java_type, identity)
+    purpose = {
+        "type": root,
+        "request": quote,
+        "source_name": source_name,
+        "source_records": candidates,
+        "contract": (
+            "Produce ONLY the data's concrete values as bounded typed nodes. "
+            "For map/list roots, root_text is the empty string and each node "
+            "has an RFC-6901 path and one typed scalar/container. "
+            "A string that contains JSON or a repeated worksheet metadata "
+            "envelope is NOT data. Design values not specified by the user "
+            "are tentative creative choices, never native/runtime facts."
+        ),
+    }
+    messages = [
+        {"role": "system", "content": (
+            "Create the missing typed data for exactly ONE original, read-only "
+            "game-design obligation. The host already verified the source "
+            "owner and will compile it to Java. No Java or JSON-encoded text "
+            "as a container value, no fabricated Minecraft APIs, no placeholder "
+            "metadata. Complete all nodes of the chosen value."
+        )},
+        {"role": "user", "content": _json(purpose)},
+    ]
+    # Existing bounded node transport is a concrete authoring backend, but
+    # it is never a proof of real-world/game-runtime facts. Its root type is
+    # fixed before requesting data, eliminating the container-text failure.
+    wire = _collect_source_data_pages(
+        router, messages, "design_data_nodes_" + identity,
+        fixed_root_kind=root)
+    value = _source_data_from_nodes(wire)
+    # Lower through the same strict, host-owned Java literal compiler and
+    # prompt-echo rejection as materialized data. No fallback to a boolean.
+    payload = _json(value)
+    plan = _configuration_value(
+        payload, source_name, required_java_type, task=context)
+    fact = {
+        "schema": _DATA_SCHEMA,
+        "source_requirement_id": requirement,
+        "behavior_id": behavior_id,
+        "source_name": source_name,
+        "original_source_quote": quote,
+        "source_records_sha256": _sha(candidates),
+        "root_kind": root,
+        "source_value": value,
+        "source_value_sha256": _sha(value),
+        "source_value_origin": "new_unverified_game_design",
+    }
+    return {
+        **plan,
+        "provenance": "host_authored_design_data_unverified",
+        "source_symbol_refs": ["design-value:" + _sha(fact)],
+        "design_source_receipt": fact,
+        "runtime_verified": False,
+    }
+
+
+def verify_design_source_receipt(
+    plan: Mapping[str, Any], *,
+    behavior_id: str,
+    source_name: str,
+    source_requirement_id: str,
+    original_source_quote: str,
+) -> None:
+    """Recompile the claimed data without invoking model or trusting a flag."""
+    from .source_runtime_values import _configuration_value
+
+    fact = plan.get("design_source_receipt")
+    if not isinstance(fact, Mapping) or fact.get("schema") != _DATA_SCHEMA:
+        raise ValueError("DESIGN_DATA_SOURCE_RECEIPT_REQUIRED")
+    if (fact.get("behavior_id") != behavior_id
+            or fact.get("source_name") != source_name
+            or fact.get("source_requirement_id") != source_requirement_id
+            or fact.get("original_source_quote") != original_source_quote):
+        raise ValueError("DESIGN_DATA_SOURCE_OWNER_DRIFT")
+    if (fact.get("source_value_origin") != "new_unverified_game_design"
+            or fact.get("source_value_sha256") != _sha(fact.get("source_value"))):
+        raise ValueError("DESIGN_DATA_SOURCE_DIGEST_MISMATCH")
+    root = fact.get("root_kind")
+    value = fact["source_value"]
+    actual_root = (
+        "map" if isinstance(value, dict)
+        else "list" if isinstance(value, list)
+        else "string" if isinstance(value, str)
+        else "boolean" if isinstance(value, bool)
+        else "integer" if isinstance(value, int)
+        else "number" if isinstance(value, float)
+        else None
+    )
+    if actual_root != root:
+        raise ValueError("DESIGN_DATA_SOURCE_ROOT_DRIFT")
+    again = _configuration_value(
+        _json(value), source_name, plan.get("java_type"))
+    if (again["expression"] != plan.get("expression")
+            or again["java_type"] != plan.get("java_type")
+            or again["key_types"] != plan.get("key_types")
+            or again["item_types"] != plan.get("item_types")
+            or plan.get("source_symbol_refs") != ["design-value:" + _sha(fact)]
+            or plan.get("provenance")
+                != "host_authored_design_data_unverified"):
+        raise ValueError("DESIGN_DATA_SOURCE_CODE_DRIFT")
