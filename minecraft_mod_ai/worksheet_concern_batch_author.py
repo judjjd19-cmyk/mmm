@@ -129,7 +129,7 @@ def try_author_full_concern_rows(
     )
     from .planning_timing_provenance import invented_numeric_timing_fields
     from .llama_finish_reason_contract import (
-        CONTEXT_PRESSURE, completion_boundary_error,
+        CONTEXT_PRESSURE, OUTPUT_EXHAUSTED, completion_boundary_error,
     )
 
     prerequisites = {
@@ -182,9 +182,11 @@ def try_author_full_concern_rows(
         )
     except Exception as exc:
         boundary = completion_boundary_error(exc)
-        if boundary is not None and boundary.kind == CONTEXT_PRESSURE:
-            # Field-level splitting is *only* a real context-pressure fallback.
-            # Do not silently swallow malformed response or unavailable models.
+        if boundary is not None and boundary.kind in {
+            CONTEXT_PRESSURE, OUTPUT_EXHAUSTED,
+        }:
+            # Field-level splitting is a measured decoder/context fallback.
+            # Do not silently swallow semantic violations or unavailable models.
             return None
         raise
     Draft202012Validator(schema).validate(answer)
