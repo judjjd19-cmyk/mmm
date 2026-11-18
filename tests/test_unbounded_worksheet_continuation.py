@@ -200,7 +200,7 @@ def test_duplicate_continuation_page_is_repaired_without_accepting_failed_rows(m
     def generate(_router, _prompt, *, page, section_context, record_counts, **kwargs):
         concern = page.concerns[0]
         fields = page.concerns.field_projection[concern]
-        if section_context.get("accepted_prior_total"):
+        if (section_context or {}).get("accepted_prior_total"):
             duplicate = "rejected_duplicate_rows" not in section_context
             offset = 0 if duplicate else section_context["accepted_prior_total"]
             retry_receipts.append(not duplicate)
@@ -375,7 +375,7 @@ def test_reconciled_missing_action_drives_distinct_final_page(monkeypatch):
         fields = page.concerns.field_projection[concern]
         if not section_context.get("accepted_prior_total"):
             token = "first"
-        elif section_context.get("uncovered_source_action"):
+        elif (section_context or {}).get("uncovered_source_action"):
             token = "second"
             assert section_context["uncovered_source_action"]["missing_action"] == (
                 "second independently required action"
