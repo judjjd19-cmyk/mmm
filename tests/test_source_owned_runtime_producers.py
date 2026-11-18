@@ -1,5 +1,6 @@
 """Regression gates for missing source-owned runtime observations."""
 import json
+import hashlib
 
 import pytest
 
@@ -65,7 +66,8 @@ def test_first_pass_materializes_source_values_before_authoring_consumers(tmp_pa
     from minecraft_mod_ai.first_pass_java_source import compose_first_pass_java
     from minecraft_mod_ai.host_fabric_callback_abi import callback_interfaces
 
-    behavior = {"behavior_id": "b1", "intent": "Apply the configured threshold",
+    behavior = {"behavior_id": "b1", "requirement_id": "source-req",
+                "intent": "Apply the configured threshold",
                 "trigger": "When game time reaches the threshold",
                 "effects": "Store the label from the configured catalog",
                 "runtime_state_reads": ["game_time", "threshold_table", "label_catalog"],
@@ -81,31 +83,34 @@ def test_first_pass_materializes_source_values_before_authoring_consumers(tmp_pa
     }]}]
     context = {"authoring_contract": {}, "symbols": symbols, "host_source_owned": True,
                "source_owned_work_graph": graph, "incremental_state": state, "host_state_access": state_access}
+    # The content stage has already made two explicit, checksum-bound data
+    # decisions. The implementation stage must reuse them, never ask 9B to
+    # invent a new table or catalog while writing a callback.
+    def source_entry(name, value, index):
+        payload = json.dumps(value, ensure_ascii=False, allow_nan=False,
+                             separators=(",", ":"))
+        return {"record_ref": f"resources_and_ui.data_resources[{index}]",
+                "record": {"source_requirement_id": "source-req",
+                           "source_value_name": name, "source_value": value,
+                           "source_value_origin": "accepted_design_value",
+                           "source_value_sha256": hashlib.sha256(
+                               payload.encode("utf-8")).hexdigest()}}
+    resources = [
+        source_entry("threshold_table", {"limit": 7}, 0),
+        source_entry("label_catalog", ["selected"], 1),
+    ]
     spec = {"language": "java", "target_path": "src/main/java/example/Bridge.java", "side": "COMMON",
             "requirement": "Use the configured threshold table",
-            "bindings": {"package_name": "example", "class_name": "Bridge", "request_feature_entrypoint": True}}
+            "bindings": {"package_name": "example", "class_name": "Bridge",
+                         "request_feature_entrypoint": True,
+                         "source_platform_records_json": json.dumps(resources)}}
 
     class Router:
         def generate_structured_data(self, role, messages, *, data_name, parameters):
             task = json.loads(messages[-1]["content"])
-            if data_name.startswith("runtime_value_kind_"):
-                return {"source_kind": "authored_configuration"}
-            if data_name.startswith("runtime_value_format_"):
-                return {"format": "json_data"}
-            if data_name.startswith("runtime_value_config_paged_"):
-                # The original domain request remains in the preceding user
-                # message; the final message is the bounded page continuation.
-                domain_task = json.loads(messages[1]["content"])
-                assert domain_task["requested_value_name"] in {"threshold_table", "label_catalog"}
-                assert task["page"] == 0
-                assert not task["accepted_node_paths"]
-                if domain_task["requested_value_name"] == "threshold_table":
-                    return {"root_kind": "map", "root_text": "", "nodes": [
-                        {"path": "/limit", "kind": "integer", "text": "7"}],
-                        "has_more": False}
-                return {"root_kind": "list", "root_text": "", "nodes": [
-                    {"path": "/0", "kind": "string", "text": "selected"}],
-                    "has_more": False}
+            if data_name.startswith(("runtime_value_kind_", "runtime_value_format_",
+                                     "runtime_value_config_paged_")):
+                raise AssertionError("accepted source values must not be regenerated")
             if data_name.startswith("source_sampled_activation_"):
                 return {"activation": "on_rising_edge"}
             if "_predicate_" in data_name:
