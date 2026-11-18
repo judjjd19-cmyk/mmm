@@ -125,6 +125,34 @@ def source_platform_work(plan, adapter, *, deterministic_kinds=None) -> tuple[So
                 source_jobs[side] = _registered_source_job(context, leaf)
             if source_jobs[side]:
                 work.append(SourcePlatformRecord(f"{ref}[{index}]", owner, side, row))
+    # A synchronization worksheet row is not itself a packet capability.
+    # Only a typed-state/recipient policy with verified ownership is handled
+    # by the host packet backend. Every other row remains an executable
+    # source/API producer obligation, not a silent omission.
+    from .typed_plan_production import _typed_sync_recipient_scope
+    sync_rows = active_concern_records(
+        plan.structured_sections, "authority_and_network",
+    ).get("synchronization", ())
+    state_rows = active_concern_records(
+        plan.structured_sections, "state_model",
+    ).get("variables", ())
+    declared = {
+        str(row["name"]).strip(): row for row in state_rows
+        if isinstance(row, Mapping) and row.get("name")
+    }
+    for index, row in enumerate(sync_rows):
+        if _typed_sync_recipient_scope(row, declared) is not None:
+            continue
+        owner = row.get("source_requirement_id")
+        if owner not in eligible:
+            continue
+        if "COMMON" not in source_jobs:
+            source_jobs["COMMON"] = _registered_source_job(context, COMMON_LEAF)
+        if source_jobs["COMMON"]:
+            work.append(SourcePlatformRecord(
+                f"authority_and_network.synchronization[{index}]",
+                owner, "COMMON", row,
+            ))
     return tuple(work)
 
 
@@ -142,10 +170,26 @@ def fully_routed_source_platform_refs(plan, work) -> frozenset[str]:
     candidates = {row.concern_ref for row in work}
     if rows.get("data_resources") and proven:
         candidates.add("resources_and_ui.data_resources")
-    return frozenset(
+    fully_routed = {
         ref for ref in candidates
-        if all(f"{ref}[{index}]" in routed for index in range(len(rows[ref.partition(".")[2]])))
-    )
+        if all(f"{ref}[{index}]" in routed
+               for index in range(len(rows[ref.partition(".")[2]])))
+    }
+
+    # A whole synchronization concern may be externally owned only when
+    # every row has an actual source-job owner. Mixed packet/source concerns
+    # still need the typed network module for their explicitly authorized
+    # fields; the independently bound source rows remain separate jobs.
+    sync_rows = active_concern_records(
+        plan.structured_sections, "authority_and_network",
+    ).get("synchronization", ())
+    sync_ref = "authority_and_network.synchronization"
+    if sync_rows and all(
+        f"{sync_ref}[{index}]" in routed
+        for index in range(len(sync_rows))
+    ):
+        fully_routed.add(sync_ref)
+    return frozenset(fully_routed)
 
 
 def bind_source_platform_records(bindings: dict, records) -> None:
