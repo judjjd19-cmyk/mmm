@@ -1187,8 +1187,7 @@ def _item_resources(mod_id: str, module_id: str, kind: str, config: dict[str, An
                 "result": {"item": f"{mod_id}:{module_id}"},
             },
             indent=2,
-        )
-        + "\n"
+        ) + "\n"
     return files
 
 
