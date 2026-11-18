@@ -106,7 +106,7 @@ def test_nonexistent_source_quote_is_not_a_durable_behavior(tmp_path):
     produced = author_behavior_requirements(scope, journal)
     assert all(row.source_quote != "Player presses an invented key"
                for row in produced)
-    assert any(row.semantic_status == "source_preserved_unresolved"
+    assert any(row.source_status == "source_preserved_unresolved"
                for row in produced)
     assert journal.rows == []
 
