@@ -146,3 +146,31 @@ def test_unverified_or_missing_full_row_is_never_accepted():
     # complete-row checkpoint. The caller must run the original field pages.
     assert try_author_full_concern_rows(
         request, "invariant_cases", pages, record_count=1) is None
+
+
+
+def test_invalid_wide_response_is_recovered_by_every_real_narrow_page():
+    class FallbackRouter:
+        def __init__(self): self.calls = 0
+        def generate_text(self, role, messages, **kwargs):
+            self.calls += 1
+            schema = kwargs["response_schema"]
+            name = next(iter(schema["properties"]))
+            fields = list(schema["properties"][name]["items"]["properties"])
+            if self.calls == 1:
+                # Incomplete wide result is NOT an acceptable ledger entry.
+                return json.dumps({name: [{fields[0]: "partial"}]})
+            return json.dumps({name: [
+                {field: field + "_complete" for field in fields}
+            ]})
+    router = FallbackRouter()
+    request = _request(router, "verification", "invariant_cases")
+    pages = [(i, page) for i, page in enumerate(request.chunks, 1)
+             if page[0] == "invariant_cases"]
+    rows, projections = design._generate_concern_pages(
+        request, "invariant_cases", pages, initial_only=True)
+    assert router.calls == len(pages) + 1
+    assert len(rows) == 1
+    assert set(rows[0]) == set(
+        DETAIL_RECORDS["verification"]["invariant_cases"].split())
+    assert all(len(row["invariant_cases"]) == 1 for _, row in projections)
