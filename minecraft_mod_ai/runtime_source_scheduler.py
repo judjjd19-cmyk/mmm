@@ -299,7 +299,7 @@ def _author_new_checked_producer(
     from .java_region_parser import _parse, _text
     from .source_runtime_values import inspected_live_value_type
     from .runtime_source_graph import _receiver_owners
-    from .fixed_template_generation import generate_fixed_template_value
+    from .fixed_template_generation import _validate_native_arguments
 
     params = [row for row in callback_params if isinstance(row, Mapping)
               and row.get("name") and row.get("type")]
@@ -471,15 +471,17 @@ def _author_new_checked_producer(
             "coder", messages,
             data_name="runtime_producer_atom_" + task_id,
             parameters=schema,
-            validate=lambda value: verify_expression(value) and value,
+            validate=lambda value: (
+                verify_expression(_validate_native_arguments(value, schema))
+                and value),
         )
     else:
-        response = generate_fixed_template_value(
-            router, "coder", messages, response_schema=schema,
-            enable_tools=False,
-            description="Author one checked runtime data expression.",
+        response = router.generate_structured_data(
+            "coder", messages,
+            data_name="runtime_producer_atom_" + task_id,
+            parameters=schema,
         )
-    return verify_expression(response)
+    return verify_expression(_validate_native_arguments(response, schema))
 
 
 def execute_missing_runtime_producer(
