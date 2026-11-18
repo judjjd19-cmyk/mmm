@@ -294,3 +294,36 @@ def test_ambiguous_cross_module_getters_become_pending_source_work():
             NoInference(), behavior=behavior(runtime_state_reads=["configured_value"]),
             source_name="configured_value", callback_params=[],
             symbols=symbols, strict_source=True, required_java_type="long")
+
+
+
+def test_repair_cannot_exchange_one_verified_static_owner_for_another():
+    from minecraft_mod_ai.source_runtime_values import plan_runtime_value
+    b = behavior(runtime_state_reads=["required_rate"])
+    params = [{"name": "world", "type": "demo.World"}]
+
+    def symbols(owner):
+        return {
+            "demo.World": {"kind": "CLASS", "owner": "demo.World"},
+            owner: {
+                "kind": "CLASS", "owner": owner,
+                "provenance": "materialized_source",
+                "source_path": "src/main/java/" + owner.replace(".", "/") + ".java",
+                "source_hash": "a" * 64,
+            },
+            "rate": {
+                "kind": "METHOD", "owner": owner,
+                "name": "getRequiredRate", "access": 9, "static": True,
+                "return_type": "long", "parameters": ["demo.World"],
+            },
+        }
+
+    initial = plan_runtime_value(
+        NoInference(), behavior=b, source_name="required_rate",
+        callback_params=params, symbols=symbols("demo.OldOwner"),
+        required_java_type="long", strict_source=True)
+    with pytest.raises(ValueError, match="PRODUCER_IDENTITY_DRIFT"):
+        plan_runtime_value(
+            NoInference(), behavior=b, source_name="required_rate",
+            callback_params=params, symbols=symbols("demo.NewOwner"),
+            required_java_type="long", strict_source=True, prior_plan=initial)
