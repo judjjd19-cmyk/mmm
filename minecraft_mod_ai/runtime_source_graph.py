@@ -97,6 +97,81 @@ def exact_inspected_runtime_read(
     return next(iter(options.values())) if len(options) == 1 else None
 
 
+def exact_materialized_static_read(
+    source_name: str, callback_params: Sequence[Mapping],
+    symbols: Mapping, required_java_type: str | None = None,
+) -> dict | None:
+    """Bind an exact public static method on an admitted materialized class.
+
+    The checked source owner and its byte identity must already exist in the
+    symbol index. Match the whole semantic getter name, its complete Java
+    argument signature and return type. A 9B model never chooses an invented
+    static accessor. Any ambiguity remains source work.
+    """
+    from .host_rule_provenance import (
+        _canonical_words, materialized_type_evidence,
+    )
+    candidates: dict[tuple[str, str], dict] = {}
+    if not isinstance(symbols, Mapping):
+        return None
+    expected = _canonical_words(source_name)
+    if not expected:
+        return None
+    params = [
+        row for row in callback_params
+        if isinstance(row, Mapping)
+        and isinstance(row.get("name"), str)
+        and isinstance(row.get("type"), str)
+        and re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$]*", row["name"])
+    ]
+    for member_ref, row in symbols.items():
+        if not isinstance(row, Mapping) or row.get("kind") != "METHOD":
+            continue
+        name, owner = row.get("name"), row.get("owner")
+        if (not isinstance(name, str) or not isinstance(owner, str)
+                or not re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$]*", name)
+                or not re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$.]*", owner)):
+            continue
+        prefix = next((p for p in ("get", "read", "is", "has")
+                       if name.startswith(p) and len(name) > len(p)
+                       and name[len(p)].isupper()), None)
+        if prefix is None or _canonical_words(name[len(prefix):]) != expected:
+            continue
+        access = int(row.get("access") or 0)
+        if not (access & 1) or not (
+                row.get("static") is True or bool(access & 8)):
+            continue
+        if row.get("throws"):
+            continue
+        result_type = row.get("return_type")
+        if (not isinstance(result_type, str) or result_type == "void"
+                or required_java_type is not None
+                and result_type != required_java_type):
+            continue
+        if not materialized_type_evidence(symbols.get(owner, {})):
+            continue
+        declared = row.get("parameters") or []
+        if not isinstance(declared, (list, tuple)):
+            continue
+        if len(declared) == 0:
+            matched_params = [()]
+        elif len(declared) == 1 and isinstance(declared[0], str):
+            matched_params = [(param["name"],) for param in params
+                              if param["type"] == declared[0]]
+        else:
+            continue
+        for match in matched_params:
+            expression = owner + "." + name + "(" + ", ".join(match) + ")"
+            candidates[(expression, result_type)] = {
+                "java_type": result_type,
+                "expression": expression,
+                "provenance": "checked_materialized_static_member_unverified",
+                "key_types": {}, "item_types": [],
+                "source_symbol_ref": str(member_ref),
+            }
+    return next(iter(candidates.values())) if len(candidates) == 1 else None
+
+
 def pending_runtime_source_work(
     behavior: Mapping, source_name: str, *,
     required_java_type: str | None, binding: Mapping | None,
