@@ -12,7 +12,8 @@ import json
 
 from .player_action_modality import ACTION_FIELDS, assess_player_action_modality
 from .source_occurrence_error import SourceHookUnavailable
-from .structured_output import StructuredOutputValidationError, validate_structured_output
+from .structured_output import StructuredOutputValidationError
+from .fixed_template_generation import _validate_native_arguments
 
 _SCHEMA = "mmm/player-action-evidence-v1"
 _FIELDS = ACTION_FIELDS
@@ -55,8 +56,8 @@ def author_player_action_evidence(router, behavior):
         "request_field": {"type": "string", "enum": list(_FIELDS)},
         "request_quote": {"type": "string", "maxLength": 512},
     }, "required": ["activation", "request_field", "request_quote"], "additionalProperties": False}
-    response = router.generate_structured_data(
-        "planner", [{"role": "system", "content": (
+    messages = [
+        {"role": "system", "content": (
             "Determine whether the ORIGINAL behavior requests a voluntary player action. "
             "Read trigger, intent, effects and source_quote together. The trigger may "
             "state eligibility (having resources, being ready) while the requested "
@@ -72,20 +73,38 @@ def author_player_action_evidence(router, behavior):
             "or action quote to replace a passive trigger. If the complete contract "
             "has no voluntary action, choose unavailable and an empty quote. "
             "This is an unverified implementation plan, not proof of gameplay.")},
-            {"role": "user", "content": json.dumps(dict(behavior), ensure_ascii=False)}],
-        data_name="source_owned_player_action_evidence", parameters=schema,
-    )
+        {"role": "user", "content": json.dumps(dict(behavior), ensure_ascii=False)},
+    ]
+
+    def lower(raw):
+        selected = _validate_native_arguments(raw, schema)
+        if selected["activation"] != "typed_ui_action":
+            return selected  # A valid negative decision may be replayed as such.
+        evidence = {
+            "schema": _SCHEMA, "behavior_sha256": _behavior_hash(behavior),
+            "request_field": selected["request_field"],
+            "request_quote": selected["request_quote"].strip(),
+        }
+        _require_original_quote(
+            behavior, evidence["request_field"], evidence["request_quote"])
+        evidence["activation_scope"] = assess_player_action_modality(
+            behavior, evidence["request_quote"])
+        validate_player_action_evidence(behavior, evidence)
+        return evidence
+
+    from .construction_journal import JournaledConstructionRouter
     try:
-        selected = json.loads(validate_structured_output(
-            json.dumps(response, ensure_ascii=False), response_format="json", response_schema=schema))
+        if isinstance(router, JournaledConstructionRouter):
+            result = router.generate_validated_structured_data(
+                "planner", messages, data_name="source_owned_player_action_evidence",
+                parameters=schema, validate=lower)
+        else:
+            result = lower(router.generate_structured_data(
+                "planner", messages, data_name="source_owned_player_action_evidence",
+                parameters=schema))
     except StructuredOutputValidationError as exc:
-        raise _unavailable(behavior, "original_trigger_has_no_owned_ui_activation") from exc
-    if selected["activation"] != "typed_ui_action":
+        raise _unavailable(
+            behavior, "original_trigger_has_no_owned_ui_activation") from exc
+    if result.get("activation") != "typed_ui_action" and "activation" in result:
         raise _unavailable(behavior, "original_trigger_has_no_owned_ui_activation")
-    evidence = {"schema": _SCHEMA, "behavior_sha256": _behavior_hash(behavior),
-                "request_field": selected["request_field"],
-                "request_quote": selected["request_quote"].strip()}
-    _require_original_quote(behavior, evidence["request_field"], evidence["request_quote"])
-    evidence["activation_scope"] = assess_player_action_modality(behavior, evidence["request_quote"])
-    validate_player_action_evidence(behavior, evidence)
-    return evidence
+    return result
