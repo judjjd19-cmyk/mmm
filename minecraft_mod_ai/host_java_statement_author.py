@@ -392,11 +392,76 @@ def author_java_callback_statements(
                                     "Write the next atomic statement, or finish."),
                 }, ensure_ascii=False, separators=(",", ":"))},
             ]
-            response = router.generate_structured_data(
-                "coder", prompt,
-                data_name=f"{data_name}_statement_{index}_try_{correction}",
-                parameters=_STATEMENT_SCHEMA,
+            # A journal row must represent a syntactically and semantically
+            # admissible statement, not merely a JSON string. Otherwise every
+            # resumed run replays the same rejected Java before its repair.
+            from .fixed_template_generation import _validate_native_arguments
+            from .construction_journal import JournaledConstructionRouter
+            from .structured_output import StructuredOutputValidationError
+            from .host_typed_state_access import (
+                validate_behavior_state_provenance,
+                validate_host_state_access,
             )
+
+            def validate_statement_response(raw):
+                response = _validate_native_arguments(raw, _STATEMENT_SCHEMA)
+                candidate = response["statement"]
+                if not candidate.strip():
+                    if not statements:
+                        raise ValueError("JAVA_CALLBACK_EMPTY_IMPLEMENTATION")
+                    if require_effect and not has_required_effect("\n".join(statements)):
+                        raise ValueError("JAVA_CALLBACK_EFFECT_REQUIRED")
+                    return response
+                statement = parse_one_java_statement(candidate)
+                identity = _statement_token_identity(statement)
+                if identity in statement_identities:
+                    done = (
+                        frame.get("host_single_source_record") and require_effect
+                        and has_required_effect("\n".join(statements))
+                    )
+                    if not done:
+                        raise ValueError("JAVA_CALLBACK_NO_SEMANTIC_PROGRESS")
+                terminal = _top_level_terminates_method(statement)
+                needs_effect = (
+                    require_effect and terminal
+                    and not has_required_effect("\n".join(statements))
+                )
+                if needs_effect and deferred_return == statement:
+                    raise ValueError("JAVA_CALLBACK_PREMATURE_TERMINAL_DUPLICATE")
+                if not needs_effect:
+                    trial = (
+                        frame["prefix"]
+                        + "\n".join([*statements, statement]) + frame["suffix"]
+                    )
+                    contracts = frame.get("host_state_access", ())
+                    validate_host_state_access(trial, contracts)
+                    validate_behavior_state_provenance(
+                        trial, contracts, frame.get("host_behavior_contract"))
+                    _validate_verified_prerequisite_calls(
+                        trial, frame.get("host_verified_prerequisite_api", ()))
+                return response
+
+            try:
+                action_name = f"{data_name}_statement_{index}_try_{correction}"
+                if isinstance(router, JournaledConstructionRouter):
+                    response = router.generate_validated_structured_data(
+                        "coder", prompt, data_name=action_name,
+                        parameters=_STATEMENT_SCHEMA,
+                        validate=validate_statement_response,
+                    )
+                else:
+                    response = validate_statement_response(
+                        router.generate_structured_data(
+                            "coder", prompt, data_name=action_name,
+                            parameters=_STATEMENT_SCHEMA))
+            except (ValueError, StructuredOutputValidationError) as exc:
+                last_error = (f"{type(exc).__name__}: {exc}; "
+                              "one block-level Java statement only")
+                if correction:
+                    raise ValueError(
+                        "JAVA_CALLBACK_ATOMIC_STATEMENT_INVALID: " + last_error
+                    ) from exc
+                continue
             candidate = response["statement"]
             if not candidate.strip():
                 if not statements:
