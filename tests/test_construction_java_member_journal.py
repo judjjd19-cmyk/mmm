@@ -177,22 +177,54 @@ def test_stale_independent_journal_instances_cannot_overwrite_committed_data(tmp
         },
     }
     assert first.generate_structured_data("coder", MESSAGES, **kwargs) == {"value": 11}
-    with pytest.raises(ValueError, match="CONSTRUCTION_INFERENCE_CONCURRENT_CONFLICT"):
-        stale.generate_structured_data("coder", MESSAGES, **kwargs)
+    assert stale.generate_structured_data("coder", MESSAGES, **kwargs) == {"value": 11}
+    assert stale_model.calls == 0
     replay_model = DataBackend(999)
     assert journal(tmp_path, replay_model).generate_structured_data(
         "coder", MESSAGES, **kwargs) == {"value": 11}
     assert replay_model.calls == 0
 
 
-def test_stale_member_journal_cannot_overwrite_other_process_source(tmp_path):
+def test_stale_member_journal_reloads_other_process_source(tmp_path):
     first = journal(tmp_path, Backend())
-    stale = journal(tmp_path, Backend())
-    first.generate_java_source(
+    stale_backend = Backend(error=AssertionError("must reuse committed source"))
+    stale = journal(tmp_path, stale_backend)
+    accepted = first.generate_java_source(
         "coder", MESSAGES, data_name="ping_body", source_frame=FRAME)
-    with pytest.raises(ValueError, match="CONSTRUCTION_INFERENCE_CONCURRENT_CONFLICT"):
-        stale.generate_java_source(
-            "coder", MESSAGES, data_name="ping_body", source_frame=FRAME)
-    # Both types of journal receipt have the same cross-process CAS semantics.
+    assert stale.generate_java_source(
+        "coder", MESSAGES, data_name="ping_body", source_frame=FRAME) == accepted
+    assert stale_backend.calls == 0
     assert journal(tmp_path, Backend(error=AssertionError("replayed"))).generate_java_source(
-        "coder", MESSAGES, data_name="ping_body", source_frame=FRAME)
+        "coder", MESSAGES, data_name="ping_body", source_frame=FRAME) == accepted
+
+
+
+def test_inflight_competing_inference_cannot_overwrite_disk_commit(tmp_path):
+    """Interleave kernels after first reader checked an empty journal but before publish."""
+    parameters = {
+        "type": "object",
+        "properties": {"value": {"type": "integer"}},
+        "required": ["value"], "additionalProperties": False,
+    }
+    class First:
+        def generate_structured_data(self, *args, **kwargs):
+            return {"value": 11}
+    first = journal(tmp_path, First())
+
+    class Race:
+        def generate_structured_data(self, *args, **kwargs):
+            first.generate_structured_data(
+                "coder", MESSAGES, data_name="race", parameters=parameters)
+            return {"value": 22}
+
+    contender = journal(tmp_path, Race())
+    with pytest.raises(ValueError, match="CONSTRUCTION_INFERENCE_CONCURRENT_CONFLICT"):
+        contender.generate_structured_data(
+            "coder", MESSAGES, data_name="race", parameters=parameters)
+
+    class ShouldNotInfer:
+        def generate_structured_data(self, *args, **kwargs):
+            raise AssertionError("accepted result was lost")
+
+    assert journal(tmp_path, ShouldNotInfer()).generate_structured_data(
+        "coder", MESSAGES, data_name="race", parameters=parameters) == {"value": 11}
