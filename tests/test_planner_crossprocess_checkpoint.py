@@ -103,7 +103,7 @@ def test_old_content_writer_cannot_cross_new_catalog(tmp_path, monkeypatch):
     old_catalog = {"id": "original"}
     new_catalog = {"id": "different"}
     current.save_content_design(new_catalog, {"modules": [{"id": "new"}]})
-    with pytest.raises(CheckpointConcurrentConflict, match="STALE_CONTENT_PRODUCER"):
+    with pytest.raises(CheckpointConcurrentConflict, match="CONTENT_INVALIDATION_CONFLICT"):
         stale.save_content_design(old_catalog, {"modules": [{"id": "obsolete"}]})
     reread = _instance(tmp_path, monkeypatch)
     assert reread.load_content_design(new_catalog) == {
