@@ -38,7 +38,7 @@ def _simulate_transport(monkeypatch, additional_total, *, repeat=False):
         concern = page.concerns[0]
         fields = page.concerns.field_projection[concern]
         size = record_counts[concern]
-        offset = section_context.get("accepted_prior_total", 0)
+        offset = (section_context or {}).get("accepted_prior_total", 0)
         if repeat:
             offset = 0
         performed.append((offset, size, tuple(fields)))
@@ -49,6 +49,19 @@ def _simulate_transport(monkeypatch, additional_total, *, repeat=False):
 
     monkeypatch.setattr(design, "_generate_concern_additional_record_total", count)
     monkeypatch.setattr(design, "_generate_authored_chunk", generate)
+    # Legacy direct-concern assertions keep their own count stub. The section
+    # assembler now groups independent count decisions; route that fixture
+    # through the same injected bounded estimate rather than a real model.
+    def batched(request, first, order):
+        return {
+            name: design._generate_concern_additional_record_total(
+                request.router, request.prompt,
+                section=request.section, concern=name,
+                completed=request.completed, first_rows=first[name][0],
+            )
+            for name in order if first[name][0]
+        }
+    monkeypatch.setattr(design, "_batched_concern_additional_record_totals", batched)
     return performed, cardinalities
 
 
