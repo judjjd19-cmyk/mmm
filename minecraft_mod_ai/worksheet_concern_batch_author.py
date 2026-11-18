@@ -118,6 +118,9 @@ def try_author_full_concern_rows(
         return None
 
     from .fixed_template_generation import generate_fixed_template_value
+    from .model_output_atomicity_contract import (
+        effective_structured_output_token_ceiling,
+    )
     from .planning_section_dependencies import SECTION_DEPENDENCIES
     from .task_template_catalog import load_record_template
     from .authored_structured_design import (
@@ -174,10 +177,7 @@ def try_author_full_concern_rows(
             router, "planner", messages, response_schema=schema,
             media_paths=request.media_paths, enable_tools=False,
             description="Author one complete bounded concern record batch.",
-            output_token_ceiling=__import__(
-                "minecraft_mod_ai.model_output_atomicity_contract",
-                fromlist=["effective_structured_output_token_ceiling"],
-            ).effective_structured_output_token_ceiling(
+            output_token_ceiling=effective_structured_output_token_ceiling(
                 schema, absolute_ceiling=None),
         )
     except Exception as exc:
