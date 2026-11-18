@@ -321,3 +321,24 @@ def test_paged_continuation_includes_accepted_parent_types_and_recent_data():
     assert {"path": "/outer/0/id", "kind": "string", "text": "first"} in (
         context["recent_accepted_nodes"])
     assert "/outer/0/id" in context["accepted_node_paths"]
+
+
+
+def test_canonical_registry_ownership_cannot_be_lowered_to_detached_java_data():
+    """A registry concern needs real registration, not a model-chosen map."""
+    unit = _unit()
+    unit["source_platform_record_ref"] = "resources_and_ui.registries[3]"
+    assert not source_data_candidate(unit)
+
+    class MisleadingModel:
+        def generate_structured_data(self, *args, **kwargs):
+            raise AssertionError("Native registry routing must not ask model to reclassify")
+
+    model = MisleadingModel()
+    assert select_source_producer(
+        model, unit, original_requirement="Register a new item"
+    ) == "native_or_live"
+    with pytest.raises(ValueError, match="SOURCE_DATA_CANONICAL_RECORD_REQUIRED"):
+        materialize_source_data(
+            model, unit, original_requirement="Register a new item"
+        )
