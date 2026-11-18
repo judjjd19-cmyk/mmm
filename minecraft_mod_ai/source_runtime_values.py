@@ -603,6 +603,7 @@ def plan_runtime_value(
                     "model_authored_configuration_unverified",
                     "bound_canonical_source_value_unverified",
                     "checked_callback_member_type_unverified",
+                    "checked_materialized_static_member_unverified",
                 }):
             raise ValueError("SOURCE_RUNTIME_VALUE_REPAIR_PLAN_IDENTITY_DRIFT")
         if prior_plan["provenance"] in {
@@ -626,10 +627,10 @@ def plan_runtime_value(
             return dict(prior_plan)
         if strict_source:
             from .runtime_source_graph import (
-                RuntimeSourceWorkRequired, exact_inspected_runtime_read,
+                RuntimeSourceWorkRequired, unique_inspected_runtime_read,
                 pending_runtime_source_work,
             )
-            exact = exact_inspected_runtime_read(
+            exact = unique_inspected_runtime_read(
                 source_name, callback_params, symbols or {},
                 required_java_type, binding=binding)
             if exact is None:
@@ -664,10 +665,10 @@ def plan_runtime_value(
         # source. The production graph consumes only materialized values or an
         # exact checked callback member, not a guessed JSON tree.
         from .runtime_source_graph import (
-            RuntimeSourceWorkRequired, exact_inspected_runtime_read,
+            RuntimeSourceWorkRequired, unique_inspected_runtime_read,
             pending_runtime_source_work,
         )
-        exact = exact_inspected_runtime_read(
+        exact = unique_inspected_runtime_read(
             source_name, callback_params, symbols or {},
             required_java_type, binding=binding)
         if exact is not None:
