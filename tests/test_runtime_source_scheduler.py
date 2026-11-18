@@ -317,3 +317,130 @@ def test_producer_attestation_is_replayed_by_the_real_final_proof_gate():
     with pytest.raises(ValueError, match="SOURCE_WORK_EXECUTION_OWNER_DRIFT"):
         verify_runtime_source_execution_receipt(
             unowned, behavior_id="b-source", source_name="season_start_times")
+
+
+
+def test_missing_domain_producer_is_actually_authored_as_one_checked_leaf():
+    """No matching getter exists; a bounded author creates a new data producer."""
+    class LocalAuthor:
+        def __init__(self):
+            self.calls = []
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            self.calls.append((role, data_name))
+            assert role == "coder"
+            assert data_name.startswith("runtime_producer_atom_")
+            assert "example.World#getGameTime" in messages[-1]["content"]
+            return {
+                "expression": 'java.util.Map.of("phase", world.getGameTime() / 1000L)',
+                "java_type": "java.util.Map",
+            }
+    router = LocalAuthor()
+    behavior = {
+        **_behavior(), "runtime_state_reads": ["phase_map"],
+        "source_quote": "Read a dynamic phase map from the real game clock",
+    }
+    symbols = {
+        "example.World": {"kind": "CLASS", "owner": "example.World"},
+        "example.World#getGameTime": {
+            "kind": "METHOD", "owner": "example.World",
+            "name": "getGameTime", "access": 1,
+            "return_type": "long", "parameters": [],
+        },
+    }
+    plan = plan_runtime_value(
+        router, behavior=behavior, source_name="phase_map",
+        callback_params=_callback(), symbols=symbols,
+        required_java_type="java.util.Map", strict_source=True,
+        allow_source_authoring=True)
+    assert plan["expression"] == (
+        'java.util.Map.of("phase", world.getGameTime() / 1000L)')
+    assert plan["provenance"] == "host_authored_checked_source_unverified"
+    assert plan["source_symbol_refs"] == ["example.World#getGameTime"]
+    assert len(router.calls) == 1
+    from minecraft_mod_ai.runtime_source_scheduler import (
+        verify_runtime_source_execution_receipt,
+    )
+    verify_runtime_source_execution_receipt(
+        plan, behavior_id="b-source", source_name="phase_map")
+
+
+def test_atomic_source_author_rejects_model_hallucination_and_constant_data():
+    class LocalAuthor:
+        def __init__(self, expression):
+            self.expression = expression
+            self.calls = 0
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            self.calls += 1
+            return {"expression": self.expression, "java_type": "java.util.Map"}
+
+    symbols = {
+        "example.World": {"kind": "CLASS", "owner": "example.World"},
+        "real": {"kind": "METHOD", "owner": "example.World",
+                 "name": "getGameTime", "access": 1,
+                 "return_type": "long", "parameters": []},
+    }
+    for invalid in (
+        'java.util.Map.of("phase", world.getInvented())',
+        'java.util.Map.of("phase", 42L)',
+        'java.util.Map.of("phase", world.getGameTime()); System.exit(0)',
+    ):
+        router = LocalAuthor(invalid)
+        with pytest.raises(RuntimeSourceWorkRequired) as blocked:
+            plan_runtime_value(
+                router, behavior={**_behavior(), "runtime_state_reads": ["phase_map"]},
+                source_name="phase_map", callback_params=_callback(),
+                symbols=symbols, required_java_type="java.util.Map",
+                strict_source=True, allow_source_authoring=True)
+        assert router.calls == 1
+        assert "SOURCE_AUTHORING_FAILED" in blocked.value.graph["blocking_reason"]
+
+
+def test_authored_new_java_producer_compiles_and_reads_changing_source(tmp_path):
+    if not shutil.which("javac") or not shutil.which("java"):
+        pytest.skip("JDK not installed in this test process")
+    class Author:
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            return {"expression": 'java.util.Map.of("phase", world.getGameTime() / 1000L)',
+                    "java_type": "java.util.Map"}
+    b = {**_behavior(), "runtime_state_reads": ["phase_map"]}
+    symbols = {
+        "example.World": {"kind": "CLASS", "owner": "example.World"},
+        "gameClock": {"kind": "METHOD", "owner": "example.World",
+                      "name": "getGameTime", "access": 1,
+                      "return_type": "long", "parameters": []},
+    }
+    plan = plan_runtime_value(
+        Author(), behavior=b, source_name="phase_map",
+        callback_params=_callback(), symbols=symbols, strict_source=True,
+        required_java_type="java.util.Map", allow_source_authoring=True)
+    sources = {
+        "example/World.java": (
+            "package example; public class World {"
+            "public long time; public long getGameTime() {return time;}}"),
+        "example/NewProducer.java": (
+            "package example; public class NewProducer {"
+            "public java.util.Map value(World world) { return "
+            + plan["expression"] + "; }}"),
+        "example/Probe.java": (
+            "package example; public class Probe {public static void main(String[] a) {"
+            "World w=new World();NewProducer p=new NewProducer();"
+            "w.time=100; if(!p.value(w).get(\"phase\").equals(0L)) "
+            "throw new AssertionError();"
+            "w.time=2800; if(!p.value(w).get(\"phase\").equals(2L)) "
+            "throw new AssertionError();"
+            "}}"),
+    }
+    files = []
+    for name, source in sources.items():
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(source.encode("utf-8"))
+        files.append(str(path))
+    compiled = subprocess.run(
+        ["javac", "-proc:none", "-d", str(tmp_path), *files],
+        text=True, capture_output=True, timeout=45)
+    assert compiled.returncode == 0, compiled.stderr
+    execution = subprocess.run(
+        ["java", "-cp", str(tmp_path), "example.Probe"],
+        text=True, capture_output=True, timeout=20)
+    assert execution.returncode == 0, execution.stderr
