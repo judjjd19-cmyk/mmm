@@ -444,3 +444,47 @@ def test_authored_new_java_producer_compiles_and_reads_changing_source(tmp_path)
         ["java", "-cp", str(tmp_path), "example.Probe"],
         text=True, capture_output=True, timeout=20)
     assert execution.returncode == 0, execution.stderr
+
+
+
+def test_failed_compiler_source_gets_one_new_atomic_checked_authoring_attempt():
+    """A repair does not replay the same journaled source guess indefinitely."""
+    class CorrectingAuthor:
+        def __init__(self):
+            self.calls = []
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            self.calls.append(data_name)
+            expression = (
+                'java.util.Map.of("phase", world.getGameTime())'
+                if len(self.calls) == 1 else
+                'java.util.Map.of("phase", world.getGameTime() / 10L)'
+            )
+            return {"expression": expression, "java_type": "java.util.Map"}
+    router = CorrectingAuthor()
+    b = {**_behavior(), "runtime_state_reads": ["phase_map"]}
+    symbols = {
+        "example.World": {"kind": "CLASS", "owner": "example.World"},
+        "clock": {
+            "kind": "METHOD", "owner": "example.World", "access": 1,
+            "name": "getGameTime", "return_type": "long", "parameters": [],
+        },
+    }
+    kwargs = dict(
+        router=router, behavior=b, source_name="phase_map",
+        callback_params=_callback(), symbols=symbols,
+        required_java_type="java.util.Map", strict_source=True,
+        allow_source_authoring=True,
+    )
+    initial = plan_runtime_value(**kwargs)
+    repaired = plan_runtime_value(
+        **kwargs, prior_plan=initial,
+        compiler_diagnostic="javac: checked producer expression failed")
+    assert initial["expression"] != repaired["expression"]
+    assert len(router.calls) == 2
+    assert router.calls[0] != router.calls[1]
+    assert "javac: checked" in repaired["source_work_receipt"]["graph"][
+        "compiler_diagnostic"]
+    with pytest.raises(ValueError, match="REPAIR_NO_SEMANTIC_PROGRESS"):
+        plan_runtime_value(
+            **kwargs, prior_plan=repaired,
+            compiler_diagnostic="javac: source still invalid")
