@@ -53,14 +53,32 @@ def _simulate_transport(monkeypatch, additional_total, *, repeat=False):
     # assembler now groups independent count decisions; route that fixture
     # through the same injected bounded estimate rather than a real model.
     def batched(request, first, order):
-        return {
+        active = [name for name in order if first[name][0]]
+        # Emulate the new host-owned batch receipt while keeping this test's
+        # existing per-concern fake model count deterministic.
+        stage = request.section + "::batched-additional-count-v1:0"
+        evidence = {"first_rows": {name: first[name][0] for name in active}}
+        cache = request.checkpoint
+        cached = (
+            cache.load_request_design_stage(
+                request.feature, request.shared_state_variables, stage, evidence)
+            if cache is not None and request.feature is not None else None
+        )
+        if cached is not None:
+            return cached
+        result = {
             name: design._generate_concern_additional_record_total(
-                request.router, request.prompt,
-                section=request.section, concern=name,
-                completed=request.completed, first_rows=first[name][0],
+                request.router, request.prompt, section=request.section,
+                concern=name, completed=request.completed,
+                first_rows=first[name][0],
             )
-            for name in order if first[name][0]
+            for name in active
         }
+        if cache is not None and request.feature is not None:
+            cache.save_request_design_stage(
+                request.feature, request.shared_state_variables, stage,
+                evidence, result)
+        return result
     monkeypatch.setattr(design, "_batched_concern_additional_record_totals", batched)
     return performed, cardinalities
 
@@ -314,7 +332,7 @@ def test_completed_worksheet_batches_resume_without_repeating_model_calls(monkey
     )
     first = design._author_section(request, allow_parallel=False)
     assert len(first["specification"]["stored_state"]) == 13
-    assert any("additional-total" in stage for stage in cache.saved)
+    assert any("batched-additional-count" in stage for stage in cache.saved)
     assert sum("batch:" in stage for stage in cache.saved) >= 4
 
     # The same request, verified source context, and previous ledger must
@@ -373,7 +391,7 @@ def test_reconciled_missing_action_drives_distinct_final_page(monkeypatch):
     def generate(_router, _prompt, *, page, section_context, record_counts, **_kwargs):
         concern = page.concerns[0]
         fields = page.concerns.field_projection[concern]
-        if not section_context.get("accepted_prior_total"):
+        if not (section_context or {}).get("accepted_prior_total"):
             token = "first"
         elif (section_context or {}).get("uncovered_source_action"):
             token = "second"
