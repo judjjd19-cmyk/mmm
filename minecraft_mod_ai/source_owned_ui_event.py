@@ -77,8 +77,8 @@ def _author_explicit_activation(router, behavior):
         "activation": {"type": "string", "enum": ["typed_ui_action", "unavailable"]},
         "trigger_quote": {"type": "string", "maxLength": 512},
     }, "required": ["activation", "trigger_quote"], "additionalProperties": False}
-    response = router.generate_structured_data(
-        "planner", [{"role": "system", "content": (
+    messages = [
+        {"role": "system", "content": (
             "Determine whether the ORIGINAL trigger explicitly requires the player "
             "to select, confirm or initiate this action. Only then choose typed_ui_action "
             "and quote that exact active part of trigger. The host will implement that "
@@ -86,13 +86,30 @@ def _author_explicit_activation(router, behavior):
             "progress and world conditions alone are NOT player UI actions. Never invent "
             "a command/item/key trigger to replace them; choose unavailable instead. "
             "All preconditions and gameplay effects remain the original contract.")},
-            {"role": "user", "content": _canonical(dict(behavior))}],
-        data_name="source_owned_ui_activation", parameters=schema,
-    )
-    chosen = _validate_native_arguments(response, schema)
-    quote = chosen["trigger_quote"].strip()
-    if (chosen["activation"] != "typed_ui_action" or not quote
-            or quote not in str(behavior.get("trigger") or "") or not _player_activation(quote)):
+        {"role": "user", "content": _canonical(dict(behavior))},
+    ]
+
+    def validate(raw):
+        chosen = _validate_native_arguments(raw, schema)
+        if chosen["activation"] == "typed_ui_action":
+            quote = chosen["trigger_quote"].strip()
+            if (not quote or quote not in str(behavior.get("trigger") or "")
+                    or not _player_activation(quote)):
+                raise SourceHookUnavailable(
+                    str(behavior.get("behavior_id") or ""),
+                    reason="original_trigger_has_no_owned_ui_activation", inspected=0)
+        return chosen
+
+    from .construction_journal import JournaledConstructionRouter
+    if isinstance(router, JournaledConstructionRouter):
+        chosen = router.generate_validated_structured_data(
+            "planner", messages, data_name="source_owned_ui_activation",
+            parameters=schema, validate=validate)
+    else:
+        chosen = validate(router.generate_structured_data(
+            "planner", messages, data_name="source_owned_ui_activation",
+            parameters=schema))
+    if chosen["activation"] != "typed_ui_action":
         raise SourceHookUnavailable(
             str(behavior.get("behavior_id") or ""),
             reason="original_trigger_has_no_owned_ui_activation", inspected=0)
