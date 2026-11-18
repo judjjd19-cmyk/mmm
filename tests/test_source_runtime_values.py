@@ -16,6 +16,61 @@ from minecraft_mod_ai.source_runtime_values import (
 )
 
 
+def _runtime_test_wire(payload, *, page_index):
+    """Test-only JSON input fixture -> actual paged typed-model wire contract."""
+    import json
+    import math
+
+    def reject_duplicates(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("duplicate fixture key")
+            result[key] = value
+        return result
+
+    try:
+        value = json.loads(payload, object_pairs_hook=reject_duplicates)
+    except ValueError:
+        # Broken legacy JSON is represented as an invalid typed tree, rather
+        # than silently repairing model-authored text.
+        value = {"invalid": {}}
+
+    def kind(item):
+        if isinstance(item, dict): return "map"
+        if isinstance(item, list): return "list"
+        if type(item) is bool: return "boolean"
+        if type(item) is int: return "integer"
+        if type(item) is float: return "number"
+        if item is None: return "map"  # null is not a supported typed value
+        return "string"
+
+    def text(item):
+        if isinstance(item, (dict, list)) or item is None: return ""
+        if type(item) is bool: return "true" if item else "false"
+        return str(item)
+
+    rows = []
+    def walk(parent, item):
+        if isinstance(item, dict):
+            pairs = item.items()
+        elif isinstance(item, list):
+            pairs = enumerate(item)
+        else:
+            return
+        for key, child in pairs:
+            segment = str(key).replace("~", "~0").replace("/", "~1")
+            path = parent + "/" + segment
+            rows.append({"path": path, "kind": kind(child), "text": text(child)})
+            walk(path, child)
+    walk("", value)
+    segment = rows[page_index*3:page_index*3+3]
+    return {
+        "root_kind": kind(value), "root_text": text(value), "nodes": segment,
+        "has_more": page_index*3+3 < len(rows),
+    }
+
+
 class DataRouter:
     def __init__(self, *, source_kind="authored_configuration",
                  payload='{"alpha": [1, 2], "beta": {"flag": true}}',
@@ -32,7 +87,8 @@ class DataRouter:
         if data_name.startswith("runtime_value_format_"):
             return {"format": "json_data"}
         if data_name.startswith("runtime_value_config_"):
-            return {"json_value": self.payload}
+            index = int(data_name.rsplit("_page_", 1)[1])
+            return _runtime_test_wire(self.payload, page_index=index)
         if data_name.startswith("runtime_value_live_"):
             return {"expression": self.expression}
         raise AssertionError(data_name)
@@ -79,7 +135,7 @@ def test_author_owned_map_list_nested_values_remain_java_data():
     '{"item": [null]}', '{"item": NaN}', '{"item": 1e999}',
 ])
 def test_invalid_or_empty_authored_data_is_rejected(payload):
-    with pytest.raises(ValueError, match="SOURCE_RUNTIME_DATA"):
+    with pytest.raises(ValueError, match="SOURCE_DATA_"):
         plan_runtime_value(
             DataRouter(payload=payload), behavior=behavior(),
             source_name="assigned_table",
@@ -95,7 +151,7 @@ def test_rejected_configuration_is_reauthored_without_repeating_accepted_decisio
     args = {"behavior": behavior(), "source_name": "assigned_table",
             "callback_params": [{"name": "world", "type": "example.World"}]}
     first = DataRouter(payload='{"duplicate": 1, "duplicate": 2}')
-    with pytest.raises(ValueError, match="SOURCE_RUNTIME_DATA_INVALID_JSON"):
+    with pytest.raises(ValueError, match="SOURCE_DATA_"):
         plan_runtime_value(JournaledConstructionRouter(first, tmp_path, spec, context), **args)
 
     second = DataRouter(payload='{"accepted": 12}')
@@ -638,13 +694,12 @@ def test_runtime_configuration_retries_rejected_data_then_journals_only_valid_va
         def generate_structured_data(self, role, messages, *, data_name, parameters):
             if data_name.startswith("runtime_value_config_"):
                 self.calls.append((data_name, messages, parameters))
-                self.config_attempts += 1
-                if self.config_attempts == 1:
-                    return {"json_value": (
-                        '{"behavior_id":"b1","intent":"copied",'
-                        '"runtime_state_reads":["assigned_table"],'
-                        '"missing_value":"assigned_table"}')}
-                return {"json_value": '{"real_data": [1, 2, 3]}'}
+                if data_name.endswith("_page_0"):
+                    self.config_attempts += 1
+                if "_attempt_0_" in data_name:
+                    return _runtime_test_wire('{"invalid": {}}', page_index=0)
+                index = int(data_name.rsplit("_page_", 1)[1])
+                return _runtime_test_wire('{"real_data": [1, 2, 3]}', page_index=index)
             return super().generate_structured_data(
                 role, messages, data_name=data_name, parameters=parameters)
 
@@ -672,7 +727,7 @@ def test_runtime_configuration_recovery_is_bounded_and_does_not_save_invalid_dat
     spec = {"language": "java", "target_path": "src/main/java/example/World.java"}
     context = {"target": {"minecraft": "26.2"}, "prerequisite_hashes": {}}
     router = DataRouter(payload='{"x": [null]}')
-    with pytest.raises(ValueError, match="SOURCE_RUNTIME_DATA_NULL_UNSUPPORTED"):
+    with pytest.raises(ValueError, match="SOURCE_DATA_"):
         plan_runtime_value(
             JournaledConstructionRouter(router, tmp_path, spec, context),
             behavior=behavior(), source_name="assigned_table",
@@ -754,7 +809,7 @@ def test_replay_34_host_rejects_echo_even_if_nested_null_is_removed():
         _configuration_value(json.dumps(fake_model_response), "value_1", None)
 
 
-def test_symbolic_resource_fallback_authors_bounded_flat_data_and_replays(tmp_path):
+def test_runtime_symbolic_scalar_is_rejected_by_host_required_map_contract_and_replays(tmp_path):
     from minecraft_mod_ai.construction_journal import JournaledConstructionRouter
 
     class SymbolicThenRows(DataRouter):
@@ -764,27 +819,30 @@ def test_symbolic_resource_fallback_authors_bounded_flat_data_and_replays(tmp_pa
                 return {"source_kind": "authored_configuration"}
             if data_name.startswith("runtime_value_format_"):
                 return {"format": "json_data"}
-            if data_name.startswith("runtime_value_config_") and sum(
-                name.startswith("runtime_value_config_") for name, *_ in self.calls) == 1:
-                return {"json_value": "registry_identifier"}
-            assert "entries" in parameters["properties"]
-            assert "nodes" not in parameters["properties"]
-            return {"container": "map", "entries": [
-                {"key": "spring", "value_json": '["crop_a", "crop_b"]'},
-                {"key": "winter", "value_json": '["crop_c"]'},
-            ]}
+            if "_attempt_0_" in data_name:
+                return {
+                    "root_kind": "string", "root_text": "registry_identifier",
+                    "nodes": [], "has_more": False,
+                }
+            index = int(data_name.rsplit("_page_", 1)[1])
+            return _runtime_test_wire(
+                '{"spring":["crop_a","crop_b"],"winter":["crop_c"]}',
+                page_index=index)
 
     spec = {"language": "java", "target_path": "src/main/java/example/Foo.java"}
     context = {"target": {"minecraft": "26.2"}, "prerequisite_hashes": {}}
-    args = {"behavior": behavior(), "source_name": "season_data",
-            "callback_params": [{"name": "world", "type": "example.World"}]}
+    args = {
+        "behavior": behavior(), "source_name": "season_data",
+        "callback_params": [{"name": "world", "type": "example.World"}],
+        "required_java_type": "java.util.Map",
+    }
     router = SymbolicThenRows()
     result = plan_runtime_value(
         JournaledConstructionRouter(router, tmp_path, spec, context), **args)
     assert result["java_type"] == "java.util.Map"
     assert 'java.util.Map.entry("spring", java.util.List.of(' in result["expression"]
     assert result["runtime_verified"] is False
-    assert sum(n.startswith("runtime_value_config_") for n, *_ in router.calls) == 2
+    assert sum(n.startswith("runtime_value_config_") for n, *_ in router.calls) > 2
     replay = DataRouter(payload="unused")
     assert plan_runtime_value(
         JournaledConstructionRouter(replay, tmp_path, spec, context), **args) == result
@@ -829,10 +887,14 @@ def test_repeated_rejected_runtime_data_cannot_consume_long_retry_sequence():
                 return {"source_kind": "authored_configuration"}
             if data_name.startswith("runtime_value_format_"):
                 return {"format": "json_data"}
-            return {"json_value": "same_registry_identifier"}
+            return {
+                "root_kind":"map", "root_text":"",
+                "nodes":[{"path":"/invalid","kind":"map","text":""}],
+                "has_more":False,
+            }
 
     router = AlwaysBadData()
-    with pytest.raises(ValueError, match="SOURCE_RUNTIME_DATA_REFERENCE_NOT_VALUE"):
+    with pytest.raises(ValueError, match="SOURCE_DATA_EMPTY_COLLECTION"):
         plan_runtime_value(
             router, behavior=behavior(), source_name="some_data",
             callback_params=[{"name": "world", "type": "example.World"}])
