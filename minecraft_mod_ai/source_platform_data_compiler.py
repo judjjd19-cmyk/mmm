@@ -287,156 +287,104 @@ def _source_data_from_nodes(response: Mapping):
     return root
 
 
-def source_data_candidate(unit: Mapping) -> bool:
-    """The canonical concern, not free-text kind/owner words, admits a data job."""
+def _canonical_source_data_payload(unit: Mapping) -> tuple[str, str, str] | None:
+    """Resolve a *materialized* source value, never a new model-authored guess.
+
+    A worksheet data-resource description is a source WORK item, not a data
+    value. A record may become a static producer only after a host stage has
+    attached an exact typed value, source identity and byte digest. This is
+    source-neutral: it works for any JSON-compatible domain, not named mods.
+    """
     record = unit.get("source_platform_record")
     reference = unit.get("source_platform_record_ref")
     if not isinstance(record, Mapping) or not isinstance(reference, str):
-        return False
-    # Registries are native Minecraft registration obligations, not static
-    # Java configuration. A model verdict cannot satisfy an item/block/entity
-    # registration by placing a map in __mmmSourceData. The worksheet concern,
-    # rather than guessed type words, is the authority for this distinction.
-    return reference.startswith((
-        "resources_and_ui.data_resources[",
-        "resources_and_ui.assets[",
-    )) and bool(record.get("source_requirement_id"))
+        return None
+    if not reference.startswith("resources_and_ui.data_resources["):
+        return None
+    if not record.get("source_requirement_id"):
+        return None
+    if "source_value" not in record:
+        return None
+    if record.get("source_value_origin") not in {
+        "materialized_resource", "accepted_design_value",
+    }:
+        raise ValueError("SOURCE_DATA_MATERIALIZED_ORIGIN_REQUIRED: " + reference)
+    digest = record.get("source_value_sha256")
+    if not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest):
+        raise ValueError("SOURCE_DATA_MATERIALIZED_DIGEST_REQUIRED: " + reference)
+    try:
+        payload = json.dumps(
+            record["source_value"], ensure_ascii=False, allow_nan=False,
+            separators=(",", ":"),
+        )
+    except (TypeError, ValueError) as exc:
+        raise ValueError("SOURCE_DATA_MATERIALIZED_PAYLOAD_INVALID: " + reference) from exc
+    actual = hashlib.sha256(payload.encode("utf-8")).hexdigest()
+    if actual != digest:
+        raise ValueError("SOURCE_DATA_MATERIALIZED_DIGEST_MISMATCH: " + reference)
+    return reference, payload, record["source_value_origin"]
+
+
+def source_data_candidate(unit: Mapping) -> bool:
+    """Only an already materialized, checksum-bound immutable data value qualifies.
+
+    Non-value source records (including data_resources with purpose/owner prose)
+    remain real native/resource producer work for the code/artifact scheduler.
+    They must not be substituted with an invented Java Map merely because a
+    9B model labels them as configuration.
+    """
+    return _canonical_source_data_payload(unit) is not None
 
 
 def select_source_producer(router, unit: Mapping, *,
                            original_requirement: str,
                            verified_prerequisites=()) -> str:
-    """Select a generic source representation, not a task-specific API name.
-
-    Semantic selection is still model-authored and not runtime proof. Native
-    registration or changing state NEVER enters the immutable data compiler.
-    """
-    if not source_data_candidate(unit):
-        return "native_or_live"
-    record = unit["source_platform_record"]
-    reference = unit["source_platform_record_ref"]
-    request = {
-        "record_ref": reference, "record": record,
-        "original_requirement": original_requirement,
-        "verified_prerequisite_api": list(verified_prerequisites),
-        "allowed": list(_SOURCE_BACKEND_SCHEMA["properties"]["producer_kind"]["enum"]),
-    }
-    digest = hashlib.sha256(json.dumps(
-        request, ensure_ascii=False, sort_keys=True, default=str,
-    ).encode()).hexdigest()[:20]
-    response = router.generate_structured_data(
-        "coder",
-        [{"role": "system", "content": (
-            "Classify the concrete source producer obligation, not the topic "
-            "or spelling of its identifiers. immutable_data means a static "
-            "nonempty configuration value that does NOT itself register any "
-            "Minecraft object, run an event, or mutate live state. "
-            "native_or_live means an executable registration/binding, runtime "
-            "observation, or mutable world state. Do not use immutable_data "
-            "as a substitute for native work."
-        )}, {"role": "user", "content": json.dumps(request, ensure_ascii=False, default=str)}],
-        data_name="select_source_producer_" + digest,
-        parameters=_SOURCE_BACKEND_SCHEMA,
-    )
-    if (not isinstance(response, Mapping) or
-            set(response) != {"producer_kind"} or
-            response["producer_kind"] not in {"immutable_data", "native_or_live"}):
-        raise ValueError("SOURCE_PRODUCER_CLASSIFICATION_INVALID")
-    return response["producer_kind"]
+    """Host-owned source/data distinction, without an LLM classification call."""
+    del router, original_requirement, verified_prerequisites
+    return "immutable_data" if source_data_candidate(unit) else "native_or_live"
 
 
 def materialize_source_data(router, unit: Mapping, *,
                             original_requirement: str) -> dict:
-    """Compile a typed model value tree into host-owned Java data.
+    """Compile an existing source-owned immutable value into real Java, no LLM.
 
-    No model-authored JSON text is parsed and no Java text from the model
-    reaches the source. Failed drafts are rejected BEFORE journal publication.
+    The first materialization stage must attach the canonical payload and its
+    digest. This stage is a consumer of approved data, never an author of the
+    missing gameplay rules, data or identifiers.
     """
-    if not source_data_candidate(unit):
-        raise ValueError("SOURCE_DATA_CANONICAL_RECORD_REQUIRED")
-    record = dict(unit["source_platform_record"])
-    reference = unit["source_platform_record_ref"]
-    digest = hashlib.sha256(json.dumps(
-        {"ref": reference, "record": record},
-        ensure_ascii=False, sort_keys=True, separators=(",", ":"),
-    ).encode("utf-8")).hexdigest()[:20]
-    task = {
-        "record_ref": reference,
-        "record": record,
-        "original_requirement": original_requirement,
-        "output_contract": (
-            "One typed domain value tree with source identifiers, values and "
-            "ordering preserved. No worksheet/transport fields or invented API. "
-            "For map/list root, root_text is empty and nodes use RFC6901 paths. "
-            "Every child, including list elements and nested containers, has "
-            "one row. Follow previous accepted container types and node paths "
-            "from the continuation context without renaming or duplicating them. "
-            "For scalar root, nodes is empty. Container text is empty; "
-            "scalar text is a RAW unquoted value, not JSON syntax. "
-            "Large values must be decomposed rather than truncated."
-        ),
+    del router, original_requirement
+    materialized = _canonical_source_data_payload(unit)
+    if materialized is None:
+        raise ValueError("SOURCE_DATA_PRODUCER_WORK_NOT_MATERIALIZED")
+    reference, payload, origin = materialized
+    plan = _configuration_value(payload, reference, None)
+    if not plan["expression"] or not plan["java_type"]:
+        raise ValueError("SOURCE_DATA_VALUE_REQUIRED")
+    method = (
+        "private void " + unit["name"] + "() {\n"
+        "    this." + _SOURCE_TABLE + ".put(" + json.dumps(reference)
+        + ", " + plan["expression"] + ");\n"
+        "}\n"
+    )
+    _, root = _parse("class MmmSourceDataFrame {\n"
+                     "private final java.util.Map<String,Object> " + _SOURCE_TABLE
+                     + " = new java.util.LinkedHashMap<>();\n"
+                     + method + "}")
+    if root.has_error:
+        raise ValueError("SOURCE_DATA_GENERATED_JAVA_SYNTAX_INVALID")
+    return {
+        "member_source": method,
+        "statement": ("this." + _SOURCE_TABLE + ".put(" + json.dumps(reference)
+                      + ", " + plan["expression"] + ");"),
+        "data_source_sha256": hashlib.sha256(payload.encode("utf-8")).hexdigest(),
+        "source_record_ref": reference,
+        "java_type": plan["java_type"],
+        "key_types": plan["key_types"],
+        "item_types": plan["item_types"],
+        "provenance": "materialized_source_value_unverified",
+        "source_value_origin": origin,
+        "runtime_verified": False,
     }
-    messages = [
-        {"role": "system", "content": (
-            "Create canonical immutable domain DATA, not a serialized JSON "
-            "document, Java code or a worksheet. Return root_kind, root_text "
-            "and typed nodes only. Paths are JSON Pointers: /group, /group/0, "
-            "/map/key. A map/list node has empty text. For scalar node types, "
-            "text is the literal string, base-10 number, or true/false, with "
-            "no quotation marks or embedded JSON. Give all array elements "
-            "0..n-1 and all parents; preserve identifiers and ordering. "
-            "Never fabricate supposedly verified runtime observations."
-        )},
-        {"role": "user", "content": json.dumps(task, ensure_ascii=False)},
-    ]
-    def validate(wire):
-        document = _source_data_from_nodes(wire)
-        if isinstance(document, Mapping) and set(document) <= {
-            "implementation_obligations", "record", "record_ref",
-            "original_requirement", "output_contract", "production_owner",
-            "source_requirement_id", "requirement_refs", "feature_work_order",
-        }:
-            raise ValueError("SOURCE_DATA_PROMPT_TRANSPORT_NOT_DOMAIN_DATA")
-        payload = json.dumps(
-            document, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
-        plan = _configuration_value(payload, reference, None, task=task)
-        if not plan["expression"] or not plan["java_type"]:
-            raise ValueError("SOURCE_DATA_VALUE_REQUIRED")
-        method = (
-            "private void " + unit["name"] + "() {\n"
-            "    this." + _SOURCE_TABLE + ".put(" + json.dumps(reference)
-            + ", " + plan["expression"] + ");\n"
-            "}\n"
-        )
-        _, root = _parse("class MmmSourceDataFrame {\n"
-                         "private final java.util.Map<String,Object> " + _SOURCE_TABLE
-                         + " = new java.util.LinkedHashMap<>();\n"
-                         + method + "}")
-        if root.has_error:
-            raise ValueError("SOURCE_DATA_GENERATED_JAVA_SYNTAX_INVALID")
-        return {
-            "member_source": method,
-            "statement": ("this." + _SOURCE_TABLE + ".put(" + json.dumps(reference)
-                          + ", " + plan["expression"] + ");"),
-            "data_source_sha256": hashlib.sha256(payload.encode("utf-8")).hexdigest(),
-            "source_record_ref": reference,
-            "java_type": plan["java_type"],
-            "key_types": plan["key_types"],
-            "item_types": plan["item_types"],
-            "provenance": "authored_configuration_unverified",
-            "runtime_verified": False,
-        }
-    from .construction_journal import JournaledConstructionRouter
-    data_name = "materialize_source_data_paged_nodes_" + digest
-    if isinstance(router, JournaledConstructionRouter):
-        def infer(delegate):
-            return _validated_source_data_inference(
-                delegate, messages, data_name, validate)
-        return router.generate_validated_structured_data(
-            "coder", messages, data_name=data_name,
-            parameters=_SOURCE_DATA_NODE_SCHEMA, validate=validate, infer=infer)
-    return _validated_source_data_inference(
-        router, messages, data_name, validate)[1]
 
 
 
