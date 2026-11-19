@@ -75,12 +75,14 @@ def _atomic_record_schema_slices(
     *,
     identifier: str,
 ) -> tuple[dict[str, Any], ...]:
-    """Pack sequential required fields into the fewest safe bounded pages.
+    """Schema-sized semantic record pages, never a fixed three-field split.
 
-    A fixed three-field cap forced redundant model calls even when an entire
-    record fitted into the exact output transport budget. The host measures
-    each *actual projected decoder schema*, rather than token-guessing from
-    field count. This changes neither required-field ownership nor acceptance.
+    The host already proves each candidate page's exact structured-output
+    upper bound. A hard three-field split unnecessarily multiplies model
+    calls for many small fields, without improving the output guarantee.
+    Grow greedily while the *real projected transport schema* stays bounded,
+    cap a page at eight fields (same limit as batched decision authoring),
+    and validate the entire assembled record atomically before checkpoint.
     """
 
     if schema.get("type") != "object":
@@ -102,10 +104,12 @@ def _atomic_record_schema_slices(
     shared = {key: deepcopy(schema[key]) for key in ("$schema", "$defs", "definitions")
               if key in schema}
 
-    # There is deliberately no guessed field-count threshold here. The
-    # actual model decoder's bounded JSON schema determines the page shape;
-    # splitting by a field-count heuristic wastes calls or can reject a
-    # representable record. Preserve all required fields in their source order.
+    # This is only a computational ceiling on field grouping, not a
+    # gameplay-content limit. Every candidate additionally has to pass the
+    # projected output-token ceiling (including the complete decoder schema).
+    # Source fields and their original order are preserved.
+    from .execution_contract_policy import PLANNER_RECORD_PAGE_OUTPUT_TOKEN_CEILING
+    limit = 8
     pages: list[dict[str, Any]] = []
 
     def make_page(fields: list[str]) -> dict[str, Any]:
@@ -126,7 +130,10 @@ def _atomic_record_schema_slices(
         assert_atomic_model_schema(
             part_schema, surface=f"record page {identifier}: {','.join(fields)}"
         )
-        structured_output_token_ceiling(effective_model_transport_schema(part_schema))
+        structured_output_token_ceiling(
+            effective_model_transport_schema(part_schema),
+            absolute_ceiling=PLANNER_RECORD_PAGE_OUTPUT_TOKEN_CEILING,
+        )
         return part_schema
 
     pending: list[str] = []
@@ -149,6 +156,9 @@ def _atomic_record_schema_slices(
                 ) from inner
         else:
             pending.append(name)
+            if len(pending) >= limit:
+                pages.append(candidate)
+                pending = []
     if pending:
         pages.append(make_page(pending))
     if not pages:
