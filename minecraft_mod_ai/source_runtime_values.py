@@ -1344,10 +1344,40 @@ def verify_materialized_runtime_values(
             raise ValueError("SOURCE_CYCLIC_CLOCK_CONSUMER_MISSING")
         handler_body = handler.child_by_field_name("body")
         pred_body = predicate.child_by_field_name("body")
-        if (handler_body is None or pred_body is None
-                or local not in _text(raw, handler_body)
-                or method_name not in _text(raw, handler_body)
-                or local not in _text(raw, pred_body)):
+        if handler_body is None or pred_body is None:
+            raise ValueError("SOURCE_CYCLIC_CLOCK_CONSUMER_DISCONNECTED")
+        # AST evidence, not a substring that can be planted in a comment or
+        # unrelated string. The exact local must be initialized by this
+        # producer and consumed by the real predicate expression.
+        clock_reads = []
+        for node in _reachable_handler_nodes(raw, handler_body):
+            if node.type != "variable_declarator":
+                continue
+            identifier = node.child_by_field_name("name")
+            expression = node.child_by_field_name("value")
+            if identifier is None or _text(raw, identifier) != local:
+                continue
+            clock_reads.append(expression)
+        if len(clock_reads) != 1 or clock_reads[0] is None:
+            raise ValueError("SOURCE_CYCLIC_CLOCK_CONSUMER_DISCONNECTED")
+        invocation = clock_reads[0]
+        receiver = (invocation.child_by_field_name("object")
+                    if invocation.type == "method_invocation" else None)
+        target = (invocation.child_by_field_name("name")
+                  if invocation.type == "method_invocation" else None)
+        if (receiver is None or target is None
+                or _text(raw, receiver) != "this"
+                or _text(raw, target) != method_name):
+            raise ValueError("SOURCE_CYCLIC_CLOCK_CONSUMER_DISCONNECTED")
+        used_in_predicate = False
+        pending = [pred_body]
+        while pending:
+            node = pending.pop()
+            if node.type == "identifier" and _text(raw, node) == local:
+                used_in_predicate = True
+                break
+            pending.extend(node.named_children)
+        if not used_in_predicate:
             raise ValueError("SOURCE_CYCLIC_CLOCK_CONSUMER_DISCONNECTED")
 
     obligations = []
