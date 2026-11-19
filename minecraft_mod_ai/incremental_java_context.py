@@ -89,6 +89,8 @@ def _type_mapping(declaration, java_type, *, ground=False):
             "JAVA_GENERIC_TYPE_ARGUMENT_ARITY: " + typed
             + " expected=" + str(len(formals))
             + " actual=" + str(len(arguments)))
+    if "<" not in typed:
+        return {}  # Java raw generic owner: no type substitutions to infer.
     return {str(formal).split()[0]: _ground_argument(actual, formal) if ground else actual
             for formal, actual in zip(formals, arguments, strict=True)}
 
