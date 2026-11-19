@@ -292,22 +292,29 @@ def _canonical_state_producer_candidates(
     return options
 
 
-def _source_semantic_getters(source_name, inspected_getters):
-    """Conservatively bind a live observer to exact inspected source concepts.
+def _source_member_has_semantic_evidence(source_name, member, source_quote=""):
+    """Require a matching source concept or original source-language evidence.
 
-    A Java API's existence and return type are not evidence that it observes
-    the requested world value. Unrelated getters (sea level, weather, etc.)
-    must not become season or inventory sources through arithmetic wrappers.
-    Derived/new data require their separately owned producer instead.
+    Direct getter bindings use exact source words. Composite derived data may
+    instead be grounded in independently supplied original requirement text
+    (e.g. a phase map expressly derived from game clock observations). A
+    method's mere presence in the JVM index is not such evidence.
     """
     from .host_rule_provenance import observation_words
 
+    member_words = observation_words(member)
     wanted = observation_words(source_name)
-    if not wanted:
-        return {}
+    if wanted and wanted <= member_words:
+        return True
+    source_words = observation_words(source_quote)
+    return bool(source_words and (source_words & member_words))
+
+
+def _source_semantic_getters(source_name, inspected_getters, *, source_quote=""):
     return {
         key: row for key, row in inspected_getters.items()
-        if wanted <= observation_words(row.get("member"))
+        if _source_member_has_semantic_evidence(
+            source_name, row.get("member"), source_quote)
     }
 
 
@@ -399,6 +406,7 @@ def _author_new_checked_producer(
         str(graph.get("source_name") or ""),
         _inspected_authorable_getters(
             params, symbols, inspected_planner=planner),
+        source_quote=str(graph.get("original_source_quote") or ""),
     )
     if not api:
         raise SourceWorkExecutionBlocked(
@@ -521,17 +529,18 @@ def _author_new_checked_producer(
         # A host-inspected signature proves the call exists, not that its
         # returned datum has the intended semantics. Do not certify code that
         # manufactures an unrelated collection from arbitrary world getters.
-        from .host_rule_provenance import observation_words
-        required_words = observation_words(graph.get("source_name"))
-        used_words = set()
         for symbol in live_refs:
             observed = symbols.get(symbol, {})
-            used_words |= observation_words(observed.get("name"))
-        if not required_words or not required_words <= used_words:
-            raise ValueError(
-                "SOURCE_AUTHOR_SEMANTIC_OWNER_UNVERIFIED: "
-                + str(graph.get("source_name") or "")
-            )
+            if not _source_member_has_semantic_evidence(
+                str(graph.get("source_name") or ""),
+                str(observed.get("name") or ""),
+                str(graph.get("original_source_quote") or ""),
+            ):
+                raise ValueError(
+                    "SOURCE_AUTHOR_SEMANTIC_OWNER_UNVERIFIED: "
+                    + str(graph.get("source_name") or "")
+                    + " via " + str(symbol)
+                )
         return {
             "java_type": kind, "expression": expression,
             "provenance": "host_authored_checked_source_unverified",
@@ -667,6 +676,7 @@ def execute_missing_runtime_producer(
                 name, _inspected_authorable_getters(
                     callback_params, symbols,
                     inspected_planner=inspected_planner),
+                source_quote=str(graph.get("original_source_quote") or ""),
             )
             mode = (
                 "new_readonly_design_data"
