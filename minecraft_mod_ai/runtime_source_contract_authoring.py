@@ -56,8 +56,13 @@ def choose_untyped_source_contract(
                          for entry in owned)
     available = [
         "immutable_map", "immutable_list", "immutable_set",
-        "cyclic_tick_schedule", "live_derived",
+        "cyclic_tick_schedule",
     ]
+    # Do not offer a live producer when the target callback has no verified
+    # semantically admissible getter. A model selection cannot invent a
+    # previously absent ABI.
+    if has_live_api:
+        available.append("live_derived")
     if not registry_owned:
         available += [
             "immutable_string", "immutable_integer",
