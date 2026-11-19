@@ -36,6 +36,26 @@ def compile_explicit_original_source_relations(program, source: str):
     matches = list(_COMPARISON.finditer(source))
     if not matches:
         return None
+    # Comparing two named values is not permission to DROP another condition
+    # from the same original occurrence. Resolve the entire condition clause,
+    # not a matching substring. Unknown preceding or trailing conjuncts must
+    # continue as explicit unresolved source work instead of being silently
+    # erased from a Java predicate.
+    prefix = source[:matches[0].start()]
+    triggers = list(re.finditer(
+        r"(?i)\b(?:only\s+when|when|only\s+if|if|while)\b",
+        prefix,
+    ))
+    if triggers:
+        before_comparison = prefix[triggers[-1].end():].strip()
+        if before_comparison.strip(" (") not in {"", "("}:
+            return None
+    trailing = source[matches[-1].end():].strip()
+    # A trailing explanatory clause after punctuation is not part of the
+    # predicate. An unparsed AND/OR/condition before that delimiter is.
+    tail_clause = re.split(r"[,;.!?]", trailing, maxsplit=1)[0].strip()
+    if re.match(r"(?i)^(?:and|or|&&|\|\||while|if|when)\b", tail_clause):
+        return None
     planned = []
     previous = None
     for match in matches:
