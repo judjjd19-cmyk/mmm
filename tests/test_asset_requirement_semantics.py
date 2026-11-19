@@ -173,3 +173,27 @@ def test_declassified_bundle_still_routes_every_real_registry_as_source_work(mon
     assert all(item.side == "COMMON" for item in assets)
     assert "resources_and_ui.assets" in fully_routed_source_platform_refs(plan, work)
     assert len(audit) == 1 and audit[0]["artifact_produced"] is False
+
+
+def test_global_explicit_asset_instruction_is_shown_without_draft_asset_row(monkeypatch):
+    prompt = "All content must have custom textures. Grow crops and cook dishes."
+    sections, scope = _fixture(prompt=prompt)
+    scope["requirements"][0]["source_span"] = {
+        "start": len("All content must have custom textures. "),
+        "end": len(prompt),
+        "text": "Grow crops and cook dishes.",
+    }
+    observed = []
+
+    def reply(_router, _role, messages, **_kwargs):
+        observed.append(messages[-1]["content"])
+        return {"independent_asset_required": True}
+
+    monkeypatch.setattr(
+        "minecraft_mod_ai.fixed_template_generation.generate_fixed_template_value",
+        reply,
+    )
+    resolved, audit = resolve_auxiliary_asset_bundles(object(), sections, scope)
+    assert resolved == sections and not audit
+    assert "All content must have custom textures." in observed[0]
+    assert "custom art and models inferred by a designer" not in observed[0]

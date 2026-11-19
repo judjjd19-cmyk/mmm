@@ -56,6 +56,7 @@ def _is_generic_asset_bundle(row: Mapping[str, Any]) -> bool:
 def _source_requires_independent_asset_producer(
     router: Any,
     original_excerpt: str,
+    complete_original_prompt: str,
 ) -> bool:
     """Resolve source intent without ever showing the model the suspect row."""
     from jsonschema import Draft202012Validator
@@ -75,8 +76,9 @@ def _source_requires_independent_asset_producer(
         router, "planner",
         (
             {"role": "system", "content": (
-                "Read only the verbatim original user request excerpt. Determine "
-                "whether it explicitly requires independent custom asset output "
+                "Read only the original user request and the highlighted verbatim "
+                "feature excerpt. Determine whether the request explicitly "
+                "requires independent custom asset output for that feature "
                 "(for example a bespoke texture, image, model, sound, or resource "
                 "pack) beyond ordinary functional item/block/UI registration "
                 "and default Minecraft asset references. Do not infer a custom "
@@ -87,7 +89,8 @@ def _source_requires_independent_asset_producer(
                 "contents or changing the user's feature requirements."
             )},
             {"role": "user", "content": json.dumps(
-                {"original_source_excerpt": original_excerpt},
+                {"original_source_excerpt": original_excerpt,
+                 "complete_original_prompt": complete_original_prompt},
                 ensure_ascii=False,
             )},
         ),
@@ -150,6 +153,7 @@ def resolve_auxiliary_asset_bundles(
         if owner not in decisions:
             decisions[owner] = _source_requires_independent_asset_producer(
                 router, original[owner],
+                str(request_scope.get("requested_prompt") or ""),
             )
         if decisions[owner]:
             kept.append(row)
