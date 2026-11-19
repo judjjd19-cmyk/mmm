@@ -153,3 +153,116 @@ def test_source_format_decision_does_not_treat_worksheet_as_a_java_abi():
         source_name="configured_boundaries",
         source_records=[], has_live_api=False,
     ) is None
+
+
+def _sampled_runtime_class():
+    """A real checked producer path and a clock-consuming callback body."""
+    import hashlib
+
+    from minecraft_mod_ai.source_runtime_values import (
+        runtime_value_method, runtime_value_local,
+    )
+    b = _behavior()
+    schedule = _run(ContractRouter())
+    owner = b["behavior_id"]
+    schedule_method = runtime_value_method(owner, "configured_boundaries")
+    clock_method = runtime_value_method(owner, "__mmmSampledClock")
+    schedule_local = runtime_value_local(owner, "configured_boundaries")
+    clock_local = runtime_value_local(owner, "__mmmSampledClock")
+    suffix = hashlib.sha256(owner.encode()).hexdigest()[:20]
+    clock = {
+        "name": clock_method,
+        "source_name": "__mmmSampledClock",
+        "java_type": "long",
+        "provenance": "checked_callback_member_type_unverified",
+        "source_symbol_ref": "game_time",
+        "expression": "world.getGameTime()",
+    }
+    source = f"""
+        package example;
+        public class Feature {{
+            private java.util.Map {schedule_method}(World world) {{
+                return {schedule["expression"]};
+            }}
+            private long {clock_method}(World world) {{
+                return world.getGameTime();
+            }}
+            private boolean matchesBehavior{suffix}(
+                    World world, java.util.Map {schedule_local},
+                    long {clock_local}) {{
+                long period = ((java.lang.Number)
+                    {schedule_local}.get("cycle_ticks")).longValue();
+                return ((java.util.List)
+                    {schedule_local}.get("start_offsets")).contains(
+                    java.lang.Long.valueOf(java.lang.Math.floorMod({clock_local}, period)));
+            }}
+            private boolean applyBehavior{suffix}(
+                    World world, java.util.Map {schedule_local},
+                    long {clock_local}) {{
+                world.applyData({schedule_local});
+                return true;
+            }}
+            private void handleBehavior{suffix}(World world) {{
+                final java.util.Map {schedule_local} =
+                    this.{schedule_method}(world);
+                final long {clock_local} = this.{clock_method}(world);
+                if (!this.matchesBehavior{suffix}(
+                        world, {schedule_local}, {clock_local})) return;
+                this.applyBehavior{suffix}(
+                    world, {schedule_local}, {clock_local});
+            }}
+        }}
+    """
+    return b, schedule, clock, source
+
+
+def test_final_compiled_source_attests_both_policy_and_live_clock_dependency():
+    from minecraft_mod_ai.source_runtime_values import (
+        verify_materialized_runtime_values,
+    )
+    b, schedule, clock, source = _sampled_runtime_class()
+    proof = verify_materialized_runtime_values(
+        source, [b],
+        required_manifest={b["behavior_id"]: ["configured_boundaries"]},
+        required_plans={b["behavior_id"]: {
+            "configured_boundaries": schedule}},
+        derived_plans={b["behavior_id"]: {"__mmmSampledClock": clock}},
+    )
+    assert proof["producers"][0]["source_name"] == "configured_boundaries"
+    assert len(proof["derived_clock_plan_sha256"]) == 64
+    assert proof["runtime_verified"] is False
+
+
+def test_final_source_rejects_deleted_or_replaced_live_clock_after_repair():
+    from minecraft_mod_ai.source_runtime_values import (
+        verify_materialized_runtime_values,
+    )
+    b, schedule, clock, source = _sampled_runtime_class()
+    kwargs = {
+        "required_manifest": {b["behavior_id"]: ["configured_boundaries"]},
+        "required_plans": {b["behavior_id"]: {
+            "configured_boundaries": schedule}},
+        "derived_plans": {b["behavior_id"]: {"__mmmSampledClock": clock}},
+    }
+    with pytest.raises(ValueError, match="CLOCK_DEPENDENCY_RECEIPT_REQUIRED"):
+        verify_materialized_runtime_values(
+            source, [b], **{**kwargs, "derived_plans": {}})
+    with pytest.raises(ValueError, match="CLOCK_ORIGINAL_CODE_CHANGED"):
+        verify_materialized_runtime_values(
+            source.replace("return world.getGameTime();", "return 0L;"),
+            [b], **kwargs)
+    with pytest.raises(ValueError, match="CLOCK_CONSUMER_DISCONNECTED"):
+        verify_materialized_runtime_values(
+            source.replace(
+                "java.lang.Math.floorMod(", "java.lang.Math.floorMod(",
+            ).replace(
+                "long period =", "long period =",
+            ).replace(
+                "java.lang.Long.valueOf(java.lang.Math.floorMod(",
+                "java.lang.Long.valueOf(java.lang.Math.floorMod(0L + ",
+            ).replace(
+                "0L + " + __import__("minecraft_mod_ai.source_runtime_values",
+                                   fromlist=["runtime_value_local"]).runtime_value_local(
+                                       b["behavior_id"], "__mmmSampledClock"),
+                "0L",
+            ), [b], **kwargs)
