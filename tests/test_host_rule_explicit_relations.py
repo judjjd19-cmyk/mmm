@@ -57,3 +57,20 @@ def test_original_boolean_or_is_preserved():
         p, "Act when current < minimum or current > maximum")
     assert ref is not None and p.kind(ref) == "boolean"
     assert "||" in p.declarations()
+
+
+def test_unparsed_original_precondition_is_not_dropped_from_typed_predicate():
+    p = _program()
+    assert compile_explicit_original_source_relations(
+        p, "Only when the player is sprinting and current >= minimum "
+           "should the action run") is None
+    assert len(p.values) == 3
+
+
+def test_unparsed_additional_conjunct_is_not_dropped_after_exact_comparison():
+    p = _program()
+    assert compile_explicit_original_source_relations(
+        p, "Apply when current >= minimum and player is alive") is None
+    assert compile_explicit_original_source_relations(
+        p, "Apply when current >= minimum or world is raining") is None
+    assert len(p.values) == 3
