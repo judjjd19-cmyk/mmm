@@ -148,11 +148,26 @@ def test_source_format_decision_does_not_treat_worksheet_as_a_java_abi():
     from minecraft_mod_ai.runtime_source_contract_authoring import (
         choose_untyped_source_contract,
     )
-    assert choose_untyped_source_contract(
-        ContractRouter(), behavior=_behavior(),
+    class NoWorksheet(ContractRouter):
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            self.calls.append((data_name, parameters))
+            assert data_name.startswith("runtime_source_producer_contract_")
+            assert "immutable_string" in parameters["properties"][
+                "producer_format"]["enum"]
+            assert "live_derived" not in parameters["properties"][
+                "producer_format"]["enum"]
+            return {"producer_format": "immutable_map"}
+
+    contract = choose_untyped_source_contract(
+        NoWorksheet(), behavior=_behavior(),
         source_name="configured_boundaries",
         source_records=[], has_live_api=False,
-    ) is None
+    )
+    assert contract["format"] == "immutable_map"
+    assert contract["java_type"] == "java.util.Map"
+    assert contract["source_requirement_id"] == _behavior()["requirement_id"]
+    assert contract["source_records"] == []
+    assert contract["source_contract_verified"] is False
 
 
 def _sampled_runtime_class():
