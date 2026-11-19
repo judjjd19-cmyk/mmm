@@ -24,18 +24,25 @@ from .platform_backend_contract import deterministic_backend_capabilities
 _HOST_ONLY_CONCERNS = frozenset({"paths", "missing_resources", "accessibility"})
 
 
-def resource_content_target_readiness(
+def resource_content_obligations(
     structured_sections: Mapping[str, Any],
-    adapter: Any,
-) -> dict[str, Any]:
-    """Report target capability evidence without using gameplay vocabulary."""
+) -> tuple[str, ...]:
+    """Identify only actual non-host content work before resolving a target."""
     records = active_concern_records(structured_sections, "resources_and_ui")
-    required = tuple(
+    return tuple(
         f"resources_and_ui.{concern}"
         for concern, values in records.items()
         if values and concern not in _HOST_ONLY_CONCERNS
         and concern != "inapplicable_concerns"
     )
+
+
+def resource_content_target_readiness(
+    structured_sections: Mapping[str, Any],
+    adapter: Any,
+) -> dict[str, Any]:
+    """Report target capability evidence without using gameplay vocabulary."""
+    required = resource_content_obligations(structured_sections)
     context = getattr(adapter, "version_context", None)
     facts = getattr(context, "facts", None)
     if not isinstance(facts, Mapping):

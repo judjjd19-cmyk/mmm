@@ -394,18 +394,24 @@ def _prepare_production_scaffold(
         # The existing source inventory is not a receipt for NEW requested
         # resources or runtime interfaces.
         if isinstance(proposal, AuthoredPlan) and platform is not None:
-            from .platform_catalog import adapter_for_lock_values
-            from .target_contract import TargetContract
             from .production_backend_preflight import (
                 assert_resource_content_target_viable,
+                resource_content_obligations,
             )
-            pinned = (
-                platform if isinstance(platform, TargetContract)
-                else adapter_for_lock_values(platform)
-            )
-            assert_resource_content_target_viable(
-                proposal.structured_sections, pinned,
-            )
+            # An imported mod with NO newly requested content work does not
+            # need another target/backend lookup. The platform object can be
+            # an opaque existing project lock at this early preparation stage.
+            # Actual new content still MUST pass the unchanged preflight.
+            if resource_content_obligations(proposal.structured_sections):
+                from .platform_catalog import adapter_for_lock_values
+                from .target_contract import TargetContract
+                pinned = (
+                    platform if isinstance(platform, TargetContract)
+                    else adapter_for_lock_values(platform)
+                )
+                assert_resource_content_target_viable(
+                    proposal.structured_sections, pinned,
+                )
         return platform
     from .platform_catalog import adapter_for_lock_values
     from .target_contract import TargetContract
