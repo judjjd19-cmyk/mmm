@@ -306,8 +306,12 @@ def _source_member_has_semantic_evidence(source_name, member, source_quote=""):
     wanted = observation_words(source_name)
     if wanted and wanted <= member_words:
         return True
-    source_words = observation_words(source_quote)
-    return bool(source_words and (source_words & member_words))
+    # The feature quote may contain MANY different changing values. A
+    # single shared word with the quote is not evidence that this member
+    # observes the requested one (getGameTime is not player hunger).
+    # Composite derived data needs a separately typed source dependency, not
+    # a lexical fallback that gives arbitrary getters false ownership.
+    return False
 
 
 def _source_semantic_getters(source_name, inspected_getters, *, source_quote=""):
