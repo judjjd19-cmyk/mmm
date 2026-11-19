@@ -314,6 +314,13 @@ def _source_member_has_semantic_evidence(source_name, member, source_quote=""):
     quote = str(source_quote or "")
     if not wanted or not member_words:
         return False
+    # Clock/tick/time is one typed observation domain, not an arbitrary
+    # one-word substring match between different gameplay states.
+    def normalize_clock(words):
+        return {"time" if word in {"time", "clock", "tick", "ticks"}
+                else word for word in words}
+    wanted = normalize_clock(wanted)
+    member_words = normalize_clock(member_words)
     import re
     links = re.finditer(
         r"(?i)\b(?:from|using|via|based\s+on|derived\s+from|"
@@ -322,8 +329,10 @@ def _source_member_has_semantic_evidence(source_name, member, source_quote=""):
         quote,
     )
     for link in links:
-        result_words = observation_words(quote[:link.start()])
-        dependency_words = observation_words(quote[link.end():])
+        result_words = normalize_clock(
+            observation_words(quote[:link.start()]))
+        dependency_words = normalize_clock(
+            observation_words(quote[link.end():]))
         if wanted <= result_words and member_words <= dependency_words:
             return True
     return False
