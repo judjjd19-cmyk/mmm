@@ -126,7 +126,7 @@ def test_untyped_registry_map_format_forces_container_before_any_value_pages():
     router = ContractRouter("immutable_map")
     result = _run(router)
     assert result["java_type"] == "java.util.Map"
-    assert result["source_contract"] if "source_contract" in result else True
+    assert "source_contract" not in result
     assert result["key_types"] == {"phaseA": "long", "phaseB": "long"}
     assert [name.startswith("design_data_nodes_") for name, _ in router.calls] == [
         False, True,
