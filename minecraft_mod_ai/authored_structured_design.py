@@ -1243,6 +1243,7 @@ def _load_accepted_concern_batch(
         schema = worksheet_chunk_schema(
             request.section, projection,
             record_counts={concern: expected_count},
+            model_transport=False,
         )
         if next(Draft202012Validator(schema).iter_errors(value), None) is not None:
             return None
