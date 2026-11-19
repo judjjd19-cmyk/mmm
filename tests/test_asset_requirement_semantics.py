@@ -133,3 +133,33 @@ def test_asset_semantics_replay_is_idempotent(monkeypatch):
     result, removed = resolve_auxiliary_asset_bundles(object(), sections, scope)
     again, next_removed = resolve_auxiliary_asset_bundles(None, result, scope)
     assert removed and not next_removed and again == result
+
+
+def test_declassified_bundle_still_routes_every_real_registry_as_source_work(monkeypatch):
+    """No unexplained Typed IR coverage: original registry rows keep source jobs."""
+    from minecraft_mod_ai.host_version_catalog import host_target
+    from minecraft_mod_ai.source_platform_work import (
+        source_platform_work, fully_routed_source_platform_refs,
+    )
+    sections, scope = _fixture()
+    monkeypatch.setattr(
+        "minecraft_mod_ai.fixed_template_generation.generate_fixed_template_value",
+        lambda *_a, **_k: {"independent_asset_required": False},
+    )
+    resolved, audit = resolve_auxiliary_asset_bundles(object(), sections, scope)
+    plan = SimpleNamespace(
+        requested_prompt=scope["requested_prompt"],
+        request_scope=scope,
+        structured_sections=resolved,
+        typed_plan_ir={},
+        content_design={},
+    )
+    work = source_platform_work(plan, host_target("26.2"), deterministic_kinds=())
+    assets = [item for item in work if item.concern_ref == "resources_and_ui.assets"]
+    assert len(assets) == 2
+    assert [item.record_ref for item in assets] == [
+        "resources_and_ui.assets[0]", "resources_and_ui.assets[1]",
+    ]
+    assert all(item.side == "COMMON" for item in assets)
+    assert "resources_and_ui.assets" in fully_routed_source_platform_refs(plan, work)
+    assert len(audit) == 1 and audit[0]["artifact_produced"] is False
