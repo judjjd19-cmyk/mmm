@@ -236,7 +236,11 @@ def produce_requirement_design_data(
         publish_complete_tree,
     )
     value = accepted["source_value"]
-    plan = accepted["java_plan"]
+    plan = _compile_typed_design_value(
+        value, source_name, required_java_type, task=context,
+    )
+    if plan != accepted["java_plan"]:
+        raise ValueError("DESIGN_SHARED_DATA_HOST_COMPILATION_DRIFT")
     fact = {
         "schema": _DATA_SCHEMA,
         "source_requirement_id": requirement,
