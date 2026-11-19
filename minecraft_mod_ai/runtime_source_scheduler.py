@@ -505,8 +505,24 @@ def _author_new_checked_producer(
         # evidence (or a separately materialized typed policy upstream).
         stated = str(graph.get("original_source_quote") or "")
         stated = re.sub(r"(?<=\d),(?=\d{3}(?:\D|$))", "", stated)
-        stated_numbers = set(re.findall(
-            r"(?<![\w.])[0-9]+(?:\.[0-9]+)?(?![\w.])", stated))
+        from .host_rule_provenance import observation_words
+        wanted_words = observation_words(graph.get("source_name") or "")
+        # A numeral elsewhere in the user's feature is NOT a clock divisor.
+        # Bind it to the original clause that names this source and its
+        # inspected live observation. The model cannot borrow a reward
+        # amount from another mechanic to invent timing arithmetic.
+        stated_numbers: set[str] = set()
+        for clause in re.split(r"[.;!?\n,]", stated):
+            if (wanted_words
+                    and wanted_words <= observation_words(clause)
+                    and any(_source_member_has_semantic_evidence(
+                        str(graph.get("source_name") or ""),
+                        row.get("member"), clause,
+                    ) for row in api.values())):
+                stated_numbers.update(re.findall(
+                    r"(?<![\w.])[0-9]+(?:\.[0-9]+)?(?![\w.])",
+                    clause,
+                ))
         seen: set[str] = set()
         visited = [root]
         live_refs: set[str] = set()
