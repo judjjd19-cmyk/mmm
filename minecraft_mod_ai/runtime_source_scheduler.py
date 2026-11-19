@@ -44,7 +44,7 @@ def execute_source_work_dag(
     if not isinstance(tasks, list) or not tasks:
         raise ValueError("SOURCE_WORK_GRAPH_TASKS_REQUIRED")
     records: dict[str, dict[str, Any]] = {}
-    saved = accepted or {}
+    saved = accepted if accepted is not None else {}
     if not isinstance(saved, Mapping):
         raise ValueError("SOURCE_WORK_ACCEPTED_RECEIPTS_INVALID")
     seen: set[str] = set()
@@ -74,16 +74,29 @@ def execute_source_work_dag(
             "dependencies": {dep: records[dep]["result_sha256"] for dep in deps},
         }, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()
         prior = saved.get(identity)
-        if isinstance(prior, Mapping) and prior.get("input_sha256") == digest:
-            if (prior.get("runtime_verified") is False
-                    and prior.get("status") in {"verified_abi", "source_materialized"}
-                    and isinstance(prior.get("result"), Mapping)):
-                check = hashlib.sha256(json.dumps(
-                    prior["result"], sort_keys=True, ensure_ascii=False, default=str
-                ).encode()).hexdigest()
-                if check == prior.get("result_sha256"):
-                    records[identity] = deepcopy(dict(prior))
-                    continue
+        expected_status = (
+            "source_materialized" if kind == "runtime_producer" else "verified_abi")
+        # The input/output hashes alone cannot defend an already-accepted
+        # source-work receipt from field drift on checkpoint replay. Bind the
+        # saved row's exact job ID, executor kind and stage to this graph task.
+        expected_fields = {
+            "task_id", "kind", "input_sha256", "result",
+            "result_sha256", "status", "runtime_verified",
+        }
+        if (isinstance(prior, Mapping)
+                and set(prior) == expected_fields
+                and prior.get("task_id") == identity
+                and prior.get("kind") == kind
+                and prior.get("status") == expected_status
+                and prior.get("input_sha256") == digest
+                and prior.get("runtime_verified") is False
+                and isinstance(prior.get("result"), Mapping)):
+            check = hashlib.sha256(json.dumps(
+                prior["result"], sort_keys=True, ensure_ascii=False, default=str
+            ).encode()).hexdigest()
+            if check == prior.get("result_sha256"):
+                records[identity] = deepcopy(dict(prior))
+                continue
         handler = executors.get(kind)
         if not callable(handler):
             raise SourceWorkExecutionBlocked(identity, "NO_EXECUTABLE_SOURCE_BACKEND")
