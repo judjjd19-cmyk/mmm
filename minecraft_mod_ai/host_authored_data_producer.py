@@ -250,6 +250,96 @@ def produce_requirement_design_data(
     }
 
 
+def produce_requirement_cyclic_schedule(
+    router, *, behavior: Mapping[str, Any], source_name: str,
+    source_records: Sequence[Mapping[str, Any]],
+) -> dict[str, Any]:
+    """Materialize an original cyclic design policy, never a static date string.
+
+    The policy is not a runtime clock. Its consumer must separately bind an
+    inspected long-valued game-time producer from the selected event ABI.
+    """
+    from .host_clock_schedule import CLOCK_SCHEDULE_SCHEMA, materialize_clock_schedule
+    from .fixed_template_generation import _validate_native_arguments
+    from .construction_journal import JournaledConstructionRouter
+
+    owner = str(behavior.get("requirement_id") or "")
+    behavior_id = str(behavior.get("behavior_id") or "")
+    quote = str(behavior.get("source_quote") or "").strip()
+    if (not owner or not behavior_id or not quote
+            or source_name not in (behavior.get("runtime_state_reads") or ())
+            or source_name in (behavior.get("runtime_state_writes") or ())):
+        raise ValueError("CLOCK_DESIGN_ORIGINAL_READONLY_OWNER_REQUIRED")
+    candidates = _owned_data_records(source_records, owner)
+    if not candidates:
+        raise ValueError("CLOCK_DESIGN_SOURCE_RECORD_OWNER_REQUIRED")
+    evidence = {
+        "schema": _DATA_SCHEMA,
+        "source_name": source_name,
+        "original_source_quote": quote,
+        "original_trigger": behavior.get("trigger"),
+        "original_effect": behavior.get("effects"),
+        "same_owner_data_records": candidates,
+        "clock_dependency": "must_bind_inspected_long_runtime_clock",
+    }
+    identity = hashlib.sha256(_json([
+        behavior_id, owner, source_name, quote, candidates,
+        "cyclic_tick_schedule",
+    ]).encode("utf-8")).hexdigest()[:20]
+    messages = [
+        {"role": "system", "content": (
+            "Produce a complete periodic IN-GAME TICK POLICY for the original "
+            "feature. cycle_ticks is the full positive duration and "
+            "start_offsets are increasing offsets starting at 0, strictly "
+            "inside the cycle. These are explicitly UNVERIFIED design "
+            "decisions, not Gregorian dates, a farm registry, or observations "
+            "from Minecraft. The host binds an actual game clock separately."
+        )},
+        {"role": "user", "content": _json(evidence)},
+    ]
+
+    def validate(value):
+        row = _validate_native_arguments(value, CLOCK_SCHEDULE_SCHEMA)
+        compiled = materialize_clock_schedule(row, "java.util.Map")
+        return {"source_value": row, "java_plan": compiled}
+
+    if isinstance(router, JournaledConstructionRouter):
+        accepted = router.generate_validated_structured_data(
+            "coder", messages,
+            data_name="design_cyclic_schedule_" + identity,
+            parameters=CLOCK_SCHEDULE_SCHEMA,
+            validate=validate,
+        )
+    else:
+        accepted = validate(router.generate_structured_data(
+            "coder", messages,
+            data_name="design_cyclic_schedule_" + identity,
+            parameters=CLOCK_SCHEDULE_SCHEMA,
+        ))
+    value, plan = accepted["source_value"], accepted["java_plan"]
+    fact = {
+        "schema": _DATA_SCHEMA,
+        "producer_format": "cyclic_tick_schedule",
+        "source_requirement_id": owner,
+        "behavior_id": behavior_id,
+        "source_name": source_name,
+        "original_source_quote": quote,
+        "source_records_sha256": _sha(candidates),
+        "root_kind": "map",
+        "source_value": value,
+        "source_value_sha256": _sha(value),
+        "source_value_origin": "new_unverified_game_design",
+    }
+    return {
+        **plan,
+        "provenance": "host_authored_design_data_unverified",
+        "source_symbol_refs": ["design-value:" + _sha(fact)],
+        "design_source_receipt": fact,
+        "clock_dependency": "inspected_game_clock_required",
+        "runtime_verified": False,
+    }
+
+
 def verify_design_source_receipt(
     plan: Mapping[str, Any], *,
     behavior_id: str,
@@ -287,8 +377,20 @@ def verify_design_source_receipt(
     )
     if actual_root != root:
         raise ValueError("DESIGN_DATA_SOURCE_ROOT_DRIFT")
-    again = _compile_typed_design_value(
-        value, source_name, plan.get("java_type"))
+    if fact.get("producer_format") == "cyclic_tick_schedule":
+        from .host_clock_schedule import (
+            CLOCK_SCHEDULE_CONTRACT, materialize_clock_schedule,
+        )
+        if (plan.get("source_contract") != CLOCK_SCHEDULE_CONTRACT
+                or plan.get("clock_dependency") != "inspected_game_clock_required"):
+            raise ValueError("DESIGN_DATA_CLOCK_CONTRACT_DRIFT")
+        again = materialize_clock_schedule(
+            value, plan.get("java_type"))
+    else:
+        if fact.get("producer_format") not in (None, "typed_readonly_data"):
+            raise ValueError("DESIGN_DATA_PRODUCER_FORMAT_INVALID")
+        again = _compile_typed_design_value(
+            value, source_name, plan.get("java_type"))
     if (again["expression"] != plan.get("expression")
             or again["java_type"] != plan.get("java_type")
             or again["key_types"] != plan.get("key_types")

@@ -203,3 +203,38 @@ def test_model_is_not_queried_on_source_selection_or_existing_data():
         select_source_producer(NoModel(), unit,
                                original_requirement="Source-neutral request")
     assert source_data_candidate(_unit({"a": [1, 2]}))
+
+
+
+def test_fixed_scalar_decoder_rejects_child_nodes_before_model_completion():
+    """The model cannot provide nested nodes for an already-selected scalar ABI."""
+    from minecraft_mod_ai.fixed_template_generation import _validate_native_arguments
+    from minecraft_mod_ai.structured_output import StructuredOutputValidationError
+
+    class CheckedScalar:
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            assert parameters["properties"]["root_kind"] == {
+                "type": "string", "const": "string",
+            }
+            assert parameters["properties"]["nodes"]["maxItems"] == 0
+            assert parameters["properties"]["has_more"] == {
+                "type": "boolean", "const": False,
+            }
+            with pytest.raises(StructuredOutputValidationError):
+                _validate_native_arguments({
+                    "root_kind": "string",
+                    "root_text": "some value",
+                    "nodes": [{"path": "/invented", "kind": "map", "text": ""}],
+                    "has_more": False,
+                }, parameters)
+            return {
+                "root_kind": "string", "root_text": "typed literal",
+                "nodes": [], "has_more": False,
+            }
+
+    assert _collect_source_data_pages(
+        CheckedScalar(), [], "scalar_source", fixed_root_kind="string",
+    ) == {
+        "root_kind": "string", "root_text": "typed literal",
+        "nodes": [],
+    }

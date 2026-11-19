@@ -118,6 +118,22 @@ def _collect_source_data_pages(
             schema["properties"]["root_text"] = {
                 "type": "string", "const": "",
             }
+        else:
+            # A typed scalar cannot contain RFC-6901 child nodes or request
+            # continuation pages. Make this a CLOSED decoder contract, not
+            # a downstream exception after an expensive model response.
+            # Its semantic type is already selected by the source producer
+            # contract; the model only supplies the literal value.
+            schema["properties"]["nodes"] = {
+                "type": "array", "minItems": 0, "maxItems": 0,
+                # The model-output bounded-schema checker still requires a
+                # concrete item schema even for an empty-only array.
+                "items": _SOURCE_DATA_NODE_SCHEMA["properties"][
+                    "nodes"]["items"],
+            }
+            schema["properties"]["has_more"] = {
+                "type": "boolean", "const": False,
+            }
     structured_output_token_ceiling(
         effective_model_transport_schema(schema),
         absolute_ceiling=PLANNER_RECORD_PAGE_OUTPUT_TOKEN_CEILING,

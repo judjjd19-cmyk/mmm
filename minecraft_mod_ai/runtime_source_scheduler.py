@@ -703,17 +703,41 @@ def execute_missing_runtime_producer(
                     inspected_planner=inspected_planner),
                 source_quote=str(graph.get("original_source_quote") or ""),
             )
-            mode = (
-                "new_readonly_design_data"
-                if allow_design_data and (
-                    exact_design_data_owner() or not semantic_live)
-                else "live_derived"
-            )
+            # Source ownership is NOT a type. When a same-feature data
+            # worksheet is present but its exact source identity and Java ABI
+            # are absent, establish a producer contract FIRST. This prevents
+            # the model from choosing "string" and then emitting an entire
+            # unrelated nested calendar/registry into that scalar.
+            contract = None
+            if (allow_design_data and requirement is None
+                    and isinstance(behavior, Mapping)):
+                from .runtime_source_contract_authoring import (
+                    choose_untyped_source_contract,
+                )
+                contract = choose_untyped_source_contract(
+                    router, behavior=behavior, source_name=name,
+                    source_records=source_records,
+                    has_live_api=bool(semantic_live),
+                )
+            effective_type = requirement
+            if contract is not None:
+                effective_type = contract["java_type"]
+                mode = ("live_derived" if contract["format"] == "live_derived"
+                        else "new_readonly_design_data")
+            else:
+                mode = (
+                    "new_readonly_design_data"
+                    if allow_design_data and (
+                        exact_design_data_owner() or not semantic_live)
+                    else "live_derived"
+                )
             # Exact owned design resources have precedence. Otherwise,
             # a real callable live receiver is stronger evidence than the
             # merely optional ability to invent read-only design data. Only
             # classify when no viable inspected live read is available.
-            if (allow_design_data and mode != "new_readonly_design_data"
+            if (contract is None
+                    and allow_design_data
+                    and mode != "new_readonly_design_data"
                     and not _inspected_authorable_getters(
                         callback_params, symbols,
                         inspected_planner=inspected_planner)):
@@ -772,15 +796,41 @@ def execute_missing_runtime_producer(
                 if mode == "new_readonly_design_data":
                     from .host_authored_data_producer import (
                         produce_requirement_design_data,
+                        produce_requirement_cyclic_schedule,
                     )
-                    options = [produce_requirement_design_data(
-                        router, behavior=behavior,
-                        source_name=name,
-                        required_java_type=requirement,
-                        source_records=source_records)]
+                    if (contract is not None
+                            and contract["format"] == "cyclic_tick_schedule"):
+                        # A cyclic table is a policy, not a clock. Before
+                        # publishing any table require a real inspected long
+                        # clock on this callback, to be wired as its separate
+                        # dependency by the first-pass composer.
+                        from .runtime_source_graph import unique_inspected_runtime_read
+                        clock = unique_inspected_runtime_read(
+                            "game_time", callback_params, symbols, "long",
+                        )
+                        if clock is None:
+                            candidates = _inspected_chain_candidates(
+                                "game_time", callback_params, symbols, "long",
+                                inspected_planner=inspected_planner,
+                            )
+                            if len(candidates) != 1:
+                                raise SourceWorkExecutionBlocked(
+                                    task["id"],
+                                    "SOURCE_CYCLIC_CLOCK_PRODUCER_UNAVAILABLE",
+                                )
+                        options = [produce_requirement_cyclic_schedule(
+                            router, behavior=behavior,
+                            source_name=name, source_records=source_records,
+                        )]
+                    else:
+                        options = [produce_requirement_design_data(
+                            router, behavior=behavior,
+                            source_name=name,
+                            required_java_type=effective_type,
+                            source_records=source_records)]
                 else:
                     options = [_author_new_checked_producer(
-                        router, graph, callback_params, symbols, requirement,
+                        router, graph, callback_params, symbols, effective_type,
                         inspected_planner=inspected_planner)]
             except (ValueError, RuntimeError) as exc:
                 raise SourceWorkExecutionBlocked(
