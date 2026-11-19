@@ -1204,7 +1204,8 @@ def _reachable_handler_nodes(raw, body):
     return walk(body)[0]
 
 def verify_materialized_runtime_values(
-        source: str, behaviors, *, required_manifest=None, required_plans=None) -> dict:
+        source: str, behaviors, *, required_manifest=None, required_plans=None,
+        derived_plans=None) -> dict:
     """Verify actual Java producer-to-consumer wiring after compiler repair.
 
     This is a source/ABI receipt, not proof that data equals the user's
@@ -1277,6 +1278,78 @@ def verify_materialized_runtime_values(
                     )
                     verify_runtime_source_execution_receipt(
                         plan, behavior_id=owner, source_name=name)
+    # Cyclic policies are original read-only design data; the required
+    # inspected clock is an INTERNAL source dependency, not a new original
+    # feature requirement. Keep its own source/ABI receipt and verify it after
+    # compiler repair and again on checkpoint replay. A constant clock or
+    # a deleted helper cannot pass merely because the cycle table survived.
+    from .host_clock_schedule import CLOCK_SCHEDULE_CONTRACT
+    internal = derived_plans if derived_plans is not None else {}
+    if not isinstance(internal, Mapping):
+        raise ValueError("SOURCE_DERIVED_CLOCK_PLAN_INVALID")
+    for behavior in behaviors:
+        owner = str(behavior.get("behavior_id") or "")
+        original = (plans or {}).get(owner, {})
+        has_cycle = any(
+            isinstance(plan, Mapping)
+            and plan.get("source_contract") == CLOCK_SCHEDULE_CONTRACT
+            for plan in original.values()
+        )
+        declared = internal.get(owner, {})
+        if has_cycle and (
+            not isinstance(declared, Mapping)
+            or set(declared) != {"__mmmSampledClock"}
+        ):
+            raise ValueError("SOURCE_CYCLIC_CLOCK_DEPENDENCY_RECEIPT_REQUIRED")
+        if declared and not has_cycle:
+            raise ValueError("SOURCE_DERIVED_CLOCK_UNOWNED")
+        if not declared:
+            continue
+        name = "__mmmSampledClock"
+        item = declared[name]
+        method_name = runtime_value_method(owner, name)
+        if (not isinstance(item, Mapping)
+                or item.get("name") != method_name
+                or item.get("java_type") != "long"
+                or item.get("source_name") != name
+                or item.get("provenance") not in {
+                    "checked_callback_member_type_unverified",
+                    "host_composed_inspected_source_unverified",
+                }
+                or not (item.get("source_symbol_ref")
+                        or item.get("source_symbol_refs"))):
+            raise ValueError("SOURCE_CYCLIC_CLOCK_INSPECTED_ABI_REQUIRED")
+        producer = methods.get(method_name)
+        if producer is None:
+            raise ValueError("SOURCE_CYCLIC_CLOCK_METHOD_MISSING")
+        return_kind = producer.child_by_field_name("type")
+        body = producer.child_by_field_name("body")
+        if (return_kind is None or _text(raw, return_kind) != "long"
+                or body is None):
+            raise ValueError("SOURCE_CYCLIC_CLOCK_METHOD_ABI_DRIFT")
+        result_statements = [
+            row for row in body.named_children
+            if row.type == "return_statement"
+        ]
+        if (len(result_statements) != 1
+                or len(result_statements[0].named_children) != 1
+                or _text(raw, result_statements[0].named_children[0]).strip()
+                   != item.get("expression", "").strip()):
+            raise ValueError("SOURCE_CYCLIC_CLOCK_ORIGINAL_CODE_CHANGED")
+        suffix = hashlib.sha256(owner.encode()).hexdigest()[:20]
+        handler = methods.get("handleBehavior" + suffix)
+        predicate = methods.get("matchesBehavior" + suffix)
+        local = runtime_value_local(owner, name)
+        if handler is None or predicate is None:
+            raise ValueError("SOURCE_CYCLIC_CLOCK_CONSUMER_MISSING")
+        handler_body = handler.child_by_field_name("body")
+        pred_body = predicate.child_by_field_name("body")
+        if (handler_body is None or pred_body is None
+                or local not in _text(raw, handler_body)
+                or method_name not in _text(raw, handler_body)
+                or local not in _text(raw, pred_body)):
+            raise ValueError("SOURCE_CYCLIC_CLOCK_CONSUMER_DISCONNECTED")
+
     obligations = []
     for behavior in behaviors:
         behavior_id = str(behavior.get("behavior_id") or "")
@@ -1410,6 +1483,10 @@ def verify_materialized_runtime_values(
         "original_plan_sha256": (hashlib.sha256(
             json.dumps(plans, ensure_ascii=False, sort_keys=True).encode(
                 "utf-8")).hexdigest() if required is not None else None),
+        **({"derived_clock_plan_sha256": hashlib.sha256(
+            json.dumps(internal, ensure_ascii=False, sort_keys=True).encode(
+                "utf-8")).hexdigest()}
+           if internal else {}),
         "compilation_verified": False,
         "runtime_verified": False,
     }
