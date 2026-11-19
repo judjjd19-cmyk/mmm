@@ -72,7 +72,9 @@ def test_dynamic_world_state_cannot_be_converted_into_readonly_integer():
 
 
 def test_explicit_named_readonly_owner_may_author_design_data():
-    b = _behavior()
+    b = {**_behavior(),
+         "source_quote": "Use the original stamina configuration for HUD colors.",
+         "effects": "Update HUD appearance from a static policy"}
     rows = [{"record_ref": "resources_and_ui.data_resources[1]",
              "record": {"source_requirement_id": "original-1",
                         "source_value_name": "stamina",
