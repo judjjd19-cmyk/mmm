@@ -650,6 +650,14 @@ def plan_runtime_value(
     provisional_design = explicitly_owned_design_data(
         behavior, source_name, binding, source_records,
     ) and not native and not runtime_owned
+    # A canonical value can be a real design constant but is NOT permission
+    # to replace a live changing state. Model-authored data records and old
+    # checkpoints must pass exactly the same original-source authority as
+    # newly generated design-data sources.
+    if (isinstance(prior_plan, Mapping)
+            and prior_plan.get("provenance") == "bound_canonical_source_value_unverified"
+            and not provisional_design):
+        raise ValueError("SOURCE_RUNTIME_CANONICAL_DATA_NOT_ORIGINAL_READONLY")
     if prior_plan is not None:
         if (isinstance(prior_plan, Mapping)
                 and prior_plan.get("provenance") == "model_authored_configuration_unverified"
@@ -794,8 +802,7 @@ def plan_runtime_value(
             }
     if binding is not None and not isinstance(binding, Mapping):
         raise ValueError("SOURCE_RUNTIME_VALUE_SEMANTIC_BINDING_INVALID")
-    if (prior_plan is None and not writable and not native
-            and not runtime_owned):
+    if prior_plan is None and provisional_design:
         preexisting = _preexisting_source_value(
             behavior, source_name, source_records, required_java_type,
             strict_provenance=strict_source)
