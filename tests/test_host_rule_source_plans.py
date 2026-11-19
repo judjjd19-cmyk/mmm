@@ -145,7 +145,7 @@ def test_captured_partial_match_is_not_a_complete_runtime_source():
     import json
     from pathlib import Path
     from minecraft_mod_ai.host_rule_source_plan import RuntimeSourcePlanner
-    capture = json.loads((Path(__file__).parent / "fixtures/runtime_source_failure_071e9087.json").read_text())
+    capture = json.loads((Path(__file__).parent / "fixtures/runtime_source_failure_071e9087.json").read_text(encoding="utf-8"))
     source_name = capture["behavior"]["runtime_state_reads"][0]
     getter = capture["wrong_observation"]["inspected_api"]["name"]
     symbols = production_index()
