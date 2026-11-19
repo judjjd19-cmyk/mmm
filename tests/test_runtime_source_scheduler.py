@@ -337,7 +337,7 @@ def test_missing_domain_producer_is_actually_authored_as_one_checked_leaf():
     router = LocalAuthor()
     behavior = {
         **_behavior(), "runtime_state_reads": ["phase_map"],
-        "source_quote": "Read a dynamic phase map from the real game clock",
+        "source_quote": "Read a dynamic phase map from the real game clock in 1000 tick intervals",
     }
     symbols = {
         "example.World": {"kind": "CLASS", "owner": "example.World"},
@@ -404,7 +404,7 @@ def test_authored_new_java_producer_compiles_and_reads_changing_source(tmp_path)
             return {"expression": 'java.util.Map.of("phase", world.getGameTime() / 1000L)',
                     "java_type": "java.util.Map"}
     b = {**_behavior(), "runtime_state_reads": ["phase_map"],
-         "source_quote": "Derive phase map from actual game time"}
+         "source_quote": "Derive phase map from actual game time in 1000 tick intervals"}
     symbols = {
         "example.World": {"kind": "CLASS", "owner": "example.World"},
         "gameClock": {"kind": "METHOD", "owner": "example.World",
@@ -464,7 +464,7 @@ def test_failed_compiler_source_gets_one_new_atomic_checked_authoring_attempt():
             return {"expression": expression, "java_type": "java.util.Map"}
     router = CorrectingAuthor()
     b = {**_behavior(), "runtime_state_reads": ["phase_map"],
-         "source_quote": "Derive phase map from actual game time"}
+         "source_quote": "Derive phase map from actual game time at 10 tick intervals"}
     symbols = {
         "example.World": {"kind": "CLASS", "owner": "example.World"},
         "clock": {
@@ -567,3 +567,32 @@ def test_checked_live_factory_refuses_odd_map_arity_before_any_artifact_receipt(
         )
     assert "SOURCE_AUTHORING_FAILED" in blocked.value.graph["blocking_reason"]
     assert "SOURCE_AUTHOR_FACTORY_ARITY_INVALID" in blocked.value.graph["blocking_reason"]
+
+
+
+def test_checked_live_producer_rejects_unstated_numeric_conversion_threshold():
+    """Even an inspected getter cannot authorize an invented scale."""
+    class Model:
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            assert data_name.startswith("runtime_producer_atom_")
+            return {
+                "expression": 'java.util.Map.of("phase", world.getGameTime() / 9000L)',
+                "java_type": "java.util.Map",
+            }
+
+    symbols = {
+        "example.World": {"kind": "CLASS", "owner": "example.World"},
+        "clock": {"kind": "METHOD", "owner": "example.World",
+                  "name": "getGameTime", "access": 1,
+                  "return_type": "long", "parameters": []},
+    }
+    b = {**_behavior(), "runtime_state_reads": ["phase_map"],
+         "source_quote": "Derive phase map from actual game time"}
+    with pytest.raises(RuntimeSourceWorkRequired) as exc:
+        plan_runtime_value(
+            Model(), behavior=b, source_name="phase_map",
+            callback_params=_callback(), symbols=symbols,
+            required_java_type="java.util.Map", strict_source=True,
+            allow_source_authoring=True)
+    assert "SOURCE_AUTHOR_UNGROUNDED_NUMERIC_LITERAL" in (
+        exc.value.graph["blocking_reason"])
