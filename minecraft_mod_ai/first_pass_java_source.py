@@ -911,13 +911,10 @@ def compose_first_pass_java(
                             # authored. No fictional static date or free-form
                             # getter can satisfy this dependency.
                             from .host_clock_schedule import CLOCK_SCHEDULE_CONTRACT
-                            if (any(
+                            if any(
                                 entry["plan"].get("source_contract") ==
                                 CLOCK_SCHEDULE_CONTRACT for entry in value_slots
-                            ) and not any(
-                                entry["plan"]["java_type"] == "long"
-                                for entry in value_slots
-                            )):
+                            ):
                                 from .runtime_source_graph import (
                                     unique_inspected_runtime_read,
                                     pending_runtime_source_work,
@@ -969,6 +966,12 @@ def compose_first_pass_java(
                                         behavior_id, clock_name),
                                     "plan": clock_plan,
                                     "derived_runtime_dependency": True,
+                                    "sampled_clock_for": [
+                                        entry["source_name"]
+                                        for entry in value_slots
+                                        if entry["plan"].get("source_contract")
+                                        == CLOCK_SCHEDULE_CONTRACT
+                                    ],
                                 }
                                 value_slots.append(clock_slot)
                         observed_behavior = {**row, "runtime_state_reads": available}
@@ -1034,6 +1037,10 @@ def compose_first_pass_java(
                             "item_types": producer.get("item_types", []),
                             **({"source_contract": producer["source_contract"]}
                                if producer.get("source_contract") else {}),
+                            **({"sampled_clock_for": slot["sampled_clock_for"]}
+                               if slot.get("sampled_clock_for") else {}),
+                            **({"clock_dependency": producer["clock_dependency"]}
+                               if producer.get("clock_dependency") else {}),
                         })
                         units.append({
                             "kind": "method", "name": producer["name"],

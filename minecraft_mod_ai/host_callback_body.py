@@ -611,6 +611,19 @@ def _author_predicate(router, scoped, name, frame, correction, verified, rejecte
     schedules = clock_schedule_sources(runtime_values)
     if schedules:
         times = clock_time_sources(runtime_values)
+        inspected_required = {
+            row["observation"] for row in schedules
+            if row.get("clock_dependency") == "inspected_game_clock_required"
+        }
+        if inspected_required:
+            # A world height, elapsed counter, random seed or any other long
+            # is not the game's sampled clock. The exact read source that
+            # the host materialized specifically for this schedule is the
+            # only legal time operand.
+            times = [
+                row for row in times
+                if inspected_required <= set(row.get("sampled_clock_for") or ())
+            ]
         if not times:
             raise ValueError("CALLBACK_CLOCK_SCHEDULE_SOURCE_MISSING_OR_AMBIGUOUS")
         schema = _object({

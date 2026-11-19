@@ -335,6 +335,7 @@ def produce_requirement_cyclic_schedule(
         "provenance": "host_authored_design_data_unverified",
         "source_symbol_refs": ["design-value:" + _sha(fact)],
         "design_source_receipt": fact,
+        "clock_dependency": "inspected_game_clock_required",
         "runtime_verified": False,
     }
 
@@ -380,7 +381,8 @@ def verify_design_source_receipt(
         from .host_clock_schedule import (
             CLOCK_SCHEDULE_CONTRACT, materialize_clock_schedule,
         )
-        if plan.get("source_contract") != CLOCK_SCHEDULE_CONTRACT:
+        if (plan.get("source_contract") != CLOCK_SCHEDULE_CONTRACT
+                or plan.get("clock_dependency") != "inspected_game_clock_required"):
             raise ValueError("DESIGN_DATA_CLOCK_CONTRACT_DRIFT")
         again = materialize_clock_schedule(
             value, plan.get("java_type"))
