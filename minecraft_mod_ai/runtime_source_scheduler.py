@@ -486,6 +486,15 @@ def _author_new_checked_producer(
                            + expression + "; }\n}")
         if root.has_error:
             raise ValueError("SOURCE_AUTHOR_JAVA_EXPRESSION_INVALID")
+        # Compiler-valid arithmetic may still invent gameplay thresholds.
+        # A generated 1000L divisor is not a source fact unless 1000 occurs
+        # in the actual original requirement. Zero and one are neutral
+        # arithmetic identities; other numeric literals require source
+        # evidence (or a separately materialized typed policy upstream).
+        stated = str(graph.get("original_source_quote") or "")
+        stated = re.sub(r"(?<=\\d),(?=\\d{3}(?:\\D|$))", "", stated)
+        stated_numbers = set(re.findall(
+            r"(?<![\\w.])[0-9]+(?:\\.[0-9]+)?(?![\\w.])", stated))
         seen: set[str] = set()
         visited = [root]
         live_refs: set[str] = set()
@@ -496,6 +505,16 @@ def _author_new_checked_producer(
         }
         while visited:
             node = visited.pop()
+            if node.type in {
+                "decimal_integer_literal", "decimal_floating_point_literal",
+                "hex_integer_literal", "binary_integer_literal",
+                "octal_integer_literal", "hex_floating_point_literal",
+            }:
+                literal = _text(raw, node).replace("_", "").rstrip("lLfFdD")
+                if (literal not in {"0", "1", "0.0", "1.0"}
+                        and literal not in stated_numbers):
+                    raise ValueError(
+                        "SOURCE_AUTHOR_UNGROUNDED_NUMERIC_LITERAL: " + literal)
             if node.type == "method_invocation":
                 receiver = node.child_by_field_name("object")
                 method = node.child_by_field_name("name")
