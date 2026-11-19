@@ -711,6 +711,10 @@ def execute_missing_runtime_producer(
             contract = None
             if (allow_design_data and requirement is None
                     and isinstance(behavior, Mapping)):
+                # The absence of a worksheet data row is not license to let
+                # the model pick an arbitrary root during value authoring.
+                # Establish the same typed source contract for every
+                # provisional read-only owner, with or without resource rows.
                 from .runtime_source_contract_authoring import (
                     choose_untyped_source_contract,
                 )

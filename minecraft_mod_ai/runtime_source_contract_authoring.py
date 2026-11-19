@@ -28,11 +28,13 @@ def choose_untyped_source_contract(
     router, *, behavior: Mapping, source_name: str,
     source_records: Sequence[Mapping], has_live_api: bool,
 ) -> dict | None:
-    """Choose an *explicit* ABI from a source requirement, not random data pages.
+    """Choose an explicit ABI from the original source obligation.
 
-    If the worksheet contains no exact same-owner data resource there is no
-    independent data contract to classify. The caller's existing verified-live
-    and explicitly owned-source routes retain priority.
+    A worksheet-owned data record strengthens source evidence, but it is not
+    mandatory: an original gameplay requirement can need a new unbound
+    read-only value without its own authored resource record. In both cases
+    the Java ABI must be decided BEFORE any data pages are generated. A
+    missing data record never permits a second arbitrary scalar-root choice.
     """
     owner = str(behavior.get("requirement_id") or "")
     if not owner or not source_name:
@@ -46,8 +48,6 @@ def choose_untyped_source_contract(
         and isinstance(entry.get("record"), Mapping)
         and entry["record"].get("source_requirement_id") == owner
     ]
-    if not owned:
-        return None
     # A registry is a keyed collection, not an unconstrained string literal.
     # Never infer a Map solely because a record shares a source owner: the
     # model must select a concrete producer format and the host checks it.

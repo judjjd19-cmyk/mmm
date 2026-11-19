@@ -271,8 +271,9 @@ def produce_requirement_cyclic_schedule(
             or source_name in (behavior.get("runtime_state_writes") or ())):
         raise ValueError("CLOCK_DESIGN_ORIGINAL_READONLY_OWNER_REQUIRED")
     candidates = _owned_data_records(source_records, owner)
-    if not candidates:
-        raise ValueError("CLOCK_DESIGN_SOURCE_RECORD_OWNER_REQUIRED")
+    # The original requirement itself may own a novel tick policy without
+    # a separate worksheet resource row. Do not manufacture a resource, but
+    # preserve the exact original text and the empty evidence digest.
     evidence = {
         "schema": _DATA_SCHEMA,
         "source_name": source_name,
