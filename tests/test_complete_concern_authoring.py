@@ -210,4 +210,6 @@ def test_model_text_ceiling_cannot_publish_an_unfinished_original_instruction():
     ):
         design._generate_concern_pages(
             request, "invariant_cases", pages, initial_only=True)
-    assert len(router.calls) == 2
+    # A model-generated tail is never requested for a non-source-identical
+    # prefix; the failed full row remains an explicit unresolved obligation.
+    assert len(router.calls) == 1

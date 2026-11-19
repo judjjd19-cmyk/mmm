@@ -22,7 +22,7 @@ _DESIGN_DECLARATION = re.compile(
     r"immutabl(?:e|ity)|read[ -]?only|static|policy|policies|"
     r"tables?|mappings?|registries|registry|schedules?|"
     r"boundaries|boundary|recipes?|definitions?|"
-    r"fixed|predefined|design[ -]?data)\b|"
+    r"fixed|predefined|design(?:[ -]?data)?)\b|"
     r"(?:설정|고정|불변|상수|읽기\s*전용|데이터\s*표|규칙표|"
     r"구성표|정책|사전\s*정의|기준표|경계값)",
 )
