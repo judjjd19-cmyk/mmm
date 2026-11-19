@@ -476,7 +476,32 @@ def _author_new_checked_producer(
                 receiver_text, method_name = (
                     _text(raw, receiver), _text(raw, method))
                 if (receiver_text, method_name) in standard:
-                    pass
+                    # Do not stamp a model-created immutable factory as a
+                    # materialized producer when its actual Java invocation
+                    # is already invalid (e.g. Map.of with an odd number of
+                    # arguments). Check the standard factory ABI BEFORE
+                    # replaying / publishing its source-work receipt.
+                    arguments = node.child_by_field_name("arguments")
+                    children = (
+                        list(arguments.named_children)
+                        if arguments is not None else []
+                    )
+                    if (receiver_text == "java.util.Map"
+                            and method_name == "of"
+                            and (len(children) % 2 or len(children) > 20)):
+                        raise ValueError("SOURCE_AUTHOR_FACTORY_ARITY_INVALID")
+                    duplicate_candidates = (
+                        children[::2] if receiver_text == "java.util.Map"
+                        else children if receiver_text == "java.util.Set"
+                        else []
+                    )
+                    literal_values = [
+                        _text(raw, item)
+                        for item in duplicate_candidates
+                        if item.type.endswith("_literal")
+                    ]
+                    if len(literal_values) != len(set(literal_values)):
+                        raise ValueError("SOURCE_AUTHOR_FACTORY_DUPLICATE_CONSTANT")
                 else:
                     invocation = _text(raw, node)
                     if invocation in seen:

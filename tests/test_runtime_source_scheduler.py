@@ -533,3 +533,37 @@ def test_live_producer_semantic_gate_refuses_unrelated_inspected_world_getters()
     assert not _source_member_has_semantic_evidence(
         "phase_map", "getSeaLevel",
         "Derive a phase map from actual game time")
+
+
+def test_checked_live_factory_refuses_odd_map_arity_before_any_artifact_receipt():
+    class InvalidFactory:
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            assert data_name.startswith("runtime_producer_atom_")
+            return {
+                "expression": (
+                    "java.util.Map.of(world.getGameTime(), 1L, "
+                    "2L, 3L, 4L)"
+                ),
+                "java_type": "java.util.Map",
+            }
+
+    symbols = {
+        "example.World": {"kind": "CLASS", "owner": "example.World"},
+        "clock": {
+            "kind": "METHOD", "owner": "example.World",
+            "name": "getGameTime", "access": 1,
+            "return_type": "long", "parameters": [],
+        },
+    }
+    with pytest.raises(RuntimeSourceWorkRequired) as blocked:
+        plan_runtime_value(
+            InvalidFactory(),
+            behavior={**_behavior(),
+                      "runtime_state_reads": ["phase_map"],
+                      "source_quote": "Derive a phase map from real game time"},
+            source_name="phase_map", callback_params=_callback(),
+            symbols=symbols, required_java_type="java.util.Map",
+            strict_source=True, allow_source_authoring=True,
+        )
+    assert "SOURCE_AUTHORING_FAILED" in blocked.value.graph["blocking_reason"]
+    assert "SOURCE_AUTHOR_FACTORY_ARITY_INVALID" in blocked.value.graph["blocking_reason"]
