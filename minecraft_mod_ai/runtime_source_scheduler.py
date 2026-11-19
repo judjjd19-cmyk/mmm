@@ -316,8 +316,8 @@ def _source_member_has_semantic_evidence(source_name, member, source_quote=""):
         return False
     import re
     links = re.finditer(
-        r"(?i)\\b(?:from|using|via|based\\s+on|derived\\s+from|"
-        r"computed\\s+from|sourced\\s+from)\\b|"
+        r"(?i)\b(?:from|using|via|based\s+on|derived\s+from|"
+        r"computed\s+from|sourced\s+from)\b|"
         r"(?:에서|기반으로|사용하여|활용하여)",
         quote,
     )
