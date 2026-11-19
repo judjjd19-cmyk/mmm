@@ -332,7 +332,7 @@ def _inspected_authorable_getters(
                         or not isinstance(access, int)
                         or not (access & 1) or (access & 8)
                         or row.get("static") is True
-                        or row.get("parameters") not in ([], ())
+                        or row.get("parameters") not in (None, [], ())
                         or row.get("throws")
                         or name.startswith((
                             "set", "add", "remove", "delete", "put",
