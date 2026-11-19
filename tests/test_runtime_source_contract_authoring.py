@@ -251,18 +251,10 @@ def test_final_source_rejects_deleted_or_replaced_live_clock_after_repair():
         verify_materialized_runtime_values(
             source.replace("return world.getGameTime();", "return 0L;"),
             [b], **kwargs)
+    from minecraft_mod_ai.source_runtime_values import runtime_value_local
+    clock_local = runtime_value_local(b["behavior_id"], "__mmmSampledClock")
+    original = "java.lang.Math.floorMod(" + clock_local + ", period)"
+    disconnected = source.replace(original, "java.lang.Math.floorMod(0L, period)")
+    assert disconnected != source
     with pytest.raises(ValueError, match="CLOCK_CONSUMER_DISCONNECTED"):
-        verify_materialized_runtime_values(
-            source.replace(
-                "java.lang.Math.floorMod(", "java.lang.Math.floorMod(",
-            ).replace(
-                "long period =", "long period =",
-            ).replace(
-                "java.lang.Long.valueOf(java.lang.Math.floorMod(",
-                "java.lang.Long.valueOf(java.lang.Math.floorMod(0L + ",
-            ).replace(
-                "0L + " + __import__("minecraft_mod_ai.source_runtime_values",
-                                   fromlist=["runtime_value_local"]).runtime_value_local(
-                                       b["behavior_id"], "__mmmSampledClock"),
-                "0L",
-            ), [b], **kwargs)
+        verify_materialized_runtime_values(disconnected, [b], **kwargs)
