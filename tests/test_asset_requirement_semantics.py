@@ -138,6 +138,7 @@ def test_asset_semantics_replay_is_idempotent(monkeypatch):
 def test_declassified_bundle_still_routes_every_real_registry_as_source_work(monkeypatch):
     """No unexplained Typed IR coverage: original registry rows keep source jobs."""
     from minecraft_mod_ai.host_version_catalog import host_target
+    from minecraft_mod_ai.planning_detail_slots import DETAIL_RECORDS
     from minecraft_mod_ai.source_platform_work import (
         source_platform_work, fully_routed_source_platform_refs,
     )
@@ -150,7 +151,16 @@ def test_declassified_bundle_still_routes_every_real_registry_as_source_work(mon
     plan = SimpleNamespace(
         requested_prompt=scope["requested_prompt"],
         request_scope=scope,
-        structured_sections=resolved,
+        structured_sections={
+            "resources_and_ui": {
+                "specification": {
+                    **{name: [] for name in DETAIL_RECORDS["resources_and_ui"]},
+                    "assets": resolved["resources_and_ui"]["specification"]["assets"],
+                    "inapplicable_concerns": [],
+                },
+                "constraint_evidence_refs": [],
+            },
+        },
         typed_plan_ir={},
         content_design={},
     )
