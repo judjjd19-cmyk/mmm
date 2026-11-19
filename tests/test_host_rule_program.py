@@ -677,6 +677,10 @@ def test_rule_predicate_composes_from_bound_collection_and_numeric_inputs_withou
         ("game_clock", "date_set", "classifications"),
         program.inputs, strict=True,
     ))
+    program.behavior["runtime_value_type_evidence"] = {
+        "date_set": {"item_types": ["long"]},
+        "classifications": {"key_types": {"spring": "java.lang.String"}},
+    }
     choices = []
 
     class Router:
@@ -781,3 +785,33 @@ def test_rule_no_typed_boolean_route_does_not_offer_self_binary_operator():
         RuleAuthor(router, p).value(
             "Requires a real relation", expected="boolean", require_grounded=True)
     assert router.calls <= 3
+
+
+def test_typed_map_key_provenance_prevents_false_numeric_lookup():
+    from minecraft_mod_ai.host_rule_program import RuleProgram
+    from minecraft_mod_ai.host_rule_author import RuleAuthor
+    from minecraft_mod_ai.host_rule_provenance import RuleMissingRuntimeProducer
+
+    mapping = "java.util.Map"
+    symbols = {
+        "java.lang.Object": {"kind": "CLASS", "owner": "java.lang.Object", "access": 1},
+        mapping: {"kind": "CLASS", "owner": mapping, "access": 0x601},
+        "key": {"kind": "METHOD", "owner": mapping, "name": "containsKey",
+                "parameters": ["java.lang.Object"], "return_type": "boolean",
+                "access": 1},
+    }
+    p = RuleProgram(symbols, [
+        {"name": "time", "type": "long"},
+        {"name": "map", "type": mapping},
+    ], {"behavior_id": "erasure-false-positive",
+        "trigger": "time", "state_reads": [], "state_writes": []},
+        owner="example.Bridge", target_path="src/main/java/example/Bridge.java")
+    p.behavior["runtime_source_values"] = {
+        "time": p.inputs[0], "map": p.inputs[1]}
+    p.behavior["runtime_value_type_evidence"] = {
+        "map": {"key_types": {"spring": "java.lang.String"}},
+    }
+    with pytest.raises(RuleMissingRuntimeProducer, match="no_type_compatible_collection_predicate"):
+        RuleAuthor(None, p)._complete_runtime_predicate(
+            "A time value must not serve as a string map key")
+    assert len(p.values) == 2

@@ -488,6 +488,9 @@ class RuleAuthor:
                 record.get("superclass"), *(record.get("interfaces") or ())
             ) if isinstance(x, str) and x not in owners)
 
+        provenance = self.p.behavior.get("runtime_value_type_evidence") or {}
+        from .host_clock_schedule import CLOCK_SCHEDULE_CONTRACT
+
         routes = []
         for signature, row in self.p.symbols.items():
             if (row.get("kind") not in {"METHOD", "FIELD"}
@@ -518,7 +521,36 @@ class RuleAuthor:
                 continue
             operation = "call" if row["kind"] == "METHOD" else "field"
             for receiver in receivers:
+                metadata = provenance.get(bound.get(receiver), {})
+                if metadata.get("source_contract") == CLOCK_SCHEDULE_CONTRACT:
+                    # Cyclic time data has a dedicated checked recurrence ABI,
+                    # not Map.containsKey(any Object) semantics.
+                    continue
                 for args in product(*pools):
+                    # Collection methods can accept Object while the actual
+                    # authored immutable keys are String/Long/etc. Enforce
+                    # the concrete recorded data types, not Java erasure.
+                    method = row.get("name")
+                    if args and method in {"contains", "containsKey"}:
+                        actual = active[args[0]]["type"]
+                        receiver_type = active[receiver]["type"]
+                        if (method == "containsKey"
+                                and self.p.checker.subtype(
+                                    receiver_type, "java.util.Map")
+                                and metadata.get("key_types")
+                                and not self.p.checker.assignable(
+                                    actual, "java.lang.String")):
+                            continue
+                        items = metadata.get("item_types") or []
+                        if (method == "contains"
+                                and (self.p.checker.subtype(
+                                    receiver_type, "java.util.Set")
+                                    or self.p.checker.subtype(
+                                        receiver_type, "java.util.List"))
+                                and items
+                                and not any(self.p.checker.assignable(
+                                    actual, kind) for kind in items)):
+                            continue
                     refs = [receiver, *args]
                     if (len(set(refs)) != len(refs)
                             or required_refs and not required_refs <= set(refs)):
@@ -541,6 +573,18 @@ class RuleAuthor:
                         "parameter_types": list(formals),
                     })
         if not routes:
+            if any(
+                row.get("key_types") or row.get("item_types")
+                or row.get("source_contract") == CLOCK_SCHEDULE_CONTRACT
+                for row in provenance.values()
+            ):
+                from .host_rule_provenance import RuleMissingRuntimeProducer
+                raise RuleMissingRuntimeProducer(
+                    self.p.behavior.get("behavior_id"), [{
+                        "name": ", ".join(sources),
+                        "reason": "no_type_compatible_collection_predicate",
+                    }],
+                )
             return None
         routes.sort(key=lambda item: (
             -sum(bool(v) for v in [item["receives"], *item["arguments"]]),
