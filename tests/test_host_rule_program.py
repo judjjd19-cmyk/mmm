@@ -708,13 +708,11 @@ def test_repeated_pure_rule_expression_is_interned_and_self_compare_is_forbidden
     key = p.inputs[0]
     with pytest.raises(ValueError, match="RULE_SEMANTIC_IDENTITY_EXPRESSION_FORBIDDEN"):
         p.value("binary", [key, key], operator="==")
+    integer = p.value("literal", type="int", value=42)
     before = len(p.values)
-    first = p.value("unary", [key], operator="~") if p.kind(key) in {
-        "byte", "short", "char", "int", "long",
-    } else None
-    if first is not None:
-        assert p.value("unary", [key], operator="~") == first
-        assert len(p.values) == before + 1
+    first = p.value("unary", [integer], operator="~")
+    assert p.value("unary", [integer], operator="~") == first
+    assert len(p.values) == before + 1
 
 
 def test_source_bound_predicate_rejects_unrelated_api_without_making_up_boolean():
@@ -771,6 +769,8 @@ def test_rule_no_typed_boolean_route_does_not_offer_self_binary_operator():
             self.calls = 0
         def generate_structured_data(self, role, messages, *, data_name, parameters):
             import json
+            if data_name == "rule_api_query":
+                return {"query": "checked required source"}
             assert data_name == "rule_value_operation"
             options = parameters["properties"]["operation"]["enum"]
             assert "binary" not in options
