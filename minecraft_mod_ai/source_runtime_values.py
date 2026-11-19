@@ -651,8 +651,9 @@ def plan_runtime_value(
         behavior, source_name, binding, source_records,
     ) and not native and not runtime_owned
     if prior_plan is not None:
-        if (strict_source and isinstance(prior_plan, Mapping)
-                and prior_plan.get("provenance") == "model_authored_configuration_unverified"):
+        if (isinstance(prior_plan, Mapping)
+                and prior_plan.get("provenance") == "model_authored_configuration_unverified"
+                and (strict_source or not provisional_design)):
             raise ValueError("SOURCE_RUNTIME_LEGACY_GUESSED_DATA_REJECTED")
         if (isinstance(prior_plan, Mapping)
                 and prior_plan.get("provenance") in {
@@ -831,7 +832,11 @@ def plan_runtime_value(
             router=router, allow_source_authoring=allow_source_authoring,
             allow_design_data=provisional_design)
     allowed = ["live_runtime_read"]
-    if not writable and not native and not runtime_owned and prior_plan is None:
+    # Even in non-strict preview authoring, a model-selected immutable
+    # value MUST have a source-owned read-only policy. The strict production
+    # path already uses the same gate; without this check preview results
+    # could falsely declare live stamina/energy as constants.
+    if provisional_design and prior_plan is None:
         allowed.append("authored_configuration")
     evidence = {
         "behavior": {key: behavior.get(key) for key in (
