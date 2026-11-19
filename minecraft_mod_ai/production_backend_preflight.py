@@ -112,3 +112,51 @@ def assert_resource_content_target_viable(
             "No reviewed or registered candidate artifact route can execute "
             "the requested content obligations."
         )
+
+
+def assert_unassigned_asset_resources_have_backend(
+    structured_sections: Mapping[str, Any],
+    source_work: Any,
+    *,
+    deterministic_kinds: Any,
+) -> None:
+    """Fail before content discovery if a concrete asset has no producer.
+
+    A generic asset bundle may be a model-added suggestion and is adjudicated
+    separately against the source. Any surviving asset row is a requirement:
+    never call it implemented because a content identity was discovered.
+    """
+    records = active_concern_records(structured_sections, "resources_and_ui")
+    rows = records.get("assets", ())
+    if not rows:
+        return
+    routed = {item.record_ref for item in source_work}
+    pending = tuple(
+        f"resources_and_ui.assets[{index}]"
+        for index in range(len(rows))
+        if f"resources_and_ui.assets[{index}]" not in routed
+    )
+    if not pending:
+        return
+
+    from .platform_backend_contract import production_backend_is_supported
+    from .typed_platform_ir import PLATFORM_KINDS, platform_coverable_refs
+
+    kinds = frozenset(str(kind).strip() for kind in (deterministic_kinds or ()))
+    if any(
+        production_backend_is_supported(kinds, kind)
+        and platform_coverable_refs(kind, ("resources_and_ui.assets",))
+        for kind in PLATFORM_KINDS
+    ):
+        return
+
+    raise ValueError(
+        "SOURCE_RESOURCE_ASSET_PRODUCER_UNAVAILABLE: active artifact "
+        "requirements have neither a registered source job nor a reviewed "
+        "target resource generator; "
+        f"unassigned_records={list(pending)!r}; "
+        f"asset_kinds={[str(rows[int(ref.split('[')[-1][:-1])].get('kind', '')) for ref in pending]!r}; "
+        f"target_deterministic_kinds={sorted(kinds)!r}. "
+        "Keep these requirements unfulfilled until a real producer is bound. "
+        "Do not spend content-model calls or claim an invented texture."
+    )

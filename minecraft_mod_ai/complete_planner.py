@@ -310,6 +310,12 @@ class CompleteGameDesignPlanner:
 
         planning_plan = replace(plan, structured_sections=structured_sections, content_design={})
         source_work = source_platform_work(planning_plan, target_adapter, deterministic_kinds=effective_kinds)
+        from .production_backend_preflight import (
+            assert_unassigned_asset_resources_have_backend,
+        )
+        assert_unassigned_asset_resources_have_backend(
+            structured_sections, source_work, deterministic_kinds=effective_kinds,
+        )
         content_catalog = content_request_catalog(
             structured_sections,
             requested_prompt=prompt,
