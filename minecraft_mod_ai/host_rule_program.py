@@ -142,6 +142,17 @@ class RuleProgram:
                            purpose=purpose)
 
     def value(self, op, refs=(), *, purpose="", **attrs):
+        # Pure rule expressions are DAG nodes, not a counter of model
+        # attempts. Re-authoring an identical operation with identical inputs
+        # cannot manufacture new progress toward the original requirement.
+        # Calls and field reads are intentionally NOT interned; live runtime
+        # observations may carry distinct time/identity semantics.
+        if op in {"binary", "unary", "cast", "array_length"}:
+            for ref, node in self.checker.nodes.items():
+                if (ref in self.active and node["op"] == op
+                        and node["input_refs"] == list(refs)
+                        and node["attributes"] == attrs):
+                    return ref
         generic = ""
         if op == "literal":
             if set(attrs) != {"type", "value"}:
