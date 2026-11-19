@@ -1504,6 +1504,15 @@ def _generate_concern_pages(
                     )
                 authored_rows = _merge_page_rows(authored_rows, rows)
                 results.append((index, value))
+    if request.section != "state_model" and results:
+        from .worksheet_semantic_completion import (
+            complete_saturated_concern_rows,
+        )
+        # No record, page or checkpoint may accept unfinished text merely
+        # because a model-facing 160-character field closed its JSON string.
+        # Only complete canonical values are admitted to dedup/coverage.
+        authored_rows, results = complete_saturated_concern_rows(
+            request, concern, pages, authored_rows, results)
     # Only fully assembled rows have identities. A single repeated field
     # (such as a common source-evidence ID) is NOT an identity collision.
     # A model-selected cardinality is not proof that identical complete rows
@@ -1784,6 +1793,12 @@ def _generate_concern_pages(
                             next_rows = _merge_page_rows(next_rows, rows)
                             next_results.append((index, dict(value)))
 
+                    if request.section != "state_model" and next_results:
+                        from .worksheet_semantic_completion import (
+                            complete_saturated_concern_rows,
+                        )
+                        next_rows, next_results = complete_saturated_concern_rows(
+                            request, concern, pages, next_rows, next_results)
                     new_keys = [
                         _concern_record_identity(request.section, concern, row)
                         for row in next_rows
