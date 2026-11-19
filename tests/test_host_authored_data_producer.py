@@ -27,6 +27,21 @@ def _behavior():
     }
 
 
+def _design_records():
+    # A named source-owned configuration is the positive authorization to
+    # author NEW immutable design data. The original source quote alone is
+    # not proof that an arbitrary runtime value may become a constant.
+    return [{
+        "record_ref": "resources_and_ui.data_resources[0]",
+        "record": {
+            "source_requirement_id": "r-design",
+            "source_value_name": "phase_table",
+            "kind": "configuration",
+            "purpose": "Original read-only phase table owned by this source",
+        },
+    }]
+
+
 def _params():
     return [{"name": "world", "type": "example.World"}]
 
@@ -73,7 +88,7 @@ def test_original_source_owned_unbound_data_is_actually_authored_and_compiled():
             "binding": "world_state", "observation": "phase_table",
             "semantic_status": "host_classified_unbound_read",
             "original_name": "phase_table",
-        }, source_records=[], strict_source=True,
+        }, source_records=_design_records(), strict_source=True,
         allow_source_authoring=True, required_java_type="java.util.Map")
     assert plan["expression"].startswith("java.util.Map")
     assert '"alpha"' in plan["expression"]
@@ -104,7 +119,7 @@ def test_original_source_owned_unbound_data_is_actually_authored_and_compiled():
         binding={"binding": "world_state",
                  "semantic_status": "host_classified_unbound_read",
                  "original_name": "phase_table"},
-        source_records=[], strict_source=True, allow_source_authoring=True,
+        source_records=_design_records(), strict_source=True, allow_source_authoring=True,
         required_java_type="java.util.Map", prior_plan=plan)
     assert replay == plan
     assert len(router.calls) == 1
@@ -116,7 +131,7 @@ def test_new_design_data_producer_runs_in_actual_jvm(tmp_path):
     behavior = _behavior()
     plan = plan_runtime_value(
         DesignRouter(), behavior=behavior, source_name="phase_table",
-        callback_params=_params(), symbols={}, strict_source=True,
+        callback_params=_params(), symbols={}, source_records=_design_records(), strict_source=True,
         allow_source_authoring=True, required_java_type="java.util.Map")
     java = {
         "example/World.java": "package example; public class World {}",
@@ -176,7 +191,7 @@ def test_forged_design_data_bytes_and_owner_cannot_survive_replay():
     behavior = _behavior()
     plan = plan_runtime_value(
         DesignRouter(), behavior=behavior, source_name="phase_table",
-        callback_params=_params(), symbols={}, strict_source=True,
+        callback_params=_params(), symbols={}, source_records=_design_records(), strict_source=True,
         allow_source_authoring=True, required_java_type="java.util.Map")
     tampered = deepcopy(plan)
     tampered["design_source_receipt"]["source_value"]["alpha"] = 25
@@ -195,7 +210,7 @@ def test_unsupported_container_text_cannot_be_published_as_source_data():
     with pytest.raises(RuntimeSourceWorkRequired):
         plan_runtime_value(
             router, behavior=_behavior(), source_name="phase_table",
-            callback_params=_params(), symbols={}, strict_source=True,
+            callback_params=_params(), symbols={}, source_records=_design_records(), strict_source=True,
             allow_source_authoring=True, required_java_type="java.util.Map")
 
 
@@ -207,7 +222,8 @@ def test_replay_rejects_changed_materialized_source_evidence():
         "record_ref": "resources_and_ui.data_resources[0]",
         "record": {
             "source_requirement_id": "r-design",
-            "kind": "source",
+            "kind": "configuration",
+            "source_value_name": "phase_table",
             "purpose": "Original author-controlled phase rules",
         },
     }]
@@ -274,7 +290,7 @@ def test_new_design_producer_cannot_be_mutated_through_callback_codegen():
     behavior = _behavior()
     plan = plan_runtime_value(
         DesignRouter(), behavior=behavior, source_name="phase_table",
-        callback_params=_params(), symbols={}, strict_source=True,
+        callback_params=_params(), symbols={}, source_records=_design_records(), strict_source=True,
         allow_source_authoring=True, required_java_type="java.util.Map")
     manifest = {behavior["behavior_id"]: ["phase_table"]}
     planned = {behavior["behavior_id"]: {"phase_table": plan}}
@@ -300,7 +316,7 @@ def test_invalid_multiplied_data_pages_never_poison_durable_source_journal(tmp_p
     behavior = _behavior()
     args = dict(
         behavior=behavior, source_name="phase_table",
-        callback_params=_params(), symbols={}, strict_source=True,
+        callback_params=_params(), symbols={}, source_records=_design_records(), strict_source=True,
         allow_source_authoring=True, required_java_type="java.util.Map",
     )
     broken = JournaledConstructionRouter(
@@ -344,7 +360,7 @@ def test_exact_owned_data_resource_wins_over_unrelated_inspected_getter():
         "record_ref": "resources_and_ui.data_resources[0]",
         "record": {
             "source_requirement_id": behavior["requirement_id"],
-            "kind": "content",
+            "kind": "configuration",
             "source_value_name": "phase_table",
             "purpose": "Provide an original phase data table",
         },
@@ -382,7 +398,7 @@ def test_independent_set_design_data_is_compiled_replayed_and_cannot_duplicate()
     ])
     plan = plan_runtime_value(
         router, behavior=behavior, source_name="phase_table",
-        callback_params=_params(), symbols={}, strict_source=True,
+        callback_params=_params(), symbols={}, source_records=_design_records(), strict_source=True,
         allow_source_authoring=True, required_java_type="java.util.Set",
     )
     assert plan["java_type"] == "java.util.Set"
@@ -451,7 +467,7 @@ def test_same_original_data_reuses_one_atomic_journal_row_across_behavior_consum
     def read(router, b):
         return plan_runtime_value(
             router, behavior=b, source_name="phase_table",
-            callback_params=_params(), symbols={}, strict_source=True,
+            callback_params=_params(), symbols={}, source_records=_design_records(), strict_source=True,
             allow_source_authoring=True, required_java_type="java.util.Map",
         )
 

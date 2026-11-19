@@ -22,9 +22,9 @@ def _page():
 def _request():
     return SimpleNamespace(
         section="algorithm", router=object(), budget=None, media_paths=(),
-        prompt="Implement a consistent world interaction with a transaction.",
+        prompt="Implement a consistent world interaction with a transaction. Complete the transaction.",
         feature={"source_span": {
-            "text": "Implement a consistent world interaction with a transaction."}},
+            "text": "Implement a consistent world interaction with a transaction. Complete the transaction."}},
     )
 
 
@@ -101,7 +101,7 @@ def test_incomplete_tail_is_rejected_without_mutating_original(monkeypatch):
 
     monkeypatch.setattr(
         fixed_template_generation, "generate_fixed_template_value",
-        lambda *_args, **_kwargs: {"tail": " still incomplete"},
+        lambda *_args, **_kwargs: {"tail": " transaction"},
     )
     before = [{"commit": "A"*160}]
     checkpoint_page = [(2, {"atomic_mutations": deepcopy(before)})]
