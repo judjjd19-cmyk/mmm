@@ -742,3 +742,74 @@ def test_unverified_broadcast_or_malformed_receiver_cannot_leak_state():
     with pytest.raises(ValueError, match="UNDECLARED_STATE"):
         _typed_sync_recipient_scope(
             {"state": "missing", "recipients": ["all"]}, rows)
+
+
+@pytest.mark.parametrize("version", ["1.21.1", "26.2"])
+def test_descriptive_multiword_sync_is_source_work_not_typed_packet(version):
+    from minecraft_mod_ai.typed_plan_production import (
+        _network_policy_files, _typed_sync_recipient_scope,
+    )
+    state = {
+        "specification": {
+            "variables": [{"name": "secret", "owner": "player",
+                           "type": "string", "default": "hidden",
+                           "unit": "token", "domain": "internal"}],
+            "invariants": [], "transitions": [], "updates": [],
+            "initialization": [], "cleanup": [], "concurrency": [],
+            "inapplicable_concerns": [],
+        },
+        "constraint_evidence_refs": [],
+    }
+    record = {
+        "state": "server validation before UI refresh",
+        "recipients": ["player client", "world map client", "inventory client"],
+        "trigger": "the player requests an action",
+    }
+    assert _typed_sync_recipient_scope(record, {"secret": {"owner": "player"}}) is None
+    config = {
+        "__covers": ["authority_and_network.synchronization"],
+        "sync_interval_ticks": 20, "max_payload_bytes": 4096,
+    }
+    files = _network_policy_files(
+        package_name="proof", mod_id="proofmod", state_section=state,
+        config=config, minecraft_version=version,
+        synchronization_records=[record],
+    )
+    assert list(files) == ["src/main/java/proof/AuthoredNetworkSync.java"]
+    source = next(iter(files.values()))
+    assert "clientboundStateTransportEnabled()" in source
+    assert "return false;" in source
+    assert "ServerPlayNetworking.send" not in source
+    assert 'getState("secret"' not in source
+    for recipients in (["owner"], ["all", "player client"]):
+        with pytest.raises(ValueError, match="UNDECLARED_STATE"):
+            _typed_sync_recipient_scope({**record, "recipients": recipients}, {})
+
+
+def test_source_only_sync_does_not_invent_state_variable():
+    from minecraft_mod_ai.typed_plan_production import _network_policy_files
+    state = {
+        "specification": {
+            "variables": [], "invariants": [], "transitions": [],
+            "updates": [], "initialization": [], "cleanup": [],
+            "concurrency": [], "inapplicable_concerns": [],
+        },
+        "constraint_evidence_refs": [],
+    }
+    config = {
+        "__covers": ["authority_and_network.synchronization"],
+        "sync_interval_ticks": 20, "max_payload_bytes": 4096,
+    }
+    args = dict(package_name="proof", mod_id="proofmod",
+                state_section=state, config=config, minecraft_version="26.2")
+    files = _network_policy_files(
+        **args, synchronization_records=[
+            {"state": "semantic service event",
+             "recipients": ["client presentation service"],
+             "trigger": "request"}
+        ],
+    )
+    assert list(files) == ["src/main/java/proof/AuthoredNetworkSync.java"]
+    assert "clientboundStateTransportEnabled()" in next(iter(files.values()))
+    with pytest.raises(ValueError, match="STATE_REQUIRED"):
+        _network_policy_files(**args, synchronization_records=None)

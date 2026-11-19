@@ -708,6 +708,19 @@ def _typed_sync_recipient_scope(
             f"TYPED_NETWORK_SYNC_RECIPIENT_UNSUPPORTED: {state_key!r}"
         )
     recipients = tuple(x.strip() for x in recipients)
+    if state_key not in declared:
+        # No canonical state identity: this is source-owned semantic work,
+        # not a typed packet. Recipients here can be natural-language names.
+        # An explicit owner/all request must never become a packet without
+        # a declared state and verified transport ownership.
+        if any(item in {"owner", "all"} for item in recipients):
+            raise ValueError(
+                f"TYPED_NETWORK_SYNC_UNDECLARED_STATE: {state_key!r}"
+            )
+        return None
+
+    # Only actual canonical state packets have identifier-shaped recipient
+    # scopes. Fail closed on malformed scopes and duplicates.
     valid_names = all(
         re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", item)
         for item in recipients
@@ -716,14 +729,6 @@ def _typed_sync_recipient_scope(
         raise ValueError(
             f"TYPED_NETWORK_SYNC_RECIPIENT_UNSUPPORTED: {state_key!r}"
         )
-    if state_key not in declared:
-        if recipients in (("owner",), ("all",)):
-            # An explicit packet policy cannot refer to nonexistent state.
-            raise ValueError(
-                f"TYPED_NETWORK_SYNC_UNDECLARED_STATE: {state_key!r}"
-            )
-        # The native/API producer is not known to the typed state backend.
-        return None
 
     owner = str(declared[state_key].get("owner") or "").strip()
     if recipients == ("player",) and owner == "player":
@@ -829,11 +834,13 @@ def _network_policy_files(
         return _server_only_network_policy_files(package_name)
 
     state_contracts = _state_variable_contracts(state_section)
-    if not state_contracts:
+    if not state_contracts and synchronization_records is None:
         raise ValueError(
-            "TYPED_NETWORK_STATE_REQUIRED: network synchronization requires "
-            "at least one canonical state variable."
+            "TYPED_NETWORK_STATE_REQUIRED: implicit packet synchronization "
+            "requires at least one canonical state variable."
         )
+    # Explicit semantic/source-owned records can be serviced without typed
+    # state. The per-record gate below must authorize each concrete packet.
 
     # A worksheet's synchronization rows may describe internal server-side
     # service/GUI coordination rather than a clientbound state packet. Only

@@ -347,3 +347,37 @@ def test_unverified_network_worksheet_rows_become_actual_source_jobs(monkeypatch
     )
     with pytest.raises(ValueError, match="SOURCE_NETWORK_SYNC_PRODUCER_BACKEND_UNAVAILABLE"):
         source_platform_work(plan, host_target("26.2"), deterministic_kinds=())
+
+
+def test_multiword_semantic_sync_is_bound_to_real_source_job():
+    from minecraft_mod_ai.source_platform_work import (
+        source_platform_work, fully_routed_source_platform_refs,
+    )
+    plan = _plan()
+    owner = plan.request_scope["requirements"][0]["requirement_id"]
+    record = {
+        "state": "server-side validation before visible state changes",
+        "recipients": ["player client", "world map client", "inventory client"],
+        "trigger": "a request is made",
+        "source_requirement_id": owner,
+    }
+    plan.structured_sections["authority_and_network"] = {
+        "specification": {
+            **{name: [] for name in DETAIL_RECORDS["authority_and_network"]},
+            "synchronization": [record],
+            "inapplicable_concerns": [],
+        },
+        "constraint_evidence_refs": [],
+    }
+    jobs = source_platform_work(plan, host_target("26.2"), deterministic_kinds=())
+    matching = [job for job in jobs if job.record_ref ==
+                "authority_and_network.synchronization[0]"]
+    assert len(matching) == 1
+    assert matching[0].side == "COMMON"
+    assert matching[0].requirement_id == owner
+    assert matching[0].record == record
+    assert "authority_and_network.synchronization" in (
+        fully_routed_source_platform_refs(plan, jobs))
+    record["source_requirement_id"] = "unverified_owner"
+    with pytest.raises(ValueError, match="SOURCE_NETWORK_SYNC_REQUIREMENT_OWNER_UNVERIFIED"):
+        source_platform_work(plan, host_target("26.2"), deterministic_kinds=())
