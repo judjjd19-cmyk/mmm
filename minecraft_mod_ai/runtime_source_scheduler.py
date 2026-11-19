@@ -710,7 +710,6 @@ def execute_missing_runtime_producer(
             # unrelated nested calendar/registry into that scalar.
             contract = None
             if (allow_design_data and requirement is None
-                    and not exact_design_data_owner()
                     and isinstance(behavior, Mapping)):
                 from .runtime_source_contract_authoring import (
                     choose_untyped_source_contract,
@@ -736,7 +735,9 @@ def execute_missing_runtime_producer(
             # a real callable live receiver is stronger evidence than the
             # merely optional ability to invent read-only design data. Only
             # classify when no viable inspected live read is available.
-            if (allow_design_data and mode != "new_readonly_design_data"
+            if (contract is None
+                    and allow_design_data
+                    and mode != "new_readonly_design_data"
                     and not _inspected_authorable_getters(
                         callback_params, symbols,
                         inspected_planner=inspected_planner)):
