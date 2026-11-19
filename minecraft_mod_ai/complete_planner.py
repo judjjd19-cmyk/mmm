@@ -233,6 +233,17 @@ class CompleteGameDesignPlanner:
             self.router, structured_sections,
             {**plan.request_scope, "requested_prompt": prompt},
         )
+        # Vague asset packages authored by the model are not themselves
+        # evidence that the user requested custom artwork. Adjudicate them
+        # from verified original source spans before the costly content graph;
+        # preserve all concrete texture/model/sound records and source-required
+        # independent assets for a genuine producer.
+        from .asset_requirement_semantics import resolve_auxiliary_asset_bundles
+        structured_sections, asset_adjudications = resolve_auxiliary_asset_bundles(
+            self.router, structured_sections,
+            {**plan.request_scope, "requested_prompt": prompt},
+            media_paths=tuple(str(path) for path in media_paths),
+        )
         from .request_scope import request_scope_context
 
         request_scope = plan.request_scope
@@ -299,6 +310,15 @@ class CompleteGameDesignPlanner:
 
         planning_plan = replace(plan, structured_sections=structured_sections, content_design={})
         source_work = source_platform_work(planning_plan, target_adapter, deterministic_kinds=effective_kinds)
+        from .production_backend_preflight import (
+            assert_unassigned_asset_resources_have_backend,
+        )
+        if target_adapter is not None:
+            # AUTO plans without an immutable target cannot prove that a
+            # producer is absent; leave target admission to the later binder.
+            assert_unassigned_asset_resources_have_backend(
+                structured_sections, source_work, deterministic_kinds=effective_kinds,
+            )
         content_catalog = content_request_catalog(
             structured_sections,
             requested_prompt=prompt,
@@ -340,6 +360,10 @@ class CompleteGameDesignPlanner:
             content_design["_rejected_authored_transfer_rows"] = deepcopy(
                 transfer_adjudications
             )
+        if asset_adjudications:
+            content_design["_rejected_unrequested_asset_bundles"] = deepcopy(
+                asset_adjudications
+            )
         # A resumed production plan may already carry host-stamped research
         # results. Preserve those receipts across content graph regeneration;
         # they remain reference-only until source inspection and compile proof.
@@ -362,6 +386,18 @@ class CompleteGameDesignPlanner:
             for decision in prior_transfer_audit:
                 if decision not in accepted_audit:
                     accepted_audit.append(deepcopy(decision))
+        prior_asset_audit = prior_content_design.get(
+            "_rejected_unrequested_asset_bundles",
+        )
+        if isinstance(prior_asset_audit, list):
+            accepted_asset_audit = content_design.setdefault(
+                "_rejected_unrequested_asset_bundles", [],
+            )
+            for decision in prior_asset_audit:
+                if decision not in accepted_asset_audit:
+                    accepted_asset_audit.append(deepcopy(decision))
+        if asset_adjudications:
+            checkpoint.save_content_design(content_catalog, content_design)
         external_content_refs = content_owned_refs(
             structured_sections,
             content_design,

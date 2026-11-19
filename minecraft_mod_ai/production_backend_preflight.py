@@ -112,3 +112,49 @@ def assert_resource_content_target_viable(
             "No reviewed or registered candidate artifact route can execute "
             "the requested content obligations."
         )
+
+
+def assert_unassigned_asset_resources_have_backend(
+    structured_sections: Mapping[str, Any],
+    source_work: Any,
+    *,
+    deterministic_kinds: Any,
+) -> None:
+    """Fail before content discovery if a concrete asset has no producer.
+
+    A generic asset bundle may be a model-added suggestion and is adjudicated
+    separately against the source. Any surviving asset row is a requirement:
+    never call it implemented because a content identity was discovered.
+    """
+    records = active_concern_records(structured_sections, "resources_and_ui")
+    rows = records.get("assets", ())
+    if not rows:
+        return
+    routed = {item.record_ref for item in source_work}
+    pending = tuple(
+        f"resources_and_ui.assets[{index}]"
+        for index in range(len(rows))
+        if f"resources_and_ui.assets[{index}]" not in routed
+    )
+    if not pending:
+        return
+
+    # Content backends such as item/block are NOT independent image/model
+    # producers. They can register content with vanilla fallback art, but that
+    # does not discharge an author-requested standalone asset. The earlier
+    # typed-plan coverage relation must not be used as evidence here.
+    kinds = frozenset(str(kind).strip() for kind in (deterministic_kinds or ()))
+    unassigned_indices = tuple(
+        index for index in range(len(rows))
+        if f"resources_and_ui.assets[{index}]" not in routed
+    )
+    raise ValueError(
+        "SOURCE_RESOURCE_ASSET_PRODUCER_UNAVAILABLE: active artifact "
+        "requirements have no record-bound executable producer; "
+        f"unassigned_records={list(pending)!r}; "
+        f"asset_kinds={[str(rows[index].get('kind', '')) for index in unassigned_indices]!r}; "
+        f"target_deterministic_kinds={sorted(kinds)!r}. "
+        "An item/block content generator or a vanilla texture fallback is "
+        "not proof of the required independent resource. Keep it unresolved "
+        "until a real resource producer and artifact receipt are bound."
+    )

@@ -131,7 +131,7 @@ def test_real_texture_without_producer_is_not_covered_by_common_source(monkeypat
     monkeypatch.setattr("minecraft_mod_ai.content_design_graph.compile_content_graph", content_discovery)
     monkeypatch.setenv("MMM_PLAN_CHECKPOINT_DIR", str(tmp_path))
     planner = CompleteGameDesignPlanner(None, adapter=host_target("26.2"), deterministic_module_kinds=())
-    with pytest.raises(ValueError, match=r"TYPED_PLAN_PLATFORM_KIND_UNAVAILABLE.*resources_and_ui.assets"):
+    with pytest.raises(ValueError, match=r"SOURCE_RESOURCE_ASSET_PRODUCER_UNAVAILABLE.*resources_and_ui.assets"):
         planner._author_for_production(_plan(extra_asset={
             "kind": "texture", "purpose": "A 32px pressure dial", "production_owner": "tank",
         }))
@@ -381,3 +381,46 @@ def test_multiword_semantic_sync_is_bound_to_real_source_job():
     record["source_requirement_id"] = "unverified_owner"
     with pytest.raises(ValueError, match="SOURCE_NETWORK_SYNC_REQUIREMENT_OWNER_UNVERIFIED"):
         source_platform_work(plan, host_target("26.2"), deterministic_kinds=())
+
+
+def test_asset_backend_gate_blocks_unassigned_visual_without_model_calls():
+    from minecraft_mod_ai.production_backend_preflight import (
+        assert_unassigned_asset_resources_have_backend,
+    )
+    plan = _plan(extra_asset={
+        "kind": "texture", "purpose": "New art resource", "production_owner": "tank",
+    })
+    with pytest.raises(ValueError, match="SOURCE_RESOURCE_ASSET_PRODUCER_UNAVAILABLE"):
+        assert_unassigned_asset_resources_have_backend(
+            plan.structured_sections, (), deterministic_kinds=(),
+        )
+
+
+def test_asset_backend_gate_allows_only_all_bound_source_records():
+    from minecraft_mod_ai.production_backend_preflight import (
+        assert_unassigned_asset_resources_have_backend,
+    )
+    from minecraft_mod_ai.source_platform_work import source_platform_work
+    plan = _plan()
+    jobs = source_platform_work(
+        plan, host_target("26.2"), deterministic_kinds=(),
+    )
+    assert len([r for r in jobs if r.concern_ref == "resources_and_ui.assets"]) == 1
+    assert_unassigned_asset_resources_have_backend(
+        plan.structured_sections, jobs, deterministic_kinds=(),
+    )
+
+
+def test_native_item_backend_cannot_claim_independent_texture():
+    from minecraft_mod_ai.production_backend_preflight import (
+        assert_unassigned_asset_resources_have_backend,
+    )
+    plan = _plan(extra_asset={
+        "kind": "texture",
+        "purpose": "Actual independent artwork",
+        "production_owner": "artist",
+    })
+    with pytest.raises(ValueError, match="SOURCE_RESOURCE_ASSET_PRODUCER_UNAVAILABLE"):
+        assert_unassigned_asset_resources_have_backend(
+            plan.structured_sections, (), deterministic_kinds=("item", "block"),
+        )
