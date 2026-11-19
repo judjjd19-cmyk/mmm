@@ -306,11 +306,26 @@ def _source_member_has_semantic_evidence(source_name, member, source_quote=""):
     wanted = observation_words(source_name)
     if wanted and wanted <= member_words:
         return True
-    # The feature quote may contain MANY different changing values. A
-    # single shared word with the quote is not evidence that this member
-    # observes the requested one (getGameTime is not player hunger).
-    # Composite derived data needs a separately typed source dependency, not
-    # a lexical fallback that gives arbitrary getters false ownership.
+    # Derived source material requires a DIRECTIONAL original-source
+    # relation: the named result precedes an explicit source connector and
+    # the complete inspected input concept follows it. One shared word in
+    # a long feature quote is never enough to grant data ownership.
+    # This is a conservative candidate filter, not runtime-behavior proof.
+    quote = str(source_quote or "")
+    if not wanted or not member_words:
+        return False
+    import re
+    links = re.finditer(
+        r"(?i)\\b(?:from|using|via|based\\s+on|derived\\s+from|"
+        r"computed\\s+from|sourced\\s+from)\\b|"
+        r"(?:에서|기반으로|사용하여|활용하여)",
+        quote,
+    )
+    for link in links:
+        result_words = observation_words(quote[:link.start()])
+        dependency_words = observation_words(quote[link.end():])
+        if wanted <= result_words and member_words <= dependency_words:
+            return True
     return False
 
 
