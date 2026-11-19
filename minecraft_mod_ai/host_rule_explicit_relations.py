@@ -40,7 +40,7 @@ def _source_condition(source: str) -> str | None:
         return None
     if markers:
         prefix = source[:markers[0].start()]
-        if re.search(r"(?i)\b(?:not|never|unless|except|without)\s*$", prefix):
+        if re.search(r"(?i)\b(?:not|never|unless|except|without)\b", prefix):
             return None
         candidate = source[markers[0].end():]
     else:
@@ -48,7 +48,8 @@ def _source_condition(source: str) -> str | None:
     # A comma/semicolon/period ends the occurrence's condition before its
     # consequence ("..., then show HUD"). A new condition *after* that boundary
     # requires a separate original-source rule, not guessed omission here.
-    boundary = re.search(r"[,;.!?\n]", candidate)
+    # '!=' is a comparison operator, NOT the end of the condition.
+    boundary = re.search(r"[,;.\n]|!(?!=)|\?", candidate)
     trailing = candidate[boundary.end():] if boundary else ""
     candidate = candidate[:boundary.start()] if boundary else candidate
     if _POST_CONDITION.search(trailing):
