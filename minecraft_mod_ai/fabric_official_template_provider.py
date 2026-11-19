@@ -244,6 +244,41 @@ def _ensure_node(cache_root: Path) -> Path:
     return binary
 
 
+def _official_npm_command(node: Path) -> list[str]:
+    """Locate the real npm CLI JS entrypoint, never pass a shell shim to Node.
+
+    On Windows, node.exe may be discovered from a different PATH directory
+    than npm.cmd. A neighboring extensionless `npm` is frequently a POSIX
+    shell script (#! /bin/sh), which `node npm install` cannot interpret.
+    Prefer the installed npm/bin/npm-cli.js from the actual Node/npm runtime.
+    """
+    candidates = [node.parent]
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        if entry:
+            candidates.append(Path(entry))
+    seen: set[str] = set()
+    for directory in candidates:
+        path = directory / "node_modules" / "npm" / "bin" / "npm-cli.js"
+        identity = str(path).casefold()
+        if identity in seen:
+            continue
+        seen.add(identity)
+        if path.is_file():
+            return [str(node), str(path)]
+    if os.name == "nt":
+        npm_cmd = shutil.which("npm.cmd")
+        if npm_cmd:
+            return ["cmd.exe", "/d", "/c", str(Path(npm_cmd))]
+    else:
+        npm_executable = shutil.which("npm")
+        if npm_executable:
+            # The operating system interprets its sh/shebang wrapper.
+            return [npm_executable]
+    raise FabricTemplateProviderError(
+        "Fabric official CLI requires an installed npm command or npm-cli.js"
+    )
+
+
 def _ensure_fabric_cli(cache_root: Path) -> tuple[list[str], dict[str, str]]:
     """Install the official, pinned npm package locally once; never use Deno."""
     cache_root.mkdir(parents=True, exist_ok=True)
@@ -256,18 +291,13 @@ def _ensure_fabric_cli(cache_root: Path) -> tuple[list[str], dict[str, str]]:
     except (OSError, ValueError, KeyError, TypeError):
         installed_version = ""
     if installed_version != _FABRIC_CLI_VERSION or not module.is_file():
-        npm = node.parent / "npm"
-        if not npm.is_file():
-            located = shutil.which("npm")
-            if not located:
-                raise FabricTemplateProviderError("Fabric official CLI requires npm alongside Node.js.")
-            npm = Path(located)
+        npm_command = _official_npm_command(node)
         env = dict(os.environ)
         env["PATH"] = str(node.parent) + os.pathsep + env.get("PATH", "")
         env["npm_config_cache"] = str(cache_root / "npm")
         try:
             completed = subprocess.run(
-                [str(node), str(npm.resolve()), "install", "--prefix", str(prefix),
+                [*npm_command, "install", "--prefix", str(prefix),
                  "--no-audit", "--no-fund", "--ignore-scripts", f"{_FABRIC_CLI}@{_FABRIC_CLI_VERSION}"],
                 env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 text=True, encoding="utf-8", errors="replace", timeout=240, check=False,
