@@ -449,6 +449,143 @@ class RuleAuthor:
                     symbol_ref=item["symbol_ref"], purpose=item["name"])
         raise ValueError("RULE_CHECKED_OBSERVATION_UNAVAILABLE: " + purpose)
 
+    def _complete_runtime_predicate(self, purpose):
+        """Construct whole, checked boolean calls from bound runtime sources.
+
+        A small model cannot progress by appending v1 == v1 indefinitely.
+        This path discovers executable read-only operations from the selected
+        callback's types and binds ALL arguments before asking for a choice.
+        """
+        from itertools import product
+        from .host_rule_provenance import (
+            RuleMissingRuntimeProducer, observation_words,
+        )
+        from .host_rule_source_plan import is_inspected_read_query
+
+        sources = self.p.behavior.get("runtime_source_values") or {}
+        if len(sources) < 2:
+            return None
+        bound = {ref: name for name, ref in sources.items()
+                 if ref in self.p.active and ref in self.p.values}
+        required_words = observation_words(self.p.behavior.get("trigger"))
+        required_refs = {ref for ref, name in bound.items()
+                         if (words := observation_words(name))
+                         and words <= required_words}
+        # A whole route must consume actual callback-bound values, never
+        # arbitrary planned literals or the previous failed comparison tree.
+        active = {ref: self.p.values[ref] for ref in bound}
+        owners, pending = set(), [
+            value["type"] for value in active.values()
+            if value["type"] not in PRIMITIVES
+        ]
+        while pending:
+            owner = pending.pop()
+            if owner in owners:
+                continue
+            owners.add(owner)
+            record = self.p.symbols.get(owner, {})
+            pending.extend(x for x in (
+                record.get("superclass"), *(record.get("interfaces") or ())
+            ) if isinstance(x, str) and x not in owners)
+
+        routes = []
+        for signature, row in self.p.symbols.items():
+            if (row.get("kind") not in {"METHOD", "FIELD"}
+                    or row.get("owner") not in owners
+                    or row.get("return_type") != "boolean"
+                    or row.get("static") or int(row.get("access", 0)) & 8
+                    or not self._source_query_allowed(row)):
+                continue
+            if (row["kind"] == "METHOD"
+                    and not is_inspected_read_query(row)):
+                continue
+            receivers = [
+                key for key, value in active.items()
+                if value["type"] not in PRIMITIVES
+                and self.p.checker.assignable(value["type"], row["owner"])
+            ]
+            formals = (parameter_types(row) if row["kind"] == "METHOD" else [])
+            if len(formals) > 3:
+                continue
+            pools = [[key for key, value in active.items()
+                      if self.p.checker.assignable(value["type"], formal)]
+                     for formal in formals]
+            if any(not pool for pool in pools) or not receivers:
+                continue
+            try:
+                self.p._symbol(signature)
+            except ValueError:
+                continue
+            operation = "call" if row["kind"] == "METHOD" else "field"
+            for receiver in receivers:
+                for args in product(*pools):
+                    refs = [receiver, *args]
+                    if (len(set(refs)) != len(refs)
+                            or required_refs and not required_refs <= set(refs)):
+                        continue
+                    try:
+                        if self.p._infer(
+                            operation, refs, {"symbol_ref": signature}
+                        ) != "boolean":
+                            continue
+                    except ValueError:
+                        continue
+                    routes.append({
+                        "symbol_ref": signature,
+                        "operation": operation,
+                        "input_refs": refs,
+                        "owner": row["owner"],
+                        "name": row.get("name"),
+                        "receives": bound.get(receiver),
+                        "arguments": [bound.get(ref) for ref in args],
+                        "parameter_types": list(formals),
+                    })
+        if not routes:
+            return None
+        routes.sort(key=lambda item: (
+            -sum(bool(v) for v in [item["receives"], *item["arguments"]]),
+            str(item["owner"]), str(item["name"]),
+            str(item["symbol_ref"]), tuple(item["input_refs"]),
+        ))
+        for offset in range(0, len(routes), PAGE_SIZE):
+            page = routes[offset:offset + PAGE_SIZE]
+            indexed = {"r" + str(i): row for i, row in enumerate(page)}
+            selectable = [*indexed]
+            if offset + PAGE_SIZE < len(routes):
+                selectable.append("next_page")
+            else:
+                selectable.append("source_required")
+            choice = self.ask(
+                "rule_grounded_runtime_predicate", purpose,
+                {"route_id": {"type": "string", "enum": selectable}},
+                routes=[{"id": key, **value} for key, value in indexed.items()],
+                remaining=len(routes) - offset - len(page),
+                instruction=(
+                    "Select a complete checked runtime observation matching "
+                    "the actual trigger and preconditions. Do not choose "
+                    "an unrelated boolean API. source_required means no "
+                    "listed candidate implements the real condition."
+                ),
+            )["route_id"]
+            if choice == "source_required":
+                raise RuleMissingRuntimeProducer(
+                    self.p.behavior.get("behavior_id"), [{
+                        "name": ", ".join(sources),
+                        "reason": "no_semantically_valid_checked_predicate",
+                    }],
+                )
+            if choice == "next_page":
+                continue
+            route = indexed[choice]
+            result = self.p.value(
+                route["operation"], route["input_refs"],
+                symbol_ref=route["symbol_ref"], purpose=purpose,
+            )
+            if not self._runtime_grounded(result):
+                raise ValueError("RULE_PREDICATE_SOURCE_NOT_GROUNDED")
+            return result
+        return None
+
     def _runtime_grounded(self, key):
         """Require a checked runtime observation in the completed trigger DAG.
 
@@ -515,6 +652,11 @@ class RuleAuthor:
     def value(self, purpose, *, expected=None, depth=0, require_grounded=False):
         if depth > 8:
             raise ValueError("RULE_VALUE_DEPTH: " + purpose)
+        if (depth == 0 and require_grounded and expected == "boolean"
+                and self.p.behavior.get("runtime_source_values")):
+            complete = self._complete_runtime_predicate(purpose)
+            if complete is not None:
+                return complete
         diagnostic = ""
         repeated_failure = {}
         for _step in range(48):
@@ -537,9 +679,27 @@ class RuleAuthor:
                     operations.append("data_value")
             if usable:
                 operations.insert(0, "use")
+            # Do not present a binary self-comparison when no second grounded
+            # primitive operand exists. An unbound literal is not runtime
+            # evidence and cannot create a real observation by itself.
+            if require_grounded and self.p.behavior.get("runtime_source_values"):
+                grounded = [row for row in self.p.menu()
+                            if self._runtime_grounded(row["id"])]
+                comparable = any(
+                    a["id"] != b["id"]
+                    and a["type"] in PRIMITIVES
+                    and b["type"] in PRIMITIVES
+                    and (self.p.checker.assignable(a["type"], b["type"])
+                         or self.p.checker.assignable(b["type"], a["type"]))
+                    for a in grounded for b in grounded
+                )
+                if not comparable:
+                    operations = [kind for kind in operations
+                                  if kind != "binary"]
             op = self.ask("rule_value_operation", purpose,
                 {"operation": {"type": "string", "enum": operations}},
                 expected_type=expected, last_diagnostic=diagnostic)["operation"]
+            before_count = len(self.p.values)
             try:
                 if op == "use":
                     return self.ref(purpose, expected=expected, candidates=usable, depth=depth)
@@ -595,6 +755,8 @@ class RuleAuthor:
                     if op == "array_get":
                         refs.append(self.ref("Array index", expected="int", depth=depth))
                     self.p.value(op, refs, purpose=purpose)
+                if len(self.p.values) == before_count:
+                    raise ValueError("RULE_VALUE_NO_NEW_TYPED_EXPRESSION")
                 diagnostic = ""
             except ValueError as exc:
                 diagnostic = str(exc)
@@ -607,7 +769,11 @@ class RuleAuthor:
                     raise ValueError(
                         "RULE_VALUE_UNFINISHED: " + purpose
                         + "; RULE_VALUE_NONPROGRESS: " + diagnostic) from exc
-        raise ValueError("RULE_VALUE_UNFINISHED: " + purpose + "; " + diagnostic)
+        raise ValueError(
+            "RULE_VALUE_UNFINISHED: " + purpose
+            + "; RULE_VALUE_NO_COMPLETE_TYPED_PREDICATE: "
+            + (diagnostic or "no complete predicate selected")
+        )
 
     def effects(self):
         self.phase = "effects"

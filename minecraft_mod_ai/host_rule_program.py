@@ -178,6 +178,11 @@ class RuleProgram:
                       + ").spliterator(), false).anyMatch("
                       "__mmmEntity -> __mmmEntity instanceof " + entity + ")")
         elif op in {"binary", "unary", "array_get", "array_length", "cast", "ternary"}:
+            if (op == "binary" and len(refs) == 2 and refs[0] == refs[1]
+                    and attrs.get("operator") in {
+                        "==", "!=", "<", "<=", ">", ">=", "&&", "||",
+                    }):
+                raise ValueError("RULE_SEMANTIC_IDENTITY_EXPRESSION_FORBIDDEN")
             required = {"binary": {"operator"}, "unary": {"operator"}, "cast": {"type_ref"}}.get(op, set())
             if set(attrs) != required:
                 raise ValueError("RULE_OPERATOR_FIELDS")
