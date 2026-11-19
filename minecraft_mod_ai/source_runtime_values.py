@@ -646,13 +646,10 @@ def plan_runtime_value(
     writable = source_name in (behavior.get("runtime_state_writes") or ())
     native = _runtime_owned_state_reference(source_name)
     runtime_owned = requires_live_observer_binding(binding)
-    provisional_design = bool(
-        not writable and not native and not runtime_owned
-        and isinstance(behavior.get("source_quote"), str)
-        and behavior.get("source_quote", "").strip()
-        and isinstance(behavior.get("requirement_id"), str)
-        and behavior.get("requirement_id", "").strip()
-    )
+    from .runtime_source_authority import explicitly_owned_design_data
+    provisional_design = explicitly_owned_design_data(
+        behavior, source_name, binding, source_records,
+    ) and not native and not runtime_owned
     if prior_plan is not None:
         if (strict_source and isinstance(prior_plan, Mapping)
                 and prior_plan.get("provenance") == "model_authored_configuration_unverified"):

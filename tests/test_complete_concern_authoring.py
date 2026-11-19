@@ -203,20 +203,11 @@ def test_model_text_ceiling_cannot_publish_an_unfinished_original_instruction():
     request = _request(router, "verification", "invariant_cases", 1)
     pages = [(i, page) for i, page in enumerate(request.chunks, 1)
              if page[0] == "invariant_cases"]
-    rows, projections = design._generate_concern_pages(
-        request, "invariant_cases", pages, initial_only=True)
+    # Full-row schema fit alone cannot authorize an invented gameplay
+    # effect in the suffix. The complete concern remains unresolved.
+    with pytest.raises(
+        ValueError, match="WORKSHEET_SEMANTIC_TAIL_UNGROUNDED_SOURCE_WORDS",
+    ):
+        design._generate_concern_pages(
+            request, "invariant_cases", pages, initial_only=True)
     assert len(router.calls) == 2
-    assert len(rows) == 1
-    assert rows[0]["given"] == "A" * 160 + " and committed safely."
-    assert any(
-        p["invariant_cases"][0].get("given") == rows[0]["given"]
-        for _, p in projections
-    )
-    from minecraft_mod_ai.worksheet_atomic_chunker import worksheet_chunk_schema
-    from jsonschema import Draft202012Validator
-    for _idx, spec in pages:
-        item = next(value for index, value in projections if index == _idx)
-        canonical = worksheet_chunk_schema(
-            "verification", spec, record_counts={"invariant_cases": 1},
-            model_transport=False)
-        Draft202012Validator(canonical).validate(item)

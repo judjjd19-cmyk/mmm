@@ -734,7 +734,7 @@ def test_source_bound_predicate_rejects_unrelated_api_without_making_up_boolean(
         source: {"kind": "CLASS", "owner": source, "access": 1},
         "unrelated": {"kind": "METHOD", "owner": source, "name": "isPvpAllowed",
                       "return_type": "boolean", "parameters": [], "access": 1},
-        "relevant": {"kind": "METHOD", "owner": source, "name": "has",
+        "relevant": {"kind": "METHOD", "owner": source, "name": "isClock",
                      "return_type": "boolean", "parameters": ["long"], "access": 1},
     }
     p = RuleProgram(symbols, [
@@ -786,10 +786,11 @@ def test_rule_no_typed_boolean_route_does_not_offer_self_binary_operator():
             self.calls += 1
             return {"operation": "call"}
     router = Router()
-    with pytest.raises(ValueError, match="RULE_VALUE_NONPROGRESS"):
+    with pytest.raises(RuleMissingRuntimeProducer, match="no_verified_trigger_relation"):
         RuleAuthor(router, p).value(
             "Requires a real relation", expected="boolean", require_grounded=True)
-    assert router.calls <= 3
+    # A missing relation is rejected before spending ungrounded model calls.
+    assert router.calls == 0
 
 
 def test_typed_map_key_provenance_prevents_false_numeric_lookup():

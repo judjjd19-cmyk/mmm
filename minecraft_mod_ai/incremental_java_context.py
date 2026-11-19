@@ -79,9 +79,20 @@ def _ground_argument(actual, formal):
 
 def _type_mapping(declaration, java_type, *, ground=False):
     formals = _formals(declaration.get("type_parameters"))
-    arguments = _parts(str(java_type).split("<", 1)[1].rsplit(">", 1)[0]) if "<" in str(java_type) else []
+    typed = str(java_type)
+    arguments = _parts(typed.split("<", 1)[1].rsplit(">", 1)[0]) if "<" in typed else []
+    # A raw Java class may legitimately omit all generic arguments, but
+    # partial or surplus arguments on a parameterized instance are an invalid
+    # type, not permission to silently lose the remaining type bindings.
+    if "<" in typed and len(formals) != len(arguments):
+        raise ValueError(
+            "JAVA_GENERIC_TYPE_ARGUMENT_ARITY: " + typed
+            + " expected=" + str(len(formals))
+            + " actual=" + str(len(arguments)))
+    if "<" not in typed:
+        return {}  # Java raw generic owner: no type substitutions to infer.
     return {str(formal).split()[0]: _ground_argument(actual, formal) if ground else actual
-            for formal, actual in zip(formals, arguments)}
+            for formal, actual in zip(formals, arguments, strict=True)}
 
 
 def _substitute(value, mapping):

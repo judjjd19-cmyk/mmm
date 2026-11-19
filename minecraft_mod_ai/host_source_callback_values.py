@@ -122,9 +122,16 @@ def author_callback_rule_predicate(router, frame):
     trigger = observation_words(behavior.get("trigger"))
     required = {ref for name, ref in behavior["runtime_source_values"].items()
                 if (words := observation_words(name)) and words <= trigger}
-    author = RuleAuthor(router, program)
-    result = author.value("Evaluate the original occurrence and preconditions using the named runtime values.",
-                          expected="boolean", require_grounded=True)
+    from .host_rule_explicit_relations import (
+        compile_explicit_original_source_relations,
+    )
+    result = compile_explicit_original_source_relations(
+        program, behavior.get("source_quote", ""))
+    if result is None:
+        author = RuleAuthor(router, program)
+        result = author.value(
+            "Evaluate the original occurrence and preconditions using the named runtime values.",
+            expected="boolean", require_grounded=True)
     missing = required - expression_dependencies(program, result)
     if missing:
         raise RuleMissingRuntimeProducer(behavior["behavior_id"], [

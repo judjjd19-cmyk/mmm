@@ -192,7 +192,6 @@ def _member_prerequisites(records: Any, names: set[str],
         return records
     prefixes = tuple(("readState_" + n, "writeState_" + n) for n in sorted(names))
     allowed = {name for pair in prefixes for name in pair}
-    import re
     projected = []
     for api in records:
         if not isinstance(api, Mapping):

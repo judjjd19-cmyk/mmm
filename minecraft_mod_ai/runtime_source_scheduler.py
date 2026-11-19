@@ -306,8 +306,36 @@ def _source_member_has_semantic_evidence(source_name, member, source_quote=""):
     wanted = observation_words(source_name)
     if wanted and wanted <= member_words:
         return True
-    source_words = observation_words(source_quote)
-    return bool(source_words and (source_words & member_words))
+    # Derived source material requires a DIRECTIONAL original-source
+    # relation: the named result precedes an explicit source connector and
+    # the complete inspected input concept follows it. One shared word in
+    # a long feature quote is never enough to grant data ownership.
+    # This is a conservative candidate filter, not runtime-behavior proof.
+    quote = str(source_quote or "")
+    if not wanted or not member_words:
+        return False
+    # Clock/tick/time is one typed observation domain, not an arbitrary
+    # one-word substring match between different gameplay states.
+    def normalize_clock(words):
+        return {"time" if word in {"time", "clock", "tick", "ticks"}
+                else word for word in words}
+    wanted = normalize_clock(wanted)
+    member_words = normalize_clock(member_words)
+    import re
+    links = re.finditer(
+        r"(?i)\b(?:from|using|via|based\s+on|derived\s+from|"
+        r"computed\s+from|sourced\s+from)\b|"
+        r"(?:에서|기반으로|사용하여|활용하여)",
+        quote,
+    )
+    for link in links:
+        result_words = normalize_clock(
+            observation_words(quote[:link.start()]))
+        dependency_words = normalize_clock(
+            observation_words(quote[link.end():]))
+        if wanted <= result_words and member_words <= dependency_words:
+            return True
+    return False
 
 
 def _source_semantic_getters(source_name, inspected_getters, *, source_quote=""):
@@ -458,6 +486,15 @@ def _author_new_checked_producer(
                            + expression + "; }\n}")
         if root.has_error:
             raise ValueError("SOURCE_AUTHOR_JAVA_EXPRESSION_INVALID")
+        # Compiler-valid arithmetic may still invent gameplay thresholds.
+        # A generated 1000L divisor is not a source fact unless 1000 occurs
+        # in the actual original requirement. Zero and one are neutral
+        # arithmetic identities; other numeric literals require source
+        # evidence (or a separately materialized typed policy upstream).
+        stated = str(graph.get("original_source_quote") or "")
+        stated = re.sub(r"(?<=\d),(?=\d{3}(?:\D|$))", "", stated)
+        stated_numbers = set(re.findall(
+            r"(?<![\w.])[0-9]+(?:\.[0-9]+)?(?![\w.])", stated))
         seen: set[str] = set()
         visited = [root]
         live_refs: set[str] = set()
@@ -468,6 +505,16 @@ def _author_new_checked_producer(
         }
         while visited:
             node = visited.pop()
+            if node.type in {
+                "decimal_integer_literal", "decimal_floating_point_literal",
+                "hex_integer_literal", "binary_integer_literal",
+                "octal_integer_literal", "hex_floating_point_literal",
+            }:
+                literal = _text(raw, node).replace("_", "").rstrip("lLfFdD")
+                if (literal not in {"0", "1", "0.0", "1.0"}
+                        and literal not in stated_numbers):
+                    raise ValueError(
+                        "SOURCE_AUTHOR_UNGROUNDED_NUMERIC_LITERAL: " + literal)
             if node.type == "method_invocation":
                 receiver = node.child_by_field_name("object")
                 method = node.child_by_field_name("name")

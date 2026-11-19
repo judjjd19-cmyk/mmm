@@ -11,6 +11,7 @@ already accepted requirements or row identities.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Mapping, Sequence
 from copy import deepcopy
 from typing import Any
@@ -26,6 +27,52 @@ from .worksheet_atomic_chunker import worksheet_chunk_schema
 # state DSL, exact IDs, Java ABI selectors and original user literals never
 # pass this predicate. Both lengths come from the existing schema contracts.
 _END_MARKERS = (".", "!", "?", ";", "。", "！", "？")
+_CONNECTIVES = frozenset({
+    "a", "an", "and", "as", "at", "be", "been", "by", "for", "from",
+    "in", "into", "is", "it", "of", "on", "or", "so", "the", "then",
+    "to", "with", "without", "that", "this", "when", "while", "after",
+    "before", "must", "should", "will", "was", "were", "are", "has",
+    "have", "had", "not", "only", "also", "no", "if", "each", "all",
+})
+
+
+def _source_word(token: str) -> str:
+    word = token.casefold()
+    if len(word) > 5 and word.endswith("ing"):
+        word = word[:-3]
+    elif len(word) > 5 and word.endswith("ed"):
+        word = word[:-2]
+    elif len(word) > 5 and word.endswith("ly"):
+        word = word[:-2]
+    elif len(word) > 4 and word.endswith("s"):
+        word = word[:-1]
+    return word
+
+
+def _require_source_anchored_tail(
+    source_text: str, accepted_prefix: str, suffix: str,
+) -> None:
+    """Do not let model-only suffix text add a new source actor or action.
+
+    This is a *conservative lexical gate*, not a proof that two natural
+    language sentences mean the same thing. Unexplained vocabulary keeps
+    the work unresolved rather than silently adding gameplay. The canonical
+    source or previously accepted immutable prefix must own each new content
+    word and number. This works across Latin and Unicode word tokens.
+    """
+    authority = source_text + " " + accepted_prefix
+    known = {_source_word(word) for word in
+             re.findall(r"[^\W_]+", authority.casefold())}
+    unknown = [
+        word for word in re.findall(r"[^\W_]+", suffix.casefold())
+        if _source_word(word) not in known
+        and word not in _CONNECTIVES
+    ]
+    if unknown:
+        raise ValueError(
+            "WORKSHEET_SEMANTIC_TAIL_UNGROUNDED_SOURCE_WORDS: "
+            + ", ".join(list(dict.fromkeys(unknown))[:12])
+        )
 
 
 def _needs_completion(
@@ -115,6 +162,7 @@ def _append_source_owned_tail(
     Draft202012Validator(tail_schema).validate(result)
     joined = prefix + result["tail"]
     Draft202012Validator(canonical_field).validate(joined)
+    _require_source_anchored_tail(source_text, prefix, result["tail"])
     if not joined.strip().endswith(_END_MARKERS):
         raise ValueError(
             "WORKSHEET_SEMANTIC_FIELD_CONTINUATION_UNFINISHED: "

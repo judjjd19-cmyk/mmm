@@ -1,0 +1,76 @@
+"""Typed, source-written predicate arithmetic without ungrounded 9B calls."""
+import pytest
+
+from minecraft_mod_ai.host_rule_explicit_relations import (
+    compile_explicit_original_source_relations,
+)
+from minecraft_mod_ai.host_rule_program import RuleProgram
+
+
+def _program():
+    p = RuleProgram(
+        {}, [
+            {"name": "current", "type": "int"},
+            {"name": "minimum", "type": "int"},
+            {"name": "maximum", "type": "int"},
+        ], {"behavior_id": "bounded-datum", "state_reads": [],
+            "state_writes": []},
+        owner="example.Bridge", target_path="src/main/java/example/Bridge.java",
+    )
+    p.behavior["runtime_source_values"] = {
+        "current": p.inputs[0],
+        "minimum": p.inputs[1],
+        "maximum": p.inputs[2],
+    }
+    return p
+
+
+def test_two_source_written_comparisons_compile_with_checked_boolean_and():
+    p = _program()
+    ref = compile_explicit_original_source_relations(
+        p, "Only act if current >= minimum and current <= maximum.")
+    assert ref is not None
+    assert p.kind(ref) == "boolean"
+    body = p.declarations()
+    assert ">=" in body and "<=" in body and "&&" in body
+
+
+def test_unowned_comparison_or_missing_connective_is_not_accepted():
+    p = _program()
+    assert compile_explicit_original_source_relations(
+        p, "Do something if current >= unsafe_world_counter") is None
+    assert compile_explicit_original_source_relations(
+        p, "Use current >= minimum except current <= maximum") is None
+    assert len(p.values) == 3
+
+
+def test_source_math_does_not_invent_missing_operator():
+    p = _program()
+    assert compile_explicit_original_source_relations(
+        p, "Current must be between minimum and maximum.") is None
+    assert len(p.values) == 3
+
+
+def test_original_boolean_or_is_preserved():
+    p = _program()
+    ref = compile_explicit_original_source_relations(
+        p, "Act when current < minimum or current > maximum")
+    assert ref is not None and p.kind(ref) == "boolean"
+    assert "||" in p.declarations()
+
+
+def test_unparsed_original_precondition_is_not_dropped_from_typed_predicate():
+    p = _program()
+    assert compile_explicit_original_source_relations(
+        p, "Only when the player is sprinting and current >= minimum "
+           "should the action run") is None
+    assert len(p.values) == 3
+
+
+def test_unparsed_additional_conjunct_is_not_dropped_after_exact_comparison():
+    p = _program()
+    assert compile_explicit_original_source_relations(
+        p, "Apply when current >= minimum and player is alive") is None
+    assert compile_explicit_original_source_relations(
+        p, "Apply when current >= minimum or world is raining") is None
+    assert len(p.values) == 3
