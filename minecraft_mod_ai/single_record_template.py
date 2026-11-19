@@ -75,11 +75,12 @@ def _atomic_record_schema_slices(
     *,
     identifier: str,
 ) -> tuple[dict[str, Any], ...]:
-    """Batch up to three small related fields into one bounded model request.
+    """Pack sequential required fields into the fewest safe bounded pages.
 
-    The 9B model authors a small complete record page rather than answering
-    once per field. The host still proves each closed schema's token ceiling
-    and validates the entire resulting record after every page.
+    A fixed three-field cap forced redundant model calls even when an entire
+    record fitted into the exact output transport budget. The host measures
+    each *actual projected decoder schema*, rather than token-guessing from
+    field count. This changes neither required-field ownership nor acceptance.
     """
 
     if schema.get("type") != "object":
@@ -101,9 +102,11 @@ def _atomic_record_schema_slices(
     shared = {key: deepcopy(schema[key]) for key in ("$schema", "$defs", "definitions")
               if key in schema}
 
-    # A fixed small limit makes each page tractable even for an inexpensive
-    # local model; no inference is spent asking whether to continue.
-    limit = 3
+    # This is a scheduling cap, not a semantic limit: full records retain
+    # every original field. The schema budget is the binding constraint and
+    # may place far fewer fields on a page. Avoid giant unconstrained schemas
+    # for small local models even when their scalar field maxima are tiny.
+    max_page_fields = 12
     pages: list[dict[str, Any]] = []
 
     def make_page(fields: list[str]) -> dict[str, Any]:
@@ -147,7 +150,7 @@ def _atomic_record_schema_slices(
                 ) from inner
         else:
             pending.append(name)
-            if len(pending) >= limit:
+            if len(pending) >= max_page_fields:
                 pages.append(candidate)
                 pending = []
     if pending:
