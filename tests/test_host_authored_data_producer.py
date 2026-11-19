@@ -430,3 +430,47 @@ def test_set_design_data_expression_executes_in_real_jvm(tmp_path):
         capture_output=True, text=True, timeout=20,
     )
     assert ran.returncode == 0, ran.stderr
+
+
+
+def test_same_original_data_reuses_one_atomic_journal_row_across_behavior_consumers(tmp_path):
+    """An interrupted replay must never produce a second, divergent policy."""
+    from minecraft_mod_ai.construction_journal import JournaledConstructionRouter
+
+    spec = {"language": "java",
+            "target_path": "src/main/java/example/SharedData.java"}
+    context = {"target": {"minecraft": "26.2"},
+               "prerequisite_hashes": {}}
+    original = _behavior()
+    second = {
+        **original, "behavior_id": "b-another-consumer",
+        "intent": "Consume the exact same original design table later",
+        "effects": "Update another mechanic without rewriting the shared datum",
+    }
+
+    def read(router, b):
+        return plan_runtime_value(
+            router, behavior=b, source_name="phase_table",
+            callback_params=_params(), symbols={}, strict_source=True,
+            allow_source_authoring=True, required_java_type="java.util.Map",
+        )
+
+    delegate = DesignRouter()
+    fresh = JournaledConstructionRouter(delegate, tmp_path, spec, context)
+    first, next_use = read(fresh, original), read(fresh, second)
+    assert len(fresh.rows) == 1
+    assert len(delegate.calls) == 1
+    assert first["expression"] == next_use["expression"]
+    assert first["source_symbol_refs"] != next_use["source_symbol_refs"]
+
+    class NoInference:
+        def generate_structured_data(self, *args, **kwargs):
+            raise AssertionError("Canonical source already exists in journal")
+
+    restored = JournaledConstructionRouter(
+        NoInference(), tmp_path, spec, context,
+    )
+    assert read(restored, original) == first
+    assert read(restored, second) == next_use
+    assert restored.position == 1
+    assert len(restored.rows) == 1

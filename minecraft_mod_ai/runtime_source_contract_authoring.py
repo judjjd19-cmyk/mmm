@@ -28,16 +28,18 @@ def choose_untyped_source_contract(
     router, *, behavior: Mapping, source_name: str,
     source_records: Sequence[Mapping], has_live_api: bool,
 ) -> dict | None:
-    """Choose an *explicit* ABI from a source requirement, not random data pages.
+    """Choose an explicit ABI from the original source obligation.
 
-    If the worksheet contains no exact same-owner data resource there is no
-    independent data contract to classify. The caller's existing verified-live
-    and explicitly owned-source routes retain priority.
+    A worksheet-owned data record strengthens source evidence, but it is not
+    mandatory: an original gameplay requirement can need a new unbound
+    read-only value without its own authored resource record. In both cases
+    the Java ABI must be decided BEFORE any data pages are generated. A
+    missing data record never permits a second arbitrary scalar-root choice.
     """
     owner = str(behavior.get("requirement_id") or "")
     if not owner or not source_name:
         return None
-    owned = [
+    owned = sorted([
         {"record_ref": entry["record_ref"], "record": dict(entry["record"])}
         for entry in source_records
         if isinstance(entry, Mapping)
@@ -45,9 +47,10 @@ def choose_untyped_source_contract(
         and entry["record_ref"].startswith("resources_and_ui.data_resources[")
         and isinstance(entry.get("record"), Mapping)
         and entry["record"].get("source_requirement_id") == owner
-    ]
-    if not owned:
-        return None
+    ], key=lambda entry: (
+        entry["record_ref"],
+        json.dumps(entry["record"], ensure_ascii=False, sort_keys=True, default=str),
+    ))
     # A registry is a keyed collection, not an unconstrained string literal.
     # Never infer a Map solely because a record shares a source owner: the
     # model must select a concrete producer format and the host checks it.
@@ -79,20 +82,23 @@ def choose_untyped_source_contract(
 
     task = {
         "original_request_excerpt": behavior.get("source_quote"),
-        "behavior_trigger": behavior.get("trigger"),
-        "behavior_intent": behavior.get("intent"),
-        "behavior_effect": behavior.get("effects"),
         "missing_runtime_value": source_name,
         "same_requirement_source_records": owned,
         "inspected_live_source_available": bool(has_live_api),
         "valid_producer_formats": available,
     }
     identity = hashlib.sha256(json.dumps(
-        [owner, behavior.get("behavior_id"), source_name, task],
+        [owner, source_name, behavior.get("source_quote"), owned],
         sort_keys=True, ensure_ascii=False, default=str,
     ).encode("utf-8")).hexdigest()[:20]
-    response = router.generate_structured_data(
-        "coder", [
+    from .source_owner_inference_cache import infer_shared_source_owner
+
+    def author_contract():
+        # Validate before publishing to the per-source cache. An invalid
+        # decoder response must not poison other consumers or checkpoint
+        # replay as if it were a committed source contract.
+        return _validate_native_arguments(router.generate_structured_data(
+            "coder", [
             {"role": "system", "content": (
                 "Select a complete EXECUTABLE data producer contract for the "
                 "original requirement before generating any value nodes. "
@@ -109,9 +115,17 @@ def choose_untyped_source_contract(
             {"role": "user", "content": json.dumps(
                 task, ensure_ascii=False, sort_keys=True, default=str)},
         ],
-        data_name="runtime_source_producer_contract_" + identity,
-        parameters=schema,
+            data_name="runtime_source_producer_contract_" + identity,
+            parameters=schema,
+        ), schema)
+
+    response = infer_shared_source_owner(
+        router, "original-source-producer-format", identity,
+        author_contract,
     )
+    # On another consumer the inspected live ABI may differ; a cached
+    # live_derived format cannot be silently converted to static design data
+    # or assumed executable on an unrelated event.
     selected = _validate_native_arguments(response, schema)["producer_format"]
     return {
         "format": selected,

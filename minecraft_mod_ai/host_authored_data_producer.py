@@ -158,14 +158,15 @@ def produce_requirement_design_data(
         "schema": _DATA_SCHEMA,
         "original_source_quote": quote,
         "source_requirement_id": requirement,
-        "behavior_intent": str(behavior.get("intent") or ""),
-        "behavior_effect": str(behavior.get("effects") or ""),
+        # This datum belongs to the original source, not one consumer's
+        # intent/effect. All behaviors referencing the same exact source
+        # must receive the same value before independent Java lowering.
         "missing_readonly_value": source_name,
         "required_java_type": required_java_type,
         "source_owned_data_records": candidates,
     }
     identity = hashlib.sha256(
-        _json([requirement, behavior_id, source_name, quote,
+        _json([requirement, source_name, quote,
                required_java_type, candidates]).encode()
     ).hexdigest()[:20]
     root = _root_for_type(router, context, required_java_type, identity)
@@ -214,21 +215,32 @@ def produce_requirement_design_data(
         return candidate, validate_whole_tree(candidate)
 
     from .construction_journal import JournaledConstructionRouter
-    if isinstance(router, JournaledConstructionRouter):
-        # Aggregate schema is ONLY a journal receipt identity; the actual
-        # individual model requests use the bounded three-node page schema.
-        from .source_platform_data_compiler import _SOURCE_DATA_NODE_SCHEMA
-        accepted = router.generate_validated_structured_data(
-            "coder", messages,
-            data_name="design_data_complete_tree_" + identity,
-            parameters=_SOURCE_DATA_NODE_SCHEMA,
-            validate=validate_whole_tree,
-            infer=author_whole_tree,
-        )
-    else:
-        _, accepted = author_whole_tree(router)
+    from .source_owner_inference_cache import infer_shared_source_owner
+
+    def publish_complete_tree():
+        if isinstance(router, JournaledConstructionRouter):
+            # The aggregate schema is only the journal receipt identity.
+            # Individual model calls still author bounded three-node pages.
+            from .source_platform_data_compiler import _SOURCE_DATA_NODE_SCHEMA
+            return router.generate_validated_structured_data(
+                "coder", messages,
+                data_name="design_data_complete_tree_" + identity,
+                parameters=_SOURCE_DATA_NODE_SCHEMA,
+                validate=validate_whole_tree,
+                infer=author_whole_tree,
+            )
+        return author_whole_tree(router)[1]
+
+    accepted = infer_shared_source_owner(
+        router, "typed-original-data-tree", identity,
+        publish_complete_tree,
+    )
     value = accepted["source_value"]
-    plan = accepted["java_plan"]
+    plan = _compile_typed_design_value(
+        value, source_name, required_java_type, task=context,
+    )
+    if plan != accepted["java_plan"]:
+        raise ValueError("DESIGN_SHARED_DATA_HOST_COMPILATION_DRIFT")
     fact = {
         "schema": _DATA_SCHEMA,
         "source_requirement_id": requirement,
@@ -271,19 +283,19 @@ def produce_requirement_cyclic_schedule(
             or source_name in (behavior.get("runtime_state_writes") or ())):
         raise ValueError("CLOCK_DESIGN_ORIGINAL_READONLY_OWNER_REQUIRED")
     candidates = _owned_data_records(source_records, owner)
-    if not candidates:
-        raise ValueError("CLOCK_DESIGN_SOURCE_RECORD_OWNER_REQUIRED")
+    # The original requirement itself may own a novel tick policy without
+    # a separate worksheet resource row. Do not manufacture a resource, but
+    # preserve the exact original text and the empty evidence digest.
     evidence = {
         "schema": _DATA_SCHEMA,
         "source_name": source_name,
         "original_source_quote": quote,
-        "original_trigger": behavior.get("trigger"),
-        "original_effect": behavior.get("effects"),
+        # The clock policy is global to its source, not a callback-specific decision.
         "same_owner_data_records": candidates,
         "clock_dependency": "must_bind_inspected_long_runtime_clock",
     }
     identity = hashlib.sha256(_json([
-        behavior_id, owner, source_name, quote, candidates,
+        owner, source_name, quote, candidates,
         "cyclic_tick_schedule",
     ]).encode("utf-8")).hexdigest()[:20]
     messages = [
@@ -303,19 +315,27 @@ def produce_requirement_cyclic_schedule(
         compiled = materialize_clock_schedule(row, "java.util.Map")
         return {"source_value": row, "java_plan": compiled}
 
-    if isinstance(router, JournaledConstructionRouter):
-        accepted = router.generate_validated_structured_data(
-            "coder", messages,
-            data_name="design_cyclic_schedule_" + identity,
-            parameters=CLOCK_SCHEDULE_SCHEMA,
-            validate=validate,
-        )
-    else:
-        accepted = validate(router.generate_structured_data(
+    from .source_owner_inference_cache import infer_shared_source_owner
+
+    def author_cycle():
+        if isinstance(router, JournaledConstructionRouter):
+            return router.generate_validated_structured_data(
+                "coder", messages,
+                data_name="design_cyclic_schedule_" + identity,
+                parameters=CLOCK_SCHEDULE_SCHEMA,
+                validate=validate,
+            )
+        return validate(router.generate_structured_data(
             "coder", messages,
             data_name="design_cyclic_schedule_" + identity,
             parameters=CLOCK_SCHEDULE_SCHEMA,
         ))
+
+    accepted = infer_shared_source_owner(
+        router, "typed-original-cyclic-policy", identity, author_cycle,
+    )
+    # Verify the entire policy on cache reuse as well as model publication.
+    accepted = validate(accepted["source_value"])
     value, plan = accepted["source_value"], accepted["java_plan"]
     fact = {
         "schema": _DATA_SCHEMA,

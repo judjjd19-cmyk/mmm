@@ -148,11 +148,26 @@ def test_source_format_decision_does_not_treat_worksheet_as_a_java_abi():
     from minecraft_mod_ai.runtime_source_contract_authoring import (
         choose_untyped_source_contract,
     )
-    assert choose_untyped_source_contract(
-        ContractRouter(), behavior=_behavior(),
+    class NoWorksheet(ContractRouter):
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            self.calls.append((data_name, parameters))
+            assert data_name.startswith("runtime_source_producer_contract_")
+            assert "immutable_string" in parameters["properties"][
+                "producer_format"]["enum"]
+            assert "live_derived" not in parameters["properties"][
+                "producer_format"]["enum"]
+            return {"producer_format": "immutable_map"}
+
+    contract = choose_untyped_source_contract(
+        NoWorksheet(), behavior=_behavior(),
         source_name="configured_boundaries",
         source_records=[], has_live_api=False,
-    ) is None
+    )
+    assert contract["format"] == "immutable_map"
+    assert contract["java_type"] == "java.util.Map"
+    assert contract["source_requirement_id"] == _behavior()["requirement_id"]
+    assert contract["source_records"] == []
+    assert contract["source_contract_verified"] is False
 
 
 def _sampled_runtime_class():
@@ -333,3 +348,163 @@ def test_sampled_policy_rejects_unrelated_long_even_if_type_correct(monkeypatch)
     )
     assert "floorMod(inspectedClock," in body
     assert "otherCounter" not in body.split("return ", 1)[1].split(";")[0]
+
+
+
+def test_untyped_original_source_without_worksheet_still_gets_typed_contract():
+    """All provisional source contracts are selected before data generation.
+
+    No same-owner worksheet resource may have been authored yet; previously
+    this fell through to an unconstrained model root-kind guess.
+    """
+    class OriginalOnlyRouter(ContractRouter):
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            self.calls.append((data_name, parameters))
+            if data_name.startswith("runtime_source_producer_contract_"):
+                assert "immutable_string" in parameters["properties"][
+                    "producer_format"]["enum"]
+                return {"producer_format": "immutable_map"}
+            if data_name.startswith("design_data_nodes_"):
+                assert parameters["properties"]["root_kind"]["const"] == "map"
+                return {
+                    "root_kind": "map", "root_text": "",
+                    "nodes": [{"path": "/base", "kind": "integer", "text": "1"}],
+                    "has_more": False,
+                }
+            raise AssertionError("Unexpected model root-type inference: " + data_name)
+
+    b = _behavior()
+    router = OriginalOnlyRouter()
+    value = plan_runtime_value(
+        router, behavior=b, source_name="configured_boundaries",
+        callback_params=[{"name": "world", "type": "example.World"}],
+        source_records=[], symbols=_symbols(clock=False),
+        strict_source=True, allow_source_authoring=True,
+    )
+    assert value["java_type"] == "java.util.Map"
+    assert value["key_types"] == {"base": "long"}
+    assert len(router.calls) == 2
+    assert not any(name.startswith("design_data_root_kind_")
+                   for name, _ in router.calls)
+    verify_design_source_receipt(
+        value, behavior_id=b["behavior_id"],
+        source_name="configured_boundaries",
+        source_requirement_id=b["requirement_id"],
+        original_source_quote=b["source_quote"], source_records=[],
+    )
+
+
+def test_untyped_original_clock_policy_without_worksheet_needs_real_time_input():
+    class OriginalClockRouter(ContractRouter):
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            self.calls.append((data_name, parameters))
+            if data_name.startswith("runtime_source_producer_contract_"):
+                return {"producer_format": "cyclic_tick_schedule"}
+            if data_name.startswith("design_cyclic_schedule_"):
+                return {"cycle_ticks": 600, "start_offsets": [0, 300]}
+            raise AssertionError(data_name)
+
+    b = _behavior()
+    router = OriginalClockRouter()
+    plan = plan_runtime_value(
+        router, behavior=b, source_name="configured_boundaries",
+        callback_params=[{"name": "world", "type": "example.World"}],
+        source_records=[], symbols=_symbols(clock=True),
+        strict_source=True, allow_source_authoring=True,
+    )
+    assert plan["source_contract"] == CLOCK_SCHEDULE_CONTRACT
+    assert plan["java_type"] == "java.util.Map"
+    assert plan["design_source_receipt"]["source_records_sha256"]
+    assert len(router.calls) == 2
+    verify_design_source_receipt(
+        plan, behavior_id=b["behavior_id"],
+        source_name="configured_boundaries",
+        source_requirement_id=b["requirement_id"],
+        original_source_quote=b["source_quote"], source_records=[],
+    )
+
+
+
+@pytest.mark.parametrize("format_name", ["immutable_map", "cyclic_tick_schedule"])
+def test_two_behaviors_sharing_original_source_reuse_one_consistent_value(format_name):
+    """Independent callbacks may not infer contradictory calendars/registries."""
+    router = ContractRouter(format_name)
+    original = _behavior()
+    another = {
+        **_behavior(),
+        "behavior_id": "other-consumer",
+        "intent": "Use the same shared original datum in another event",
+        "trigger": "An independent receiver needs the shared datum",
+        "effects": "Write a different visible effect based on that datum",
+    }
+
+    def run(b):
+        return plan_runtime_value(
+            router, behavior=b, source_name="configured_boundaries",
+            callback_params=[{"name": "world", "type": "example.World"}],
+            source_records=_source_records(), symbols=_symbols(),
+            strict_source=True, allow_source_authoring=True,
+        )
+
+    first, second = run(original), run(another)
+    assert first["expression"] == second["expression"]
+    assert first["java_type"] == second["java_type"]
+    assert first["design_source_receipt"]["source_value_sha256"] == (
+        second["design_source_receipt"]["source_value_sha256"]
+    )
+    assert first["design_source_receipt"]["behavior_id"] != (
+        second["design_source_receipt"]["behavior_id"]
+    )
+    assert first["source_symbol_refs"] != second["source_symbol_refs"]
+    # The consumer-specific source-work execution receipts are distinct.
+    assert first["source_work_receipt"] != second["source_work_receipt"]
+    # Both model operations happen once, not once for each behavior.
+    assert len(router.calls) == 2
+    for b, item in ((original, first), (another, second)):
+        verify_runtime_source_execution_receipt(
+            item, behavior_id=b["behavior_id"],
+            source_name="configured_boundaries",
+        )
+        verify_design_source_receipt(
+            item, behavior_id=b["behavior_id"],
+            source_name="configured_boundaries",
+            source_requirement_id=b["requirement_id"],
+            original_source_quote=b["source_quote"],
+            source_records=_source_records(),
+        )
+
+
+
+def test_rejected_source_contract_is_not_cached_or_replayed_as_valid():
+    """An invalid candidate must not become a new source contract for peers."""
+    from minecraft_mod_ai.runtime_source_contract_authoring import (
+        choose_untyped_source_contract,
+    )
+    from minecraft_mod_ai.structured_output import StructuredOutputValidationError
+
+    class RejectOnce:
+        def __init__(self):
+            self.count = 0
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            self.count += 1
+            if self.count == 1:
+                return {"producer_format": "unbounded_unknown_format"}
+            return {"producer_format": "immutable_map"}
+    producer = RejectOnce()
+    args = dict(
+        behavior=_behavior(), source_name="configured_boundaries",
+        source_records=[], has_live_api=False,
+    )
+    with pytest.raises(StructuredOutputValidationError):
+        choose_untyped_source_contract(producer, **args)
+    accepted = choose_untyped_source_contract(producer, **args)
+    assert accepted["format"] == "immutable_map"
+    assert producer.count == 2
+    same = choose_untyped_source_contract(
+        producer, **{**args, "behavior": {
+            **_behavior(), "behavior_id": "another-consumer",
+            "effects": "Distinct effect, same original datum",
+        }},
+    )
+    assert same == accepted
+    assert producer.count == 2
