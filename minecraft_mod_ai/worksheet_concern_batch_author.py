@@ -38,8 +38,26 @@ def full_concern_transport_schema(
     for _index, projection in pages:
         partial = worksheet_chunk_schema(
             section, projection, record_counts={concern: record_count})
+        canonical = worksheet_chunk_schema(
+            section, projection, record_counts={concern: record_count},
+            model_transport=False)
         row = partial["properties"][concern]["items"]
-        for name, contract in row["properties"].items():
+        full_fields = canonical["properties"][concern]["items"]["properties"]
+        for name, original_contract in row["properties"].items():
+            contract = deepcopy(original_contract)
+            full = full_fields[name]
+            # A short model page is not the storage limit for a semantic
+            # instruction. Allow canonical prose when the exact whole-row
+            # decoder proof fits; never widen enums, IDs or ABI patterns.
+            if (contract.get("type") == "string"
+                    and full.get("type") == "string"
+                    and not any(key in contract for key in (
+                        "enum", "const", "pattern"))
+                    and not any(key in full for key in (
+                        "enum", "const", "pattern"))
+                    and isinstance(full.get("maxLength"), int)
+                    and full["maxLength"] > contract.get("maxLength", 0)):
+                contract["maxLength"] = full["maxLength"]
             if name in properties and properties[name] != contract:
                 raise ValueError(
                     "FULL_CONCERN_FIELD_SCHEMA_CONFLICT: "
@@ -223,7 +241,8 @@ def try_author_full_concern_rows(
         ]}
         page_schema = worksheet_chunk_schema(
             request.section, projection,
-            record_counts={concern: record_count})
+            record_counts={concern: record_count},
+            model_transport=False)
         Draft202012Validator(page_schema).validate(result)
         results.append((index, result))
     return results

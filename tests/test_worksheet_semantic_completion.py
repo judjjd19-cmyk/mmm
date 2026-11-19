@@ -1,0 +1,135 @@
+"""A bounded model field is not the semantic end of a planner instruction."""
+from copy import deepcopy
+from types import SimpleNamespace
+
+import pytest
+from jsonschema import Draft202012Validator
+
+from minecraft_mod_ai.worksheet_atomic_chunker import (
+    WorksheetConcernChunk, worksheet_chunk_schema,
+)
+from minecraft_mod_ai.worksheet_semantic_completion import (
+    complete_saturated_concern_rows,
+)
+
+
+def _page():
+    return WorksheetConcernChunk(
+        ("atomic_mutations",), {"atomic_mutations": ("commit",)},
+    )
+
+
+def _request():
+    return SimpleNamespace(
+        section="algorithm", router=object(), budget=None, media_paths=(),
+        prompt="Implement a consistent world interaction with a transaction.",
+        feature={"source_span": {
+            "text": "Implement a consistent world interaction with a transaction."}},
+    )
+
+
+def _near_limit_incomplete():
+    # A valid bounded transport JSON value can still terminate mid-sentence.
+    return ("Check and then commit the correct entity state" + " " * 120)[:160].rstrip() + " while"  # below test normalizes
+
+
+def test_model_transport_and_canonical_acceptance_are_distinct():
+    t = worksheet_chunk_schema(
+        "algorithm", _page(), record_counts={"atomic_mutations": 1},
+    )
+    c = worksheet_chunk_schema(
+        "algorithm", _page(), record_counts={"atomic_mutations": 1},
+        model_transport=False,
+    )
+    limited = t["properties"]["atomic_mutations"]["items"]["properties"]["commit"]
+    full = c["properties"]["atomic_mutations"]["items"]["properties"]["commit"]
+    assert limited["maxLength"] == 160
+    assert full["maxLength"] == 512
+    long_text = "A" * 160 + " finishing the transactional action."
+    row = {"atomic_mutations": [{"commit": long_text}]}
+    assert not Draft202012Validator(t).is_valid(row)
+    Draft202012Validator(c).validate(row)
+
+
+def test_unfinished_bound_field_gets_only_a_source_preserving_tail(monkeypatch):
+    from minecraft_mod_ai import fixed_template_generation
+
+    prefix = "A" * 160
+    calls = []
+    def generate(router, role, messages, *, response_schema, **kwargs):
+        del router
+        calls.append((role, messages, kwargs))
+        assert response_schema["properties"]["tail"]["maxLength"] == 352
+        assert kwargs["enable_tools"] is False
+        assert prefix in messages[-1]["content"]
+        assert "Implement a consistent world interaction" in messages[-1]["content"]
+        return {"tail": " completes the transaction."}
+
+    monkeypatch.setattr(fixed_template_generation,
+                        "generate_fixed_template_value", generate)
+    pages = [(3, _page())]
+    original = [{"commit": prefix}]
+    results = [(3, {"atomic_mutations": deepcopy(original)})]
+    rows, projected = complete_saturated_concern_rows(
+        _request(), "atomic_mutations", pages, original, results,
+    )
+    assert rows == [{"commit": prefix + " completes the transaction."}]
+    assert projected[0][1]["atomic_mutations"] == rows
+    assert results[0][1]["atomic_mutations"] == original
+    assert len(calls) == 1
+
+
+def test_finished_and_non_saturated_values_have_zero_extra_model_calls(monkeypatch):
+    from minecraft_mod_ai import fixed_template_generation
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("do not reauthor a completed or short field")
+    monkeypatch.setattr(fixed_template_generation,
+                        "generate_fixed_template_value", refuse)
+    for prior in ("Committed successfully.", "A"*159 + "."):
+        source = [{"commit": prior}]
+        rows, results = complete_saturated_concern_rows(
+            _request(), "atomic_mutations", [(0, _page())], source,
+            [(0, {"atomic_mutations": deepcopy(source)})],
+        )
+        assert rows[0]["commit"] == prior
+        assert results[0][1]["atomic_mutations"] == source
+
+
+def test_incomplete_tail_is_rejected_without_mutating_original(monkeypatch):
+    from minecraft_mod_ai import fixed_template_generation
+
+    monkeypatch.setattr(
+        fixed_template_generation, "generate_fixed_template_value",
+        lambda *_args, **_kwargs: {"tail": " still incomplete"},
+    )
+    before = [{"commit": "A"*160}]
+    checkpoint_page = [(2, {"atomic_mutations": deepcopy(before)})]
+    with pytest.raises(ValueError, match="CONTINUATION_UNFINISHED"):
+        complete_saturated_concern_rows(
+            _request(), "atomic_mutations", [(2, _page())],
+            before, checkpoint_page,
+        )
+    assert before == [{"commit": "A"*160}]
+    assert checkpoint_page == [(2, {"atomic_mutations": deepcopy(before)})]
+
+
+def test_immutable_abi_fields_are_never_reauthored(monkeypatch):
+    from minecraft_mod_ai import fixed_template_generation
+
+    monkeypatch.setattr(
+        fixed_template_generation, "generate_fixed_template_value",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            AssertionError("owner ABI field must never be extended")),
+    )
+    page = WorksheetConcernChunk(
+        ("entry_points",), {"entry_points": ("trigger",)},
+    )
+    rows = [{"trigger": "server_tick"}]
+    copied, results = complete_saturated_concern_rows(
+        SimpleNamespace(**{**vars(_request()), "section": "integration"}),
+        "entry_points", [(0, page)], rows,
+        [(0, {"entry_points": deepcopy(rows)})],
+    )
+    assert copied == rows
+    assert results[0][1]["entry_points"] == rows
