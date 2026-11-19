@@ -28,7 +28,7 @@ _PARTS = re.compile(
 _TRIGGER = re.compile(r"(?i)\b(?:only\s+when|only\s+if|when|if|while)\b")
 _POST_CONDITION = re.compile(
     r"(?i)\b(?:if|when|while|unless|provided|except)\b|"
-    r"(?i)(?:\band\b|\bor\b|&&|\|\||그리고|또는|및)\s+"
+    r"(?:\band\b|\bor\b|&&|\|\||그리고|또는|및)\s+"
     r"(?:[A-Za-z_][A-Za-z0-9_]*\s+(?:is|are|has|can|must)\b)"
 )
 
