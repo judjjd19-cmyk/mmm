@@ -163,7 +163,152 @@ class RuleAuthor:
                     return index[selected]
             if not retry:
                 break
+        # A prose search for "membership"/"lookup" cannot be expected to
+        # match the inspected Java names contains()/containsKey(). Resolve
+        # callable capabilities from the types of *already materialized runtime
+        # values* before declaring the source unavailable. This is independent
+        # of gameplay vocabulary and does not fabricate Java APIs.
+        if (not effect and self.phase == "predicate"
+                and self.p.behavior.get("runtime_source_values")):
+            resolved = self._typed_runtime_symbol(purpose, kind)
+            if resolved is not None:
+                return resolved
         raise ValueError("RULE_CHECKED_CAPABILITY_REQUIRED: " + purpose)
+
+    def _typed_runtime_symbol(self, purpose, kind):
+        """Offer all ABI-checked calls reachable from actual bound runtime types.
+
+        Model-authored semantic search may have no lexical overlap with Java
+        member names. A typed source menu is therefore constructed from the
+        already known receivers, argument values, and immutable symbol index.
+        No candidate is executable unless the ordinary JavaOperations checker
+        admits its owner, access, read-only behavior, arity, and arguments.
+        """
+        if kind not in {"METHOD", "FIELD"}:
+            return None
+        runtime = self.p.behavior.get("runtime_source_values") or {}
+        grounded = set(runtime.values())
+        active = {
+            ref: value for ref, value in self.p.values.items()
+            if ref in self.p.active
+        }
+        receiver_types = {
+            value["type"] for ref, value in active.items()
+            if value["type"] not in PRIMITIVES
+            and (ref in grounded or self._runtime_grounded(ref))
+        }
+        if not receiver_types:
+            return None
+
+        # Enumerate actual inspected inheritance, not a guessed classpath
+        # package or a substring of a textual gameplay description.
+        owners = set()
+        pending = list(receiver_types)
+        while pending:
+            owner = pending.pop()
+            if owner in owners:
+                continue
+            owners.add(owner)
+            record = self.p.symbols.get(owner, {})
+            pending.extend(
+                parent for parent in (
+                    record.get("superclass"), *(record.get("interfaces") or ())
+                ) if isinstance(parent, str) and parent not in owners
+            )
+
+        runtime_names = {
+            ref: name for name, ref in runtime.items() if ref in active
+        }
+        candidates = []
+        for ref, row in self.p.symbols.items():
+            if row.get("kind") != kind or row.get("owner") not in owners:
+                continue
+            if row.get("static") or int(row.get("access", 0)) & 8:
+                continue
+            if not self._source_query_allowed(row):
+                continue
+            receivers = [
+                key for key, value in active.items()
+                if value["type"] not in PRIMITIVES
+                and (key in grounded or self._runtime_grounded(key))
+                and self.p.checker.assignable(value["type"], row["owner"])
+            ]
+            if not receivers:
+                continue
+            arguments = []
+            if kind == "METHOD":
+                from .host_rule_source_plan import is_inspected_read_query
+                if not is_inspected_read_query(row):
+                    continue
+                for parameter in parameter_types(row):
+                    choices = [
+                        key for key, value in active.items()
+                        if self.p.checker.assignable(value["type"], parameter)
+                    ]
+                    if not choices:
+                        break
+                    arguments.append(choices)
+                else:
+                    pass
+                if len(arguments) != len(parameter_types(row)):
+                    continue
+            if row.get("return_type") in {None, "void"}:
+                continue
+            try:
+                self.p._symbol(ref)
+            except ValueError:
+                continue
+            # A result with a named bound runtime receiver remains a real
+            # observation; the final trigger dependency proof is still required.
+            candidates.append((ref, row, receivers, arguments))
+
+        # Prefer methods with explicit, typed runtime inputs over unrelated
+        # zero-argument observations, but do not remove any executable option.
+        # Every entry is checked and paginated rather than truncated.
+        candidates.sort(key=lambda item: (
+            0 if item[3] else 1,
+            str(item[1].get("name") or ""),
+            str(item[1].get("owner") or ""),
+            str(item[0]),
+        ))
+        for offset in range(0, len(candidates), PAGE_SIZE):
+            page = candidates[offset:offset + PAGE_SIZE]
+            index = {
+                "s" + str(i): (ref, row)
+                for i, (ref, row, _receivers, _args) in enumerate(page)
+            }
+            selectable = [*index]
+            if offset + PAGE_SIZE < len(candidates):
+                selectable.append("next_page")
+            chosen = self.ask(
+                "rule_runtime_typed_api_page", purpose,
+                {"symbol": {"type": "string", "enum": selectable}},
+                typed_candidates=[{
+                    "id": f"s{i}",
+                    "symbol_ref": ref,
+                    "owner": row["owner"],
+                    "name": row.get("name"),
+                    "returns": row.get("return_type"),
+                    "receivers": [{
+                        "value_ref": value, "type": active[value]["type"],
+                        "source": runtime_names.get(value, ""),
+                    } for value in receivers],
+                    "arguments": [[{
+                        "value_ref": value, "type": active[value]["type"],
+                        "source": runtime_names.get(value, ""),
+                    } for value in choices] for choices in arguments],
+                } for i, (ref, row, receivers, arguments) in enumerate(page)],
+                remaining=len(candidates) - offset - len(page),
+                instruction=(
+                    "Select an existing inspected runtime method or field "
+                    "whose declared argument types and return value implement "
+                    "the original condition. Select next_page to inspect "
+                    "other candidates. No invented API names or Java code."
+                ),
+            )["symbol"]
+            if chosen != "next_page":
+                return index[chosen]
+        return None
 
     def _source_query_allowed(self, row):
         """Inspect a pinned source object without reopening callback discovery."""

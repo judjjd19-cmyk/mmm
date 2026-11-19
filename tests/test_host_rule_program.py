@@ -555,3 +555,158 @@ def test_impossible_observation_aborts_after_three_identical_failures():
             "Live boolean inventory condition", expected="boolean",
             require_grounded=True)
     assert counts["operations"] < 10
+
+
+
+def test_typed_runtime_api_fallback_finds_checked_collection_membership_when_prose_search_misses():
+    """A source-bound Set/Map/long must be exposed by ABI, not query synonyms."""
+    from minecraft_mod_ai.host_rule_program import RuleProgram
+    from minecraft_mod_ai.host_rule_author import RuleAuthor
+
+    symbols = {
+        "java.lang.Object": {"kind": "CLASS", "owner": "java.lang.Object", "access": 1},
+        "java.util.Set": {"kind": "CLASS", "owner": "java.util.Set", "access": 0x601},
+        "java.util.Map": {"kind": "CLASS", "owner": "java.util.Map", "access": 0x601},
+        "set_contains": {
+            "kind": "METHOD", "owner": "java.util.Set", "name": "contains",
+            "parameters": ["java.lang.Object"], "return_type": "boolean", "access": 1,
+        },
+        "map_contains": {
+            "kind": "METHOD", "owner": "java.util.Map", "name": "containsKey",
+            "parameters": ["java.lang.Object"], "return_type": "boolean", "access": 1,
+        },
+        "set_clear": {
+            "kind": "METHOD", "owner": "java.util.Set", "name": "clear",
+            "parameters": [], "return_type": "void", "access": 1,
+        },
+    }
+    parameters = [
+        {"name": "game_time", "type": "long"},
+        {"name": "starts", "type": "java.util.Set"},
+        {"name": "crops", "type": "java.util.Map"},
+    ]
+    behavior = {
+        "behavior_id": "typed-source", "state_reads": [], "state_writes": [],
+    }
+    program = RuleProgram(
+        symbols, parameters, behavior, owner="example.Bridge",
+        target_path="src/main/java/example/Bridge.java",
+    )
+    program.behavior["runtime_source_values"] = dict(zip(
+        ("game_time", "season_start_times", "crop_season_map"),
+        program.inputs, strict=True,
+    ))
+    requests = []
+
+    class Router:
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            requests.append(data_name)
+            if data_name == "rule_api_query":
+                # Reproduces the actual small-model output in production #29.
+                return {"query": "Evaluate season_start_times membership and crop_season_map lookup"}
+            if data_name == "rule_runtime_typed_api_page":
+                import json
+                rows = json.loads(messages[-1]["content"])["typed_candidates"]
+                assert not any(row["name"] == "clear" for row in rows)
+                actual = next(row for row in rows if row["symbol_ref"] == "set_contains")
+                assert actual["arguments"][0]
+                assert "game_time" in {value["source"] for value in actual["arguments"][0]}
+                return {"symbol": actual["id"]}
+            raise AssertionError(f"unexpected decision {data_name}")
+
+    author = RuleAuthor(Router(), program)
+    ref, row = author.symbol("An original calendar membership condition", "METHOD")
+    assert ref == "set_contains" and row["name"] == "contains"
+    assert requests.count("rule_api_query") == 3
+    assert requests[-1] == "rule_runtime_typed_api_page"
+
+    # The ordinary compiler still owns all Java ABI/type checks and the source
+    # dependency. A long is boxed to the actual Object parameter of contains.
+    predicate = program.value("call", [program.inputs[1], program.inputs[0]], symbol_ref=ref)
+    assert program.kind(predicate) == "boolean"
+    assert author._runtime_grounded(predicate)
+    assert "contains" in program.source(predicate)
+
+
+def test_typed_runtime_api_fallback_never_forges_an_unbound_receiver():
+    from minecraft_mod_ai.host_rule_program import RuleProgram
+    from minecraft_mod_ai.host_rule_author import RuleAuthor
+
+    symbols = {
+        "example.Hidden": {"kind": "CLASS", "owner": "example.Hidden", "access": 1},
+        "secret": {"kind": "METHOD", "owner": "example.Hidden", "name": "contains",
+                   "access": 1, "parameters": ["java.lang.Object"],
+                   "return_type": "boolean"},
+    }
+    program = RuleProgram(
+        symbols, [{"name": "clock", "type": "long"}],
+        {"behavior_id": "missing-real-receiver", "state_reads": [], "state_writes": []},
+        owner="example.Bridge", target_path="src/main/java/example/Bridge.java",
+    )
+    program.behavior["runtime_source_values"] = {"clock": program.inputs[0]}
+    author = RuleAuthor(None, program)
+    assert author._typed_runtime_symbol("Requires an actual receiver", "METHOD") is None
+
+
+
+def test_rule_predicate_composes_from_bound_collection_and_numeric_inputs_without_textual_api_match():
+    """Run the real RuleAuthor.value + JavaOperations, not just a menu lookup."""
+    from minecraft_mod_ai.host_rule_program import RuleProgram
+    from minecraft_mod_ai.host_rule_author import RuleAuthor
+
+    symbols = {
+        "java.lang.Object": {"kind": "CLASS", "owner": "java.lang.Object", "access": 1},
+        "java.util.Set": {"kind": "CLASS", "owner": "java.util.Set", "access": 0x601},
+        "java.util.Map": {"kind": "CLASS", "owner": "java.util.Map", "access": 0x601},
+        "set_membership": {
+            "kind": "METHOD", "owner": "java.util.Set", "name": "contains",
+            "parameters": ["java.lang.Object"], "return_type": "boolean", "access": 1,
+        },
+    }
+    program = RuleProgram(
+        symbols, [
+            {"name": "gameClock", "type": "long"},
+            {"name": "dateSet", "type": "java.util.Set"},
+            {"name": "classifications", "type": "java.util.Map"},
+        ], {
+            "behavior_id": "generic-calendar", "state_reads": [], "state_writes": [],
+        },
+        owner="example.Bridge", target_path="src/main/java/example/Bridge.java",
+    )
+    program.behavior["runtime_source_values"] = dict(zip(
+        ("game_clock", "date_set", "classifications"),
+        program.inputs, strict=True,
+    ))
+    choices = []
+
+    class Router:
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            choices.append(data_name)
+            import json
+            task = json.loads(messages[-1]["content"])
+            if data_name == "rule_value_operation":
+                return {"operation": "use" if task["value_count"] > 3 else "call"}
+            if data_name == "rule_api_query":
+                return {"query": "calendar boundary membership"}
+            if data_name == "rule_runtime_typed_api_page":
+                option = next(x for x in task["typed_candidates"]
+                              if x["symbol_ref"] == "set_membership")
+                return {"symbol": option["id"]}
+            if data_name == "rule_operand":
+                target = task.get("expected_type")
+                if target == "java.util.Set":
+                    return {"value_ref": program.inputs[1]}
+                if target == "java.lang.Object":
+                    return {"value_ref": program.inputs[0]}
+                return {"value_ref": "v3"}
+            raise AssertionError(data_name)
+
+    authored = RuleAuthor(Router(), program)
+    result = authored.value("Check the actual date membership",
+                            expected="boolean", require_grounded=True)
+    assert program.kind(result) == "boolean"
+    assert authored._runtime_grounded(result)
+    assert ".contains(((java.lang.Object)" in program.declarations()
+    assert choices.count("rule_api_query") == 3
+    assert choices.count("rule_runtime_typed_api_page") == 1
+    assert choices[-1] == "rule_operand"
