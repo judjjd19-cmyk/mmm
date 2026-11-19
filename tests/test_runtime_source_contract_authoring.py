@@ -258,3 +258,25 @@ def test_final_source_rejects_deleted_or_replaced_live_clock_after_repair():
     assert disconnected != source
     with pytest.raises(ValueError, match="CLOCK_CONSUMER_DISCONNECTED"):
         verify_materialized_runtime_values(disconnected, [b], **kwargs)
+
+
+def test_inferred_source_type_and_original_receipt_replay_without_new_inference():
+    """Restart must not require the old caller's unspecified Java type again."""
+    from minecraft_mod_ai.source_runtime_values import plan_runtime_value
+
+    original = _run(ContractRouter("immutable_map"))
+    class NeverInfer:
+        def generate_structured_data(self, *args, **kwargs):
+            raise AssertionError("A validated source receipt is reusable")
+    b = _behavior()
+    again = plan_runtime_value(
+        NeverInfer(), behavior=b, source_name="configured_boundaries",
+        callback_params=[{"name": "world", "type": "example.World"}],
+        binding={"binding": "world_state",
+                 "semantic_status": "host_classified_unbound_read",
+                 "original_name": "configured_boundaries"},
+        source_records=_source_records(), symbols=_symbols(),
+        strict_source=True, allow_source_authoring=True,
+        required_java_type=None, prior_plan=original,
+    )
+    assert again == original
