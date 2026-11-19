@@ -280,3 +280,56 @@ def test_inferred_source_type_and_original_receipt_replay_without_new_inference(
         required_java_type=None, prior_plan=original,
     )
     assert again == original
+
+
+def test_sampled_policy_rejects_unrelated_long_even_if_type_correct(monkeypatch):
+    """A numeric counter cannot impersonate a checked in-game clock."""
+    from minecraft_mod_ai import host_callback_body
+    from minecraft_mod_ai import host_native_occurrence_predicate
+    monkeypatch.setattr(
+        host_native_occurrence_predicate,
+        "predicate_from_scoped_messages", lambda *_args: None,
+    )
+    monkeypatch.setattr(host_callback_body, "_validate_state", lambda *_args: None)
+    monkeypatch.setattr(
+        host_callback_body, "validate_generated_java_source",
+        lambda source, *_args: source,
+    )
+    class Select:
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            assert "_bound_clock_pair" in data_name
+            assert parameters["properties"]["time_id"]["enum"] == [
+                "inspectedClock", "SOURCE_REQUIRED",
+            ]
+            return {"schedule_id": "policy", "time_id": "inspectedClock"}
+
+    schedule = {
+        "name": "policy", "observation": "configured_boundaries",
+        "type": "java.util.Map", "source_contract": CLOCK_SCHEDULE_CONTRACT,
+        "clock_dependency": "inspected_game_clock_required",
+        "key_types": {"cycle_ticks": "long",
+                      "start_offsets": "java.util.List"},
+    }
+    actual_clock = {
+        "name": "inspectedClock", "observation": "__mmmSampledClock",
+        "type": "long", "producer_value_ref": "inspected-clock:verified",
+        "sampled_clock_for": ["configured_boundaries"],
+    }
+    unrelated_clock = {
+        "name": "otherCounter", "observation": "inventory_total",
+        "type": "long", "producer_value_ref": "some-other-source",
+    }
+    body = host_callback_body._author_predicate(
+        Select(), [], "check",
+        {
+            "prefix": "private boolean check(java.util.Map policy, long inspectedClock, long otherCounter) {\n",
+            "suffix": "\n}",
+            "host_behavior_contract": _behavior(),
+            "host_runtime_value_inputs": [
+                schedule, unrelated_clock, actual_clock,
+            ],
+        },
+        {}, [], None,
+    )
+    assert "floorMod(inspectedClock," in body
+    assert "otherCounter" not in body.split("return ", 1)[1].split(";")[0]
