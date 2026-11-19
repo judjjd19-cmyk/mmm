@@ -142,6 +142,13 @@ class RuleProgram:
                            purpose=purpose)
 
     def value(self, op, refs=(), *, purpose="", **attrs):
+        # The guard must run BEFORE DAG reuse: a replayed pre-fix tautology
+        # must not be accepted merely because its node ID already exists.
+        if (op == "binary" and len(refs) == 2 and refs[0] == refs[1]
+                and attrs.get("operator") in {
+                    "==", "!=", "<", "<=", ">", ">=", "&&", "||",
+                }):
+            raise ValueError("RULE_SEMANTIC_IDENTITY_EXPRESSION_FORBIDDEN")
         # Pure rule expressions are DAG nodes, not a counter of model
         # attempts. Re-authoring an identical operation with identical inputs
         # cannot manufacture new progress toward the original requirement.
@@ -189,11 +196,6 @@ class RuleProgram:
                       + ").spliterator(), false).anyMatch("
                       "__mmmEntity -> __mmmEntity instanceof " + entity + ")")
         elif op in {"binary", "unary", "array_get", "array_length", "cast", "ternary"}:
-            if (op == "binary" and len(refs) == 2 and refs[0] == refs[1]
-                    and attrs.get("operator") in {
-                        "==", "!=", "<", "<=", ">", ">=", "&&", "||",
-                    }):
-                raise ValueError("RULE_SEMANTIC_IDENTITY_EXPRESSION_FORBIDDEN")
             required = {"binary": {"operator"}, "unary": {"operator"}, "cast": {"type_ref"}}.get(op, set())
             if set(attrs) != required:
                 raise ValueError("RULE_OPERATOR_FIELDS")
