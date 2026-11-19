@@ -44,7 +44,7 @@ def execute_source_work_dag(
     if not isinstance(tasks, list) or not tasks:
         raise ValueError("SOURCE_WORK_GRAPH_TASKS_REQUIRED")
     records: dict[str, dict[str, Any]] = {}
-    saved = accepted or {}
+    saved = accepted if accepted is not None else {}
     if not isinstance(saved, Mapping):
         raise ValueError("SOURCE_WORK_ACCEPTED_RECEIPTS_INVALID")
     seen: set[str] = set()
@@ -74,16 +74,29 @@ def execute_source_work_dag(
             "dependencies": {dep: records[dep]["result_sha256"] for dep in deps},
         }, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()
         prior = saved.get(identity)
-        if isinstance(prior, Mapping) and prior.get("input_sha256") == digest:
-            if (prior.get("runtime_verified") is False
-                    and prior.get("status") in {"verified_abi", "source_materialized"}
-                    and isinstance(prior.get("result"), Mapping)):
-                check = hashlib.sha256(json.dumps(
-                    prior["result"], sort_keys=True, ensure_ascii=False, default=str
-                ).encode()).hexdigest()
-                if check == prior.get("result_sha256"):
-                    records[identity] = deepcopy(dict(prior))
-                    continue
+        expected_status = (
+            "source_materialized" if kind == "runtime_producer" else "verified_abi")
+        # The input/output hashes alone cannot defend an already-accepted
+        # source-work receipt from field drift on checkpoint replay. Bind the
+        # saved row's exact job ID, executor kind and stage to this graph task.
+        expected_fields = {
+            "task_id", "kind", "input_sha256", "result",
+            "result_sha256", "status", "runtime_verified",
+        }
+        if (isinstance(prior, Mapping)
+                and set(prior) == expected_fields
+                and prior.get("task_id") == identity
+                and prior.get("kind") == kind
+                and prior.get("status") == expected_status
+                and prior.get("input_sha256") == digest
+                and prior.get("runtime_verified") is False
+                and isinstance(prior.get("result"), Mapping)):
+            check = hashlib.sha256(json.dumps(
+                prior["result"], sort_keys=True, ensure_ascii=False, default=str
+            ).encode()).hexdigest()
+            if check == prior.get("result_sha256"):
+                records[identity] = deepcopy(dict(prior))
+                continue
         handler = executors.get(kind)
         if not callable(handler):
             raise SourceWorkExecutionBlocked(identity, "NO_EXECUTABLE_SOURCE_BACKEND")
@@ -322,17 +335,29 @@ def _source_member_has_semantic_evidence(source_name, member, source_quote=""):
     wanted = normalize_clock(wanted)
     member_words = normalize_clock(member_words)
     import re
-    links = re.finditer(
+    links = list(re.finditer(
         r"(?i)\b(?:from|using|via|based\s+on|derived\s+from|"
         r"computed\s+from|sourced\s+from)\b|"
         r"(?:에서|기반으로|사용하여|활용하여)",
         quote,
-    )
-    for link in links:
-        result_words = normalize_clock(
-            observation_words(quote[:link.start()]))
-        dependency_words = normalize_clock(
-            observation_words(quote[link.end():]))
+    ))
+    # A relationship belongs to ONE bounded original-source clause. Prior
+    # code considered the entire quote preceding/following every connector,
+    # so "hunger from food. weather from game time" falsely licensed a
+    # game-time getter as a producer of hunger.
+    for ordinal, link in enumerate(links):
+        previous_link_end = links[ordinal - 1].end() if ordinal else 0
+        next_link_start = (links[ordinal + 1].start()
+                           if ordinal + 1 < len(links) else len(quote))
+        before = quote[previous_link_end:link.start()]
+        after = quote[link.end():next_link_start]
+        # Punctuation or newline opens an independent source clause.
+        # Semicolons and commas are treated as boundaries, not connective
+        # evidence between unrelated game systems.
+        before = re.split(r"[.;!?\n,]", before)[-1]
+        after = re.split(r"[.;!?\n,]", after)[0]
+        result_words = normalize_clock(observation_words(before))
+        dependency_words = normalize_clock(observation_words(after))
         if wanted <= result_words and member_words <= dependency_words:
             return True
     return False
@@ -493,8 +518,24 @@ def _author_new_checked_producer(
         # evidence (or a separately materialized typed policy upstream).
         stated = str(graph.get("original_source_quote") or "")
         stated = re.sub(r"(?<=\d),(?=\d{3}(?:\D|$))", "", stated)
-        stated_numbers = set(re.findall(
-            r"(?<![\w.])[0-9]+(?:\.[0-9]+)?(?![\w.])", stated))
+        from .host_rule_provenance import observation_words
+        wanted_words = observation_words(graph.get("source_name") or "")
+        # A numeral elsewhere in the user's feature is NOT a clock divisor.
+        # Bind it to the original clause that names this source and its
+        # inspected live observation. The model cannot borrow a reward
+        # amount from another mechanic to invent timing arithmetic.
+        stated_numbers: set[str] = set()
+        for clause in re.split(r"[.;!?\n,]", stated):
+            if (wanted_words
+                    and wanted_words <= observation_words(clause)
+                    and any(_source_member_has_semantic_evidence(
+                        str(graph.get("source_name") or ""),
+                        row.get("member"), clause,
+                    ) for row in api.values())):
+                stated_numbers.update(re.findall(
+                    r"(?<![\w.])[0-9]+(?:\.[0-9]+)?(?![\w.])",
+                    clause,
+                ))
         seen: set[str] = set()
         visited = [root]
         live_refs: set[str] = set()

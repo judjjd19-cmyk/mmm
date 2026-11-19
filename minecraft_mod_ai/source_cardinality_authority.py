@@ -19,16 +19,15 @@ def source_owned_record_limit(original_source: str) -> int:
     # Unicode words cover Korean as well as English without silently equating
     # token count to the model's own estimated number of implementations.
     tokens = re.findall(r"[^\W_]+", original_source, re.UNICODE)
-    numeric = [
-        int(token) for token in tokens
-        if token.isdecimal() and len(token) <= 6
-    ]
-    explicit = max((n for n in numeric if n <= _MAX_SINGLE_CONCERN_RECORDS),
-                   default=0)
-    # Use a generous upper bound for the text's independently describable
-    # concepts, not a mandatory target to fill. This is only a safety limit.
+    # A bare number in the original source is NOT a requested record count.
+    # It may be a time, reward, item durability, serial number or game version.
+    # The old max(numeric) gate let an unrelated "serial number 900" authorize
+    # hundreds of 9B plan completions for a ONE-item request.
+    # A large enumerated workload needs separately proven source-owned records
+    # (or a partition into independently bounded requirements); a free-text
+    # numeral cannot expand this per-concern authoring budget.
     return min(_MAX_SINGLE_CONCERN_RECORDS, max(
-        PLANNER_CONCERN_MAX_RECORDS, len(tokens) * 2, explicit))
+        PLANNER_CONCERN_MAX_RECORDS, len(tokens) * 2))
 
 
 def validate_source_record_total(
