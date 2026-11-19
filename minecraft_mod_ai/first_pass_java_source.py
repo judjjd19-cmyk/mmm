@@ -999,7 +999,24 @@ def compose_first_pass_java(
                         current_plans = {
                             slot["source_name"]: dict(slot["plan"])
                             for slot in value_slots
+                            if not slot.get("derived_runtime_dependency")
                         }
+                        # An internal clock has its own checked ABI but it is
+                        # not an extra user-authored read. Preserve its plan
+                        # separately for compiled-source verification/replay.
+                        internal = {
+                            slot["source_name"]: dict(slot["plan"])
+                            for slot in value_slots
+                            if slot.get("derived_runtime_dependency")
+                        }
+                        if internal:
+                            derived_plans = state.setdefault(
+                                "derived_runtime_source_plans", {})
+                            if (behavior_id in derived_plans
+                                    and derived_plans[behavior_id] != internal):
+                                raise ValueError(
+                                    "SOURCE_DERIVED_CLOCK_PLAN_DRIFT")
+                            derived_plans[behavior_id] = internal
                         if behavior_id in plans and plans[behavior_id] != current_plans:
                             raise ValueError("SOURCE_RUNTIME_VALUE_WORK_PLAN_DRIFT")
                         plans[behavior_id] = current_plans
