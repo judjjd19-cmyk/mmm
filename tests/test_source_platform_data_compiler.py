@@ -209,6 +209,7 @@ def test_model_is_not_queried_on_source_selection_or_existing_data():
 def test_fixed_scalar_decoder_rejects_child_nodes_before_model_completion():
     """The model cannot provide nested nodes for an already-selected scalar ABI."""
     from minecraft_mod_ai.fixed_template_generation import _validate_native_arguments
+    from minecraft_mod_ai.structured_output import StructuredOutputValidationError
 
     class CheckedScalar:
         def generate_structured_data(self, role, messages, *, data_name, parameters):
@@ -219,7 +220,7 @@ def test_fixed_scalar_decoder_rejects_child_nodes_before_model_completion():
             assert parameters["properties"]["has_more"] == {
                 "type": "boolean", "const": False,
             }
-            with pytest.raises(ValueError):
+            with pytest.raises(StructuredOutputValidationError):
                 _validate_native_arguments({
                     "root_kind": "string",
                     "root_text": "some value",
