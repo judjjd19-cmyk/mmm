@@ -3,10 +3,10 @@
 A 160-character decoder field is NOT evidence that a gameplay instruction
 ended at 160 characters. Its canonical source field can hold up to 512. If
 a bounded page ends with an unfinished clause near its transport boundary,
-the host requests only a bounded SUFFIX, appends it to the exact original
-bytes, revalidates against the canonical schema, and checkpoint-publishes
-the complete record. The model cannot rewrite, shorten, reorder or replace
-already accepted requirements or row identities.
+the host restores only an unambiguous suffix that is present byte-for-byte
+in the original user source. A model-generated paraphrase or contradictory
+suffix is never accepted as semantic proof. The host revalidates the canonical
+schema and checkpoint-publishes only the fully assembled record.
 """
 from __future__ import annotations
 

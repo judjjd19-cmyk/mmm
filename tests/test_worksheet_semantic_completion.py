@@ -51,32 +51,27 @@ def test_model_transport_and_canonical_acceptance_are_distinct():
     Draft202012Validator(c).validate(row)
 
 
-def test_unfinished_bound_field_gets_only_a_source_preserving_tail(monkeypatch):
+def test_unfinished_bound_field_uses_exact_original_bytes_without_llm(monkeypatch):
     from minecraft_mod_ai import fixed_template_generation
 
     prefix = "A" * 160
-    calls = []
-    def generate(router, role, messages, *, response_schema, **kwargs):
-        del router
-        calls.append((role, messages, kwargs))
-        assert response_schema["properties"]["tail"]["maxLength"] == 352
-        assert kwargs["enable_tools"] is False
-        assert prefix in messages[-1]["content"]
-        assert "Implement a consistent world interaction" in messages[-1]["content"]
-        return {"tail": " completes the transaction."}
-
-    monkeypatch.setattr(fixed_template_generation,
-                        "generate_fixed_template_value", generate)
+    original_user_source = prefix + " completes the transaction."
+    def refuse(*args, **kwargs):
+        raise AssertionError("Exact original-source restoration needs no model")
+    monkeypatch.setattr(
+        fixed_template_generation, "generate_fixed_template_value", refuse,
+    )
+    request = _request()
+    request.feature = {"source_span": {"text": original_user_source}}
     pages = [(3, _page())]
     original = [{"commit": prefix}]
     results = [(3, {"atomic_mutations": deepcopy(original)})]
     rows, projected = complete_saturated_concern_rows(
-        _request(), "atomic_mutations", pages, original, results,
+        request, "atomic_mutations", pages, original, results,
     )
-    assert rows == [{"commit": prefix + " completes the transaction."}]
+    assert rows == [{"commit": original_user_source}]
     assert projected[0][1]["atomic_mutations"] == rows
     assert results[0][1]["atomic_mutations"] == original
-    assert len(calls) == 1
 
 
 def test_finished_and_non_saturated_values_have_zero_extra_model_calls(monkeypatch):
@@ -105,7 +100,7 @@ def test_incomplete_tail_is_rejected_without_mutating_original(monkeypatch):
     )
     before = [{"commit": "A"*160}]
     checkpoint_page = [(2, {"atomic_mutations": deepcopy(before)})]
-    with pytest.raises(ValueError, match="CONTINUATION_UNFINISHED"):
+    with pytest.raises(ValueError, match="ORIGINAL_CONTINUATION_UNPROVEN"):
         complete_saturated_concern_rows(
             _request(), "atomic_mutations", [(2, _page())],
             before, checkpoint_page,
@@ -133,3 +128,36 @@ def test_immutable_abi_fields_are_never_reauthored(monkeypatch):
     )
     assert copied == rows
     assert results[0][1]["entry_points"] == rows
+
+
+def test_source_owned_verbatim_tail_rejects_keyword_preserving_contradiction():
+    from minecraft_mod_ai.worksheet_semantic_completion import (
+        _require_source_anchored_tail,
+    )
+    with pytest.raises(ValueError, match="TAIL_NOT_IN_ORIGINAL_SOURCE"):
+        _require_source_anchored_tail(
+            "Never spawn monsters. Keep mobs disabled.",
+            "Never spawn monsters", " and spawn monsters.",
+        )
+
+
+def test_ambiguous_original_continuation_is_never_guessed():
+    from minecraft_mod_ai.worksheet_semantic_completion import (
+        _exact_original_continuation,
+    )
+    with pytest.raises(ValueError, match="ORIGINAL_CONTINUATION_UNPROVEN"):
+        _exact_original_continuation(
+            "A"*160 + " one. " + "A"*160 + " two.",
+            "A"*160, 512,
+        )
+
+
+def test_unchanged_source_prefix_must_be_contiguous_not_shared_vocabulary():
+    from minecraft_mod_ai.worksheet_semantic_completion import (
+        _require_source_anchored_tail,
+    )
+    with pytest.raises(ValueError, match="TAIL_NOT_IN_ORIGINAL_SOURCE"):
+        _require_source_anchored_tail(
+            "Check the inventory and commit the transaction safely.",
+            "Check inventory, ", "commit the transaction safely.",
+        )

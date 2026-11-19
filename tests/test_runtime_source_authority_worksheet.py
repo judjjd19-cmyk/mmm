@@ -108,3 +108,39 @@ def test_dynamic_current_stamina_stays_blocked_even_with_named_resource():
             symbols={}, strict_source=True, allow_source_authoring=True,
             required_java_type="long",
         )
+
+
+
+def test_dynamic_energy_not_static_even_if_effects_hide_actual_state_name():
+    behavior = {
+        "behavior_id": "energy-drain", "requirement_id": "req-one",
+        "source_quote": (
+            "Each game tick energy must decrease while running, "
+            "even though energy settings exist."
+        ),
+        "intent": "Show current energy",
+        "effects": "Decrease this counter during every tick.",
+        "runtime_state_reads": ["energy"],
+        "runtime_state_writes": [],
+    }
+    # Model-authored 'configuration' and missing write MUST NOT override
+    # explicitly changing original user state.
+    assert not explicitly_owned_design_data(
+        behavior, "energy", None,
+        _record("Energy settings for the original feature"),
+    )
+
+
+def test_original_cyclic_boundary_policy_can_be_static_without_gameplay_probe():
+    behavior = {
+        "behavior_id": "boundary-contract", "requirement_id": "req-one",
+        "source_quote": "Change game behavior repeatedly at distinct boundaries.",
+        "intent": "Store original boundary policy",
+        "effects": "Run the next scripted action",
+        "runtime_state_reads": ["configured_boundaries"],
+        "runtime_state_writes": [],
+    }
+    assert explicitly_owned_design_data(
+        behavior, "configured_boundaries", None,
+        _record("Store configured boundaries policy", kind="registry"),
+    )

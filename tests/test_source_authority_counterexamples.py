@@ -137,7 +137,7 @@ def test_unpinned_unrelated_boolean_cannot_replace_stamina_predicate():
 
 
 def test_model_only_action_suffix_cannot_become_accepted_gameplay():
-    with pytest.raises(ValueError, match="TAIL_UNGROUNDED_SOURCE_WORDS"):
+    with pytest.raises(ValueError, match="TAIL_NOT_IN_ORIGINAL_SOURCE"):
         _require_source_anchored_tail(
             "Implement player inventory changes only.",
             "Check the inventory and commit the requested change",
@@ -148,7 +148,7 @@ def test_model_only_action_suffix_cannot_become_accepted_gameplay():
 def test_source_grounded_suffix_preserves_a_known_original_action():
     _require_source_anchored_tail(
         "Check the inventory and commit the transaction safely.",
-        "Check inventory, ",
+        "Check the inventory and ",
         "commit the transaction safely.",
     )
 
