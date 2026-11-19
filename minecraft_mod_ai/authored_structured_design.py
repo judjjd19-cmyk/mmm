@@ -466,13 +466,19 @@ def _generate_concern_additional_record_total(
     from .planning_section_dependencies import SECTION_DEPENDENCIES
     from .task_template_catalog import load_record_template
 
+    from .source_cardinality_authority import (
+        source_owned_record_limit, validate_source_record_total,
+    )
+    source_request = str(original_source_text or prompt).strip()
+    max_records = source_owned_record_limit(source_request)
+    digits = len(str(max_records))
     schema = {
         "type": "object",
         "properties": {
             "additional_records": {
                 "type": "string",
-                "pattern": r"^(0|[1-9][0-9]{0,17})$",
-                "maxLength": 18,
+                "pattern": r"^(0|[1-9][0-9]{0," + str(digits - 1) + r"})$",
+                "maxLength": digits,
             },
         },
         "required": ["additional_records"],
@@ -490,7 +496,6 @@ def _generate_concern_additional_record_total(
     # The model-authored feature summary is not the authority for extra
     # user-requested work. Count candidate concern rows from original source
     # and already accepted canonical records, never from a paraphrased feature.
-    source_request = str(original_source_text or prompt).strip()
     evidence = {
         "source_request": source_request,
         "section": section,
@@ -536,7 +541,9 @@ def _generate_concern_additional_record_total(
         description=f"Freeze finite source-owned cardinality for {section}.{concern}.",
     )
     Draft202012Validator(schema).validate(answer)
-    return int(answer["additional_records"])
+    return validate_source_record_total(
+        source_request, int(answer["additional_records"]),
+        existing_count=len(first_rows))
 
 
 def _reconcile_duplicate_concern_continuation(
@@ -1982,6 +1989,11 @@ def _batched_concern_additional_record_totals(
         if key in request.completed
     }
     source_request = _feature_original_source_text(request.feature) or request.prompt
+    from .source_cardinality_authority import (
+        source_owned_record_limit, validate_source_record_total,
+    )
+    max_records = source_owned_record_limit(source_request)
+    digits = len(str(max_records))
     totals: dict[str, int] = {}
     # Three short independent counts fit the same small-model decoder budget
     # without handing it a whole worksheet. No cardinality limit is imposed on
@@ -2003,8 +2015,9 @@ def _batched_concern_additional_record_totals(
         schema = {
             "type": "object",
             "properties": {
-                name: {"type": "string", "pattern": r"^(0|[1-9][0-9]{0,17})$",
-                       "maxLength": 18}
+                name: {"type": "string",
+                       "pattern": r"^(0|[1-9][0-9]{0," + str(digits - 1) + r"})$",
+                       "maxLength": digits}
                 for name in names
             },
             "required": names,
@@ -2051,6 +2064,10 @@ def _batched_concern_additional_record_totals(
                 request.checkpoint.save_request_design_stage(
                     request.feature, request.shared_state_variables, stage,
                     evidence, selected)
+        for name in names:
+            validate_source_record_total(
+                source_request, selected[name],
+                existing_count=len(initial[name][0]))
         totals.update(selected)
     return totals
 
