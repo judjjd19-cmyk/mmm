@@ -322,17 +322,29 @@ def _source_member_has_semantic_evidence(source_name, member, source_quote=""):
     wanted = normalize_clock(wanted)
     member_words = normalize_clock(member_words)
     import re
-    links = re.finditer(
+    links = list(re.finditer(
         r"(?i)\b(?:from|using|via|based\s+on|derived\s+from|"
         r"computed\s+from|sourced\s+from)\b|"
         r"(?:에서|기반으로|사용하여|활용하여)",
         quote,
-    )
-    for link in links:
-        result_words = normalize_clock(
-            observation_words(quote[:link.start()]))
-        dependency_words = normalize_clock(
-            observation_words(quote[link.end():]))
+    ))
+    # A relationship belongs to ONE bounded original-source clause. Prior
+    # code considered the entire quote preceding/following every connector,
+    # so "hunger from food. weather from game time" falsely licensed a
+    # game-time getter as a producer of hunger.
+    for ordinal, link in enumerate(links):
+        previous_link_end = links[ordinal - 1].end() if ordinal else 0
+        next_link_start = (links[ordinal + 1].start()
+                           if ordinal + 1 < len(links) else len(quote))
+        before = quote[previous_link_end:link.start()]
+        after = quote[link.end():next_link_start]
+        # Punctuation or newline opens an independent source clause.
+        # Semicolons and commas are treated as boundaries, not connective
+        # evidence between unrelated game systems.
+        before = re.split(r"[.;!?\n,]", before)[-1]
+        after = re.split(r"[.;!?\n,]", after)[0]
+        result_words = normalize_clock(observation_words(before))
+        dependency_words = normalize_clock(observation_words(after))
         if wanted <= result_words and member_words <= dependency_words:
             return True
     return False
