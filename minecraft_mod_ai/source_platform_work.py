@@ -108,8 +108,19 @@ def source_platform_work(plan, adapter, *, deterministic_kinds=None) -> tuple[So
     work = []
     for concern in ("assets", "data_resources", "displayed_state", "registries"):
         ref = "resources_and_ui." + concern
-        if not rows.get(concern) or ref in covered or any(
-            production_backend_is_supported(kinds, kind) and platform_coverable_refs(kind, (ref,))
+        if not rows.get(concern):
+            continue
+        # A typed module's concern-wide "covers" declaration is NOT proof
+        # that *each* data resource's value, bytes and source identity were
+        # materialized. One item/registry generator may discharge exactly one
+        # row while leaving another completely unimplemented. Inspect the
+        # per-row content fact receipt before suppressing independent work.
+        if concern == "data_resources":
+            if len(proven_data) == len(rows[concern]):
+                continue
+        elif ref in covered or any(
+            production_backend_is_supported(kinds, kind)
+            and platform_coverable_refs(kind, (ref,))
             for kind in PLATFORM_KINDS
         ):
             continue
