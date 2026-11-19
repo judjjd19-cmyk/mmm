@@ -36,7 +36,11 @@ def test_source_owned_runtime_producer_work_reaches_typed_handler(monkeypatch, m
         "behavior_id": "generic_ship_work", "intent": "Operate a world vehicle",
         "trigger": "Vehicle construction condition is satisfied",
         "effects": "Change the vehicle's state",
-        "source_quote": "Build a vehicle and use it to travel",
+        "source_quote": (
+            "Build a vehicle only when selected_section >= required_limit"
+            + (" and selected_section <= maximum_section" if compound else "")
+            + ", then use it to travel"
+        ),
         "runtime_state_reads": ["selected_section", "required_limit", *(["maximum_section"] if compound else [])],
         "state_writes": ["section"],
     }
