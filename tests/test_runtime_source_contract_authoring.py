@@ -422,3 +422,53 @@ def test_untyped_original_clock_policy_without_worksheet_needs_real_time_input()
         source_requirement_id=b["requirement_id"],
         original_source_quote=b["source_quote"], source_records=[],
     )
+
+
+
+@pytest.mark.parametrize("format_name", ["immutable_map", "cyclic_tick_schedule"])
+def test_two_behaviors_sharing_original_source_reuse_one_consistent_value(format_name):
+    """Independent callbacks may not infer contradictory calendars/registries."""
+    router = ContractRouter(format_name)
+    original = _behavior()
+    another = {
+        **_behavior(),
+        "behavior_id": "other-consumer",
+        "intent": "Use the same shared original datum in another event",
+        "trigger": "An independent receiver needs the shared datum",
+        "effects": "Write a different visible effect based on that datum",
+    }
+
+    def run(b):
+        return plan_runtime_value(
+            router, behavior=b, source_name="configured_boundaries",
+            callback_params=[{"name": "world", "type": "example.World"}],
+            source_records=_source_records(), symbols=_symbols(),
+            strict_source=True, allow_source_authoring=True,
+        )
+
+    first, second = run(original), run(another)
+    assert first["expression"] == second["expression"]
+    assert first["java_type"] == second["java_type"]
+    assert first["design_source_receipt"]["source_value_sha256"] == (
+        second["design_source_receipt"]["source_value_sha256"]
+    )
+    assert first["design_source_receipt"]["behavior_id"] != (
+        second["design_source_receipt"]["behavior_id"]
+    )
+    assert first["source_symbol_refs"] != second["source_symbol_refs"]
+    # The consumer-specific source-work execution receipts are distinct.
+    assert first["source_work_receipt"] != second["source_work_receipt"]
+    # Both model operations happen once, not once for each behavior.
+    assert len(router.calls) == 2
+    for b, item in ((original, first), (another, second)):
+        verify_runtime_source_execution_receipt(
+            item, behavior_id=b["behavior_id"],
+            source_name="configured_boundaries",
+        )
+        verify_design_source_receipt(
+            item, behavior_id=b["behavior_id"],
+            source_name="configured_boundaries",
+            source_requirement_id=b["requirement_id"],
+            original_source_quote=b["source_quote"],
+            source_records=_source_records(),
+        )
