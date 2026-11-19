@@ -75,11 +75,14 @@ def _atomic_record_schema_slices(
     *,
     identifier: str,
 ) -> tuple[dict[str, Any], ...]:
-    """Batch up to three small related fields into one bounded model request.
+    """Schema-sized semantic record pages, never a fixed three-field split.
 
-    The 9B model authors a small complete record page rather than answering
-    once per field. The host still proves each closed schema's token ceiling
-    and validates the entire resulting record after every page.
+    The host already proves each candidate page's exact structured-output
+    upper bound. A hard three-field split unnecessarily multiplies model
+    calls for many small fields, without improving the output guarantee.
+    Grow greedily while the *real projected transport schema* stays bounded,
+    cap a page at eight fields (same limit as batched decision authoring),
+    and validate the entire assembled record atomically before checkpoint.
     """
 
     if schema.get("type") != "object":
@@ -101,9 +104,12 @@ def _atomic_record_schema_slices(
     shared = {key: deepcopy(schema[key]) for key in ("$schema", "$defs", "definitions")
               if key in schema}
 
-    # A fixed small limit makes each page tractable even for an inexpensive
-    # local model; no inference is spent asking whether to continue.
-    limit = 3
+    # This is only a computational ceiling on field grouping, not a
+    # gameplay-content limit. Every candidate additionally has to pass the
+    # projected output-token ceiling (including the complete decoder schema).
+    # Source fields and their original order are preserved.
+    from .execution_contract_policy import PLANNER_RECORD_PAGE_OUTPUT_TOKEN_CEILING
+    limit = 8
     pages: list[dict[str, Any]] = []
 
     def make_page(fields: list[str]) -> dict[str, Any]:
@@ -124,7 +130,10 @@ def _atomic_record_schema_slices(
         assert_atomic_model_schema(
             part_schema, surface=f"record page {identifier}: {','.join(fields)}"
         )
-        structured_output_token_ceiling(effective_model_transport_schema(part_schema))
+        structured_output_token_ceiling(
+            effective_model_transport_schema(part_schema),
+            absolute_ceiling=PLANNER_RECORD_PAGE_OUTPUT_TOKEN_CEILING,
+        )
         return part_schema
 
     pending: list[str] = []
