@@ -361,3 +361,65 @@ def test_exact_owned_data_resource_wins_over_unrelated_inspected_getter():
     assert all(not name.startswith(("runtime_producer_atom_",
                                     "runtime_producer_source_class_"))
                for name in router.calls)
+
+
+def test_independent_set_design_data_is_compiled_replayed_and_cannot_duplicate():
+    """The host can materialize read-only Set data without unrelated getters."""
+    from minecraft_mod_ai.host_authored_data_producer import (
+        _compile_typed_design_value,
+    )
+    behavior = _behavior()
+    router = DesignRouter(root_kind="list", nodes=[
+        {"path": "/0", "kind": "integer", "text": "1200"},
+        {"path": "/1", "kind": "integer", "text": "2400"},
+    ])
+    plan = plan_runtime_value(
+        router, behavior=behavior, source_name="phase_table",
+        callback_params=_params(), symbols={}, strict_source=True,
+        allow_source_authoring=True, required_java_type="java.util.Set",
+    )
+    assert plan["java_type"] == "java.util.Set"
+    assert plan["expression"] == "java.util.Set.of(1200L, 2400L)"
+    assert plan["item_types"] == ["long", "long"]
+    assert plan["runtime_verified"] is False
+    verify_runtime_source_execution_receipt(
+        plan, behavior_id="b-design", source_name="phase_table",
+    )
+    verify_design_source_receipt(
+        plan, behavior_id="b-design", source_name="phase_table",
+        source_requirement_id="r-design",
+        original_source_quote=behavior["source_quote"],
+    )
+    with pytest.raises(ValueError, match="DESIGN_DATA_SET_DUPLICATE_ELEMENTS"):
+        _compile_typed_design_value([1200, 1200], "phase_table", "java.util.Set")
+    with pytest.raises(ValueError, match="DESIGN_DATA_SET_SCALAR_REQUIRED"):
+        _compile_typed_design_value([{"invalid": 12}], "phase_table", "java.util.Set")
+
+
+def test_set_design_data_expression_executes_in_real_jvm(tmp_path):
+    if not shutil.which("javac") or not shutil.which("java"):
+        pytest.skip("JDK not installed")
+    from minecraft_mod_ai.host_authored_data_producer import (
+        _compile_typed_design_value,
+    )
+    plan = _compile_typed_design_value([100, 200], "schedule", "java.util.Set")
+    source = (
+        "public class SourceSetProbe {"
+        "public static void main(String[] a) {"
+        "java.util.Set values = " + plan["expression"] + ";"
+        "if (!values.contains(100L) || !values.contains(200L)"
+        " || values.size()!=2) throw new AssertionError();"
+        "}}"
+    )
+    path = tmp_path / "SourceSetProbe.java"
+    path.write_text(source, encoding="utf-8")
+    compiled = subprocess.run(
+        ["javac", "-proc:none", "-d", str(tmp_path), str(path)],
+        capture_output=True, text=True, timeout=45,
+    )
+    assert compiled.returncode == 0, compiled.stderr
+    ran = subprocess.run(
+        ["java", "-cp", str(tmp_path), "SourceSetProbe"],
+        capture_output=True, text=True, timeout=20,
+    )
+    assert ran.returncode == 0, ran.stderr

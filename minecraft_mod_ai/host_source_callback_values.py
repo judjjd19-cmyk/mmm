@@ -101,10 +101,21 @@ def author_callback_rule_predicate(router, frame):
     api = frame["host_callback_api"]
     parameters = [{"name": name, "type": kind} for kind, name in _callback_parameters(frame)]
     behavior = dict(frame["host_behavior_contract"])
+    runtime = frame["host_runtime_value_inputs"]
+    # A Map/Set's erased Java ABI accepts any Object and returns false for
+    # an incompatible key. Preserve actual materialized key/item types across
+    # the callback boundary so "compiled" never means "correct lookup".
+    behavior["runtime_value_type_evidence"] = {
+        row["observation"]: {
+            "key_types": row.get("key_types") or {},
+            "item_types": row.get("item_types") or [],
+            "source_contract": row.get("source_contract"),
+        }
+        for row in runtime if row.get("observation")
+    }
     program = RuleProgram(api.symbols, parameters, behavior,
                           owner=api.owner or "MmmCallbackPredicate", target_path=api.target_path)
     references = dict(zip((row["name"] for row in parameters), program.inputs, strict=True))
-    runtime = frame["host_runtime_value_inputs"]
     behavior["runtime_source_values"] = {
         row["observation"]: references[row["name"]] for row in runtime
     }

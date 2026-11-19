@@ -292,6 +292,32 @@ def _canonical_state_producer_candidates(
     return options
 
 
+def _source_member_has_semantic_evidence(source_name, member, source_quote=""):
+    """Require a matching source concept or original source-language evidence.
+
+    Direct getter bindings use exact source words. Composite derived data may
+    instead be grounded in independently supplied original requirement text
+    (e.g. a phase map expressly derived from game clock observations). A
+    method's mere presence in the JVM index is not such evidence.
+    """
+    from .host_rule_provenance import observation_words
+
+    member_words = observation_words(member)
+    wanted = observation_words(source_name)
+    if wanted and wanted <= member_words:
+        return True
+    source_words = observation_words(source_quote)
+    return bool(source_words and (source_words & member_words))
+
+
+def _source_semantic_getters(source_name, inspected_getters, *, source_quote=""):
+    return {
+        key: row for key, row in inspected_getters.items()
+        if _source_member_has_semantic_evidence(
+            source_name, row.get("member"), source_quote)
+    }
+
+
 def _inspected_authorable_getters(
     callback_params: Sequence[Mapping[str, Any]],
     symbols: Mapping[str, Any], *, inspected_planner=None,
@@ -376,8 +402,12 @@ def _author_new_checked_producer(
                else RuntimeSourcePlanner(symbols))
     # Use the same checked getter set for feasibility and author context.
     # Never give the model the entire target API inventory.
-    api = _inspected_authorable_getters(
-        params, symbols, inspected_planner=planner)
+    api = _source_semantic_getters(
+        str(graph.get("source_name") or ""),
+        _inspected_authorable_getters(
+            params, symbols, inspected_planner=planner),
+        source_quote=str(graph.get("original_source_quote") or ""),
+    )
     if not api:
         raise SourceWorkExecutionBlocked(
             "runtime_producer", "SOURCE_AUTHOR_WITHOUT_INSPECTED_LIVE_READ")
@@ -446,7 +476,32 @@ def _author_new_checked_producer(
                 receiver_text, method_name = (
                     _text(raw, receiver), _text(raw, method))
                 if (receiver_text, method_name) in standard:
-                    pass
+                    # Do not stamp a model-created immutable factory as a
+                    # materialized producer when its actual Java invocation
+                    # is already invalid (e.g. Map.of with an odd number of
+                    # arguments). Check the standard factory ABI BEFORE
+                    # replaying / publishing its source-work receipt.
+                    arguments = node.child_by_field_name("arguments")
+                    children = (
+                        list(arguments.named_children)
+                        if arguments is not None else []
+                    )
+                    if (receiver_text == "java.util.Map"
+                            and method_name == "of"
+                            and (len(children) % 2 or len(children) > 20)):
+                        raise ValueError("SOURCE_AUTHOR_FACTORY_ARITY_INVALID")
+                    duplicate_candidates = (
+                        children[::2] if receiver_text == "java.util.Map"
+                        else children if receiver_text == "java.util.Set"
+                        else []
+                    )
+                    literal_values = [
+                        _text(raw, item)
+                        for item in duplicate_candidates
+                        if item.type.endswith("_literal")
+                    ]
+                    if len(literal_values) != len(set(literal_values)):
+                        raise ValueError("SOURCE_AUTHOR_FACTORY_DUPLICATE_CONSTANT")
                 else:
                     invocation = _text(raw, node)
                     if invocation in seen:
@@ -496,6 +551,21 @@ def _author_new_checked_producer(
             visited.extend(node.named_children)
         if not live_refs:
             raise ValueError("SOURCE_AUTHOR_NO_LIVE_DATA_DEPENDENCY")
+        # A host-inspected signature proves the call exists, not that its
+        # returned datum has the intended semantics. Do not certify code that
+        # manufactures an unrelated collection from arbitrary world getters.
+        for symbol in live_refs:
+            observed = symbols.get(symbol, {})
+            if not _source_member_has_semantic_evidence(
+                str(graph.get("source_name") or ""),
+                str(observed.get("name") or ""),
+                str(graph.get("original_source_quote") or ""),
+            ):
+                raise ValueError(
+                    "SOURCE_AUTHOR_SEMANTIC_OWNER_UNVERIFIED: "
+                    + str(graph.get("source_name") or "")
+                    + " via " + str(symbol)
+                )
         return {
             "java_type": kind, "expression": expression,
             "provenance": "host_authored_checked_source_unverified",
@@ -623,9 +693,20 @@ def execute_missing_runtime_producer(
             # not another guessed Minecraft getter. The model chooses one
             # bounded source WORK class; the host enforces ABI ownership and
             # the Java compiler for both paths.
+            # A general-purpose world receiver with 40 unrelated getters is
+            # not a live source for every missing design variable. Prefer the
+            # real design-data producer when no getter can prove the source
+            # concept, instead of fabricating a Set/Map using unrelated facts.
+            semantic_live = _source_semantic_getters(
+                name, _inspected_authorable_getters(
+                    callback_params, symbols,
+                    inspected_planner=inspected_planner),
+                source_quote=str(graph.get("original_source_quote") or ""),
+            )
             mode = (
                 "new_readonly_design_data"
-                if allow_design_data and exact_design_data_owner()
+                if allow_design_data and (
+                    exact_design_data_owner() or not semantic_live)
                 else "live_derived"
             )
             # Exact owned design resources have precedence. Otherwise,

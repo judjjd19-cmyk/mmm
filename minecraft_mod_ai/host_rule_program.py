@@ -142,6 +142,24 @@ class RuleProgram:
                            purpose=purpose)
 
     def value(self, op, refs=(), *, purpose="", **attrs):
+        # The guard must run BEFORE DAG reuse: a replayed pre-fix tautology
+        # must not be accepted merely because its node ID already exists.
+        if (op == "binary" and len(refs) == 2 and refs[0] == refs[1]
+                and attrs.get("operator") in {
+                    "==", "!=", "<", "<=", ">", ">=", "&&", "||",
+                }):
+            raise ValueError("RULE_SEMANTIC_IDENTITY_EXPRESSION_FORBIDDEN")
+        # Pure rule expressions are DAG nodes, not a counter of model
+        # attempts. Re-authoring an identical operation with identical inputs
+        # cannot manufacture new progress toward the original requirement.
+        # Calls and field reads are intentionally NOT interned; live runtime
+        # observations may carry distinct time/identity semantics.
+        if op in {"binary", "unary", "cast", "array_length"}:
+            for ref, node in self.checker.nodes.items():
+                if (ref in self.active and node["op"] == op
+                        and node["input_refs"] == list(refs)
+                        and node["attributes"] == attrs):
+                    return ref
         generic = ""
         if op == "literal":
             if set(attrs) != {"type", "value"}:

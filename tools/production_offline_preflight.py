@@ -30,6 +30,12 @@ _PRODUCTION_SMOKE_TESTS = (
     "tests/test_host_clock_schedule.py",
     "tests/test_host_tick_activation.py",
     "tests/test_host_rule_observation.py",
+    # These source-bound predicate tests were previously omitted from the
+    # mandatory preflight, letting a bad rule loop consume hundreds of model
+    # requests before the first executable construction gate.
+    "tests/test_host_rule_program.py",
+    "tests/test_host_rule_provenance.py",
+    "tests/test_host_rule_source_plans.py",
     "tests/test_source_owned_hook.py",
     "tests/test_source_owned_runtime_producers.py",
     "tests/test_source_owned_host_integration.py",
