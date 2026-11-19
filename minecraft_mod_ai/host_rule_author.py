@@ -510,6 +510,15 @@ class RuleAuthor:
             formals = (parameter_types(row) if row["kind"] == "METHOD" else [])
             if len(formals) > 3:
                 continue
+            # A no-argument boolean on the receiver is not automatically a
+            # condition on the requested data. World.isRaining() must not
+            # satisfy stamina/sprint simply because World is grounded.
+            # Such reads must be selected as an explicitly pinned observer
+            # BEFORE this predicate composer, not guessed as a relation.
+            if not formals and signature not in set(
+                (self.p.behavior.get("verified_runtime_observers") or {}).values()
+            ):
+                continue
             pools = [[key for key, value in active.items()
                       if self.p.checker.assignable(value["type"], formal)]
                      for formal in formals]
@@ -701,6 +710,31 @@ class RuleAuthor:
             complete = self._complete_runtime_predicate(purpose)
             if complete is not None:
                 return complete
+            from .host_rule_provenance import (
+                RuleMissingRuntimeProducer, observation_words,
+            )
+            # An already pinned boolean observation can itself be the
+            # predicate, provided its named owner is required by the original
+            # occurrence. Never open an unbounded free-operation fallback:
+            # with no typed relation the model could guess isRaining(),
+            # compare v1 with itself, or loop 48 calls for fake progress.
+            trigger_words = observation_words(self.p.behavior.get("trigger"))
+            directly_bound = [
+                (name, ref) for name, ref in
+                self.p.behavior["runtime_source_values"].items()
+                if ref in self.p.active and self.p.kind(ref) == "boolean"
+                and (words := observation_words(name))
+                and words <= trigger_words
+            ]
+            if len(directly_bound) == 1:
+                return directly_bound[0][1]
+            raise RuleMissingRuntimeProducer(
+                self.p.behavior.get("behavior_id"), [{
+                    "name": ", ".join(
+                        self.p.behavior["runtime_source_values"]),
+                    "reason": "no_verified_trigger_relation",
+                }],
+            )
         diagnostic = ""
         repeated_failure = {}
         for _step in range(48):
