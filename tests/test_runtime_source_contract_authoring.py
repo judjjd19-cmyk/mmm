@@ -333,3 +333,77 @@ def test_sampled_policy_rejects_unrelated_long_even_if_type_correct(monkeypatch)
     )
     assert "floorMod(inspectedClock," in body
     assert "otherCounter" not in body.split("return ", 1)[1].split(";")[0]
+
+
+
+def test_untyped_original_source_without_worksheet_still_gets_typed_contract():
+    """All provisional source contracts are selected before data generation.
+
+    No same-owner worksheet resource may have been authored yet; previously
+    this fell through to an unconstrained model root-kind guess.
+    """
+    class OriginalOnlyRouter(ContractRouter):
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            self.calls.append((data_name, parameters))
+            if data_name.startswith("runtime_source_producer_contract_"):
+                assert "immutable_string" in parameters["properties"][
+                    "producer_format"]["enum"]
+                return {"producer_format": "immutable_map"}
+            if data_name.startswith("design_data_nodes_"):
+                assert parameters["properties"]["root_kind"]["const"] == "map"
+                return {
+                    "root_kind": "map", "root_text": "",
+                    "nodes": [{"path": "/base", "kind": "integer", "text": "1"}],
+                    "has_more": False,
+                }
+            raise AssertionError("Unexpected model root-type inference: " + data_name)
+
+    b = _behavior()
+    router = OriginalOnlyRouter()
+    value = plan_runtime_value(
+        router, behavior=b, source_name="configured_boundaries",
+        callback_params=[{"name": "world", "type": "example.World"}],
+        source_records=[], symbols=_symbols(clock=False),
+        strict_source=True, allow_source_authoring=True,
+    )
+    assert value["java_type"] == "java.util.Map"
+    assert value["key_types"] == {"base": "long"}
+    assert len(router.calls) == 2
+    assert not any(name.startswith("design_data_root_kind_")
+                   for name, _ in router.calls)
+    verify_design_source_receipt(
+        value, behavior_id=b["behavior_id"],
+        source_name="configured_boundaries",
+        source_requirement_id=b["requirement_id"],
+        original_source_quote=b["source_quote"], source_records=[],
+    )
+
+
+def test_untyped_original_clock_policy_without_worksheet_needs_real_time_input():
+    class OriginalClockRouter(ContractRouter):
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            self.calls.append((data_name, parameters))
+            if data_name.startswith("runtime_source_producer_contract_"):
+                return {"producer_format": "cyclic_tick_schedule"}
+            if data_name.startswith("design_cyclic_schedule_"):
+                return {"cycle_ticks": 600, "start_offsets": [0, 300]}
+            raise AssertionError(data_name)
+
+    b = _behavior()
+    router = OriginalClockRouter()
+    plan = plan_runtime_value(
+        router, behavior=b, source_name="configured_boundaries",
+        callback_params=[{"name": "world", "type": "example.World"}],
+        source_records=[], symbols=_symbols(clock=True),
+        strict_source=True, allow_source_authoring=True,
+    )
+    assert plan["source_contract"] == CLOCK_SCHEDULE_CONTRACT
+    assert plan["java_type"] == "java.util.Map"
+    assert plan["design_source_receipt"]["source_records_sha256"]
+    assert len(router.calls) == 2
+    verify_design_source_receipt(
+        plan, behavior_id=b["behavior_id"],
+        source_name="configured_boundaries",
+        source_requirement_id=b["requirement_id"],
+        original_source_quote=b["source_quote"], source_records=[],
+    )
