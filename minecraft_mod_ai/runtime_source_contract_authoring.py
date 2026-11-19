@@ -94,7 +94,10 @@ def choose_untyped_source_contract(
     from .source_owner_inference_cache import infer_shared_source_owner
 
     def author_contract():
-        return router.generate_structured_data(
+        # Validate before publishing to the per-source cache. An invalid
+        # decoder response must not poison other consumers or checkpoint
+        # replay as if it were a committed source contract.
+        return _validate_native_arguments(router.generate_structured_data(
             "coder", [
             {"role": "system", "content": (
                 "Select a complete EXECUTABLE data producer contract for the "
@@ -114,7 +117,7 @@ def choose_untyped_source_contract(
         ],
             data_name="runtime_source_producer_contract_" + identity,
             parameters=schema,
-        )
+        ), schema)
 
     response = infer_shared_source_owner(
         router, "original-source-producer-format", identity,
