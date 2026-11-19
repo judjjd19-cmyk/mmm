@@ -1650,6 +1650,11 @@ def _generate_concern_pages(
                 request.minimum_action_count
                 - prior_transitions - len(accepted),
             )
+        from .source_cardinality_authority import validate_source_record_total
+        validate_source_record_total(
+            _feature_original_source_text(request.feature) or request.prompt,
+            additional_total, existing_count=len(accepted),
+        )
         remaining = additional_total
         batch_capacity = min(remaining, PLANNER_CONCERN_MAX_RECORDS)
         # First-page projections were proven at the initial count. Prove them
