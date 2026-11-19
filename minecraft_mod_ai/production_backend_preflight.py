@@ -139,24 +139,22 @@ def assert_unassigned_asset_resources_have_backend(
     if not pending:
         return
 
-    from .platform_backend_contract import production_backend_is_supported
-    from .typed_platform_ir import PLATFORM_KINDS, platform_coverable_refs
-
+    # Content backends such as item/block are NOT independent image/model
+    # producers. They can register content with vanilla fallback art, but that
+    # does not discharge an author-requested standalone asset. The earlier
+    # typed-plan coverage relation must not be used as evidence here.
     kinds = frozenset(str(kind).strip() for kind in (deterministic_kinds or ()))
-    if any(
-        production_backend_is_supported(kinds, kind)
-        and platform_coverable_refs(kind, ("resources_and_ui.assets",))
-        for kind in PLATFORM_KINDS
-    ):
-        return
-
+    unassigned_indices = tuple(
+        index for index in range(len(rows))
+        if f"resources_and_ui.assets[{index}]" not in routed
+    )
     raise ValueError(
         "SOURCE_RESOURCE_ASSET_PRODUCER_UNAVAILABLE: active artifact "
-        "requirements have neither a registered source job nor a reviewed "
-        "target resource generator; "
+        "requirements have no record-bound executable producer; "
         f"unassigned_records={list(pending)!r}; "
-        f"asset_kinds={[str(rows[int(ref.split('[')[-1][:-1])].get('kind', '')) for ref in pending]!r}; "
+        f"asset_kinds={[str(rows[index].get('kind', '')) for index in unassigned_indices]!r}; "
         f"target_deterministic_kinds={sorted(kinds)!r}. "
-        "Keep these requirements unfulfilled until a real producer is bound. "
-        "Do not spend content-model calls or claim an invented texture."
+        "An item/block content generator or a vanilla texture fallback is "
+        "not proof of the required independent resource. Keep it unresolved "
+        "until a real resource producer and artifact receipt are bound."
     )

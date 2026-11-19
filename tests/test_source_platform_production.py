@@ -409,3 +409,18 @@ def test_asset_backend_gate_allows_only_all_bound_source_records():
     assert_unassigned_asset_resources_have_backend(
         plan.structured_sections, jobs, deterministic_kinds=(),
     )
+
+
+def test_native_item_backend_cannot_claim_independent_texture():
+    from minecraft_mod_ai.production_backend_preflight import (
+        assert_unassigned_asset_resources_have_backend,
+    )
+    plan = _plan(extra_asset={
+        "kind": "texture",
+        "purpose": "Actual independent artwork",
+        "production_owner": "artist",
+    })
+    with pytest.raises(ValueError, match="SOURCE_RESOURCE_ASSET_PRODUCER_UNAVAILABLE"):
+        assert_unassigned_asset_resources_have_backend(
+            plan.structured_sections, (), deterministic_kinds=("item", "block"),
+        )
