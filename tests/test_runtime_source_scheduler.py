@@ -387,7 +387,8 @@ def test_atomic_source_author_rejects_model_hallucination_and_constant_data():
         router = LocalAuthor(invalid)
         with pytest.raises(RuntimeSourceWorkRequired) as blocked:
             plan_runtime_value(
-                router, behavior={**_behavior(), "runtime_state_reads": ["phase_map"]},
+                router, behavior={**_behavior(), "runtime_state_reads": ["phase_map"],
+                           "source_quote": "Derive phase map from actual game time"},
                 source_name="phase_map", callback_params=_callback(),
                 symbols=symbols, required_java_type="java.util.Map",
                 strict_source=True, allow_source_authoring=True)
@@ -402,7 +403,8 @@ def test_authored_new_java_producer_compiles_and_reads_changing_source(tmp_path)
         def generate_structured_data(self, role, messages, *, data_name, parameters):
             return {"expression": 'java.util.Map.of("phase", world.getGameTime() / 1000L)',
                     "java_type": "java.util.Map"}
-    b = {**_behavior(), "runtime_state_reads": ["phase_map"]}
+    b = {**_behavior(), "runtime_state_reads": ["phase_map"],
+         "source_quote": "Derive phase map from actual game time"}
     symbols = {
         "example.World": {"kind": "CLASS", "owner": "example.World"},
         "gameClock": {"kind": "METHOD", "owner": "example.World",
@@ -461,7 +463,8 @@ def test_failed_compiler_source_gets_one_new_atomic_checked_authoring_attempt():
             )
             return {"expression": expression, "java_type": "java.util.Map"}
     router = CorrectingAuthor()
-    b = {**_behavior(), "runtime_state_reads": ["phase_map"]}
+    b = {**_behavior(), "runtime_state_reads": ["phase_map"],
+         "source_quote": "Derive phase map from actual game time"}
     symbols = {
         "example.World": {"kind": "CLASS", "owner": "example.World"},
         "clock": {
@@ -505,3 +508,28 @@ def test_pinned_original_source_symbol_is_not_replaced_by_another_valid_getter()
             **base, binding={"verified_symbol_ref": "some.unrelated#source"})
     assert exc.value.graph["blocking_reason"] == (
         "VERIFIED_SOURCE_SYMBOL_REF_NOT_USED")
+
+
+def test_live_producer_semantic_gate_refuses_unrelated_inspected_world_getters():
+    from minecraft_mod_ai.runtime_source_scheduler import (
+        _source_semantic_getters,
+        _source_member_has_semantic_evidence,
+    )
+    getters = {
+        ("world", "sea"): {"member": "getSeaLevel"},
+        ("world", "sky"): {"member": "getSkyDarken"},
+        ("world", "time"): {"member": "getGameTime"},
+    }
+    assert _source_semantic_getters(
+        "season_start_times", getters,
+        source_quote="계절마다 다른 작물을 재배하고 요리하는 모드를 만들어줘."
+    ) == {}
+    assert _source_semantic_getters(
+        "game_time", getters
+    ) == {("world", "time"): getters[("world", "time")]}
+    assert _source_member_has_semantic_evidence(
+        "phase_map", "getGameTime",
+        "Derive a phase map from actual game time")
+    assert not _source_member_has_semantic_evidence(
+        "phase_map", "getSeaLevel",
+        "Derive a phase map from actual game time")

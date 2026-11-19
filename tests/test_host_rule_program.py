@@ -684,21 +684,12 @@ def test_rule_predicate_composes_from_bound_collection_and_numeric_inputs_withou
             choices.append(data_name)
             import json
             task = json.loads(messages[-1]["content"])
-            if data_name == "rule_value_operation":
-                return {"operation": "use" if task["value_count"] > 3 else "call"}
-            if data_name == "rule_api_query":
-                return {"query": "calendar boundary membership"}
-            if data_name == "rule_runtime_typed_api_page":
-                option = next(x for x in task["typed_candidates"]
-                              if x["symbol_ref"] == "set_membership")
-                return {"symbol": option["id"]}
-            if data_name == "rule_operand":
-                target = task.get("expected_type")
-                if target == "java.util.Set":
-                    return {"value_ref": program.inputs[1]}
-                if target == "java.lang.Object":
-                    return {"value_ref": program.inputs[0]}
-                return {"value_ref": "v3"}
+            if data_name == "rule_grounded_runtime_predicate":
+                option = next(x for x in task["routes"]
+                              if x["symbol_ref"] == "set_membership"
+                              and x["input_refs"] == [
+                                  program.inputs[1], program.inputs[0]])
+                return {"route_id": option["id"]}
             raise AssertionError(data_name)
 
     authored = RuleAuthor(Router(), program)
@@ -707,6 +698,86 @@ def test_rule_predicate_composes_from_bound_collection_and_numeric_inputs_withou
     assert program.kind(result) == "boolean"
     assert authored._runtime_grounded(result)
     assert ".contains(((java.lang.Object)" in program.declarations()
-    assert choices.count("rule_api_query") == 3
-    assert choices.count("rule_runtime_typed_api_page") == 1
-    assert choices[-1] == "rule_operand"
+    assert choices == ["rule_grounded_runtime_predicate"]
+
+
+def test_repeated_pure_rule_expression_is_interned_and_self_compare_is_forbidden():
+    from minecraft_mod_ai.host_rule_program import RuleProgram
+
+    p = program()
+    key = p.inputs[0]
+    with pytest.raises(ValueError, match="RULE_SEMANTIC_IDENTITY_EXPRESSION_FORBIDDEN"):
+        p.value("binary", [key, key], operator="==")
+    before = len(p.values)
+    first = p.value("unary", [key], operator="~") if p.kind(key) in {
+        "byte", "short", "char", "int", "long",
+    } else None
+    if first is not None:
+        assert p.value("unary", [key], operator="~") == first
+        assert len(p.values) == before + 1
+
+
+def test_source_bound_predicate_rejects_unrelated_api_without_making_up_boolean():
+    from minecraft_mod_ai.host_rule_program import RuleProgram
+    from minecraft_mod_ai.host_rule_author import RuleAuthor
+    from minecraft_mod_ai.host_rule_provenance import RuleMissingRuntimeProducer
+    world, source = "example.World", "example.Source"
+    symbols = {
+        world: {"kind": "CLASS", "owner": world, "access": 1},
+        source: {"kind": "CLASS", "owner": source, "access": 1},
+        "unrelated": {"kind": "METHOD", "owner": source, "name": "isPvpAllowed",
+                      "return_type": "boolean", "parameters": [], "access": 1},
+        "relevant": {"kind": "METHOD", "owner": source, "name": "has",
+                     "return_type": "boolean", "parameters": ["long"], "access": 1},
+    }
+    p = RuleProgram(symbols, [
+        {"name": "clock", "type": "long"},
+        {"name": "source", "type": source},
+    ], {"behavior_id": "generic-source", "trigger": "clock",
+        "state_reads": [], "state_writes": []},
+        owner="example.Bridge", target_path="src/main/java/example/Bridge.java")
+    p.behavior["runtime_source_values"] = {
+        "clock": p.inputs[0], "source": p.inputs[1],
+    }
+    class Router:
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            import json
+            assert data_name == "rule_grounded_runtime_predicate"
+            rows = json.loads(messages[-1]["content"])["routes"]
+            assert {x["symbol_ref"] for x in rows} == {"relevant"}
+            return {"route_id": "source_required"}
+    with pytest.raises(RuleMissingRuntimeProducer, match="no_semantically_valid_checked_predicate"):
+        RuleAuthor(Router(), p).value(
+            "Use the correct source meaning", expected="boolean",
+            require_grounded=True)
+    assert len(p.values) == 2
+
+
+def test_rule_no_typed_boolean_route_does_not_offer_self_binary_operator():
+    from minecraft_mod_ai.host_rule_program import RuleProgram
+    from minecraft_mod_ai.host_rule_author import RuleAuthor
+    from minecraft_mod_ai.host_rule_provenance import RuleMissingRuntimeProducer
+    owner = "example.Source"
+    symbols = {owner: {"kind": "CLASS", "owner": owner, "access": 1}}
+    p = RuleProgram(symbols, [
+        {"name": "clock", "type": "long"}, {"name": "collection", "type": owner},
+    ], {"behavior_id": "no-source", "state_reads": [],
+        "state_writes": [], "trigger": "clock"},
+        owner="example.Bridge", target_path="src/main/java/example/Bridge.java")
+    p.behavior["runtime_source_values"] = {
+        "clock": p.inputs[0], "collection": p.inputs[1]}
+    class Router:
+        def __init__(self):
+            self.calls = 0
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            import json
+            assert data_name == "rule_value_operation"
+            options = parameters["properties"]["operation"]["enum"]
+            assert "binary" not in options
+            self.calls += 1
+            return {"operation": "call"}
+    router = Router()
+    with pytest.raises(ValueError, match="RULE_VALUE_NONPROGRESS"):
+        RuleAuthor(router, p).value(
+            "Requires a real relation", expected="boolean", require_grounded=True)
+    assert router.calls <= 3
