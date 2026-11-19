@@ -80,3 +80,35 @@ def test_direct_scheduler_allow_design_data_flag_cannot_override_source():
             }}, router=Router(), allow_source_authoring=True,
             allow_design_data=True,
         )
+
+
+
+def test_explicit_canonical_integer_is_not_runtime_energy_when_user_changes_it():
+    from minecraft_mod_ai.runtime_source_graph import RuntimeSourceWorkRequired
+    record = _records()
+    record[0]["record"]["source_value"] = 100
+    class NoModel:
+        def generate_structured_data(self, *args, **kwargs):
+            raise AssertionError("never invent live state data")
+
+    with pytest.raises(RuntimeSourceWorkRequired):
+        plan_runtime_value(
+            NoModel(), behavior=_dynamic(), source_name="energy",
+            callback_params=[{"name": "world", "type": "example.World"}],
+            symbols={}, source_records=record,
+            strict_source=True, required_java_type="long",
+            allow_source_authoring=False,
+        )
+
+
+def test_cached_canonical_integer_must_revalidate_original_source_mutation():
+    with pytest.raises(ValueError, match="CANONICAL_DATA_NOT_ORIGINAL_READONLY"):
+        plan_runtime_value(
+            None, behavior=_dynamic(), source_name="energy",
+            callback_params=[{"name": "world", "type": "example.World"}],
+            symbols={}, source_records=_records(),
+            required_java_type="long", strict_source=True,
+            prior_plan={"provenance": "bound_canonical_source_value_unverified",
+                        "source_name": "energy", "java_type": "long",
+                        "expression": "100L"},
+        )
