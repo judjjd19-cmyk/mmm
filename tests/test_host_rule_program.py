@@ -625,7 +625,12 @@ def test_typed_runtime_api_fallback_finds_checked_collection_membership_when_pro
     predicate = program.value("call", [program.inputs[1], program.inputs[0]], symbol_ref=ref)
     assert program.kind(predicate) == "boolean"
     assert author._runtime_grounded(predicate)
-    assert "contains" in program.source(predicate)
+    # A computed read is cached in a host-generated Supplier. Its reference
+    # is a get() call; the actual checked contains invocation must occur in
+    # that supplier's initializer/declarations (not in the reference token).
+    assert program.source(predicate) == "__mmmValue" + predicate + ".get()"
+    assert ".contains(" in program.values[predicate]["initializer"]
+    assert ".contains(" in program.declarations()
 
 
 def test_typed_runtime_api_fallback_never_forges_an_unbound_receiver():

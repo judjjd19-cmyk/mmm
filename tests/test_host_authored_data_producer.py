@@ -82,7 +82,10 @@ def test_original_source_owned_unbound_data_is_actually_authored_and_compiled():
     assert plan["java_type"] == "java.util.Map"
     assert plan["key_types"] == {"alpha": "long", "beta": "long"}
     assert plan["runtime_verified"] is False
-    assert len(router.calls) == 2
+    # The source owner and required Map type are deterministic. There is no
+    # model-only producer classification or root-type choice to persist.
+    assert len(router.calls) == 1
+    assert router.calls[0].startswith("design_data_nodes_")
     receipt = plan["design_source_receipt"]
     assert receipt["source_requirement_id"] == behavior["requirement_id"]
     assert receipt["source_value_origin"] == "new_unverified_game_design"
@@ -104,7 +107,7 @@ def test_original_source_owned_unbound_data_is_actually_authored_and_compiled():
         source_records=[], strict_source=True, allow_source_authoring=True,
         required_java_type="java.util.Map", prior_plan=plan)
     assert replay == plan
-    assert len(router.calls) == 2
+    assert len(router.calls) == 1
 
 
 def test_new_design_data_producer_runs_in_actual_jvm(tmp_path):
@@ -305,9 +308,10 @@ def test_invalid_multiplied_data_pages_never_poison_durable_source_journal(tmp_p
         tmp_path, spec, context)
     with pytest.raises(RuntimeSourceWorkRequired):
         plan_runtime_value(broken, **args)
-    # The producer-classification decision was valid, but the data TREE
-    # never reached a validated aggregate and must not enter the journal.
-    assert len(broken.rows) == 1
+    # With a source-owned read-only type, the producer route is selected by
+    # the host. Neither a classification receipt nor the invalid data tree
+    # can enter the journal.
+    assert broken.rows == []
 
     valid_transport = DesignRouter()
     fresh = JournaledConstructionRouter(
@@ -315,7 +319,10 @@ def test_invalid_multiplied_data_pages_never_poison_durable_source_journal(tmp_p
     plan = plan_runtime_value(fresh, **args)
     assert plan["design_source_receipt"]["source_value"] == {
         "alpha": 2, "beta": 17}
-    assert len(fresh.rows) == 2
+    assert len(fresh.rows) == 1
+    # Only the complete validated source tree is an atomic journal entry.
+    saved = __import__("json").loads(fresh.rows[0]["response_json"])
+    assert saved["root_kind"] == "map"
     assert not any(name.startswith("runtime_producer_source_class_")
                    for name in valid_transport.calls)
 
@@ -325,7 +332,7 @@ def test_invalid_multiplied_data_pages_never_poison_durable_source_journal(tmp_p
     replay = JournaledConstructionRouter(
         NoInference(), tmp_path, spec, context)
     assert plan_runtime_value(replay, **args) == plan
-    assert replay.position == 2
+    assert replay.position == 1
 
 
 
