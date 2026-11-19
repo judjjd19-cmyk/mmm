@@ -23,6 +23,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import wraps
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, TypeVar, cast
 
 _TRACE_PREFIX = "ROOT CAUSE TRACE: "
@@ -30,8 +31,10 @@ _TRACE_SEQUENCE = itertools.count(1)
 _TRACE_ID: ContextVar[str] = ContextVar("mmm_root_trace_id", default="")
 _SPAN_ID: ContextVar[str] = ContextVar("mmm_root_span_id", default="")
 _FIRST_FAILURE_SEQ: ContextVar[int] = ContextVar("mmm_root_first_failure_seq", default=0)
-_DIAGNOSTIC_CONTEXT: ContextVar[dict[str, Any]] = ContextVar(
-    "mmm_root_diagnostic_context", default={}
+# The unbound default is process-global across concurrent planner workers.
+# Callers receive an immutable empty context; scoped writers copy-on-write.
+_DIAGNOSTIC_CONTEXT: ContextVar[Mapping[str, Any]] = ContextVar(
+    "mmm_root_diagnostic_context", default=MappingProxyType({})
 )
 _TRACE_WRITE_LOCK = threading.Lock()
 _STRING_LIMIT = 512
