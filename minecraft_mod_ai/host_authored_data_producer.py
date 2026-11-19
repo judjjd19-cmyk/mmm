@@ -20,6 +20,9 @@ _DATA_SCHEMA = "mmm/host-authored-design-data-v1"
 _TYPE_TO_ROOT = {
     "java.util.Map": "map",
     "java.util.List": "list",
+    # A Set is represented as an ordered JSON list during design authoring.
+    # The host, never the model, converts it into an immutable Java Set.
+    "java.util.Set": "list",
     "java.lang.String": "string",
     "long": "integer",
     "double": "number",
@@ -53,6 +56,38 @@ def _owned_data_records(
             "resources_and_ui.data_resources[")
     ]
     return sorted(accepted, key=_json)
+
+
+def _compile_typed_design_value(value, source_name, required_java_type, *, task=None):
+    """Produce exactly the declared Java type from validated source-owned data."""
+    from .source_runtime_values import _configuration_value, _java_literal, _java_type
+
+    if required_java_type != "java.util.Set":
+        return _configuration_value(
+            _json(value), source_name, required_java_type, task=task,
+        )
+    if not isinstance(value, list):
+        raise ValueError("DESIGN_DATA_SET_REQUIRES_LIST")
+    from .source_runtime_values import _reject_configuration_prompt_echo
+
+    _reject_configuration_prompt_echo(value, task or {})
+    canonical_values = []
+    for member in value:
+        if type(member) not in {str, int, float, bool}:
+            raise ValueError("DESIGN_DATA_SET_SCALAR_REQUIRED")
+        # A Set.of(null) or nested unhashable collection cannot be a runtime
+        # value; unique checks are based on serialized values and types.
+        canonical_values.append(_json([type(member).__name__, member]))
+    if len(canonical_values) != len(set(canonical_values)):
+        raise ValueError("DESIGN_DATA_SET_DUPLICATE_ELEMENTS")
+    return {
+        "java_type": "java.util.Set",
+        "expression": "java.util.Set.of(" +
+            ", ".join(_java_literal(member) for member in value) + ")",
+        "provenance": "model_authored_configuration_unverified",
+        "key_types": {},
+        "item_types": [_java_type(member) for member in value],
+    }
 
 
 def _root_for_type(router, context, required_java_type, identity: str) -> str:
@@ -106,8 +141,6 @@ def produce_requirement_design_data(
     from .source_platform_data_compiler import (
         _collect_source_data_pages, _source_data_from_nodes,
     )
-    from .source_runtime_values import _configuration_value
-
     requirement = str(behavior.get("requirement_id") or "").strip()
     behavior_id = str(behavior.get("behavior_id") or "").strip()
     quote = str(behavior.get("source_quote") or "").strip()
@@ -170,8 +203,8 @@ def produce_requirement_design_data(
             "root_kind") != root:
             raise ValueError("DESIGN_DATA_JOURNAL_ROOT_DRIFT")
         value = _source_data_from_nodes(candidate)
-        plan = _configuration_value(
-            _json(value), source_name, required_java_type, task=context)
+        plan = _compile_typed_design_value(
+            value, source_name, required_java_type, task=context)
         return {"source_value": value, "java_plan": plan}
 
     def author_whole_tree(delegate):
@@ -226,8 +259,6 @@ def verify_design_source_receipt(
     source_records: Sequence[Mapping[str, Any]] | None = None,
 ) -> None:
     """Recompile a source-bound plan and require unaltered input evidence."""
-    from .source_runtime_values import _configuration_value
-
     fact = plan.get("design_source_receipt")
     if not isinstance(fact, Mapping) or fact.get("schema") != _DATA_SCHEMA:
         raise ValueError("DESIGN_DATA_SOURCE_RECEIPT_REQUIRED")
@@ -256,8 +287,8 @@ def verify_design_source_receipt(
     )
     if actual_root != root:
         raise ValueError("DESIGN_DATA_SOURCE_ROOT_DRIFT")
-    again = _configuration_value(
-        _json(value), source_name, plan.get("java_type"))
+    again = _compile_typed_design_value(
+        value, source_name, plan.get("java_type"))
     if (again["expression"] != plan.get("expression")
             or again["java_type"] != plan.get("java_type")
             or again["key_types"] != plan.get("key_types")

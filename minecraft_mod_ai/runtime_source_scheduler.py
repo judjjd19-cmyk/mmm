@@ -292,6 +292,25 @@ def _canonical_state_producer_candidates(
     return options
 
 
+def _source_semantic_getters(source_name, inspected_getters):
+    """Conservatively bind a live observer to exact inspected source concepts.
+
+    A Java API's existence and return type are not evidence that it observes
+    the requested world value. Unrelated getters (sea level, weather, etc.)
+    must not become season or inventory sources through arithmetic wrappers.
+    Derived/new data require their separately owned producer instead.
+    """
+    from .host_rule_provenance import observation_words
+
+    wanted = observation_words(source_name)
+    if not wanted:
+        return {}
+    return {
+        key: row for key, row in inspected_getters.items()
+        if wanted <= observation_words(row.get("member"))
+    }
+
+
 def _inspected_authorable_getters(
     callback_params: Sequence[Mapping[str, Any]],
     symbols: Mapping[str, Any], *, inspected_planner=None,
@@ -376,8 +395,11 @@ def _author_new_checked_producer(
                else RuntimeSourcePlanner(symbols))
     # Use the same checked getter set for feasibility and author context.
     # Never give the model the entire target API inventory.
-    api = _inspected_authorable_getters(
-        params, symbols, inspected_planner=planner)
+    api = _source_semantic_getters(
+        str(graph.get("source_name") or ""),
+        _inspected_authorable_getters(
+            params, symbols, inspected_planner=planner),
+    )
     if not api:
         raise SourceWorkExecutionBlocked(
             "runtime_producer", "SOURCE_AUTHOR_WITHOUT_INSPECTED_LIVE_READ")
@@ -496,6 +518,20 @@ def _author_new_checked_producer(
             visited.extend(node.named_children)
         if not live_refs:
             raise ValueError("SOURCE_AUTHOR_NO_LIVE_DATA_DEPENDENCY")
+        # A host-inspected signature proves the call exists, not that its
+        # returned datum has the intended semantics. Do not certify code that
+        # manufactures an unrelated collection from arbitrary world getters.
+        from .host_rule_provenance import observation_words
+        required_words = observation_words(graph.get("source_name"))
+        used_words = set()
+        for symbol in live_refs:
+            observed = symbols.get(symbol, {})
+            used_words |= observation_words(observed.get("name"))
+        if not required_words or not required_words <= used_words:
+            raise ValueError(
+                "SOURCE_AUTHOR_SEMANTIC_OWNER_UNVERIFIED: "
+                + str(graph.get("source_name") or "")
+            )
         return {
             "java_type": kind, "expression": expression,
             "provenance": "host_authored_checked_source_unverified",
@@ -623,9 +659,19 @@ def execute_missing_runtime_producer(
             # not another guessed Minecraft getter. The model chooses one
             # bounded source WORK class; the host enforces ABI ownership and
             # the Java compiler for both paths.
+            # A general-purpose world receiver with 40 unrelated getters is
+            # not a live source for every missing design variable. Prefer the
+            # real design-data producer when no getter can prove the source
+            # concept, instead of fabricating a Set/Map using unrelated facts.
+            semantic_live = _source_semantic_getters(
+                name, _inspected_authorable_getters(
+                    callback_params, symbols,
+                    inspected_planner=inspected_planner),
+            )
             mode = (
                 "new_readonly_design_data"
-                if allow_design_data and exact_design_data_owner()
+                if allow_design_data and (
+                    exact_design_data_owner() or not semantic_live)
                 else "live_derived"
             )
             # Exact owned design resources have precedence. Otherwise,
