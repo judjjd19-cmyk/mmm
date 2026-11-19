@@ -370,6 +370,7 @@ def worksheet_chunk_schema(
     *,
     record_counts: Mapping[str, int | None],
     state_symbols: Any = None,
+    model_transport: bool = True,
 ) -> dict[str, Any]:
     """Return one bounded planner field-page schema with host-fixed or bounded cardinality.
 
@@ -397,12 +398,17 @@ def worksheet_chunk_schema(
                 f"{len(fields)} fields; maximum is {PLANNER_RECORD_PAGE_MAX_FIELDS}"
             )
         field_schemas = {
-            field: _planner_page_field_schema(
-                record_field_schema(key, concern, field)
+            field: (
+                _planner_page_field_schema(record_field_schema(
+                    key, concern, field))
+                if model_transport else record_field_schema(
+                    key, concern, field)
             )
             for field in fields
         }
-        if key == "resources_and_ui" and concern == "interactions" and "server_action" in field_schemas:
+        if (model_transport and key == "resources_and_ui"
+                and concern == "interactions"
+                and "server_action" in field_schemas):
             # The worksheet first records intent. A separate per-action pass
             # resolves count/type/bounds before executable ownership is built;
             # do not ask a small model for a nested sixteen-input ABI here.
