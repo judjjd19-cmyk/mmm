@@ -126,6 +126,10 @@ def _collect_source_data_pages(
             # contract; the model only supplies the literal value.
             schema["properties"]["nodes"] = {
                 "type": "array", "minItems": 0, "maxItems": 0,
+                # The model-output bounded-schema checker still requires a
+                # concrete item schema even for an empty-only array.
+                "items": _SOURCE_DATA_NODE_SCHEMA["properties"][
+                    "nodes"]["items"],
             }
             schema["properties"]["has_more"] = {
                 "type": "boolean", "const": False,
