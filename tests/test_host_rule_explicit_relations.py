@@ -138,3 +138,17 @@ def test_single_original_condition_before_consequence_is_accepted():
         p, "Build vehicle only when current >= minimum, then start moving.")
     assert value is not None
     assert p.kind(value) == "boolean"
+
+
+
+def test_sentence_boundary_cannot_hide_undeclared_additional_condition():
+    p = _program()
+    before = len(p.values)
+    for original in (
+        "Act when current >= minimum, and player moves",
+        "Act when current >= minimum; or another value is true",
+        "Act when current >= minimum. If user is logged in",
+        "Act when current >= minimum, while the world is running",
+    ):
+        assert compile_explicit_original_source_relations(p, original) is None
+    assert len(p.values) == before

@@ -52,7 +52,11 @@ def _source_condition(source: str) -> str | None:
     boundary = re.search(r"[,;.\n]|!(?!=)|\?", candidate)
     trailing = candidate[boundary.end():] if boundary else ""
     candidate = candidate[:boundary.start()] if boundary else candidate
-    if _POST_CONDITION.search(trailing):
+    if (_POST_CONDITION.search(trailing)
+            or re.match(
+                r"(?i)^\s*(?:and\b|or\b|&&|\|\||그리고|또는|및)",
+                trailing,
+            )):
         return None
     condition = candidate.strip()
     if not condition:
