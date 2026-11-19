@@ -472,3 +472,39 @@ def test_two_behaviors_sharing_original_source_reuse_one_consistent_value(format
             original_source_quote=b["source_quote"],
             source_records=_source_records(),
         )
+
+
+
+def test_rejected_source_contract_is_not_cached_or_replayed_as_valid():
+    """An invalid candidate must not become a new source contract for peers."""
+    from minecraft_mod_ai.runtime_source_contract_authoring import (
+        choose_untyped_source_contract,
+    )
+    from minecraft_mod_ai.structured_output import StructuredOutputValidationError
+
+    class RejectOnce:
+        def __init__(self):
+            self.count = 0
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            self.count += 1
+            if self.count == 1:
+                return {"producer_format": "unbounded_unknown_format"}
+            return {"producer_format": "immutable_map"}
+    producer = RejectOnce()
+    args = dict(
+        behavior=_behavior(), source_name="configured_boundaries",
+        source_records=[], has_live_api=False,
+    )
+    with pytest.raises(StructuredOutputValidationError):
+        choose_untyped_source_contract(producer, **args)
+    accepted = choose_untyped_source_contract(producer, **args)
+    assert accepted["format"] == "immutable_map"
+    assert producer.count == 2
+    same = choose_untyped_source_contract(
+        producer, **{**args, "behavior": {
+            **_behavior(), "behavior_id": "another-consumer",
+            "effects": "Distinct effect, same original datum",
+        }},
+    )
+    assert same == accepted
+    assert producer.count == 2
