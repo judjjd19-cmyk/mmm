@@ -723,6 +723,16 @@ def execute_missing_runtime_producer(
     requirement = graph.get("required_java_type")
     if not isinstance(name, str) or not name:
         raise ValueError("SOURCE_WORK_NAME_REQUIRED")
+    # An external caller or replay must not authorize immutable data just by
+    # setting allow_design_data=True. Recompute the exact original-source
+    # authority at the FINAL producer boundary, not only at plan setup.
+    if allow_design_data:
+        from .runtime_source_authority import explicitly_owned_design_data
+        allow_design_data = (
+            isinstance(behavior, Mapping)
+            and explicitly_owned_design_data(
+                behavior, name, graph.get("binding"), source_records)
+        )
 
     def exact_design_data_owner() -> bool:
         """Resolve an unmaterialized data work item from its actual owner.
