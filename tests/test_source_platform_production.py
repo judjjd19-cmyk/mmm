@@ -424,3 +424,35 @@ def test_native_item_backend_cannot_claim_independent_texture():
         assert_unassigned_asset_resources_have_backend(
             plan.structured_sections, (), deterministic_kinds=("item", "block"),
         )
+
+
+
+def test_broad_typed_data_cover_does_not_erase_unmaterialized_source_rows():
+    """Module-level covers is a claim, not a per-resource artifact receipt."""
+    from minecraft_mod_ai.source_platform_work import (
+        source_platform_work, fully_routed_source_platform_refs,
+    )
+
+    original = _plan()
+    owner = original.request_scope["requirements"][0]["requirement_id"]
+    original.structured_sections["resources_and_ui"]["specification"][
+        "data_resources"].append({
+            "kind": "custom_registry", "purpose": "Second independent tank table",
+            "owner": "tank", "source_requirement_id": owner,
+        })
+    # Both the requested data concern and a deterministic item backend can
+    # exist, yet neither attests the bytes/content of these two data records.
+    claim = {"platform_modules": [{
+        "module_id": "item_claim", "kind": "item",
+        "covers": ["resources_and_ui.data_resources"],
+    }]}
+    plan = replace(original, typed_plan_ir=claim)
+    work = source_platform_work(
+        plan, host_target("26.2"), deterministic_kinds=("item",))
+    assert {row.record_ref for row in work
+            if row.concern_ref == "resources_and_ui.data_resources"} == {
+        "resources_and_ui.data_resources[0]",
+        "resources_and_ui.data_resources[1]",
+    }
+    assert ("resources_and_ui.data_resources"
+            in fully_routed_source_platform_refs(plan, work))
