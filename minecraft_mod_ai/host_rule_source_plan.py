@@ -128,6 +128,48 @@ class RuntimeSourcePlanner:
         wanted = observation_words(name)
         if not wanted:
             return []
+
+        def can_finish_checked_path(current, words, visited, remaining):
+            """Bounded lookahead across checked getters AND noun receivers.
+
+            The old one-hop test asked if a noun step's immediate receiver
+            already had a terminal getter. It rejected valid multi-hop chains
+            such as Server.overworld().getLevelData().getGameTime() even when
+            MAX_OBSERVER_HOPS allowed every step. Look ahead only through the
+            same inspected member/navigation indexes used by real lowering.
+            Never turn an intermediate noun into a source receipt by itself.
+            """
+            if remaining <= 0:
+                return False
+            for owner in sorted(self.ancestors(current)):
+                for _ref, member in self.members.get(owner, ()):
+                    output = member["return_type"]
+                    semantic = (words | observation_words(member.get("name"))
+                                | observation_words(output.rsplit(".", 1)[-1]))
+                    if wanted <= semantic:
+                        return True
+                    if (remaining > 1 and output not in PRIMITIVES
+                            and output not in visited and output in self.symbols
+                            and output != "java.lang.Class"
+                            and not output.startswith((
+                                "java.lang.reflect.", "java.lang.invoke.",
+                            )) and can_finish_checked_path(
+                                output, semantic, visited | {output},
+                                remaining - 1)):
+                        return True
+                if remaining > 1:
+                    for _ref, member in self.navigation.get(owner, ()):
+                        output = member["return_type"]
+                        if output in visited:
+                            continue
+                        semantic = (words | observation_words(member.get("name"))
+                                    | observation_words(output.rsplit(".", 1)[-1]))
+                        if can_finish_checked_path(
+                            output, semantic, visited | {output},
+                            remaining - 1):
+                            return True
+            return False
+
         found = []
         for index, kind in enumerate(input_types):
             queue = deque([(kind, (), observation_words(kind.rsplit(".", 1)[-1]), {kind})])
@@ -168,13 +210,9 @@ class RuntimeSourcePlanner:
                                 continue
                             semantic = (words | observation_words(row.get("name"))
                                         | observation_words(output.rsplit(".", 1)[-1]))
-                            completes = any(
-                                wanted <= (
-                                    semantic | observation_words(member.get("name"))
-                                    | observation_words(str(member.get("return_type") or "").rsplit(".", 1)[-1])
-                                )
-                                for destination in self.ancestors(output)
-                                for _, member in self.members.get(destination, ())
+                            completes = can_finish_checked_path(
+                                output, semantic, visited | {output},
+                                MAX_OBSERVER_HOPS - len(steps) - 1,
                             )
                             if not completes:
                                 continue
