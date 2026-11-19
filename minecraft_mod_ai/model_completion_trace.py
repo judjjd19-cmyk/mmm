@@ -10,11 +10,17 @@ import time
 from collections.abc import Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
+from types import MappingProxyType
 from typing import Any
 
 from .root_cause_trace import durable_trace_path
 
-_CONTEXT: ContextVar[dict[str, Any]] = ContextVar("mmm_completion_trace_context", default={})
+# A mutable ContextVar default is SHARED by every thread without a local
+# binding. Never allow an accidental diagnostic mutation to contaminate
+# another job or model request.
+_CONTEXT: ContextVar[Mapping[str, Any]] = ContextVar(
+    "mmm_completion_trace_context", default=MappingProxyType({}),
+)
 _ACTIVE: dict[str, "CompletionTrace"] = {}
 _ACTIVE_LOCK = threading.Lock()
 _OUTPUT_LOCK = threading.Lock()
