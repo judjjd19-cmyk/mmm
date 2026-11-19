@@ -62,9 +62,9 @@ def _require_source_anchored_tail(
     """
     authority = source_text + " " + accepted_prefix
     known = {_source_word(word) for word in
-             re.findall(r"[^\\W_]+", authority.casefold())}
+             re.findall(r"[^\W_]+", authority.casefold())}
     unknown = [
-        word for word in re.findall(r"[^\\W_]+", suffix.casefold())
+        word for word in re.findall(r"[^\W_]+", suffix.casefold())
         if _source_word(word) not in known
         and word not in _CONNECTIVES
     ]
