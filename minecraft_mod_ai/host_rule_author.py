@@ -515,8 +515,28 @@ class RuleAuthor:
             # satisfy stamina/sprint simply because World is grounded.
             # Such reads must be selected as an explicitly pinned observer
             # BEFORE this predicate composer, not guessed as a relation.
-            if not formals and signature not in set(
+            pinned_relation = signature in set(
                 (self.p.behavior.get("verified_runtime_observers") or {}).values()
+            )
+            # Collection membership has a host-checked receiver/key ABI.
+            # For every OTHER boolean API, require its own semantic concept
+            # to be present in the actual trigger or named bound sources,
+            # rather than accepting any type-correct boolean in the JVM.
+            # The complete method remains a candidate, not runtime proof.
+            owned_words = observation_words(self.p.behavior.get("trigger"))
+            for bound_name in sources:
+                owned_words.update(observation_words(bound_name))
+            relation_words = observation_words(row.get("name"))
+            collection_relation = (
+                row.get("name") in {"contains", "containsKey"}
+                and row.get("owner") in {
+                    "java.util.Set", "java.util.List", "java.util.Map"}
+            )
+            if not pinned_relation and (
+                not formals
+                or (not collection_relation
+                    and (not relation_words
+                         or not relation_words <= owned_words))
             ):
                 continue
             pools = [[key for key, value in active.items()
