@@ -39,7 +39,7 @@ def choose_untyped_source_contract(
     owner = str(behavior.get("requirement_id") or "")
     if not owner or not source_name:
         return None
-    owned = [
+    owned = sorted([
         {"record_ref": entry["record_ref"], "record": dict(entry["record"])}
         for entry in source_records
         if isinstance(entry, Mapping)
@@ -47,7 +47,10 @@ def choose_untyped_source_contract(
         and entry["record_ref"].startswith("resources_and_ui.data_resources[")
         and isinstance(entry.get("record"), Mapping)
         and entry["record"].get("source_requirement_id") == owner
-    ]
+    ], key=lambda entry: (
+        entry["record_ref"],
+        json.dumps(entry["record"], ensure_ascii=False, sort_keys=True, default=str),
+    ))
     # A registry is a keyed collection, not an unconstrained string literal.
     # Never infer a Map solely because a record shares a source owner: the
     # model must select a concrete producer format and the host checks it.
@@ -79,20 +82,20 @@ def choose_untyped_source_contract(
 
     task = {
         "original_request_excerpt": behavior.get("source_quote"),
-        "behavior_trigger": behavior.get("trigger"),
-        "behavior_intent": behavior.get("intent"),
-        "behavior_effect": behavior.get("effects"),
         "missing_runtime_value": source_name,
         "same_requirement_source_records": owned,
         "inspected_live_source_available": bool(has_live_api),
         "valid_producer_formats": available,
     }
     identity = hashlib.sha256(json.dumps(
-        [owner, behavior.get("behavior_id"), source_name, task],
+        [owner, source_name, behavior.get("source_quote"), owned],
         sort_keys=True, ensure_ascii=False, default=str,
     ).encode("utf-8")).hexdigest()[:20]
-    response = router.generate_structured_data(
-        "coder", [
+    from .source_owner_inference_cache import infer_shared_source_owner
+
+    def author_contract():
+        return router.generate_structured_data(
+            "coder", [
             {"role": "system", "content": (
                 "Select a complete EXECUTABLE data producer contract for the "
                 "original requirement before generating any value nodes. "
@@ -109,9 +112,17 @@ def choose_untyped_source_contract(
             {"role": "user", "content": json.dumps(
                 task, ensure_ascii=False, sort_keys=True, default=str)},
         ],
-        data_name="runtime_source_producer_contract_" + identity,
-        parameters=schema,
+            data_name="runtime_source_producer_contract_" + identity,
+            parameters=schema,
+        )
+
+    response = infer_shared_source_owner(
+        router, "original-source-producer-format", identity,
+        author_contract,
     )
+    # On another consumer the inspected live ABI may differ; a cached
+    # live_derived format cannot be silently converted to static design data
+    # or assumed executable on an unrelated event.
     selected = _validate_native_arguments(response, schema)["producer_format"]
     return {
         "format": selected,
