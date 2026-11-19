@@ -145,7 +145,7 @@ def test_captured_partial_match_is_not_a_complete_runtime_source():
     import json
     from pathlib import Path
     from minecraft_mod_ai.host_rule_source_plan import RuntimeSourcePlanner
-    capture = json.loads((Path(__file__).parent / "fixtures/runtime_source_failure_071e9087.json").read_text())
+    capture = json.loads((Path(__file__).parent / "fixtures/runtime_source_failure_071e9087.json").read_text(encoding="utf-8"))
     source_name = capture["behavior"]["runtime_state_reads"][0]
     getter = capture["wrong_observation"]["inspected_api"]["name"]
     symbols = production_index()
@@ -538,3 +538,43 @@ def test_inspected_noun_receiver_connects_typed_terminal_value():
         "return_type": "long",
     }]
     assert planner.plans("missing_event", ["example.Server"]) == []
+
+
+def test_noun_navigation_lookahead_respects_max_hops_and_rejects_mutation():
+    """Generic graph traversal never fabricates a shortened semantic source."""
+    from minecraft_mod_ai.host_rule_source_plan import (
+        MAX_OBSERVER_HOPS, RuntimeSourcePlanner,
+    )
+
+    # Four checked receiver hops, while the engine only admits three.
+    symbols = {
+        "example.Server": {"kind": "CLASS", "owner": "example.Server", "access": 1},
+        "example.Level": {"kind": "CLASS", "owner": "example.Level", "access": 1},
+        "example.Data": {"kind": "CLASS", "owner": "example.Data", "access": 1},
+        "example.Subdata": {"kind": "CLASS", "owner": "example.Subdata", "access": 1},
+        "world": {"kind": "METHOD", "owner": "example.Server",
+                  "name": "overworld", "return_type": "example.Level",
+                  "access": 1, "parameters": []},
+        "data": {"kind": "METHOD", "owner": "example.Level",
+                 "name": "getLevelData", "return_type": "example.Data",
+                 "access": 1, "parameters": []},
+        "next": {"kind": "METHOD", "owner": "example.Data",
+                 "name": "getSubdata", "return_type": "example.Subdata",
+                 "access": 1, "parameters": []},
+        "time": {"kind": "METHOD", "owner": "example.Subdata",
+                 "name": "getGameTime", "return_type": "long",
+                 "access": 1, "parameters": []},
+    }
+    assert MAX_OBSERVER_HOPS == 3
+    assert RuntimeSourcePlanner(symbols).plans(
+        "game_time", ["example.Server"]
+    ) == []
+
+    # The first hop is an inspected noun, but a deleting receiver is never a
+    # valid substitute, even if it exposes the exact same terminal getter.
+    symbols["world"]["name"] = "deleteWorld"
+    del symbols["next"]
+    symbols["time"]["owner"] = "example.Data"
+    assert RuntimeSourcePlanner(symbols).plans(
+        "game_time", ["example.Server"]
+    ) == []
