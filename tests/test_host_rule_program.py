@@ -734,7 +734,7 @@ def test_source_bound_predicate_rejects_unrelated_api_without_making_up_boolean(
         source: {"kind": "CLASS", "owner": source, "access": 1},
         "unrelated": {"kind": "METHOD", "owner": source, "name": "isPvpAllowed",
                       "return_type": "boolean", "parameters": [], "access": 1},
-        "relevant": {"kind": "METHOD", "owner": source, "name": "has",
+        "relevant": {"kind": "METHOD", "owner": source, "name": "isClock",
                      "return_type": "boolean", "parameters": ["long"], "access": 1},
     }
     p = RuleProgram(symbols, [
