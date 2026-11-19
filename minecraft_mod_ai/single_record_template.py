@@ -102,11 +102,10 @@ def _atomic_record_schema_slices(
     shared = {key: deepcopy(schema[key]) for key in ("$schema", "$defs", "definitions")
               if key in schema}
 
-    # This is a scheduling cap, not a semantic limit: full records retain
-    # every original field. The schema budget is the binding constraint and
-    # may place far fewer fields on a page. Avoid giant unconstrained schemas
-    # for small local models even when their scalar field maxima are tiny.
-    max_page_fields = 12
+    # There is deliberately no guessed field-count threshold here. The
+    # actual model decoder's bounded JSON schema determines the page shape;
+    # splitting by a field-count heuristic wastes calls or can reject a
+    # representable record. Preserve all required fields in their source order.
     pages: list[dict[str, Any]] = []
 
     def make_page(fields: list[str]) -> dict[str, Any]:
@@ -150,9 +149,6 @@ def _atomic_record_schema_slices(
                 ) from inner
         else:
             pending.append(name)
-            if len(pending) >= max_page_fields:
-                pages.append(candidate)
-                pending = []
     if pending:
         pages.append(make_page(pending))
     if not pages:
