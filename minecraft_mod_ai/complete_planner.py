@@ -313,9 +313,12 @@ class CompleteGameDesignPlanner:
         from .production_backend_preflight import (
             assert_unassigned_asset_resources_have_backend,
         )
-        assert_unassigned_asset_resources_have_backend(
-            structured_sections, source_work, deterministic_kinds=effective_kinds,
-        )
+        if target_adapter is not None:
+            # AUTO plans without an immutable target cannot prove that a
+            # producer is absent; leave target admission to the later binder.
+            assert_unassigned_asset_resources_have_backend(
+                structured_sections, source_work, deterministic_kinds=effective_kinds,
+            )
         content_catalog = content_request_catalog(
             structured_sections,
             requested_prompt=prompt,
