@@ -492,9 +492,9 @@ def _author_new_checked_producer(
         # arithmetic identities; other numeric literals require source
         # evidence (or a separately materialized typed policy upstream).
         stated = str(graph.get("original_source_quote") or "")
-        stated = re.sub(r"(?<=\\d),(?=\\d{3}(?:\\D|$))", "", stated)
+        stated = re.sub(r"(?<=\d),(?=\d{3}(?:\D|$))", "", stated)
         stated_numbers = set(re.findall(
-            r"(?<![\\w.])[0-9]+(?:\\.[0-9]+)?(?![\\w.])", stated))
+            r"(?<![\w.])[0-9]+(?:\.[0-9]+)?(?![\w.])", stated))
         seen: set[str] = set()
         visited = [root]
         live_refs: set[str] = set()
