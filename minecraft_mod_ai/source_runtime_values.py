@@ -668,7 +668,8 @@ def plan_runtime_value(
                 or prior_plan.get("name") != runtime_value_method(
                     behavior_id, source_name)
                 or prior_plan.get("source_name") != source_name
-                or prior_plan.get("java_type") != required_java_type
+                or (required_java_type is not None
+                    and prior_plan.get("java_type") != required_java_type)
                 or prior_plan.get("provenance") not in {
                     "model_authored_configuration_unverified",
                     "bound_canonical_source_value_unverified",

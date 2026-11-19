@@ -904,6 +904,73 @@ def compose_first_pass_java(
                                     **slot, "plan": producer, "behavior_id": behavior_id,
                                     "local_name": runtime_value_local(behavior_id, name),
                                 })
+                            # A period table defines WHEN the event should
+                            # fire but cannot observe the current game tick.
+                            # Wire a separate, symbol-inspected live long
+                            # clock before any predicate or Java body is
+                            # authored. No fictional static date or free-form
+                            # getter can satisfy this dependency.
+                            from .host_clock_schedule import CLOCK_SCHEDULE_CONTRACT
+                            if (any(
+                                entry["plan"].get("source_contract") ==
+                                CLOCK_SCHEDULE_CONTRACT for entry in value_slots
+                            ) and not any(
+                                entry["plan"]["java_type"] == "long"
+                                for entry in value_slots
+                            )):
+                                from .runtime_source_graph import (
+                                    unique_inspected_runtime_read,
+                                    pending_runtime_source_work,
+                                )
+                                from .runtime_source_scheduler import (
+                                    _inspected_chain_candidates,
+                                )
+                                from .source_runtime_values import (
+                                    runtime_value_method,
+                                )
+                                params = callback_parameter_metadata(event)
+                                clock = unique_inspected_runtime_read(
+                                    "game_time", params, symbol_index, "long",
+                                )
+                                if clock is None:
+                                    clock_candidates = _inspected_chain_candidates(
+                                        "game_time", params, symbol_index, "long",
+                                        inspected_planner=runtime_source_planner,
+                                    )
+                                    if len(clock_candidates) == 1:
+                                        clock = clock_candidates[0]
+                                if clock is None:
+                                    raise RuntimeSourceWorkRequired(
+                                        pending_runtime_source_work(
+                                            row, "game_time",
+                                            required_java_type="long",
+                                            binding=None,
+                                            inspected_callback=params,
+                                            source_record_refs=[],
+                                        )
+                                    )
+                                clock_name = "__mmmSampledClock"
+                                clock_plan = {
+                                    **clock,
+                                    "name": runtime_value_method(
+                                        behavior_id, clock_name),
+                                    "source_name": clock_name,
+                                }
+                                clock_slot = {
+                                    "source_name": clock_name,
+                                    "behavior_id": behavior_id,
+                                    "task_id": "inspected-clock:" +
+                                        hashlib.sha256((
+                                            behavior_id + ":" +
+                                            str(clock.get("source_symbol_ref") or
+                                                clock.get("source_symbol_refs"))
+                                        ).encode()).hexdigest()[:20],
+                                    "local_name": runtime_value_local(
+                                        behavior_id, clock_name),
+                                    "plan": clock_plan,
+                                    "derived_runtime_dependency": True,
+                                }
+                                value_slots.append(clock_slot)
                         observed_behavior = {**row, "runtime_state_reads": available}
                     if observed_behavior.get("runtime_state_reads"):
                         compiled = compile_callback_values(
@@ -922,7 +989,8 @@ def compose_first_pass_java(
                         raise ValueError("SOURCE_RUNTIME_VALUE_WORK_MANIFEST_OWNER_REQUIRED")
                     manifest = state.setdefault("required_runtime_value_producers", {})
                     required_names = sorted(
-                        slot["source_name"] for slot in value_slots)
+                        slot["source_name"] for slot in value_slots
+                        if not slot.get("derived_runtime_dependency"))
                     if (behavior_id in manifest
                             and manifest[behavior_id] != required_names):
                         raise ValueError("SOURCE_RUNTIME_VALUE_WORK_MANIFEST_DRIFT")
