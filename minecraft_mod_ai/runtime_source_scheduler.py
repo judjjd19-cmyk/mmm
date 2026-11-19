@@ -292,6 +292,60 @@ def _canonical_state_producer_candidates(
     return options
 
 
+def _inspected_authorable_getters(
+    callback_params: Sequence[Mapping[str, Any]],
+    symbols: Mapping[str, Any], *, inspected_planner=None,
+) -> dict[tuple[str, str], dict[str, str]]:
+    """Find actual callable receiver reads available to the leaf author.
+
+    The same host-checked evidence determines both whether live authoring is
+    feasible and which getters the author may use. An optional design-data
+    backend must not consume the source-authoring call when live ABI evidence
+    already exists.
+    """
+    from .host_rule_source_plan import RuntimeSourcePlanner
+    from .runtime_source_graph import _receiver_owners
+
+    if not symbols:
+        return {}
+    planner = (
+        inspected_planner
+        if isinstance(inspected_planner, RuntimeSourcePlanner)
+        and inspected_planner.symbols is symbols
+        else RuntimeSourcePlanner(symbols)
+    )
+    api: dict[tuple[str, str], dict[str, str]] = {}
+    for param in callback_params:
+        if (not isinstance(param, Mapping)
+                or not isinstance(param.get("name"), str)
+                or not isinstance(param.get("type"), str)
+                or not re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$]*", param["name"])):
+            continue
+        for owner in sorted(_receiver_owners(param["type"], symbols)):
+            for ref, row in planner.members.get(owner, ()):
+                name, output, access = (
+                    row.get("name"), row.get("return_type"), row.get("access"))
+                if (row.get("kind") != "METHOD"
+                        or not isinstance(name, str)
+                        or not re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$]*", name)
+                        or not isinstance(output, str) or output == "void"
+                        or not isinstance(access, int)
+                        or not (access & 1) or (access & 8)
+                        or row.get("static") is True
+                        or row.get("parameters") not in (None, [], ())
+                        or row.get("throws")
+                        or name.startswith((
+                            "set", "add", "remove", "delete", "put",
+                            "clear", "update", "create", "getOrCreate", "getAnd",
+                        ))):
+                    continue
+                api[(param["name"], str(ref))] = {
+                    "receiver": param["name"], "member": name,
+                    "return_type": output, "ref": str(ref),
+                }
+    return api
+
+
 def _author_new_checked_producer(
     router, graph: Mapping[str, Any],
     callback_params: Sequence[Mapping[str, Any]], symbols: Mapping[str, Any],
@@ -320,21 +374,10 @@ def _author_new_checked_producer(
                if isinstance(inspected_planner, RuntimeSourcePlanner)
                and inspected_planner.symbols is symbols
                else RuntimeSourcePlanner(symbols))
-    # Complete, public, side-effect-free source getter signatures on the
-    # selected receiver. Never give the 9B model the entire 872k API index.
-    api = {}
-    for param in params:
-        for owner in sorted(_receiver_owners(param["type"], symbols)):
-            for ref, row in planner.members.get(owner, ()):
-                name, output = row.get("name"), row.get("return_type")
-                if (row.get("kind") == "METHOD" and name and output
-                        and not row.get("parameters")
-                        and not row.get("throws")
-                        and not name.startswith(("getOrCreate", "getAnd"))):
-                    api[(param["name"], str(ref))] = {
-                        "receiver": param["name"], "member": name,
-                        "return_type": output, "ref": str(ref),
-                    }
+    # Use the same checked getter set for feasibility and author context.
+    # Never give the model the entire target API inventory.
+    api = _inspected_authorable_getters(
+        params, symbols, inspected_planner=planner)
     if not api:
         raise SourceWorkExecutionBlocked(
             "runtime_producer", "SOURCE_AUTHOR_WITHOUT_INSPECTED_LIVE_READ")
@@ -585,7 +628,14 @@ def execute_missing_runtime_producer(
                 if allow_design_data and exact_design_data_owner()
                 else "live_derived"
             )
-            if allow_design_data and mode != "new_readonly_design_data":
+            # Exact owned design resources have precedence. Otherwise,
+            # a real callable live receiver is stronger evidence than the
+            # merely optional ability to invent read-only design data. Only
+            # classify when no viable inspected live read is available.
+            if (allow_design_data and mode != "new_readonly_design_data"
+                    and not _inspected_authorable_getters(
+                        callback_params, symbols,
+                        inspected_planner=inspected_planner)):
                 if not isinstance(behavior, Mapping):
                     raise SourceWorkExecutionBlocked(
                         task["id"], "DESIGN_DATA_OWNER_REQUIRED")
