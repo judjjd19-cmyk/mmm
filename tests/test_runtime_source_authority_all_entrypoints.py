@@ -42,23 +42,25 @@ def test_same_source_mutation_overrides_model_configuration_label():
         _dynamic(), "energy", None, _records())
 
 
-def test_wrong_preview_static_choice_is_not_offered():
+def test_strict_authoring_never_promotes_legacy_preview_to_a_live_source():
+    from minecraft_mod_ai.runtime_source_graph import RuntimeSourceWorkRequired
     seen = []
     class Router:
-        def generate_structured_data(self, role, messages, *, data_name, parameters):
-            seen.append((data_name, parameters))
-            # A live observation can remain unimplemented, but the model
-            # must not be able to reclassify it as a read-only source.
-            assert "authored_configuration" not in str(parameters)
-            raise ValueError("WORLD_OBSERVER_NOT_MATERIALIZED")
-    with pytest.raises(ValueError):
+        def generate_structured_data(self, *args, **kwargs):
+            seen.append(kwargs)
+            raise AssertionError("No runtime source or immutable proof exists")
+
+    # Only the *preview* API may create a speculative unverified configuration.
+    # Real production MUST keep the missing state as source-work rather than
+    # turning it into a compile-valid constant.
+    with pytest.raises(RuntimeSourceWorkRequired):
         plan_runtime_value(
             Router(), behavior=_dynamic(), source_name="energy",
             callback_params=[{"name": "world", "type": "example.World"}],
             symbols={}, source_records=_records(),
-            strict_source=False,
+            strict_source=True, allow_source_authoring=False,
         )
-    assert all("authored_configuration" not in str(x) for x in seen)
+    assert seen == []
 
 
 def test_direct_scheduler_allow_design_data_flag_cannot_override_source():
