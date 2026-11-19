@@ -3,76 +3,74 @@
 A 160-character decoder field is NOT evidence that a gameplay instruction
 ended at 160 characters. Its canonical source field can hold up to 512. If
 a bounded page ends with an unfinished clause near its transport boundary,
-the host requests only a bounded SUFFIX, appends it to the exact original
-bytes, revalidates against the canonical schema, and checkpoint-publishes
-the complete record. The model cannot rewrite, shorten, reorder or replace
-already accepted requirements or row identities.
+the host restores only an unambiguous suffix that is present byte-for-byte
+in the original user source. A model-generated paraphrase or contradictory
+suffix is never accepted as semantic proof. The host revalidates the canonical
+schema and checkpoint-publishes only the fully assembled record.
 """
 from __future__ import annotations
 
-import json
-import re
 from collections.abc import Mapping, Sequence
 from copy import deepcopy
 from typing import Any
 
 from jsonschema import Draft202012Validator
 
-from .model_output_atomicity_contract import (
-    effective_structured_output_token_ceiling,
-)
 from .worksheet_atomic_chunker import worksheet_chunk_schema
 
 # This only handles unconstrained prose strings. Enumerated source hooks,
 # state DSL, exact IDs, Java ABI selectors and original user literals never
 # pass this predicate. Both lengths come from the existing schema contracts.
 _END_MARKERS = (".", "!", "?", ";", "。", "！", "？")
-_CONNECTIVES = frozenset({
-    "a", "an", "and", "as", "at", "be", "been", "by", "for", "from",
-    "in", "into", "is", "it", "of", "on", "or", "so", "the", "then",
-    "to", "with", "without", "that", "this", "when", "while", "after",
-    "before", "must", "should", "will", "was", "were", "are", "has",
-    "have", "had", "not", "only", "also", "no", "if", "each", "all",
-})
-
-
-def _source_word(token: str) -> str:
-    word = token.casefold()
-    if len(word) > 5 and word.endswith("ing"):
-        word = word[:-3]
-    elif len(word) > 5 and word.endswith("ed"):
-        word = word[:-2]
-    elif len(word) > 5 and word.endswith("ly"):
-        word = word[:-2]
-    elif len(word) > 4 and word.endswith("s"):
-        word = word[:-1]
-    return word
-
-
 def _require_source_anchored_tail(
     source_text: str, accepted_prefix: str, suffix: str,
 ) -> None:
-    """Do not let model-only suffix text add a new source actor or action.
+    """Require byte-for-byte original-source continuation, not shared words.
 
-    This is a *conservative lexical gate*, not a proof that two natural
-    language sentences mean the same thing. Unexplained vocabulary keeps
-    the work unresolved rather than silently adding gameplay. The canonical
-    source or previously accepted immutable prefix must own each new content
-    word and number. This works across Latin and Unicode word tokens.
+    A model can express an opposite action using only words from the source:
+    'never spawn monsters' -> 'never spawn monsters and spawn monsters'.
+    Set inclusion or punctuation alone cannot prove semantic preservation.
+    An exact original contiguous span is a necessary source-owned proof.
     """
-    authority = source_text + " " + accepted_prefix
-    known = {_source_word(word) for word in
-             re.findall(r"[^\W_]+", authority.casefold())}
-    unknown = [
-        word for word in re.findall(r"[^\W_]+", suffix.casefold())
-        if _source_word(word) not in known
-        and word not in _CONNECTIVES
-    ]
-    if unknown:
+    if (not isinstance(source_text, str) or not isinstance(accepted_prefix, str)
+            or not accepted_prefix or not isinstance(suffix, str)
+            or not suffix or accepted_prefix + suffix not in source_text):
         raise ValueError(
-            "WORKSHEET_SEMANTIC_TAIL_UNGROUNDED_SOURCE_WORDS: "
-            + ", ".join(list(dict.fromkeys(unknown))[:12])
+            "WORKSHEET_SEMANTIC_TAIL_NOT_IN_ORIGINAL_SOURCE"
         )
+
+
+def _exact_original_continuation(
+    source_text: str, prefix: str, maximum: int,
+) -> str:
+    """Recover only a uniquely determined finite sentence from original bytes.
+
+    No LLM choice is made. If the worksheet field is a paraphrase rather
+    than an exact original-source span, the semantic work remains unresolved;
+    silently inventing a 'plausible' tail would change the user's mechanics.
+    """
+    if not source_text or not prefix or prefix not in source_text:
+        raise ValueError("WORKSHEET_SEMANTIC_ORIGINAL_CONTINUATION_UNPROVEN")
+    candidates = set()
+    search = 0
+    while (start := source_text.find(prefix, search)) >= 0:
+        search = start + 1
+        remaining = source_text[start + len(prefix):]
+        boundary = next(
+            (i + 1 for i, char in enumerate(remaining)
+             if char in _END_MARKERS),
+            None,
+        )
+        if boundary is None:
+            continue
+        tail = remaining[:boundary]
+        if tail and len(prefix) + len(tail) <= maximum:
+            candidates.add(tail)
+    if len(candidates) != 1:
+        raise ValueError("WORKSHEET_SEMANTIC_ORIGINAL_CONTINUATION_UNPROVEN")
+    result = candidates.pop()
+    _require_source_anchored_tail(source_text, prefix, result)
+    return result
 
 
 def _needs_completion(
@@ -102,68 +100,21 @@ def _append_source_owned_tail(
     request: Any, *, concern: str, field: str, row_index: int,
     prefix: str, record: Mapping[str, Any], canonical_field: Mapping[str, Any],
 ) -> str:
-    from .fixed_template_generation import generate_fixed_template_value
+    """Deterministically restore exact source bytes; no model suffix calls."""
+    from .authored_structured_design import _feature_original_source_text
 
+    del record
     maximum = canonical_field.get("maxLength")
     if not isinstance(maximum, int) or maximum <= len(prefix):
         raise ValueError(
             "WORKSHEET_SEMANTIC_FIELD_CANONICAL_CAPACITY_MISSING: "
             + request.section + "." + concern + "." + field
         )
-    tail_schema = {
-        "type": "object",
-        "properties": {
-            "tail": {"type": "string", "minLength": 1,
-                     "maxLength": maximum - len(prefix)},
-        },
-        "required": ["tail"],
-        "additionalProperties": False,
-    }
-    from .authored_structured_design import _feature_original_source_text
     source_text = _feature_original_source_text(request.feature) or request.prompt
-    evidence = {
-        "original_source": source_text,
-        "feature": request.prompt,
-        "section": request.section,
-        "concern": concern,
-        "field": field,
-        "row_index": row_index,
-        "accepted_exact_prefix": prefix,
-        # The already accepted other fields are read-only context; they may
-        # not be altered by this model call.
-        "same_record_other_fields": {
-            key: value for key, value in record.items() if key != field
-        },
-        "canonical_max_length": maximum,
-    }
-    if request.budget is not None:
-        request.budget.consume(
-            "structured." + request.section + ".source_field_completion")
-    result = generate_fixed_template_value(
-        request.router, "planner",
-        (
-            {"role": "system", "content": (
-                "Continue an unfinished model-transport-limited gameplay "
-                "sentence. The accepted prefix is immutable and will be "
-                "appended by the host. Return only the missing suffix without "
-                "copying the prefix, and complete its existing condition or "
-                "action as a finite, grammatically finished instruction. "
-                "Preserve the original requirement and accepted record; "
-                "do not introduce a different gameplay feature, invented "
-                "external API, state owner or action. No JSON text in tail."
-            )},
-            {"role": "user", "content": json.dumps(
-                evidence, ensure_ascii=False, sort_keys=True, default=str)},
-        ),
-        response_schema=tail_schema, enable_tools=False,
-        description="Finish one saturated semantic worksheet field without rewriting its source",
-        output_token_ceiling=effective_structured_output_token_ceiling(tail_schema),
-    )
-    Draft202012Validator(tail_schema).validate(result)
-    joined = prefix + result["tail"]
+    suffix = _exact_original_continuation(source_text, prefix, maximum)
+    joined = prefix + suffix
     Draft202012Validator(canonical_field).validate(joined)
-    _require_source_anchored_tail(source_text, prefix, result["tail"])
-    if not joined.strip().endswith(_END_MARKERS):
+    if not joined.rstrip().endswith(_END_MARKERS):
         raise ValueError(
             "WORKSHEET_SEMANTIC_FIELD_CONTINUATION_UNFINISHED: "
             + request.section + "." + concern + "." + field

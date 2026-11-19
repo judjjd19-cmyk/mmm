@@ -206,8 +206,10 @@ def test_model_text_ceiling_cannot_publish_an_unfinished_original_instruction():
     # Full-row schema fit alone cannot authorize an invented gameplay
     # effect in the suffix. The complete concern remains unresolved.
     with pytest.raises(
-        ValueError, match="WORKSHEET_SEMANTIC_TAIL_UNGROUNDED_SOURCE_WORDS",
+        ValueError, match="WORKSHEET_SEMANTIC_ORIGINAL_CONTINUATION_UNPROVEN",
     ):
         design._generate_concern_pages(
             request, "invariant_cases", pages, initial_only=True)
-    assert len(router.calls) == 2
+    # A model-generated tail is never requested for a non-source-identical
+    # prefix; the failed full row remains an explicit unresolved obligation.
+    assert len(router.calls) == 1

@@ -650,6 +650,14 @@ def plan_runtime_value(
     provisional_design = explicitly_owned_design_data(
         behavior, source_name, binding, source_records,
     ) and not native and not runtime_owned
+    # A canonical value can be a real design constant but is NOT permission
+    # to replace a live changing state. Model-authored data records and old
+    # checkpoints must pass exactly the same original-source authority as
+    # newly generated design-data sources.
+    if (strict_source and isinstance(prior_plan, Mapping)
+            and prior_plan.get("provenance") == "bound_canonical_source_value_unverified"
+            and not provisional_design):
+        raise ValueError("SOURCE_RUNTIME_CANONICAL_DATA_NOT_ORIGINAL_READONLY")
     if prior_plan is not None:
         if (strict_source and isinstance(prior_plan, Mapping)
                 and prior_plan.get("provenance") == "model_authored_configuration_unverified"):
@@ -794,7 +802,9 @@ def plan_runtime_value(
     if binding is not None and not isinstance(binding, Mapping):
         raise ValueError("SOURCE_RUNTIME_VALUE_SEMANTIC_BINDING_INVALID")
     if (prior_plan is None and not writable and not native
-            and not runtime_owned):
+            and not runtime_owned and (provisional_design or not strict_source)):
+        # Preview authoring is explicitly non-authoritative. Strict production
+        # requires user-source proof even for an already materialized value.
         preexisting = _preexisting_source_value(
             behavior, source_name, source_records, required_java_type,
             strict_provenance=strict_source)
@@ -831,6 +841,9 @@ def plan_runtime_value(
             router=router, allow_source_authoring=allow_source_authoring,
             allow_design_data=provisional_design)
     allowed = ["live_runtime_read"]
+    # Legacy *preview* can author creative, explicitly UNVERIFIED design
+    # samples without a source resource. Strict production is handled above
+    # and rejects those model-selected kinds/checkpoints as source authority.
     if not writable and not native and not runtime_owned and prior_plan is None:
         allowed.append("authored_configuration")
     evidence = {

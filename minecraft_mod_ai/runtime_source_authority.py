@@ -10,6 +10,60 @@ Otherwise runtime producer work remains unresolved.
 """
 from __future__ import annotations
 from collections.abc import Mapping, Sequence
+import re
+
+
+# A planner-authored kind/purpose is not positive evidence that a value may be
+# frozen. Require original-user wording to describe a policy/data artifact.
+# This is a deliberately conservative admission gate; it cannot certify
+# semantic truth or replace actual Minecraft runtime observation.
+_DESIGN_DECLARATION = re.compile(
+    r"(?i)\b(?:configuration|configured|settings?|presets?|constants?|"
+    r"immutabl(?:e|ity)|read[ -]?only|static|policy|policies|"
+    r"tables?|mappings?|registries|registry|schedules?|"
+    r"boundaries|boundary|recipes?|definitions?|"
+    r"fixed|predefined|design(?:[ -]?data)?)\b|"
+    r"(?:설정|고정|불변|상수|읽기\s*전용|데이터\s*표|규칙표|"
+    r"구성표|정책|사전\s*정의|기준표|경계값)",
+)
+_CHANGE_ACTION = re.compile(
+    r"(?i)\b(?:decreas\w*|increas\w*|chang\w*|modif\w*|"
+    r"updat\w*|drain\w*|decay\w*|regenerat\w*|"
+    r"consum\w*|recharg\w*|replenish\w*|"
+    r"reset\w*|spend\w*|lose\w*|lost|gain\w*|"
+    r"grow\w*|shrink\w*|accumulat\w*|"
+    r"fluctuat\w*|deplet\w*|recover\w*|"
+    r"add(?:ed|ing|s)?|remov\w*|subtract\w*|"
+    r"tick(?:ed|ing|s)?|increment\w*|decrement\w*)\b|"
+    r"(?:감소|증가|변경|변화|갱신|회복|소모|소진|충전|"
+    r"누적|재생|차감|추가|제거|깎|줄어|늘어|매\s*틱|"
+    r"매초|실시간|매\s*프레임)",
+)
+
+
+def _original_source_proves_static_intent(
+    behavior: Mapping, source_name: str,
+) -> bool:
+    """Reject unproven newly invented static values before model generation.
+
+    The original quote must affirm a design-policy data obligation. Runtime
+    changes explicitly targeting the missing value take precedence over the
+    model's possibly fabricated static resource kind and omitted state write.
+    A different game mechanic's changing state must not invalidate an
+    independent, explicitly authored configuration.
+    """
+    from .host_rule_provenance import observation_words
+
+    quote = str(behavior.get("source_quote") or "")
+    if not _DESIGN_DECLARATION.search(quote):
+        return False
+    wanted = observation_words(source_name)
+    if not wanted:
+        return False
+    for clause in re.split(r"[.;!?\n]", quote):
+        if wanted <= observation_words(clause) and _CHANGE_ACTION.search(clause):
+            return False
+    return True
 
 
 def explicitly_owned_design_data(
@@ -39,6 +93,11 @@ def explicitly_owned_design_data(
         "configuration", "registry", "mapping", "table", "schedule",
         "constant", "data", "settings", "list", "set",
     }
+    # The canonical record purpose is itself authored by the 9B planner.
+    # Treat it as a candidate only if the ORIGINAL user source described a
+    # static design-data obligation and did not mutate that same value.
+    if not _original_source_proves_static_intent(behavior, source_name):
+        return False
     # A *positive* typed resource is not enough when the very same source
     # value is the mutable target of the original behavior's effect. Model
     # omission from runtime_state_writes must not erase that dependence.
