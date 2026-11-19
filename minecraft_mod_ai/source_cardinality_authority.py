@@ -18,7 +18,7 @@ def source_owned_record_limit(original_source: str) -> int:
         raise ValueError("SOURCE_RECORD_WORK_ORIGINAL_SOURCE_REQUIRED")
     # Unicode words cover Korean as well as English without silently equating
     # token count to the model's own estimated number of implementations.
-    tokens = re.findall(r"[^\\W_]+", original_source, re.UNICODE)
+    tokens = re.findall(r"[^\W_]+", original_source, re.UNICODE)
     numeric = [
         int(token) for token in tokens
         if token.isdecimal() and len(token) <= 6
