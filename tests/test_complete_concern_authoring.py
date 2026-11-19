@@ -174,3 +174,49 @@ def test_invalid_wide_response_is_recovered_by_every_real_narrow_page():
     assert set(rows[0]) == set(
         DETAIL_RECORDS["verification"]["invariant_cases"].split())
     assert all(len(row["invariant_cases"]) == 1 for _, row in projections)
+
+def test_model_text_ceiling_cannot_publish_an_unfinished_original_instruction():
+    """Exercise the real full-row author, canonical projections and source tail."""
+    class LongSourceRouter:
+        def __init__(self):
+            self.calls = []
+
+        def generate_text(self, role, messages, **kwargs):
+            assert role == "planner"
+            schema = kwargs["response_schema"]
+            self.calls.append(schema)
+            if set(schema["properties"]) == {"tail"}:
+                assert schema["properties"]["tail"]["maxLength"] == 352
+                return json.dumps({"tail": " and committed safely."})
+            assert "invariant_cases" in schema["properties"]
+            field_schema = schema["properties"]["invariant_cases"]["items"]["properties"]
+            # Full-row author must use the larger canonical schema, not the
+            # arbitrary 160-char model-page transport for prose fields.
+            assert field_schema["given"]["maxLength"] == 512
+            return json.dumps({"invariant_cases": [{
+                field: "A" * 160 if field == "given" else
+                field + " is implemented."
+                for field in field_schema
+            }]})
+
+    router = LongSourceRouter()
+    request = _request(router, "verification", "invariant_cases", 1)
+    pages = [(i, page) for i, page in enumerate(request.chunks, 1)
+             if page[0] == "invariant_cases"]
+    rows, projections = design._generate_concern_pages(
+        request, "invariant_cases", pages, initial_only=True)
+    assert len(router.calls) == 2
+    assert len(rows) == 1
+    assert rows[0]["given"] == "A" * 160 + " and committed safely."
+    assert any(
+        p["invariant_cases"][0].get("given") == rows[0]["given"]
+        for _, p in projections
+    )
+    from minecraft_mod_ai.worksheet_atomic_chunker import worksheet_chunk_schema
+    from jsonschema import Draft202012Validator
+    for _idx, spec in pages:
+        item = next(value for index, value in projections if index == _idx)
+        canonical = worksheet_chunk_schema(
+            "verification", spec, record_counts={"invariant_cases": 1},
+            model_transport=False)
+        Draft202012Validator(canonical).validate(item)
