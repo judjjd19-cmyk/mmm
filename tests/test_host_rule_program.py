@@ -646,3 +646,67 @@ def test_typed_runtime_api_fallback_never_forges_an_unbound_receiver():
     program.behavior["runtime_source_values"] = {"clock": program.inputs[0]}
     author = RuleAuthor(None, program)
     assert author._typed_runtime_symbol("Requires an actual receiver", "METHOD") is None
+
+
+
+def test_rule_predicate_composes_from_bound_collection_and_numeric_inputs_without_textual_api_match():
+    """Run the real RuleAuthor.value + JavaOperations, not just a menu lookup."""
+    from minecraft_mod_ai.host_rule_program import RuleProgram
+    from minecraft_mod_ai.host_rule_author import RuleAuthor
+
+    symbols = {
+        "java.lang.Object": {"kind": "CLASS", "owner": "java.lang.Object", "access": 1},
+        "java.util.Set": {"kind": "CLASS", "owner": "java.util.Set", "access": 0x601},
+        "java.util.Map": {"kind": "CLASS", "owner": "java.util.Map", "access": 0x601},
+        "set_membership": {
+            "kind": "METHOD", "owner": "java.util.Set", "name": "contains",
+            "parameters": ["java.lang.Object"], "return_type": "boolean", "access": 1,
+        },
+    }
+    program = RuleProgram(
+        symbols, [
+            {"name": "gameClock", "type": "long"},
+            {"name": "dateSet", "type": "java.util.Set"},
+            {"name": "classifications", "type": "java.util.Map"},
+        ], {
+            "behavior_id": "generic-calendar", "state_reads": [], "state_writes": [],
+        },
+        owner="example.Bridge", target_path="src/main/java/example/Bridge.java",
+    )
+    program.behavior["runtime_source_values"] = dict(zip(
+        ("game_clock", "date_set", "classifications"),
+        program.inputs, strict=True,
+    ))
+    choices = []
+
+    class Router:
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            choices.append(data_name)
+            import json
+            task = json.loads(messages[-1]["content"])
+            if data_name == "rule_value_operation":
+                return {"operation": "use" if task["value_count"] > 3 else "call"}
+            if data_name == "rule_api_query":
+                return {"query": "calendar boundary membership"}
+            if data_name == "rule_runtime_typed_api_page":
+                option = next(x for x in task["typed_candidates"]
+                              if x["symbol_ref"] == "set_membership")
+                return {"symbol": option["id"]}
+            if data_name == "rule_operand":
+                target = task.get("expected_type")
+                if target == "java.util.Set":
+                    return {"value_ref": program.inputs[1]}
+                if target == "java.lang.Object":
+                    return {"value_ref": program.inputs[0]}
+                return {"value_ref": "v3"}
+            raise AssertionError(data_name)
+
+    authored = RuleAuthor(Router(), program)
+    result = authored.value("Check the actual date membership",
+                            expected="boolean", require_grounded=True)
+    assert program.kind(result) == "boolean"
+    assert authored._runtime_grounded(result)
+    assert ".contains(((java.lang.Object)" in program.declarations()
+    assert choices.count("rule_api_query") == 3
+    assert choices.count("rule_runtime_typed_api_page") == 1
+    assert choices[-1] == "rule_operand"
