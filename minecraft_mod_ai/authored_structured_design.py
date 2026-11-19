@@ -1544,7 +1544,10 @@ def _generate_concern_pages(
                 f"{request.section}.{concern} removed={collapsed}",
                 flush=True,
             )
-    if saved_initial is None and type(fixed_count) is int and fixed_count > 0:
+    if (type(fixed_count) is int and fixed_count > 0
+            and (saved_initial is None or raw_initial_results != saved_initial)):
+        # A restored pre-completion checkpoint cannot bypass source-length
+        # recovery. Re-publish only an entire source-validated batch.
         _save_accepted_concern_batch(
             request, stage=initial_stage, inputs=initial_inputs,
             pages=raw_initial_results,
@@ -1861,13 +1864,27 @@ def _generate_concern_pages(
                         )
                     break
                 # Only a fully distinct page reaches the durable host ledger.
+            if saved_batch is not None and request.section != "state_model":
+                from .worksheet_semantic_completion import (
+                    complete_saturated_concern_rows,
+                )
+                next_rows, next_results = complete_saturated_concern_rows(
+                    request, concern, pages, next_rows, next_results)
+                new_keys = [
+                    _concern_record_identity(request.section, concern, row)
+                    for row in next_rows
+                ]
+                if (len(set(new_keys)) != len(new_keys)
+                        or any(identity in accepted_keys for identity in new_keys)):
+                    raise ValueError(
+                        "AUTHORED_STRUCTURED_DESIGN_RESTORED_SOURCE_COLLISION")
             accepted_keys.update(new_keys)
             for identity in new_keys:
                 ledger_hash.update(identity.encode("utf-8"))
                 ledger_hash.update(b"\\0")
             accepted.extend(next_rows)
             remaining -= len(next_rows)
-            if saved_batch is None:
+            if saved_batch is None or saved_batch != next_results:
                 _save_accepted_concern_batch(
                     request, stage=batch_stage, inputs=batch_inputs,
                     pages=next_results,
