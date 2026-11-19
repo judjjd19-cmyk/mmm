@@ -4008,39 +4008,31 @@ class CompleteProductionOrchestrator:
         expected_class = f'{main_class}GameTests'.lower()
         expected_method = 'generatedRegistriesAreLive'.lower()
         expected_combined = f'{expected_class}.{expected_method}'
-        expected_method_compact = ''.join(
-            character for character in expected_method if character.isalnum()
+        # Fabric 26.x JUnit uses an *exact* provider-qualified, snake-case
+        # testcase ID: <mod_id>_gametest:<class>_<method>. Comparing only an
+        # alphanumeric prefix/suffix silently accepted unrelated tests, e.g.
+        # demo_gametest:unrelated_bad_test_generated_registries_are_live.
+        # That creates a false host GameTest PASS even with a valid report SHA.
+        native = re.sub(
+            r'([a-z0-9])([A-Z])', r'\1_\2',
+            main_class + 'GameTests_generatedRegistriesAreLive',
+        ).casefold()
+        expected_native = (
+            str(spec.mod_id).casefold() + '_gametest:' + native
         )
-        mod_id_compact = ''.join(
-            character
-            for character in str(spec.mod_id).casefold()
-            if character.isalnum()
-        )
-
         for testcase in testcases:
-            name = str(testcase.attrib.get('name') or '').strip().lower()
-            classname = str(testcase.attrib.get('classname') or '').strip().lower()
+            name = str(testcase.attrib.get('name') or '').strip().casefold()
+            classname = str(testcase.attrib.get('classname') or '').strip().casefold()
+            if name == expected_native:
+                return True
             if name == expected_combined:
                 return True
+            # Historical JUnit class+method records stay valid only with an
+            # actual class identity. A standalone method name cannot prove
+            # that the mandatory test belonged to this generated mod.
             if (
                 name == expected_method
-                and (
-                    not classname
-                    or classname.rsplit('.', 1)[-1] == expected_class
-                )
-            ):
-                return True
-
-            # Fabric's GameTest JUnit writer may serialize the registered test id
-            # (for example mod_id:method_name) instead of the Java class/method pair.
-            # Bind that form to both our host-owned method id and this exact mod id.
-            name_compact = ''.join(
-                character for character in name if character.isalnum()
-            )
-            if (
-                name_compact.endswith(expected_method_compact)
-                and mod_id_compact
-                and name_compact.startswith(mod_id_compact)
+                and classname.rsplit('.', 1)[-1] == expected_class
             ):
                 return True
         return False
