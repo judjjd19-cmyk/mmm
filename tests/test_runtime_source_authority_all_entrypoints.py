@@ -1,0 +1,82 @@
+"""Static design admission applies at every producer entry, not just strict builds."""
+import pytest
+
+from minecraft_mod_ai.runtime_source_authority import explicitly_owned_design_data
+from minecraft_mod_ai.runtime_source_scheduler import (
+    execute_missing_runtime_producer,
+    SourceWorkExecutionBlocked,
+)
+from minecraft_mod_ai.runtime_source_graph import pending_runtime_source_work
+from minecraft_mod_ai.source_runtime_values import plan_runtime_value
+
+
+def _dynamic():
+    return {
+        "behavior_id": "energy-drain",
+        "requirement_id": "req-original",
+        "source_quote": (
+            "In the game design, the energy configuration decreases "
+            "on every game tick while running."
+        ),
+        "intent": "Show the live energy meter",
+        "effects": "Decrease this counter on every tick",
+        "runtime_state_reads": ["energy"],
+        "runtime_state_writes": [],  # deliberate model omission
+    }
+
+
+def _records():
+    return [{
+        "record_ref": "resources_and_ui.data_resources[0]",
+        "record": {
+            "source_requirement_id": "req-original",
+            "source_value_name": "energy",
+            "kind": "configuration",
+            "purpose": "Original energy settings",
+        },
+    }]
+
+
+def test_same_source_mutation_overrides_model_configuration_label():
+    assert not explicitly_owned_design_data(
+        _dynamic(), "energy", None, _records())
+
+
+def test_wrong_preview_static_choice_is_not_offered():
+    seen = []
+    class Router:
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            seen.append((data_name, parameters))
+            # A live observation can remain unimplemented, but the model
+            # must not be able to reclassify it as a read-only source.
+            assert "authored_configuration" not in str(parameters)
+            raise ValueError("WORLD_OBSERVER_NOT_MATERIALIZED")
+    with pytest.raises(ValueError):
+        plan_runtime_value(
+            Router(), behavior=_dynamic(), source_name="energy",
+            callback_params=[{"name": "world", "type": "example.World"}],
+            symbols={}, source_records=_records(),
+            strict_source=False,
+        )
+    assert all("authored_configuration" not in str(x) for x in seen)
+
+
+def test_direct_scheduler_allow_design_data_flag_cannot_override_source():
+    behavior = _dynamic()
+    graph = pending_runtime_source_work(
+        behavior, "energy", required_java_type="long", binding=None,
+        inspected_callback=[{"name": "world", "type": "example.World"}],
+        source_record_refs=["resources_and_ui.data_resources[0]"],
+    )
+    class Router:
+        def generate_structured_data(self, *args, **kwargs):
+            raise AssertionError("No static generation permitted")
+    with pytest.raises(SourceWorkExecutionBlocked):
+        execute_missing_runtime_producer(
+            graph, behavior=behavior, source_records=_records(),
+            callback_params=[{"name": "world", "type": "example.World"}],
+            symbols={"example.World": {
+                "kind": "CLASS", "owner": "example.World", "access": 1,
+            }}, router=Router(), allow_source_authoring=True,
+            allow_design_data=True,
+        )
