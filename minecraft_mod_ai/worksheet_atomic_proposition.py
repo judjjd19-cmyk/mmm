@@ -205,8 +205,13 @@ def render_semantic_evidence(
         f"feature/{request.section}/{concern}"
     )
     anchors = list(siblings) or ["original_user_source"]
-    from .worksheet_field_semantics import semantic_consequence_anchor
+    from .worksheet_field_semantics import (
+        semantic_consequence_anchor, semantic_origin_anchor,
+    )
     causal_anchor = semantic_consequence_anchor(
+        request.section, concern, field, siblings,
+    )
+    origin_anchor = semantic_origin_anchor(
         request.section, concern, field, siblings,
     )
     role = _ATOM_SUBJECT_BINDINGS.get((request.section, concern, field))
@@ -234,13 +239,17 @@ def render_semantic_evidence(
         "concern_task": template.get("task", ""),
         "concern_rules": template.get("rules", ()),
         "field_semantic_relation": (
-            "consequence_of_existing_guard"
-            if causal_anchor else "source_scoped_proposition"
+            "consequence_of_existing_guard" if causal_anchor
+            else "origin_of_value" if origin_anchor
+            else "source_scoped_proposition"
         ),
     }
     if causal_anchor:
         from .worksheet_causal_effects import causal_effects_schema
         return evidence, causal_effects_schema(causal_anchor)
+    if origin_anchor:
+        from .worksheet_value_origins import value_origin_schema
+        return evidence, value_origin_schema(origin_anchor)
     return evidence, atomic_proposition_schema(
         anchors, bound_subject=bound_subject, bound_basis=role,
     )
@@ -289,6 +298,7 @@ def generate_atomic_semantic_field(
             f"structured.{request.section}.atomic_semantic_proposition"
         )
     is_causal = "effects" in schema["properties"]
+    is_origin = "kind" in schema["properties"]
     semantic_instruction = (
         "The existing guarded condition is already stored in another field. "
         "Author ONLY the resulting state changes, rejections, preserved state "
@@ -298,6 +308,12 @@ def generate_atomic_semantic_field(
         "consequences that are necessary, without placeholders. The 'basis' "
         "is the host-owned preceding guard field, not external evidence."
         if is_causal else (
+            "Specify the ACTUAL SOURCE of the generated or derived value, "
+            "not which module owns the source. Choose the value origin kind, "
+            "a concrete source reference, and the derivation rule separately. "
+            "Do not copy the owner statement as the source and never invent "
+            "an external API fact. Return only the bounded typed origin."
+        ) if is_origin else (
             "Produce exactly one concise, source-scoped assertion for the "
             "named worksheet field. Return its subject, relation and object "
             "as separate ATOMIC parts, not a whole-feature narrative or an "
@@ -348,12 +364,23 @@ def generate_atomic_semantic_field(
         candidate = render_causal_effects(
             answer, schema, canonical_field, antecedent=antecedent,
         )
+    elif is_origin:
+        from .worksheet_value_origins import render_value_origin
+        owner = schema["properties"]["basis"]["enum"][0]
+        candidate = render_value_origin(
+            answer, schema, canonical_field,
+            owner_evidence=evidence["accepted_sibling_candidates"][owner],
+        )
     else:
         candidate = render_atomic_proposition(answer, schema, canonical_field)
     if candidate is None:
         raise ValueError(
             "WORKSHEET_ATOM_UNRESOLVED: "
-            + ("causal effects incomplete" if is_causal else "atom is incomplete")
+            + (
+                "causal effects incomplete" if is_causal
+                else "value source unresolved" if is_origin
+                else "atom is incomplete"
+            )
         )
     if _unresolved_authored_page(
         {concern: [{field: candidate}]},
