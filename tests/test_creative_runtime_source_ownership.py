@@ -134,3 +134,27 @@ def test_dynamic_original_without_creative_owner_remains_unresolved():
             binding=_binding("stamina"), source_records=[],
             symbols={}, strict_source=True, allow_source_authoring=True,
         )
+
+
+def test_model_authored_registry_does_not_freeze_originally_changing_domain():
+    behavior = {
+        **_behavior("Stamina decreases each tick as the player runs",
+                    "stamina_registry"),
+        "effects": "Display remaining stamina to the player",
+    }
+    row = _row("Stamina registry for the player", owner="request-crop")
+    assert not explicitly_owned_design_data(
+        behavior, "stamina_registry", _binding("stamina_registry"), row,
+    )
+
+
+def test_model_authored_registry_does_not_replace_current_world_observation():
+    behavior = {
+        **_behavior("Show the current weather to the player",
+                    "weather_registry"),
+        "effects": "Render the weather status",
+    }
+    row = _row("Weather registry for the display", owner="request-crop")
+    assert not explicitly_owned_design_data(
+        behavior, "weather_registry", _binding("weather_registry"), row,
+    )

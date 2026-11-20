@@ -82,6 +82,44 @@ def _original_source_proves_static_intent(
     )
 
 
+_LIVE_VALUE_REFERENCE = re.compile(
+    r"(?i)\\b(?:current|currently|live|real[- ]?time|now|"
+    r"momentary|on[- ]?going)\\b|"
+    r"(?:현재|지금|실시간|수시로)"
+)
+
+
+def _original_source_requires_live_domain(
+    behavior: Mapping, source_name: str,
+) -> bool:
+    """Refuse a new *static* source for an explicitly changing/live domain.
+
+    A planner may name an unbound live value stamina_registry instead of
+    stamina. Its generated resource kind cannot turn a changing user value
+    into a constant. Compare domain nouns after removing only canonical
+    data-surface terms. This guard is intentionally conservative for implicit
+    creative data; explicit original policies are decided separately.
+    """
+    from .host_rule_provenance import observation_words
+
+    surface = {
+        "registry", "registries", "table", "tables", "mapping",
+        "map", "settings", "configuration", "config", "policy",
+        "policies", "definition", "definitions", "data", "dataset",
+        "schedule", "schedules",
+    }
+    domain = observation_words(source_name) - surface
+    if not domain:
+        return False
+    quote = str(behavior.get("source_quote") or "")
+    return any(
+        domain <= observation_words(clause)
+        and (_CHANGE_ACTION.search(clause)
+             or _LIVE_VALUE_REFERENCE.search(clause))
+        for clause in re.split(r"[.;!?\\n]", quote)
+    )
+
+
 def _owned_resource_names_value(
     source_name: str, record: Mapping,
 ) -> bool:
@@ -163,6 +201,9 @@ def explicitly_owned_design_data(
     name_words = observation_words(source_name)
     effect_words = observation_words(behavior.get("effects") or "")
     if not name_words or name_words <= effect_words:
+        return False
+    if (not explicit_static
+            and _original_source_requires_live_domain(behavior, source_name)):
         return False
 
     exact = []
