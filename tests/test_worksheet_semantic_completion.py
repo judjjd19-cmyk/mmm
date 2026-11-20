@@ -161,3 +161,110 @@ def test_unchanged_source_prefix_must_be_contiguous_not_shared_vocabulary():
             "Check the inventory and commit the transaction safely.",
             "Check inventory, ", "commit the transaction safely.",
         )
+
+
+@pytest.mark.parametrize("source,draft,replacement", [
+    (
+        "계절마다 다른 작물을 재배하고 요리하는 모드를 만들어줘.",
+        "The player opens the farm plot screen while the current in-game "
+        "season is not the season that unlocked the currently selected crop, "
+        "or the selected crop is not ",
+        "Open the farm interface to select a crop appropriate to the season.",
+    ),
+    (
+        "Create a delivery system with delivery history.",
+        "Record every event from each delivery job while the current job is"
+        + " " * 90,
+        "Record the completed delivery in its history.",
+    ),
+])
+def test_nonverbatim_saturated_prose_reauthors_whole_field(
+    monkeypatch, source, draft, replacement,
+):
+    import json
+    from minecraft_mod_ai import fixed_template_generation
+
+    # Force a real, schema-constrained planner call on the semantic field.
+    # No prefix matching against the source and no arbitrary tail stitching.
+    draft = draft[:160].ljust(160, " ")
+    assert len(draft) == 160
+    seen = []
+    def model(_router, role, messages, *, response_schema, **kwargs):
+        task = json.loads(messages[-1]["content"])
+        seen.append((task, response_schema, kwargs))
+        return {"complete_field": replacement}
+    monkeypatch.setattr(
+        fixed_template_generation, "generate_fixed_template_value", model,
+    )
+    req = _request()
+    req.feature = {"source_span": {"text": source}}
+    original = [{"commit": draft}]
+    rows, projections = complete_saturated_concern_rows(
+        req, "atomic_mutations", [(0, _page())], original,
+        [(0, {"atomic_mutations": deepcopy(original)})],
+    )
+    assert len(seen) == 1
+    assert seen[0][0]["original_user_source"] == source
+    assert seen[0][1]["properties"]["complete_field"]["maxLength"] == 512
+    assert rows == [{"commit": replacement}]
+    assert projections[0][1]["atomic_mutations"] == rows
+    assert original == [{"commit": draft}]
+
+
+def test_saturated_paraphrase_fails_closed_without_model():
+    req = _request()
+    draft = "A" * 160
+    with pytest.raises(ValueError, match="REAUTHOR_MODEL_UNAVAILABLE"):
+        complete_saturated_concern_rows(
+            req, "atomic_mutations", [(0, _page())],
+            [{"commit": draft}],
+            [(0, {"atomic_mutations": [{"commit": draft}]})],
+        )
+
+
+def test_reauthored_tail_or_incomplete_sentence_cannot_be_published(monkeypatch):
+    from minecraft_mod_ai import fixed_template_generation
+    req = _request()
+    req.router = object()
+    prefix = "A" * 160
+    responses = iter([prefix + " and more.", "Incomplete output because"])
+    monkeypatch.setattr(
+        fixed_template_generation, "generate_fixed_template_value",
+        lambda *args, **kwargs: {"complete_field": next(responses)},
+    )
+    req.router = type("Router", (), {"generate_text": lambda *a: ""})()
+    with pytest.raises(ValueError, match="REAUTHOR_UNRESOLVED"):
+        complete_saturated_concern_rows(
+            req, "atomic_mutations", [(0, _page())],
+            [{"commit": prefix}],
+            [(0, {"atomic_mutations": [{"commit": prefix}]})],
+        )
+
+
+def test_reauthor_preserves_sibling_field_and_checkpoint_transaction(monkeypatch):
+    from minecraft_mod_ai import fixed_template_generation
+    import json
+    req = _request()
+    req.router = type("Router", (), {"generate_text": lambda *a: ""})()
+    req.feature = {"source_span": {"text": "Build a simple mod with one user action."}}
+    prefix = "An action with a precondition" + " " * 132
+    prefix = prefix[:160]
+    old = [{"commit": prefix, "owner": "ServerAuthority"}]
+    observed = []
+    def model(_router, _role, messages, *, response_schema, **kwargs):
+        task = json.loads(messages[-1]["content"])
+        observed.append(task["sibling_fields"])
+        return {"complete_field": "Perform the action on the validated server owner."}
+    monkeypatch.setattr(
+        fixed_template_generation, "generate_fixed_template_value", model,
+    )
+    from minecraft_mod_ai.worksheet_atomic_chunker import WorksheetConcernChunk
+    page = WorksheetConcernChunk(("atomic_mutations",), {
+        "atomic_mutations": ("commit", "owner")})
+    result, projected = complete_saturated_concern_rows(
+        req, "atomic_mutations", [(1,page)],
+        old, [(1,{"atomic_mutations":deepcopy(old)})])
+    assert observed == [{"owner":"ServerAuthority"}]
+    assert result[0]["owner"] == "ServerAuthority"
+    assert projected[0][1]["atomic_mutations"] == result
+    assert old[0]["commit"] == prefix

@@ -185,9 +185,9 @@ def test_model_text_ceiling_cannot_publish_an_unfinished_original_instruction():
             assert role == "planner"
             schema = kwargs["response_schema"]
             self.calls.append(schema)
-            if set(schema["properties"]) == {"tail"}:
-                assert schema["properties"]["tail"]["maxLength"] == 352
-                return json.dumps({"tail": " and committed safely."})
+            if set(schema["properties"]) == {"complete_field"}:
+                assert schema["properties"]["complete_field"]["maxLength"] == 512
+                return json.dumps({"complete_field": "A" * 160})
             assert "invariant_cases" in schema["properties"]
             field_schema = schema["properties"]["invariant_cases"]["items"]["properties"]
             # Full-row author must use the larger canonical schema, not the
@@ -206,10 +206,10 @@ def test_model_text_ceiling_cannot_publish_an_unfinished_original_instruction():
     # Full-row schema fit alone cannot authorize an invented gameplay
     # effect in the suffix. The complete concern remains unresolved.
     with pytest.raises(
-        ValueError, match="WORKSHEET_SEMANTIC_ORIGINAL_CONTINUATION_UNPROVEN",
+        ValueError, match="WORKSHEET_SEMANTIC_REAUTHOR_UNRESOLVED",
     ):
         design._generate_concern_pages(
             request, "invariant_cases", pages, initial_only=True)
-    # A model-generated tail is never requested for a non-source-identical
-    # prefix; the failed full row remains an explicit unresolved obligation.
-    assert len(router.calls) == 1
+    # One whole-row call plus bounded independent field reauthoring attempts.
+    # Neither an incomplete full row nor an incomplete reauthor is accepted.
+    assert len(router.calls) == 3
