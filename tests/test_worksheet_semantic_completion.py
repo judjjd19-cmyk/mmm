@@ -701,3 +701,35 @@ def test_atomic_row_repair_and_wide_fallback_never_publish_todo_placeholder(
         )
     assert original == before
     assert checkpoint == checkpoint_before
+
+
+
+def test_atomic_row_repair_requires_distinct_trusted_row_anchors(monkeypatch):
+    from minecraft_mod_ai import fixed_template_generation
+    page, source = _four_row_interface_fixture()
+    req = _request()
+    req.section = "integration"
+    req.router = type("Router", (), {"generate_text": lambda *a, **kw: ""})()
+    # Different clipped inputs do not prove different fixed row identities.
+    # All *trusted* siblings are identical after stripping broken output.
+    same = deepcopy(source[0])
+    source = [{**same, "input": src["input"]} for src in source]
+    projected = [(0, {"module_interfaces": [
+        {"input": row["input"]} for row in source
+    ]})]
+    calls = []
+    def model(_router, _role, _messages, *, response_schema, **kwargs):
+        calls.append(tuple(response_schema["properties"]))
+        if "input" in response_schema["properties"]:
+            raise AssertionError("Duplicate source-row anchors must not be guessed")
+        return {"complete_field": "Receive the validated event for this interface."}
+    monkeypatch.setattr(
+        fixed_template_generation, "generate_fixed_template_value", model,
+    )
+    final, _ = complete_saturated_concern_rows(
+        req, "module_interfaces", [(0, page)], source, projected,
+        adaptive_transport=True,
+    )
+    assert all("input" not in props for props in calls)
+    assert all(row["input"] == "Receive the validated event for this interface."
+               for row in final)
