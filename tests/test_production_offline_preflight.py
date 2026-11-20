@@ -199,8 +199,8 @@ def test_mandatory_preflight_covers_all_modules_across_batches(tmp_path, capsys)
         root, test_paths=tuple(paths), timeout_seconds=30,
     )
     output = capsys.readouterr().out
-    assert "batch_start=1/2 modules=22" in output
-    assert "batch_pass=2/2" in output
+    assert "batch_start=1/4 modules=8" in output
+    assert "batch_pass=4/4" in output
     assert "test_modules=25 result=25 passed, 0 skipped" in output
 
 
@@ -219,6 +219,6 @@ def test_last_batch_failure_never_gets_green_receipt(tmp_path, capsys):
         run_offline_production_preflight(
             root, test_paths=tuple(paths), timeout_seconds=30,
         )
-    assert "batch=2/2" in str(err.value)
+    assert "batch=3/3" in str(err.value)
     assert "test_case_22" in str(err.value)
-    assert "batch_pass=1/2" in capsys.readouterr().out
+    assert "batch_pass=2/3" in capsys.readouterr().out

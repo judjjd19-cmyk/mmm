@@ -197,7 +197,10 @@ def run_offline_production_preflight(
     # production blocker. Partition by *test module*, preserve the exact
     # required test set, and verify every JUnit receipt separately.
     # No skipped module or synthetic green receipt can satisfy this gate.
-    batch_size = 22
+    # Each batch is a bounded atomic receipt; 22-module batches repeatedly
+    # exceeded the existing 300-second limit under real Windows/Java load.
+    # Eight modules preserve the exact mandatory coverage with spare headroom.
+    batch_size = 8
     batches = tuple(
         tuple(test_paths[offset:offset + batch_size])
         for offset in range(0, len(test_paths), batch_size)
