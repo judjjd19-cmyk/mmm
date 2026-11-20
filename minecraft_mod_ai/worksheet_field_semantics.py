@@ -145,4 +145,31 @@ def verify_field_role_manifest() -> int:
     return examined
 
 
-__all__ = ["semantic_field_kind", "verify_field_role_manifest"]
+# Semantic field intent is a relation between canonical columns, not a
+# classification of user prompts or particular game mechanics. A consequence
+# field must describe the effects of its existing guard rather than repeat the
+# guard as a new free-form subject. Unknown relationships fall back to the
+# ordinary proposition pathway; executable literals remain excluded there.
+_CONSEQUENCE_FIELDS = frozenset({
+    "result", "rejection", "rollback", "on_true", "on_false",
+    "observation", "recovery", "action", "preserved_state",
+})
+_GUARD_FIELDS = ("condition", "predicate", "guard", "failure", "hazard", "given")
+
+
+def semantic_consequence_anchor(
+    section: str, concern: str, field: str,
+    stable_siblings: dict[str, object],
+) -> str | None:
+    """Return a trusted existing guard identity, not a generated condition."""
+    if (field not in _CONSEQUENCE_FIELDS
+            or semantic_field_kind(section, concern, field) != "prose"):
+        return None
+    for guard in _GUARD_FIELDS:
+        value = stable_siblings.get(guard)
+        if isinstance(value, str) and value.strip():
+            return guard
+    return None
+
+
+__all__ = ["semantic_field_kind", "verify_field_role_manifest", "semantic_consequence_anchor"]
