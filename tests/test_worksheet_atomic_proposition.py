@@ -174,3 +174,71 @@ def test_atomic_proposition_is_a_single_bounded_model_call(monkeypatch):
     assert len(calls) == 1
     assert "complete_field" not in calls[0]["properties"]
     assert "clauses" not in calls[0]["properties"]
+
+
+
+def test_field_role_registry_covers_real_concern_catalog_and_nongame_prompts():
+    from minecraft_mod_ai.worksheet_field_semantics import (
+        semantic_field_kind, verify_field_role_manifest,
+    )
+    assert verify_field_role_manifest() >= 70
+    assert semantic_field_kind("algorithm", "edge_cases", "result") == "prose"
+    assert semantic_field_kind("algorithm", "randomness", "determinism") == "prose"
+    assert semantic_field_kind("integration", "module_interfaces", "input") == "prose"
+    assert semantic_field_kind("integration", "module_interfaces", "output") == "prose"
+    assert semantic_field_kind("verification", "success_cases", "then") == "prose"
+    assert semantic_field_kind("algorithm", "formulae", "expression") == "literal"
+    assert semantic_field_kind("algorithm", "steps", "operation") == "literal"
+    assert semantic_field_kind("integration", "entry_points", "trigger") == "literal"
+    assert semantic_field_kind("resources_and_ui", "registries", "identifier") == "literal"
+    assert semantic_field_kind("authority_and_network", "payloads", "field") == "literal"
+    assert semantic_field_kind("behavior_contract", "inputs", "type") == "literal"
+
+
+def test_saturated_expression_does_not_become_model_authored_narrative(
+    monkeypatch,
+):
+    from minecraft_mod_ai import fixed_template_generation
+    from minecraft_mod_ai.worksheet_atomic_chunker import WorksheetConcernChunk
+    from minecraft_mod_ai.worksheet_semantic_completion import (
+        complete_saturated_concern_rows,
+    )
+    req = SimpleNamespace(
+        section="algorithm",
+        router=SimpleNamespace(generate_text=lambda *_a, **_kw: ""),
+        feature={"source_span": {"text": "Calculate a user-selected value."}},
+        prompt="Calculate a user-selected value.",
+        budget=None, media_paths=(),
+    )
+    expression = "x" * 160
+    original = [{"expression": expression}]
+    projection = [(0, {"formulae": [{"expression": expression}]})]
+    monkeypatch.setattr(
+        fixed_template_generation, "generate_fixed_template_value",
+        lambda *_a, **_kw: (_ for _ in ()).throw(
+            AssertionError("An expression must never be rewritten as prose")),
+    )
+    with pytest.raises(ValueError, match="WORKSHEET_NONPROSE_SATURATION"):
+        complete_saturated_concern_rows(
+            req, "formulae",
+            [(0, WorksheetConcernChunk(
+                ("formulae",), {"formulae": ("expression",)},
+            ))],
+            original, projection,
+        )
+    assert original[0]["expression"] == expression
+    assert projection[0][1]["formulae"] == original
+
+
+def test_every_declared_role_maps_to_real_canonical_fields():
+    from minecraft_mod_ai.worksheet_field_semantics import semantic_field_kind
+    count = 0
+    for section, concerns in DETAIL_RECORDS.items():
+        for concern, fields in concerns.items():
+            for field in fields.split():
+                role = semantic_field_kind(section, concern, field)
+                assert role in {"prose", "literal", "typed"}
+                if section == "state_model":
+                    assert role == "typed"
+                count += 1
+    assert count >= 200
