@@ -87,6 +87,10 @@ def candidate_data(source, diagnostic, state):
         if plans is not None:
             result["runtime_value_producer_plans_json"] = json.dumps(
                 plans, ensure_ascii=False, sort_keys=True)
+        preflight = state.get("runtime_producer_preflight")
+        if preflight is not None:
+            result["runtime_producer_preflight_json"] = json.dumps(
+                preflight, ensure_ascii=False, sort_keys=True)
         source_data = state.get("source_platform_data_receipts")
         if source_data is not None:
             result["source_platform_data_receipts_json"] = json.dumps(
@@ -99,7 +103,7 @@ def candidate_data(source, diagnostic, state):
 def load_candidate(pending, state, direct):
     if not pending:
         return pending
-    if set(pending) - {"source", "diagnostic", "program_json", "engine", "runtime_value_manifest_json", "runtime_value_work_graph_json", "runtime_value_producer_plans_json", "source_platform_data_receipts_json"} or not {"source", "diagnostic"} <= set(pending):
+    if set(pending) - {"source", "diagnostic", "program_json", "engine", "runtime_value_manifest_json", "runtime_value_work_graph_json", "runtime_value_producer_plans_json", "source_platform_data_receipts_json", "runtime_producer_preflight_json"} or not {"source", "diagnostic"} <= set(pending):
         raise ValueError("JAVA_HOST_CANDIDATE_INVALID")
     if "engine" in pending:
         if pending["engine"] != "host_members" or "program_json" in pending:
@@ -169,6 +173,23 @@ def load_candidate(pending, state, direct):
             if not isinstance(plans, dict):
                 raise ValueError("SOURCE_RUNTIME_VALUE_CANDIDATE_PLANS_INVALID")
             state["runtime_value_producer_plans"] = plans
+        # Do not replay old source-owned candidates with no complete
+        # producer-first obligation. Rebuild both source and source contract
+        # under the new implementation fingerprint rather than accepting
+        # an orphaned Java consumer.
+        raw_preflight = pending.get("runtime_producer_preflight_json")
+        if raw_graph is not None:
+            if not isinstance(raw_preflight, str):
+                return {}
+            try:
+                preflight = json.loads(raw_preflight)
+            except ValueError as exc:
+                raise ValueError("SOURCE_PREFLIGHT_CANDIDATE_INVALID") from exc
+            from .runtime_producer_preflight import verify_producer_preflight
+            verify_producer_preflight(
+                preflight, state.get("runtime_value_producer_plans", {}),
+            )
+            state["runtime_producer_preflight"] = preflight
     if direct and state.get("engine") == "host_members" and "program_json" in pending:
         # A candidate from the old incremental AST cannot be repaired through
         # the source-owned member compiler as if it had an existing work graph.
