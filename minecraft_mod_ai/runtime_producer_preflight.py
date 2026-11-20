@@ -137,16 +137,15 @@ def preflight_source_runtime_producers(
                 raise ValueError("SOURCE_PREFLIGHT_RUNTIME_BINDING_INVALID")
             owner = str(behavior.get("requirement_id") or "")
             source_ref = _owned_resource_refs(behavior, name, source_records)
-            if len(source_ref) > 1:
-                raise ValueError(
-                    "SOURCE_PREFLIGHT_AMBIGUOUS_DATA_OWNER: " + name
-                )
             readonly = explicitly_owned_design_data(
                 behavior, name, binding, source_records,
             )
+            # Multiple worksheet resources do not make an inspected live
+            # getter ambiguous. Ownership cardinality is a requirement ONLY
+            # when creating a brand-new immutable design datum.
             if readonly and len(source_ref) != 1:
                 raise ValueError(
-                    "SOURCE_PREFLIGHT_DESIGN_DATA_OWNER_MISSING: " + name
+                    "SOURCE_PREFLIGHT_DESIGN_DATA_OWNER_AMBIGUOUS: " + name
                 )
             if readonly:
                 key = (owner, source_ref[0])
