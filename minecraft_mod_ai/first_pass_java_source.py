@@ -864,10 +864,27 @@ def compose_first_pass_java(
                         runtime_source_planner = RuntimeSourcePlanner(symbol_index)
                     observed_behavior = row
                     if source_work_graph is not None:
-                        available, missing = partition_callback_runtime_reads(
-                            runtime_source_planner, event, row,
-                            callback_parameter_metadata(event), runtime_bindings,
-                        )
+                        # The preflight already bound the exact selected
+                        # receiver ABI and exhaustively classified its inputs.
+                        # Repeating the expensive 872k-symbol source search in
+                        # each Java consumer would allow classification drift
+                        # and duplicate a large production cost.
+                        if runtime_producer_preflight is None:
+                            raise ValueError("SOURCE_PREFLIGHT_REQUIRED_BEFORE_CONSUMER")
+                        available = runtime_producer_preflight[
+                            "available_reads"][behavior_id]
+                        missing = [
+                            name for name in dict.fromkeys(
+                                row.get("runtime_state_reads") or ())
+                            if name not in set(available)
+                        ]
+                        if set(missing) != set(
+                            runtime_producer_preflight["plans"][
+                                behavior_id].keys()
+                        ):
+                            raise ValueError(
+                                "SOURCE_PREFLIGHT_MISSING_READ_CONTRACT_DRIFT"
+                            )
                         if missing:
                             from .host_rule_provenance import RuleMissingRuntimeProducer
                             from .feature_source_work_graph import (
