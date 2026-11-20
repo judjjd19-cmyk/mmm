@@ -215,6 +215,7 @@ def author_symbolic_expression(
                     r, field=field, transport_bounds=transport_bounds,
                 )[0] for r in all_rows
             ],
+            transport_bounds=transport_bounds,
         )
     except ValueError as exc:
         raise ValueError("WORKSHEET_SYMBOLIC_ROW_IDENTITY_UNPROVEN") from exc

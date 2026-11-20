@@ -63,6 +63,7 @@ def semantic_repair_row_scope(
     rows: Sequence[Mapping[str, Any]], *,
     row_index: int, field: str,
     accepted_siblings: Sequence[Mapping[str, Any]],
+    transport_bounds: Mapping[str, int] | None = None,
 ) -> dict[str, Any]:
     """Distinguish a host-owned row slot when legitimate rows share all edges.
 
@@ -94,6 +95,16 @@ def semantic_repair_row_scope(
         for index in same
     ):
         raise ValueError("WORKSHEET_ROW_REPAIR_AMBIGUOUS")
+    # A different clipped decoder prefix is NOT proof of a distinct
+    # obligation. Require every competing row in the shared-edge group to
+    # have an independently finished target before reauthoring this slot.
+    # This allows the real 512/295-char production pair, but rejects four
+    # equally truncated records with the same producer/consumer identities.
+    cap = (transport_bounds or {}).get(field)
+    if not isinstance(cap, int) or any(
+        len(rows[index][field]) >= cap - 3 for index in same
+    ):
+        raise ValueError("WORKSHEET_ROW_REPAIR_AMBIGUOUS_PEER")
     return {
         "record_slot": row_index,
         "draft_locator_not_source_evidence": current[:120],

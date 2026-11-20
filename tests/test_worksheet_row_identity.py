@@ -104,6 +104,7 @@ def test_repair_row_slot_distinguishes_duplicate_edges_but_not_identical_rows():
     siblings = [{"caller": "Farmer", "callee": "Service"}] * 2
     proof = semantic_repair_row_scope(
         rows, row_index=0, field="contract", accepted_siblings=siblings,
+        transport_bounds={"contract": 512},
     )
     assert proof["record_slot"] == 0
     assert proof["draft_locator_not_source_evidence"] == "A" * 120
@@ -120,4 +121,17 @@ def test_repair_row_slot_distinguishes_duplicate_edges_but_not_identical_rows():
         semantic_repair_row_scope(
             [rows[0], rows[0]], row_index=0, field="contract",
             accepted_siblings=siblings,
+        )
+
+def test_repair_rejects_multiple_decoder_capped_fields_with_shared_edges():
+    from minecraft_mod_ai.worksheet_row_identity import semantic_repair_row_scope
+    rows = [
+        {"owner": "same", "contract": "A" * 160},
+        {"owner": "same", "contract": "B" * 160},
+    ]
+    with pytest.raises(ValueError, match="REPAIR_AMBIGUOUS_PEER"):
+        semantic_repair_row_scope(
+            rows, row_index=0, field="contract",
+            accepted_siblings=[{"owner": "same"}] * 2,
+            transport_bounds={"contract": 160},
         )
