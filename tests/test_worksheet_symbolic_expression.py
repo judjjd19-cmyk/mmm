@@ -36,6 +36,9 @@ def test_symbolic_expression_has_its_own_role_across_any_prompt():
     assert semantic_field_kind(
         "algorithm", "formulae", "expression",
     ) == "symbolic"
+    assert semantic_field_kind("algorithm", "formulae", "clamping") == "symbolic"
+    assert semantic_field_kind("algorithm", "formulae", "rounding") == "prose"
+    assert semantic_field_kind("algorithm", "formulae", "unit") == "literal"
     assert semantic_field_kind(
         "integration", "entry_points", "trigger",
     ) == "literal"
@@ -43,6 +46,56 @@ def test_symbolic_expression_has_its_own_role_across_any_prompt():
         "state_model", "transitions", "mutation",
     ) == "typed"
 
+
+
+def test_clamping_truncated_by_9b_uses_atomic_symbolic_repair_not_literal_abort(
+    monkeypatch,
+):
+    from minecraft_mod_ai import fixed_template_generation
+    req = SimpleNamespace(
+        section="algorithm",
+        feature={"source_span": {"text": "Clamp quantity to valid limits."}},
+        router=SimpleNamespace(generate_text=lambda *args, **kwargs: ""),
+        prompt="Clamp quantity to valid limits.",
+        media_paths=(), budget=None, completed={},
+    )
+    prior = "clamp(quantity, lower, upper); clamp(duration, " + "x" * 113
+    assert len(prior) == 160
+    row = {
+        "expression": "quantity = inventory_quantity",
+        "unit": "items",
+        "rounding": "integer",
+        "clamping": prior,
+    }
+    baseline = deepcopy(row)
+    result_calls = []
+
+    def model(_router, _role, messages, *, response_schema, **kwargs):
+        result_calls.append((messages, response_schema))
+        assert set(response_schema["properties"]) == {"basis", "segments"}
+        assert "previous_truncated_draft_not_evidence" in messages[-1]["content"]
+        return {"basis": "unit", "segments": ["clamp(quantity, lower, upper)"]}
+
+    monkeypatch.setattr(
+        fixed_template_generation, "generate_fixed_template_value", model,
+    )
+    page = WorksheetConcernChunk(("formulae",), {"formulae": ("clamping",)})
+    checkpoint = [(0, {"formulae": [{"clamping": prior}]})]
+    original_checkpoint = deepcopy(checkpoint)
+    restored, projections = complete_saturated_concern_rows(
+        req, "formulae", [(0, page)], [row], checkpoint,
+    )
+    assert len(result_calls) == 1
+    assert restored[0]["clamping"] == "clamp(quantity, lower, upper)"
+    assert projections[0][1]["formulae"][0]["clamping"] == restored[0]["clamping"]
+    assert row == baseline
+    assert checkpoint == original_checkpoint
+
+
+def test_clamping_role_manifest_is_host_owned_and_audited():
+    from minecraft_mod_ai.worksheet_field_semantics import verify_field_role_manifest
+    assert verify_field_role_manifest() > 0
+    assert semantic_field_kind("algorithm", "formulae", "clamping") == "symbolic"
 
 def test_actual_9b_multi_statement_160_char_decoder_cap_no_longer_starves_formula():
     counts = {name: 0 for name in DETAIL_RECORDS["algorithm"]}
@@ -60,8 +113,8 @@ def test_actual_9b_multi_statement_160_char_decoder_cap_no_longer_starves_formul
     assert wire_cap["expression"] > 160
     assert wire_cap["expression"] <= 512
     assert wire_cap["unit"] == 160
-    assert wire_cap["rounding"] == 160
-    assert wire_cap["clamping"] == 160
+    assert wire_cap["rounding"] > 160
+    assert wire_cap["clamping"] > 160
 
 
 @pytest.mark.parametrize("item", [

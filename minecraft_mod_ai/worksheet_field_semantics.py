@@ -14,8 +14,12 @@ from __future__ import annotations
 
 from .planning_detail_slots import DETAIL_RECORDS
 
-# Format: section -> concern -> prose field names.
-# All unspecified columns are treated as exact structured/identifier fields.
+# Format: section -> concern -> field names with a reviewed semantic role.
+# Unknown fields remain literal and fail closed; these are schema roles, not
+# individual game mechanics or prompt-dependent special cases.
+_SYMBOLIC: dict[str, dict[str, str]] = {
+    "algorithm": {"formulae": "expression clamping"},
+}
 _PROSE: dict[str, dict[str, str]] = {
     "behavior_contract": {
         "entry_conditions": "trigger",
@@ -26,6 +30,7 @@ _PROSE: dict[str, dict[str, str]] = {
         "boundaries": "limit non_goal",
     },
     "algorithm": {
+        "formulae": "rounding",
         "branches": "on_true on_false",
         "iterations": "termination work_bound",
         "randomness": "source determinism",
@@ -118,7 +123,7 @@ def semantic_field_kind(section: str, concern: str, field: str) -> str:
     # a bounded formula, then repair under a typed expression contract.
     # This classification is derived from the canonical field role, never
     # the text of a particular prompt or game feature.
-    if field == "expression":
+    if field == "expression" or field in _SYMBOLIC.get(section, {}).get(concern, "").split():
         return "symbolic"
     return (
         "prose" if field in _PROSE.get(section, {}).get(concern, "").split()
@@ -127,7 +132,7 @@ def semantic_field_kind(section: str, concern: str, field: str) -> str:
 
 
 def verify_field_role_manifest() -> int:
-    """Reject typos in the declared prose set; unknown columns remain literal."""
+    """Validate role ownership and disjointness against canonical worksheet fields."""
     examined = 0
     for section, concerns in _PROSE.items():
         for concern, text in concerns.items():
@@ -149,6 +154,16 @@ def verify_field_role_manifest() -> int:
                     + section + "." + concern
                 )
             examined += len(declared)
+    for section, concerns in _SYMBOLIC.items():
+        for concern, text in concerns.items():
+            if section not in DETAIL_RECORDS or concern not in DETAIL_RECORDS[section]:
+                raise ValueError("WORKSHEET_SYMBOLIC_ROLE_UNKNOWN_CONCERN: " + section + "." + concern)
+            fields = text.split()
+            canonical = set(DETAIL_RECORDS[section][concern].split())
+            if len(fields) != len(set(fields)) or not set(fields) <= canonical:
+                raise ValueError("WORKSHEET_SYMBOLIC_ROLE_MISMATCH: " + section + "." + concern)
+            if set(fields) & set(_PROSE.get(section, {}).get(concern, "").split()):
+                raise ValueError("WORKSHEET_FIELD_ROLE_OVERLAP: " + section + "." + concern)
     return examined
 
 
