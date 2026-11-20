@@ -50,7 +50,7 @@ def test_graph_derived_from_canonical_concern_catalog_without_magic_task_names()
 def test_graph_is_sparse_source_scoped_and_preserves_state_symbol_closure():
     router = GraphRouter([
         "state", "interaction",
-        "persistence.save_triggers",
+        "persistence",
     ])
     graph = author_feature_work_graph(
         router, "Create a mod with the supplied player action",

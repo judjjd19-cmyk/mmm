@@ -112,8 +112,11 @@ def _selected_graph(
         }
         for section in WORKSHEET_SECTIONS
     }
-    if any(graph["state_model"].values()) and not shared_state_variables:
-        graph["state_model"]["variables"] = 1
+    if any(graph["state_model"].values()):
+        # The first stateful feature declares its storage. Other features
+        # reuse the accepted state ledger instead of duplicating definitions.
+        # Newly required symbols are reconciled at construction boundaries.
+        graph["state_model"]["variables"] = int(not bool(shared_state_variables))
     return graph
 
 
