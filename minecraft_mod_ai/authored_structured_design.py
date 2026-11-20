@@ -1515,11 +1515,15 @@ def _generate_concern_pages(
                     )
                 authored_rows = _merge_page_rows(authored_rows, rows)
                 results.append((index, value))
-    if request.section != "state_model" and results:
+    if request.section != "state_model" and results and field_pages_authored:
+        # Only an actually decoded field page may have saturated its model
+        # transport. A full-record result, an accepted checkpoint or an
+        # initial override is already canonical. Re-running a 160-char
+        # heuristic on replay can corrupt valid authoring or spend new calls.
         from .worksheet_semantic_completion import complete_saturated_concern_rows
         authored_rows, results = complete_saturated_concern_rows(
             request, concern, pages, authored_rows, results,
-            adaptive_transport=field_pages_authored,
+            adaptive_transport=True,
         )
     # Only fully assembled rows have identities. A single repeated field
     # (such as a common source-evidence ID) is NOT an identity collision.
@@ -1884,11 +1888,9 @@ def _generate_concern_pages(
                     break
                 # Only a fully distinct page reaches the durable host ledger.
             if saved_batch is not None and request.section != "state_model":
-                from .worksheet_semantic_completion import (
-                    complete_saturated_concern_rows,
-                )
-                next_rows, next_results = complete_saturated_concern_rows(
-                    request, concern, pages, next_rows, next_results)
+                # Cached batches passed full canonical validation before
+                # publication. Never infer a transport cut from their length
+                # during replay; only recheck the host-owned row ledger.
                 new_keys = [
                     _concern_record_identity(request.section, concern, row)
                     for row in next_rows
