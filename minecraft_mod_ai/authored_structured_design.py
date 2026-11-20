@@ -2360,15 +2360,43 @@ def author_structured_sections(
     from .worksheet_atomic_chunker import pack_section_concerns
 
     slots = max(1, router_native_model_parallelism(router, role="planner"))
+    # A decomposed source feature first selects its executable concern DAG.
+    # Standalone/internal callers retain the existing full worksheet contract.
+    # Previously all nine sections and most of their concerns ran before a
+    # single source file could be generated, independent of source relevance.
+    from .planning_work_graph import author_feature_work_graph
+    work_graph = (
+        author_feature_work_graph(
+            router, prompt, feature=feature,
+            shared_state_variables=shared_state_variables,
+            budget=budget, checkpoint=checkpoint,
+        )
+        if isinstance(feature, Mapping) else None
+    )
+    selected = {
+        section for section in WORKSHEET_SECTIONS
+        if work_graph is None or any(work_graph[section].values())
+    }
     completed: dict[str, Any] = {}
-    pending = set(WORKSHEET_SECTIONS)
+    pending = set(selected)
+    print(
+        "PLANNING_WORK_GRAPH: sections=" + str(len(selected))
+        + " concerns=" + str(
+            sum(sum(counts.values()) for counts in work_graph.values())
+            if work_graph is not None
+            else sum(map(len, DETAIL_RECORDS.values()))
+        ),
+        flush=True,
+    )
 
     while pending:
         ready = [
             section
             for section in WORKSHEET_SECTIONS
             if section in pending
-            and set(SECTION_DEPENDENCIES.get(section, ())).issubset(completed)
+            and (
+                set(SECTION_DEPENDENCIES.get(section, ())) & selected
+            ).issubset(completed)
         ]
         if not ready:
             unresolved = {
@@ -2442,7 +2470,14 @@ def author_structured_sections(
                 else None
             )
             required = _CORE_REQUIRED_CONCERNS.get(section, ())
-            if (
+            if work_graph is not None:
+                # Graph-produced counts own applicability. No second 9B
+                # cardinality call is needed for every section; the first
+                # transport page is one row per selected concern. Additional
+                # distinct rows remain source-reviewed through the existing
+                # continuation ledger.
+                record_counts = dict(work_graph[section])
+            elif (
                 isinstance(stored_counts, Mapping)
                 and set(stored_counts) == set(DETAIL_RECORDS[section])
                 and all(

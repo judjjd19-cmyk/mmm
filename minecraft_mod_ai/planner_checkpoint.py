@@ -32,6 +32,7 @@ _PLANNER_OWNER_FILES = (
     "authored_structured_design.py",
     "planning_detail_template.py",
     "planning_detail_slots.py",
+    "planning_work_graph.py",
     "planning_section_dependencies.py",
     "worksheet_atomic_chunker.py",
     # Explicit semantic owners: dynamic intra-function imports may not be
