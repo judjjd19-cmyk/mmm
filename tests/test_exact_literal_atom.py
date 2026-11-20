@@ -32,7 +32,7 @@ def test_saturated_literal_has_one_typed_reauthor_without_page_mutation(monkeypa
     def model(_router, _role, _messages, *, response_schema, **kwargs):
         calls.append(response_schema)
         assert list(response_schema["properties"]) == ["value"]
-        assert "x-mmm-planner-budget-profile" in response_schema
+        assert response_schema["properties"]["value"]["maxLength"] == 512
         return {"value": "before_content_registration"}
     monkeypatch.setattr(fixed_template_generation, "generate_fixed_template_value", model)
     page, rows, projections = _page("x" * 160)
@@ -65,17 +65,12 @@ def test_short_literal_no_reauthor_and_same_value_fails_closed(monkeypatch):
 
 def test_canonical_literal_atom_has_proven_finite_compound_budget():
     from minecraft_mod_ai.fixed_template_generation import generate_fixed_template_value
-    from minecraft_mod_ai.execution_contract_policy import (
-        SCHEMA_PLANNER_BUDGET_PROFILE_KEY,
-        PLANNER_BUDGET_PROFILE_COMPOUND,
-    )
     calls = []
     class Router:
         def generate_text(self, _role, _messages, **kwargs):
             calls.append(kwargs["output_token_ceiling"])
             return json.dumps({"value": "before_registration"})
     schema = {
-        SCHEMA_PLANNER_BUDGET_PROFILE_KEY: PLANNER_BUDGET_PROFILE_COMPOUND,
         "type": "object",
         "properties": {"value": {
             "type": "string", "minLength": 1, "maxLength": 512,
@@ -85,4 +80,4 @@ def test_canonical_literal_atom_has_proven_finite_compound_budget():
     assert generate_fixed_template_value(
         Router(), "planner", (), response_schema=schema, enable_tools=False,
     ) == {"value": "before_registration"}
-    assert len(calls) == 1 and calls[0] > 4096
+    assert len(calls) == 1 and 0 < calls[0] <= 4096

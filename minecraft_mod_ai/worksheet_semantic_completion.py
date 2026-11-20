@@ -216,10 +216,6 @@ def _reauthor_unfinished_literal(
 ) -> str:
     """Use one canonical exact-scalar transport instead of a prose-tail retry."""
     from .authored_structured_design import _feature_original_source_text
-    from .execution_contract_policy import (
-        SCHEMA_PLANNER_BUDGET_PROFILE_KEY,
-        PLANNER_BUDGET_PROFILE_COMPOUND,
-    )
     from .fixed_template_generation import generate_fixed_template_value
     import json
 
@@ -229,7 +225,6 @@ def _reauthor_unfinished_literal(
     if not callable(getattr(request.router, "generate_text", None)):
         raise ValueError("WORKSHEET_LITERAL_MODEL_UNAVAILABLE")
     schema = {
-        SCHEMA_PLANNER_BUDGET_PROFILE_KEY: PLANNER_BUDGET_PROFILE_COMPOUND,
         "type": "object",
         "properties": {"value": dict(canonical_field)},
         "required": ["value"], "additionalProperties": False,
