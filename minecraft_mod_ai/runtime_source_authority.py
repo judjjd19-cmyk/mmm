@@ -167,12 +167,12 @@ def resolve_owned_design_data_resource(
     if (not isinstance(behavior, Mapping) or not isinstance(source_name, str)
             or not source_name or source_name in
             (behavior.get("runtime_state_writes") or ())):
-        return False
+        return None
     owner = behavior.get("requirement_id")
     quote = behavior.get("source_quote")
     if (not isinstance(owner, str) or not owner
             or not isinstance(quote, str) or not quote.strip()):
-        return False
+        return None
     if (binding is not None and (
         not isinstance(binding, Mapping)
         or binding.get("binding") != "world_state"
@@ -180,7 +180,7 @@ def resolve_owned_design_data_resource(
         or binding.get("original_name") != source_name
         or binding.get("verified_symbol_ref")
     )):
-        return False
+        return None
     from .host_rule_provenance import observation_words
 
     static_kinds = {
@@ -201,10 +201,10 @@ def resolve_owned_design_data_resource(
     name_words = observation_words(source_name)
     effect_words = observation_words(behavior.get("effects") or "")
     if not name_words or name_words <= effect_words:
-        return False
+        return None
     if (not explicit_static
             and _original_source_requires_live_domain(behavior, source_name)):
-        return False
+        return None
 
     exact = []
     inferred = []
