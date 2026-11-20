@@ -262,6 +262,7 @@ def preflight_source_runtime_producers(
     incremental_state["runtime_producer_preflight"] = deepcopy(graph)
     types_by_source: dict[tuple[str, str], str] = {}
     readonly_values: dict[tuple[str, str], str] = {}
+    shared_origins: dict[tuple[str, str], str] = {}
     def persist():
         incremental_state["runtime_producer_preflight"] = deepcopy(graph)
         _checkpoint_snapshot(
@@ -308,19 +309,30 @@ def preflight_source_runtime_producers(
                 raise ValueError(
                     "SOURCE_PREFLIGHT_SHARED_SOURCE_ABI_CONFLICT: " + name
                 )
-            if job["source_class"] == "owned_readonly_design_data":
+            # Design ownership is permission to create content, not proof
+            # that an inspected getter does not exist. The actual validated
+            # source provenance takes precedence when classifying its result.
+            provenance = plan.get("provenance")
+            is_design = provenance in {
+                "host_authored_design_data_unverified",
+                "bound_canonical_source_value_unverified",
+            }
+            origin = "design" if is_design else "inspected"
+            previous_origin = shared_origins.setdefault(identity, origin)
+            if previous_origin != origin:
+                raise ValueError(
+                    "SOURCE_PREFLIGHT_SHARED_SOURCE_ORIGIN_CONFLICT: " + name
+                )
+            if job["source_class"] == "owned_readonly_design_data" and is_design:
                 receipt = plan.get("design_source_receipt")
                 digest = (receipt.get("source_value_sha256")
                           if isinstance(receipt, Mapping) else None)
-                if (plan.get("provenance") !=
-                        "host_authored_design_data_unverified"
-                        or not isinstance(digest, str) or not digest):
-                    # A separately accepted canonical source can also be
-                    # handled by its own verifier; it must not pose as new
-                    # generated design data.
-                    if plan.get("provenance") != "bound_canonical_source_value_unverified":
+                if not isinstance(digest, str) or not digest:
+                    if provenance != "bound_canonical_source_value_unverified":
                         raise ValueError("SOURCE_PREFLIGHT_DESIGN_DATA_RECEIPT_REQUIRED")
-                    digest = _digest([plan.get("expression"), plan.get("source_record_ref")])
+                    digest = _digest([
+                        plan.get("expression"), plan.get("source_record_ref"),
+                    ])
                 prev_value = readonly_values.setdefault(identity, digest)
                 if prev_value != digest:
                     raise ValueError(
@@ -485,6 +497,7 @@ def verify_producer_preflight(
         raise ValueError("SOURCE_PREFLIGHT_CONSUMER_EDGE_DRIFT")
     shared_types = {}
     shared_design_values = {}
+    shared_origins = {}
     required_clock_owners = set()
     for job in graph["jobs"]:
         if (job.get("status") != "expression_authored_unverified"
@@ -503,7 +516,15 @@ def verify_producer_preflight(
         abi = shared_types.setdefault(identity, plan["java_type"])
         if abi != plan["java_type"]:
             raise ValueError("SOURCE_PREFLIGHT_SHARED_SOURCE_ABI_CONFLICT")
-        if job.get("source_class") == "owned_readonly_design_data":
+        is_design = plan.get("provenance") in {
+            "host_authored_design_data_unverified",
+            "bound_canonical_source_value_unverified",
+        }
+        origin = "design" if is_design else "inspected"
+        prior_origin = shared_origins.setdefault(identity, origin)
+        if prior_origin != origin:
+            raise ValueError("SOURCE_PREFLIGHT_SHARED_SOURCE_ORIGIN_CONFLICT")
+        if job.get("source_class") == "owned_readonly_design_data" and is_design:
             receipt = plan.get("design_source_receipt")
             value_hash = (receipt.get("source_value_sha256")
                           if isinstance(receipt, Mapping) else None)
