@@ -83,8 +83,8 @@ def _original_source_proves_static_intent(
 
 
 _LIVE_VALUE_REFERENCE = re.compile(
-    r"(?i)\\b(?:current|currently|live|real[- ]?time|now|"
-    r"momentary|on[- ]?going)\\b|"
+    r"(?i)\b(?:current|currently|live|real[- ]?time|now|"
+    r"momentary|on[- ]?going)\b|"
     r"(?:현재|지금|실시간|수시로)"
 )
 
@@ -116,7 +116,7 @@ def _original_source_requires_live_domain(
         domain <= observation_words(clause)
         and (_CHANGE_ACTION.search(clause)
              or _LIVE_VALUE_REFERENCE.search(clause))
-        for clause in re.split(r"[.;!?\\n]", quote)
+        for clause in re.split(r"[.;!?\n]", quote)
     )
 
 
