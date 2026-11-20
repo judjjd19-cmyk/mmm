@@ -49,7 +49,7 @@ def test_graph_derived_from_canonical_concern_catalog_without_magic_task_names()
 
 def test_graph_is_sparse_source_scoped_and_preserves_state_symbol_closure():
     router = GraphRouter([
-        "state", "interaction",
+        "state", "state_transitions", "interaction",
         "persistence",
     ])
     graph = author_feature_work_graph(
@@ -112,7 +112,7 @@ def test_graph_checkpoint_reuses_exact_source_scope_without_model_replay():
 
 
 def test_scoped_author_visits_only_selected_dag_nodes(monkeypatch):
-    router = GraphRouter(["state", "interaction"])
+    router = GraphRouter(["state", "state_transitions", "interaction"])
     visited = []
 
     def authored_section(request, *, allow_parallel):
