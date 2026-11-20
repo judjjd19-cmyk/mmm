@@ -650,3 +650,37 @@ def test_real_33rd_run_truncated_atomic_mutations_reauthors_all_state_edits(
     assert actual[0]["commit"] == rows[0]["commit"]
     assert projected[0][1]["atomic_mutations"] == actual
     assert outputs[0][1]["atomic_mutations"] == rows
+
+def test_semantic_template_roles_do_not_silently_reclassify_prose_as_literal():
+    """Protect all canonical concerns against the 33rd run's role mismatch."""
+    from minecraft_mod_ai.planning_detail_slots import DETAIL_RECORDS
+    from minecraft_mod_ai.worksheet_field_semantics import semantic_field_kind
+    from minecraft_mod_ai.task_template_catalog import load_record_template
+
+    checked = 0
+    for section, concerns in DETAIL_RECORDS.items():
+        if section == "state_model":
+            continue  # native typed state IR uses a different contract
+        for concern, names in concerns.items():
+            props = load_record_template(
+                f"feature/{section}/{concern}"
+            )["record_schema"]["properties"]
+            for name in names.split():
+                field = props.get(name, {})
+                if field.get("type") != "string":
+                    continue
+                role = semantic_field_kind(section, concern, name)
+                declared = field.get("x-mmm-semantic-role")
+                if declared is not None:
+                    assert role == declared, (section, concern, name)
+                # A new natural-language field cannot silently inherit the
+                # literal ABI repair policy and fail at decoder saturation.
+                instruction = str(field.get("description") or "").strip().lower()
+                natural_language_instruction = instruction.startswith((
+                    "describe ", "explain ", "specify ", "narrate ",
+                    "outline ", "state how ", "record how ",
+                ))
+                if natural_language_instruction:
+                    assert role == "prose", (section, concern, name)
+                    checked += 1
+    assert checked >= 3  # mutation, commit, rollback are now covered
