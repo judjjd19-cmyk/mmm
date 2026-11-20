@@ -139,6 +139,7 @@ def _author_source_anchored_single_row_field(
     request: Any, *, concern: str, field: str, row_index: int,
     row_count: int, record: Mapping[str, Any],
     canonical_field: Mapping[str, Any], original_source: str,
+    all_rows: Sequence[Mapping[str, Any]],
 ) -> str | None:
     """Replace a saturated multirow field with one bounded semantic row unit.
 
@@ -164,24 +165,40 @@ def _author_source_anchored_single_row_field(
     )
     from .structured_output import StructuredOutputValidationError
 
-    stable: dict[str, Any] = {}
-    excluded: list[str] = []
-    for name, value in record.items():
-        if name == field:
-            continue
-        # A prior page can already contain a decoder-clipped sibling. It is
-        # not a trustworthy record anchor and must not be echoed as a fact.
-        if isinstance(value, str) and (
-            not value.strip()
-            or (len(value) >= 128 and not value.rstrip().endswith(_END_MARKERS))
-        ):
-            excluded.append(name)
-        else:
-            stable[name] = value
+    def stable_context(row: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]:
+        certain: dict[str, Any] = {}
+        uncertain: list[str] = []
+        for name, value in row.items():
+            if name == field:
+                continue
+            # A prior page can already contain a decoder-clipped sibling.
+            # Such text is not a trustworthy row anchor or source evidence.
+            if isinstance(value, str) and (
+                not value.strip()
+                or (len(value) >= 128 and not value.rstrip().endswith(_END_MARKERS))
+            ):
+                uncertain.append(name)
+            else:
+                certain[name] = value
+        return certain, uncertain
+
+    stable, excluded = stable_context(record)
     if not stable:
         # Without even one stable sibling there is no row-specific identity;
         # use the ordinary full-field recovery, never invent an ordinal rule.
         return None
+    if len(all_rows) != row_count:
+        raise ValueError("WORKSHEET_ATOMIC_ROW_CARDINALITY_DRIFT")
+    signatures = [
+        json.dumps(stable_context(row)[0], sort_keys=True,
+                   ensure_ascii=False, default=str)
+        for row in all_rows
+    ]
+    if len(set(signatures)) != row_count:
+        # An ordinal alone cannot distinguish semantically identical rows.
+        # Reuse the old whole-field author rather than inventing identities.
+        return None
+
     schema = {
         "type": "object",
         "properties": {field: deepcopy(dict(canonical_field))},
@@ -273,6 +290,7 @@ def _reauthor_nonverbatim_field(
     request: Any, *, concern: str, field: str, row_index: int,
     prefix: str, record: Mapping[str, Any], canonical_field: Mapping[str, Any],
     original_source: str, row_count: int = 1,
+    all_rows: Sequence[Mapping[str, Any]] = (),
 ) -> str:
     """Repair a saturated *model paraphrase*, not an original-source quote.
 
@@ -314,7 +332,7 @@ def _reauthor_nonverbatim_field(
     source_anchored = _author_source_anchored_single_row_field(
         request, concern=concern, field=field, row_index=row_index,
         row_count=row_count, record=record, canonical_field=canonical_field,
-        original_source=original_source,
+        original_source=original_source, all_rows=all_rows,
     )
     if source_anchored is not None:
         return source_anchored
@@ -442,6 +460,7 @@ def _append_source_owned_tail(
     request: Any, *, concern: str, field: str, row_index: int,
     prefix: str, record: Mapping[str, Any], canonical_field: Mapping[str, Any],
     row_count: int = 1,
+    all_rows: Sequence[Mapping[str, Any]] = (),
 ) -> str:
     """Restore proven original bytes or reauthor the whole unverified field."""
     from .authored_structured_design import _feature_original_source_text
@@ -475,6 +494,7 @@ def _append_source_owned_tail(
             request, concern=concern, field=field, row_index=row_index,
             prefix=prefix, record=record, canonical_field=canonical_field,
             original_source=source_text, row_count=row_count,
+            all_rows=all_rows,
         )
     Draft202012Validator(canonical_field).validate(joined)
     # A newly authored predicate may be a valid expression without punctuation;
@@ -548,6 +568,7 @@ def complete_saturated_concern_rows(
                         row_index=row_index, prefix=prior,
                         record=row, canonical_field=cfields[field],
                         row_count=len(output_rows),
+                        all_rows=output_rows,
                     )
                     row[field] = finished
                     visible[row_index][field] = finished
