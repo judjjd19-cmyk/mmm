@@ -782,7 +782,8 @@ def compose_first_pass_java(
                     chosen, behavior, canonical_state_owners,
                     state_identity_api, state_access_contracts)
     runtime_producer_preflight = None
-    if source_work_graph is not None and not direct_feature:
+    if (source_work_graph is not None and not direct_feature
+            and bindings.get("request_feature_entrypoint")):
         # The selected occurrence ABI and verified state-access owner are
         # available now. Collect and execute every missing source producer
         # BEFORE declaring any Java consumer method. Never let each consumer

@@ -204,3 +204,65 @@ def test_preflight_replay_detects_source_and_consumer_drift(monkeypatch):
     forged["source_records_sha256"] = "not-original"
     with pytest.raises(ValueError, match="SOURCE_IDENTITY_DRIFT"):
         verify_producer_preflight(forged, plans)
+
+
+def test_compiler_candidate_replay_requires_complete_preflight_and_matching_plans(monkeypatch):
+    from minecraft_mod_ai.incremental_java_pipeline import (
+        candidate_data, load_candidate,
+    )
+    def author(router, *, behavior, source_name, **kwargs):
+        return {"expression": "world.read()", "java_type": "long",
+                "provenance": "host_composed_inspected_source_unverified"}
+    _, produced = _call(monkeypatch, [_behavior("one", "value")],
+                        producer=author)
+    work = build_source_work_graph(
+        [_behavior("one", "value")], producer_obligations=[],
+        inspected_hooks=[_event("one")],
+    )
+    state = {
+        "engine": "host_members",
+        "required_runtime_value_producers": {"one": ["value"]},
+        "runtime_value_source_work_graph": work,
+        "runtime_value_producer_plans": produced["plans"],
+        "runtime_producer_preflight": produced["graph"],
+    }
+    candidate = candidate_data("class F {}", "javac diagnostic", state)
+    resumed = {}
+    assert load_candidate(candidate, resumed, True)["source"] == "class F {}"
+    assert resumed["runtime_producer_preflight"] == produced["graph"]
+    assert resumed["runtime_value_producer_plans"] == produced["plans"]
+    legacy = {k: v for k, v in candidate.items()
+              if k != "runtime_producer_preflight_json"}
+    stale = {}
+    assert load_candidate(legacy, stale, True) == {}
+    assert "runtime_value_producer_plans" not in stale
+    assert "required_runtime_value_producers" not in stale
+    assert stale["engine"] == "host_members"
+
+
+def test_javac_candidate_cannot_drop_producer_after_preflight(monkeypatch):
+    import json
+    from minecraft_mod_ai.incremental_java_pipeline import (
+        candidate_data, load_candidate,
+    )
+    def author(router, *, behavior, source_name, **kwargs):
+        return {"expression": "world.read()", "java_type": "long",
+                "provenance": "host_composed_inspected_source_unverified"}
+    _, produced = _call(monkeypatch, [_behavior("one", "value")],
+                        producer=author)
+    state = {
+        "engine": "host_members",
+        "required_runtime_value_producers": {"one": ["value"]},
+        "runtime_value_source_work_graph": build_source_work_graph(
+            [_behavior("one", "value")], producer_obligations=[],
+            inspected_hooks=[_event("one")],
+        ),
+        "runtime_value_producer_plans": produced["plans"],
+        "runtime_producer_preflight": produced["graph"],
+    }
+    candidate = candidate_data("class F {}", "javac diagnostic", state)
+    altered = {**candidate, "runtime_value_producer_plans_json": json.dumps(
+        {"one": {}}
+    )}
+    with pytest.raises(ValueError, match="PRODUCER_PLAN_DRIFT"):
+        load_candidate(altered, {}, True)
