@@ -92,7 +92,7 @@ def _needs_completion(
     # At the wire limit a syntactically complete clause might still be
     # shortened. Do not rewrite finished clauses. Very near the limit, an
     # unterminated sentence is strong evidence of truncation pressure.
-    return (cap < maximum
+    return (cap <= maximum
             and cap - 4 <= len(value) <= cap
             and not value.rstrip().endswith(_END_MARKERS))
 
@@ -157,7 +157,7 @@ def _reauthor_nonverbatim_field(
     field_schema = schema["properties"]["complete_field"]
     if (field_schema.get("type") != "string"
             or not isinstance(field_schema.get("maxLength"), int)
-            or field_schema["maxLength"] <= len(prefix)):
+            or field_schema["maxLength"] < len(prefix)):
         raise ValueError("WORKSHEET_SEMANTIC_REAUTHOR_NOT_PROSE")
     template = load_record_template(
         f"feature/{request.section}/{concern}"
@@ -282,7 +282,7 @@ def _append_source_owned_tail(
     from .authored_structured_design import _feature_original_source_text
 
     maximum = canonical_field.get("maxLength")
-    if not isinstance(maximum, int) or maximum <= len(prefix):
+    if not isinstance(maximum, int) or maximum < len(prefix):
         raise ValueError(
             "WORKSHEET_SEMANTIC_FIELD_CANONICAL_CAPACITY_MISSING: "
             + request.section + "." + concern + "." + field
@@ -323,6 +323,8 @@ def complete_saturated_concern_rows(
     pages: Sequence[tuple[int, Sequence[str]]],
     rows: Sequence[Mapping[str, Any]],
     results: Sequence[tuple[int, Mapping[str, Any]]],
+    *,
+    adaptive_transport: bool = False,
 ) -> tuple[list[dict[str, Any]], list[tuple[int, dict[str, Any]]]]:
     """Return full source-owned rows and same-order checkpoint projections.
 
@@ -344,10 +346,19 @@ def complete_saturated_concern_rows(
     for index, projection in pages:
         if index not in by_index:
             raise ValueError("WORKSHEET_SEMANTIC_COMPLETION_PAGE_MISSING")
-        transport = worksheet_chunk_schema(
-            request.section, projection,
-            record_counts={concern: len(output_rows)},
-        )
+        if adaptive_transport:
+            from .worksheet_atomic_chunker import (
+                worksheet_adaptive_semantic_page_schema,
+            )
+            transport = worksheet_adaptive_semantic_page_schema(
+                request.section, projection,
+                record_counts={concern: len(output_rows)},
+            )
+        else:
+            transport = worksheet_chunk_schema(
+                request.section, projection,
+                record_counts={concern: len(output_rows)},
+            )
         canonical = worksheet_chunk_schema(
             request.section, projection,
             record_counts={concern: len(output_rows)},

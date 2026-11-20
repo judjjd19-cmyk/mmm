@@ -467,3 +467,48 @@ def test_reauthored_dangling_connector_cannot_be_accepted(monkeypatch):
             [{"commit": draft}],
             [(0, {"atomic_mutations": [{"commit": draft}]})],
         )
+
+
+
+def test_adaptive_transport_does_not_treat_160_chars_as_a_complete_page():
+    from minecraft_mod_ai.worksheet_atomic_chunker import (
+        WorksheetConcernChunk, worksheet_adaptive_semantic_page_schema,
+    )
+    concern = "entry_conditions"
+    page = WorksheetConcernChunk((concern,), {
+        concern: ("trigger", "owner"),
+    })
+    schema = worksheet_adaptive_semantic_page_schema(
+        "behavior_contract", page, record_counts={concern: 1},
+    )
+    properties = schema["properties"][concern]["items"]["properties"]
+    assert properties["trigger"]["maxLength"] > 160
+    assert properties["owner"]["maxLength"] > 160
+    from minecraft_mod_ai.worksheet_semantic_completion import _needs_completion
+    assert not _needs_completion(
+        "X" * 160, properties["trigger"],
+        {"type": "string", "maxLength": 512},
+    )
+
+
+def test_adaptive_transport_near_its_own_boundary_is_still_rechecked():
+    from minecraft_mod_ai.worksheet_atomic_chunker import (
+        WorksheetConcernChunk, worksheet_adaptive_semantic_page_schema,
+    )
+    from minecraft_mod_ai.worksheet_semantic_completion import _needs_completion
+    concern = "entry_conditions"
+    page = WorksheetConcernChunk((concern,), {
+        concern: ("trigger", "owner")})
+    schema = worksheet_adaptive_semantic_page_schema(
+        "behavior_contract", page, record_counts={concern: 1})
+    field = schema["properties"][concern]["items"]["properties"]["trigger"]
+    cap = field["maxLength"]
+    assert cap > 160
+    assert _needs_completion(
+        "X" * cap, field, {"type": "string", "maxLength": 512},
+    )
+    assert _needs_completion(
+        "X" * 512,
+        {"type": "string", "maxLength": 512},
+        {"type": "string", "maxLength": 512},
+    )
