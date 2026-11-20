@@ -180,6 +180,19 @@ def load_candidate(pending, state, direct):
         raw_preflight = pending.get("runtime_producer_preflight_json")
         if raw_graph is not None:
             if not isinstance(raw_preflight, str):
+                # The candidate predates the producer-first protocol. Remove
+                # its partial manifest/work receipts before reauthoring under
+                # a new full dependency graph, while preserving host-member
+                # routing as the requested implementation strategy.
+                for key in (
+                    "required_runtime_value_producers",
+                    "runtime_value_source_work_graph",
+                    "runtime_value_producer_plans",
+                    "derived_runtime_source_plans",
+                    "source_platform_data_receipts",
+                    "runtime_producer_preflight",
+                ):
+                    state.pop(key, None)
                 return {}
             try:
                 preflight = json.loads(raw_preflight)
