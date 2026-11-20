@@ -201,7 +201,13 @@ def test_model_text_ceiling_cannot_publish_an_unfinished_original_instruction():
             field_schema = schema["properties"]["invariant_cases"]["items"]["properties"]
             # Full-row author must use the larger canonical schema, not the
             # arbitrary 160-char model-page transport for prose fields.
-            assert field_schema["given"]["maxLength"] == 512
+            if len(self.calls) == 1:
+                assert field_schema["given"]["maxLength"] == 512
+            else:
+                # A rejected all-'A' full row must fall back to real
+                # narrower field pages, not keep requesting a 512-char
+                # narrative or publish the malformed source.
+                assert 160 <= field_schema["given"]["maxLength"] < 512
             return json.dumps({"invariant_cases": [{
                 field: "A" * 160 if field == "given" else
                 field + " is implemented."
