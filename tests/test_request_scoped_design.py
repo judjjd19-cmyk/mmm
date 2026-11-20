@@ -48,6 +48,15 @@ class FeatureRouter:
         fields = schema["properties"]
         if "additional_records" in fields:
             return json.dumps({"additional_records": "0"})
+        # The runtime now batches independent source-continuation counts.
+        # This scripted router has no uncovered source actions, so answer the
+        # decoder's numeric count schema rather than returning a filler string.
+        if fields and all(
+            value.get("type") == "string"
+            and str(value.get("pattern", "")).startswith("^(0|[1-9]")
+            for value in fields.values()
+        ):
+            return json.dumps({name: "0" for name in fields})
         if "Concern fields:" in content:
             if "Section: behavior_contract\n" in content:
                 if action == self.fail_action:
