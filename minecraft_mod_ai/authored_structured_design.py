@@ -931,6 +931,21 @@ def _unresolved_authored_page(
                     problems.append(
                         f"{concern}[{index}].{field}: model protocol contamination"
                     )
+                if isinstance(item, str) and section is not None:
+                    from .planning_detail_slots import DETAIL_RECORDS
+                    if (section in DETAIL_RECORDS
+                            and concern in DETAIL_RECORDS[section]
+                            and field in DETAIL_RECORDS[section][concern].split()):
+                        from .worksheet_field_semantics import semantic_field_kind
+                        if (semantic_field_kind(section, concern, field) == "prose"
+                                and re.search(r"(.)\1{31,}", item)):
+                            # A decoder-valid 160-character run of one glyph
+                            # is not a meaningful authored design. This is
+                            # independent of cap pressure: only grammatical
+                            # output cannot be inferred from a JSON envelope.
+                            problems.append(
+                                f"{concern}[{index}].{field}: degenerate prose"
+                            )
     return tuple(problems)
 
 
