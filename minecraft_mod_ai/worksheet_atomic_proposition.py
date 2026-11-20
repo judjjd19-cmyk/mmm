@@ -114,7 +114,7 @@ def render_atomic_proposition(
         # Long repeated decoder fill is not a semantic fact. This gate is
         # independent of field name, prompt, language and the three-character
         # margin that falsely rejected complete linked relations.
-        if re.search(r"(.)\\1{23,}", value):
+        if re.search(r"(.)\1{23,}", value):
             return None
         if value.endswith((",", ":", ";", "-", "/", "(", "[", "{", "\\")):
             return None
