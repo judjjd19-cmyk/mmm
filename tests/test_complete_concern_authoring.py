@@ -249,3 +249,42 @@ def test_actual_authored_page_model_receives_adaptive_full_prose_schema():
     )
     assert len(router.schemas) == 1
     assert result["entry_conditions"][0]["owner"] == "The authoritative game server"
+
+
+
+def test_accepted_replayed_canonical_batch_is_not_reclassified_as_transport_cut(
+    monkeypatch,
+):
+    from minecraft_mod_ai import worksheet_semantic_completion
+
+    router = FullRowRouter()
+    request = _request(router, "algorithm", "atomic_mutations", count=1)
+    concern = "atomic_mutations"
+    pages = [
+        (i, chunk) for i, chunk in enumerate(request.chunks, 1)
+        if chunk[0] == concern
+    ]
+    fields = DETAIL_RECORDS["algorithm"][concern].split()
+    row = {field: "Valid "+field+"." for field in fields}
+    # This is a canonical accepted field, not a 160-character decoder
+    # response. Without replay provenance an unrelated repair would fire.
+    row["commit"] = "Z" * 160
+    results = [
+        (index, {concern: [{
+            key: row[key]
+            for key in projection.field_projection[concern]
+        }]})
+        for index, projection in pages
+    ]
+    def refuse(*args, **kwargs):
+        raise AssertionError("A verified checkpoint must never regenerate prose")
+    monkeypatch.setattr(
+        worksheet_semantic_completion, "complete_saturated_concern_rows", refuse,
+    )
+    authored, projected = design._generate_concern_pages(
+        request, concern, pages,
+        initial_only=True, initial_override=([row], results),
+    )
+    assert authored == [row]
+    assert projected == results
+    assert router.calls == 0
