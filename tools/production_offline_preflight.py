@@ -31,6 +31,7 @@ _PRODUCTION_SMOKE_TESTS = (
     # Cross-language prose field saturation and source-ownership recovery.
     "tests/test_worksheet_semantic_completion.py",
     "tests/test_worksheet_atomic_proposition.py",
+    "tests/test_worksheet_symbolic_expression.py",
     "tests/test_worksheet_causal_effects.py",
     "tests/test_worksheet_value_origins.py",
     "tests/test_unbounded_worksheet_continuation.py",

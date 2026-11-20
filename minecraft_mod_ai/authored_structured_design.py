@@ -1258,7 +1258,7 @@ def _concern_batch_cache_input(
             for index, page in pages
         ],
         "count": count,
-        "semantic_contract_revision": "intent_aware_field_provenance_v10",
+        "semantic_contract_revision": "symbolic_expression_transport_v12",
         "base_context": base_context,
         "prior_digest": prior_digest,
         "state_symbols": (
@@ -1655,7 +1655,7 @@ def _generate_concern_pages(
         # first page so a restarted run does not change its remaining count.
         total_stage = request.section + "::" + concern + "::additional-total"
         total_inputs = {
-            "semantic_contract_revision": "intent_aware_field_provenance_v10",
+            "semantic_contract_revision": "symbolic_expression_transport_v12",
             "prompt": request.prompt,
             "completed": request.completed,
             "first_rows": accepted,
