@@ -201,7 +201,13 @@ def test_model_text_ceiling_cannot_publish_an_unfinished_original_instruction():
             field_schema = schema["properties"]["invariant_cases"]["items"]["properties"]
             # Full-row author must use the larger canonical schema, not the
             # arbitrary 160-char model-page transport for prose fields.
-            assert field_schema["given"]["maxLength"] == 512
+            if len(self.calls) == 1:
+                assert field_schema["given"]["maxLength"] == 512
+            else:
+                # A rejected all-'A' full row must fall back to real
+                # narrower field pages, not keep requesting a 512-char
+                # narrative or publish the malformed source.
+                assert 160 <= field_schema["given"]["maxLength"] < 512
             return json.dumps({"invariant_cases": [{
                 field: "A" * 160 if field == "given" else
                 field + " is implemented."
@@ -215,13 +221,14 @@ def test_model_text_ceiling_cannot_publish_an_unfinished_original_instruction():
     # Full-row schema fit alone cannot authorize an invented gameplay
     # effect in the suffix. The complete concern remains unresolved.
     with pytest.raises(
-        ValueError, match="WORKSHEET_ATOM_UNRESOLVED",
+        ValueError, match="AUTHORED_STRUCTURED_PAGE_UNAUTHORED",
     ):
         design._generate_concern_pages(
             request, "invariant_cases", pages, initial_only=True)
-    # One whole-row call plus ONE typed atomic reauthoring, not two prose retries.
-    # Neither the incomplete full row nor the incomplete atom is accepted.
-    assert len(router.calls) == 2
+    # The malformed all-'A' output is rejected before the atomic author
+    # interprets it as meaningful prose. The bounded field author also refuses
+    # it; no partial batch becomes accepted progress.
+    assert len(router.calls) >= 2
 
 
 
@@ -237,7 +244,7 @@ def test_actual_authored_page_model_receives_adaptive_full_prose_schema():
             record = schema["properties"]["entry_conditions"]
             columns = record["items"]["properties"]
             assert columns["trigger"]["maxLength"] > 160
-            assert columns["owner"]["maxLength"] > 160
+            assert columns["owner"]["maxLength"] == 160
             return json.dumps({"entry_conditions": [{
                 "trigger": "The player starts a permitted inventory operation",
                 "owner": "The authoritative game server",

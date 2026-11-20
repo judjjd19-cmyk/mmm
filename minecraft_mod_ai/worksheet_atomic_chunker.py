@@ -223,6 +223,38 @@ def pack_section_concerns(
                 add_page(concern_name, fields[midpoint:])
                 return
 
+        if not per_record_transport and len(fields) > 1:
+            # The fixed page-width used to bundle semantically independent
+            # prose columns. At two rows × two fields the real decoder gives
+            # each string only ~166 chars, while the canonical field may hold
+            # 512. A later 72-char subject/relation/object reauthor cannot
+            # reliably reconstruct a long result. Solve this *before*
+            # generation: split field projections when proven transport
+            # capacity falls below half the canonical semantic contract.
+            # This policy depends on the schema and row count, never the
+            # prompt text, and leaves exact identifiers/DSL pages intact.
+            from .worksheet_field_semantics import semantic_field_kind
+            dynamic = worksheet_adaptive_semantic_page_schema(
+                key, chunk, record_counts={concern_name: proof_count},
+            )
+            bounded_fields = dynamic["properties"][concern_name]["items"]["properties"]
+            under_capacity = any(
+                semantic_field_kind(key, concern_name, name) == "prose"
+                and field.get("type") == "string"
+                and isinstance(field.get("maxLength"), int)
+                and isinstance(record_field_schema(
+                    key, concern_name, name,
+                ).get("maxLength"), int)
+                and 2 * field["maxLength"] < record_field_schema(
+                    key, concern_name, name,
+                )["maxLength"]
+                for name, field in bounded_fields.items()
+            )
+            if under_capacity:
+                midpoint = (len(fields) + 1) // 2
+                add_page(concern_name, fields[:midpoint])
+                add_page(concern_name, fields[midpoint:])
+                return
         chunks.append(chunk)
 
     for concern, columns in records.items():
@@ -346,9 +378,11 @@ def worksheet_adaptive_semantic_page_schema(
     concern = str(concerns[0])
     limited = schema["properties"][concern]["items"]["properties"]
     full = canonical["properties"][concern]["items"]["properties"]
+    from .worksheet_field_semantics import semantic_field_kind
     eligible = [
         field for field, entry in limited.items()
-        if (entry.get("type") == "string"
+        if (semantic_field_kind(section, concern, field) == "prose"
+            and entry.get("type") == "string"
             and full[field].get("type") == "string"
             and not any(tag in entry or tag in full[field]
                         for tag in ("enum", "const", "pattern"))

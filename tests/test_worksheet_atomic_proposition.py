@@ -147,23 +147,23 @@ def test_atomic_proposition_is_a_single_bounded_model_call(monkeypatch):
         generate_atomic_semantic_field,
     )
     req = SimpleNamespace(
-        section="algorithm",
+        section="behavior_contract",
         router=SimpleNamespace(generate_text=lambda *_a, **_k: ""),
         feature={"statement": "Describe a valid action."},
         budget=SimpleNamespace(consume=lambda _s: None),
         media_paths=(),
     )
-    prior = {"condition": "The requested action is allowed."}
+    prior = {"owner": "The authoritative game server"}
     calls = []
     def generate(*args, **kwargs):
         calls.append(kwargs["response_schema"])
-        return _atom(basis="condition")
+        return _atom(basis="owner")
     monkeypatch.setattr(
         fixed_template_generation, "generate_fixed_template_value",
         generate,
     )
     value = generate_atomic_semantic_field(
-        req, concern="edge_cases", field="result", row_index=0,
+        req, concern="entry_conditions", field="trigger", row_index=0,
         row_count=1, record=prior, all_rows=[prior],
         canonical_field={"type": "string", "minLength": 1, "maxLength": 512},
         original_source="Implement a world interaction.",
@@ -370,7 +370,8 @@ def test_other_concerns_are_not_forced_into_interface_subject_roles():
         row_count=1, record=row, all_rows=[row],
         original_source="Reject invalid operations.",
     )
-    assert "enum" not in schema["properties"]["subject"]
+    assert "subject" not in schema["properties"]
+    assert "effects" in schema["properties"]
     assert schema["properties"]["basis"]["enum"] == ["condition"]
 
 
@@ -424,3 +425,36 @@ def test_actual_model_owner_mismatch_is_rejected_before_publication(monkeypatch)
         )
     assert seen[0]["properties"]["subject"]["enum"] == ["ViewComponent"]
     assert seen[0]["properties"]["basis"]["enum"] == ["consumer"]
+
+
+
+def test_authored_page_rejects_decoder_valid_repeated_filler_but_not_identifiers():
+    from minecraft_mod_ai.authored_structured_design import _unresolved_authored_page
+    schema = {"properties": {"edge_cases": {"items": {
+        "properties": {
+            "condition": {"type": "string", "maxLength": 512},
+            "result": {"type": "string", "maxLength": 512},
+        },
+        "required": ["condition", "result"],
+    }}}}
+    source = {"edge_cases": [{
+        "condition": "A guard is satisfied.",
+        "result": "Z" * 160,
+    }]}
+    assert "degenerate prose" in str(_unresolved_authored_page(
+        source, schema, section="algorithm",
+    ))
+    source["edge_cases"][0]["result"] = (
+        "The server rejects the invalid mutation without changing "
+        "world state or deducting the player's resources."
+    )
+    assert not _unresolved_authored_page(source, schema, section="algorithm")
+    # State and literal tokens are not natural-language prose.
+    literal = {"formulae": [{"expression": "X" * 160}]}
+    literal_schema = {"properties": {"formulae": {"items": {
+        "properties": {"expression": {"type": "string", "maxLength": 512}},
+        "required": ["expression"],
+    }}}}
+    assert not _unresolved_authored_page(
+        literal, literal_schema, section="algorithm",
+    )

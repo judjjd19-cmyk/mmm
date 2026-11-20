@@ -392,7 +392,7 @@ def test_adaptive_transport_does_not_treat_160_chars_as_a_complete_page():
     )
     properties = schema["properties"][concern]["items"]["properties"]
     assert properties["trigger"]["maxLength"] > 160
-    assert properties["owner"]["maxLength"] > 160
+    assert properties["owner"]["maxLength"] == 160
     from minecraft_mod_ai.worksheet_semantic_completion import _needs_completion
     assert not _needs_completion(
         "X" * 160, properties["trigger"],
@@ -656,12 +656,10 @@ def test_real_trace_edge_case_result_uses_one_atomic_outcome_not_prose_retry(
         assert evidence["concern"] == "edge_cases"
         assert evidence["field"] == "result"
         assert evidence["accepted_sibling_candidates"]["condition"] == condition
-        assert "complete_field" not in response_schema["properties"]
-        assert "clauses" not in response_schema["properties"]
-        return _atomic_response(
-            basis="condition", subject="The server",
-            relation="rejects", object_value="the unauthorized state change",
-        )
+        assert set(response_schema["properties"]) == {"basis", "effects"}
+        return {"basis": "condition", "effects": [
+            "The server rejects the unauthorized state change"
+        ]}
     monkeypatch.setattr(
         fixed_template_generation, "generate_fixed_template_value", model,
     )
@@ -671,3 +669,58 @@ def test_real_trace_edge_case_result_uses_one_atomic_outcome_not_prose_retry(
     )
     assert result[0]["result"] == "The server rejects the unauthorized state change."
     assert len(called) == 1
+
+
+
+def test_full_record_canonical_max_truncation_is_not_misclassified_as_160_page(
+    monkeypatch,
+):
+    from minecraft_mod_ai import fixed_template_generation
+    req = _request()
+    req.section = "algorithm"
+    req.router = type("Router", (), {"generate_text": lambda *a, **k: ""})()
+    req.feature = {"source_span": {
+        "text": "Implement a world interaction and reject invalid changes.",
+    }}
+    condition = "The requested state change is unauthorized."
+    original = [{"condition": condition, "result": "A" * 512}]
+    projection = [(0, {"edge_cases": [{"result": original[0]["result"]}]})]
+    seen = []
+    def author(_router, _role, _messages, *, response_schema, **kwargs):
+        seen.append(response_schema)
+        return {"basis": "condition", "effects": [
+            "Reject the unauthorized state change",
+            "Preserve the current state",
+        ]}
+    monkeypatch.setattr(
+        fixed_template_generation, "generate_fixed_template_value", author,
+    )
+    pages = [(0, WorksheetConcernChunk(
+        ("edge_cases",), {"edge_cases": ("result",)},
+    ))]
+    restored, checkpoint = complete_saturated_concern_rows(
+        req, "edge_cases", pages, original, projection,
+        full_row_authored=True,
+    )
+    assert len(seen) == 1
+    assert restored[0]["result"] == (
+        "Reject the unauthorized state change; Preserve the current state."
+    )
+    assert checkpoint[0][1]["edge_cases"][0]["result"] == restored[0]["result"]
+    assert original[0]["result"] == "A" * 512
+    assert projection[0][1]["edge_cases"][0]["result"] == "A" * 512
+
+
+def test_full_record_canonical_max_literal_expression_fails_closed():
+    req = _request()
+    req.section = "algorithm"
+    expression = "x" * 512
+    with pytest.raises(ValueError, match="WORKSHEET_NONPROSE_SATURATION"):
+        complete_saturated_concern_rows(
+            req, "formulae", [(0, WorksheetConcernChunk(
+                ("formulae",), {"formulae": ("expression",)},
+            ))],
+            [{"expression": expression}],
+            [(0, {"formulae": [{"expression": expression}]})],
+            full_row_authored=True,
+        )

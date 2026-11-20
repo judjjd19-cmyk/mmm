@@ -931,6 +931,21 @@ def _unresolved_authored_page(
                     problems.append(
                         f"{concern}[{index}].{field}: model protocol contamination"
                     )
+                if isinstance(item, str) and section is not None:
+                    from .planning_detail_slots import DETAIL_RECORDS
+                    if (section in DETAIL_RECORDS
+                            and concern in DETAIL_RECORDS[section]
+                            and field in DETAIL_RECORDS[section][concern].split()):
+                        from .worksheet_field_semantics import semantic_field_kind
+                        if (semantic_field_kind(section, concern, field) == "prose"
+                                and re.search(r"(.)\1{31,}", item)):
+                            # A decoder-valid 160-character run of one glyph
+                            # is not a meaningful authored design. This is
+                            # independent of cap pressure: only grammatical
+                            # output cannot be inferred from a JSON envelope.
+                            problems.append(
+                                f"{concern}[{index}].{field}: degenerate prose"
+                            )
     return tuple(problems)
 
 
@@ -1243,7 +1258,7 @@ def _concern_batch_cache_input(
             for index, page in pages
         ],
         "count": count,
-        "semantic_contract_revision": "typed_proposition_role_bound_v8",
+        "semantic_contract_revision": "intent_aware_field_provenance_v10",
         "base_context": base_context,
         "prior_digest": prior_digest,
         "state_symbols": (
@@ -1640,7 +1655,7 @@ def _generate_concern_pages(
         # first page so a restarted run does not change its remaining count.
         total_stage = request.section + "::" + concern + "::additional-total"
         total_inputs = {
-            "semantic_contract_revision": "typed_proposition_role_bound_v8",
+            "semantic_contract_revision": "intent_aware_field_provenance_v10",
             "prompt": request.prompt,
             "completed": request.completed,
             "first_rows": accepted,

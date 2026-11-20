@@ -258,7 +258,17 @@ def complete_saturated_concern_rows(
                 prior = row.get(field)
                 # A full-row author might already have supplied longer text;
                 # never change it or treat it as an invalid 160-char page.
-                if _needs_completion(prior, tfields[field], cfields[field]):
+                # Newly generated full-record responses use the canonical
+                # decoder envelope, not the narrow page envelope. At the
+                # actual 512-char maximum an unfinished thought MUST be
+                # checked; previously max-length full-row prose could slip
+                # through because the host kept comparing it to 160 chars.
+                observed_transport = (
+                    cfields[field] if full_row_authored else tfields[field]
+                )
+                if _needs_completion(
+                    prior, observed_transport, cfields[field],
+                ):
                     from .worksheet_field_semantics import semantic_field_kind
                     role = semantic_field_kind(
                         request.section, concern, field,
