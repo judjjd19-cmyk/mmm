@@ -134,6 +134,20 @@ CORE_WORKSHEET_SECTIONS: tuple[str, ...] = (
     "integration",
     "verification",
 )
+
+# Single host-owned minimum for authored record *types*. Both the sparse
+# feature work graph and the full-page record validator use this contract.
+# Duplicated mandatory concern lists drifted as the planner evolved.
+CORE_REQUIRED_CONCERNS: dict[str, tuple[str, ...]] = {
+    "behavior_contract": (
+        "actors", "entry_conditions", "outputs", "success_postconditions",
+    ),
+    "integration": ("entry_points", "responsibilities"),
+    "verification": ("success_cases",),
+}
+if set(CORE_REQUIRED_CONCERNS) != set(CORE_WORKSHEET_SECTIONS):
+    raise ValueError("CORE_WORKSHEET_CONCERN_SECTION_DRIFT")
+
 CONDITIONAL_WORKSHEET_SECTIONS: tuple[str, ...] = tuple(
     key for key in WORKSHEET_SECTIONS if key not in CORE_WORKSHEET_SECTIONS
 )
@@ -392,6 +406,7 @@ def validate_worksheet(
 __all__ = [
     "CONDITIONAL_WORKSHEET_SECTIONS",
     "CORE_WORKSHEET_SECTIONS",
+    "CORE_REQUIRED_CONCERNS",
     "DETAIL_FIELDS",
     "DETAIL_SLOT_GUIDANCE",
     "WORKSHEET_INSTRUCTIONS",

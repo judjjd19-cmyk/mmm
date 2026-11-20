@@ -78,12 +78,18 @@ def test_graph_is_sparse_source_scoped_and_preserves_state_symbol_closure():
     assert sum(sum(x.values()) for x in graph.values()) < 22
 
 
-def test_graph_rejects_unknown_invented_concern_or_duplicate():
-    for concerns in (["unknown.module"], ["algorithm.steps", "algorithm.steps"]):
-        with pytest.raises(Exception):
-            author_feature_work_graph(
-                GraphRouter(concerns), "Source-owned action", feature=FEATURE,
-            )
+def test_graph_rejects_unknown_concern_and_compacts_repeated_type_identity():
+    with pytest.raises(Exception):
+        author_feature_work_graph(
+            GraphRouter(["unknown.module"]), "Source-owned action",
+            feature=FEATURE,
+        )
+    graph = author_feature_work_graph(
+        GraphRouter(["algorithm.branches", "algorithm.branches"]),
+        "Source-owned action", feature=FEATURE,
+    )
+    assert graph["algorithm"]["branches"] == 1
+    assert sum(graph["algorithm"].values()) == 2  # steps + branch, once each
 
 
 def test_graph_checkpoint_reuses_exact_source_scope_without_model_replay():

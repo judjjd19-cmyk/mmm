@@ -27,14 +27,8 @@ from .task_template_catalog import (
     evidence_bound_worksheet_concerns, load_record_template,
 )
 
-# Core behavioral obligations survive any model answer.
-_BASE_REQUIRED: dict[str, tuple[str, ...]] = {
-    "behavior_contract": (
-        "actors", "entry_conditions", "outputs", "success_postconditions",
-    ),
-    "integration": ("entry_points", "responsibilities"),
-    "verification": ("success_cases",),
-}
+# Core behavioral obligations are owned by the canonical section ABI.
+from .planning_detail_template import CORE_REQUIRED_CONCERNS as _BASE_REQUIRED
 
 # These refer to source-decomposition *roles*, not words or specific game
 # features. Every gameplay/infrastructure implementation needs an action step;
@@ -130,7 +124,6 @@ def author_feature_work_graph(
         "properties": {
             "additional_concerns": {
                 "type": "array",
-                "uniqueItems": True,
                 "minItems": 0,
                 "maxItems": len(optional),
                 "items": {"type": "string", "enum": list(optional)},
@@ -175,7 +168,7 @@ def author_feature_work_graph(
             and Draft202012Validator(schema).is_valid({
                 "additional_concerns": cached["additional_concerns"],
             })):
-        chosen = cached["additional_concerns"]
+        chosen = list(dict.fromkeys(cached["additional_concerns"]))
     else:
         from .fixed_template_generation import generate_fixed_template_value
         if budget is not None:
@@ -213,7 +206,10 @@ def author_feature_work_graph(
             ),
         )
         Draft202012Validator(schema).validate(response)
-        chosen = list(response["additional_concerns"])
+        # Duplicate work-type names are transport noise, not duplicate
+        # gameplay work. Collapse them without adding or dropping any type.
+        # Unknown names still fail the host enum above.
+        chosen = list(dict.fromkeys(response["additional_concerns"]))
         if checkpoint is not None:
             checkpoint.save_request_design_stage(
                 feature, shared_state_variables, stage, evidence,

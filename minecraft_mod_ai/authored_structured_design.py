@@ -23,16 +23,9 @@ from .planning_detail_template import WORKSHEET_SECTIONS, worksheet_section_sche
 from .worksheet_row_identity import compact_identical_completed_rows
 
 
-# These are the information slots indispensable to any executable gameplay
-# design. They describe the user's requested feature, never an invented feature.
-# Non-essential concerns (including optional state/network/persistence) may be 0.
-_CORE_REQUIRED_CONCERNS: dict[str, tuple[str, ...]] = {
-    "behavior_contract": (
-        "actors", "entry_conditions", "outputs", "success_postconditions",
-    ),
-    "integration": ("entry_points", "responsibilities"),
-    "verification": ("success_cases",),
-}
+# The host-owned baseline lives with the canonical section schema.
+# The legacy local name remains an alias for existing authoring call sites.
+from .planning_detail_template import CORE_REQUIRED_CONCERNS as _CORE_REQUIRED_CONCERNS
 
 
 def _canonical_section_schema(section: str) -> dict[str, Any]:
