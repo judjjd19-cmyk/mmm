@@ -512,3 +512,224 @@ def test_adaptive_transport_near_its_own_boundary_is_still_rechecked():
         {"type": "string", "maxLength": 512},
         {"type": "string", "maxLength": 512},
     )
+
+
+
+def _four_row_interface_fixture():
+    from minecraft_mod_ai.worksheet_atomic_chunker import (
+        worksheet_adaptive_semantic_page_schema,
+    )
+    page = WorksheetConcernChunk(
+        ("module_interfaces",), {"module_interfaces": ("input",)},
+    )
+    contract = worksheet_adaptive_semantic_page_schema(
+        "integration", page, record_counts={"module_interfaces": 4},
+    )
+    field = contract["properties"]["module_interfaces"]["items"]["properties"]["input"]
+    transport_cap = field["maxLength"]
+    assert 160 < transport_cap < 512
+    # Contradictory repeated wording in the earlier output field is itself
+    # an unfinished *sibling*, not a trustworthy interface contract.
+    rows = [
+        {
+            "producer": "SeasonalManager",
+            "consumer": target,
+            "output": ("Unfinished output for " + target).ljust(transport_cap)[:transport_cap],
+            "input": ("Operation for " + target).ljust(transport_cap)[:transport_cap],
+        }
+        for target in ("PlotScreen", "CookingStation", "SeasonClock", "CropRegistry")
+    ]
+    return page, rows
+
+
+def test_multirow_saturated_field_is_reauthored_as_atomic_rows_not_feature_summary(
+    monkeypatch,
+):
+    import json
+    from minecraft_mod_ai import fixed_template_generation
+    page, original = _four_row_interface_fixture()
+    req = _request()
+    req.section = "integration"
+    req.prompt = "Implement seasonal farming and cooking with a shared registry."
+    req.feature = {
+        "statement": "Publish season-sensitive crop states.",
+        "source_span": {"text": "계절에 따라 농작물을 심고 수확하고 요리할 수 있어야 한다."},
+    }
+    req.router = type("Router", (), {"generate_text": lambda *a, **kw: ""})()
+    costs = []
+    req.budget = type("Budget", (), {
+        "consume": lambda _self, stage: costs.append(stage),
+    })()
+    received = []
+    def model(_router, _role, messages, *, response_schema, **kwargs):
+        payload = json.loads(messages[-1]["content"])
+        received.append((payload, response_schema))
+        assert set(response_schema["properties"]) == {"input"}
+        # The last model-facing sibling was decoder-truncated. It cannot
+        # contaminate the new row-specific evidence.
+        assert "output" not in payload["trusted_sibling_fields"]
+        assert "output" in payload["excluded_unfinished_sibling_fields"]
+        assert payload["feature_statement"] == req.feature["statement"]
+        target = payload["trusted_sibling_fields"]["consumer"]
+        return {"input": "Accept authorized season data for " + target + "."}
+    monkeypatch.setattr(
+        fixed_template_generation, "generate_fixed_template_value", model,
+    )
+    projection = [(1, {"module_interfaces": [
+        {"input": row["input"]} for row in original]})]
+    restored, pages = complete_saturated_concern_rows(
+        req, "module_interfaces", [(1, page)], original, projection,
+        adaptive_transport=True,
+    )
+    assert len(received) == 4
+    assert [ctx["host_fixed_record_index"] for ctx, _ in received] == list(range(4))
+    assert all(ctx["host_fixed_record_count"] == 4 for ctx, _ in received)
+    assert len(costs) == 4
+    assert all("atomic_row_field_reauthor" in c for c in costs)
+    assert [row["input"] for row in restored] == [
+        "Accept authorized season data for " + r["consumer"] + "."
+        for r in original
+    ]
+    assert [row["input"] for row in pages[0][1]["module_interfaces"]] == [
+        row["input"] for row in restored
+    ]
+    # Caller-owned source and checkpoint remain immutable.
+    assert all(row["input"].startswith("Operation for ") for row in original)
+    assert all(row["input"].startswith("Operation for ") for row in projection[0][1]["module_interfaces"])
+
+
+def test_atomic_row_repair_failing_mid_batch_does_not_publish_partial_rows(
+    monkeypatch,
+):
+    import json
+    from minecraft_mod_ai import fixed_template_generation
+    page, original = _four_row_interface_fixture()
+    req = _request()
+    req.section = "integration"
+    req.router = type("Router", (), {"generate_text": lambda *a, **kw: ""})()
+    projection = [(1, {"module_interfaces": [
+        {"input": row["input"]} for row in original]})]
+    rows_snapshot = deepcopy(original)
+    projections_snapshot = deepcopy(projection)
+    def model(_router, _role, messages, *, response_schema, **kwargs):
+        if "input" in response_schema["properties"]:
+            idx = json.loads(messages[-1]["content"])["host_fixed_record_index"]
+            if idx == 2:
+                return {"input": "Incomplete operation because"}
+            return {"input": "Apply the verified record field."}
+        if "complete_field" in response_schema["properties"]:
+            return {"complete_field": "Incomplete operation because"}
+        return {"clauses": ["Incomplete operation because"]}
+    monkeypatch.setattr(
+        fixed_template_generation, "generate_fixed_template_value", model,
+    )
+    with pytest.raises(ValueError, match="REAUTHOR_UNRESOLVED"):
+        complete_saturated_concern_rows(
+            req, "module_interfaces", [(1, page)], original, projection,
+            adaptive_transport=True,
+        )
+    assert original == rows_snapshot
+    assert projection == projections_snapshot
+
+
+def test_source_anchored_atomic_row_repair_is_concern_generic(monkeypatch):
+    import json
+    from minecraft_mod_ai import fixed_template_generation
+    from minecraft_mod_ai.worksheet_atomic_chunker import (
+        worksheet_adaptive_semantic_page_schema,
+    )
+    req = _request()
+    req.router = type("Router", (), {"generate_text": lambda *a, **kw: ""})()
+    page = WorksheetConcernChunk(
+        ("atomic_mutations",), {"atomic_mutations": ("commit",)},
+    )
+    size = worksheet_adaptive_semantic_page_schema(
+        "algorithm", page, record_counts={"atomic_mutations": 2},
+    )["properties"]["atomic_mutations"]["items"]["properties"]["commit"]["maxLength"]
+    original = [
+        {"mutations": "Change inventory " + str(i),
+         "commit": ("Write commit " + str(i)).ljust(size)[:size]}
+        for i in range(2)
+    ]
+    seen = []
+    def model(_router, _role, messages, *, response_schema, **kwargs):
+        payload = json.loads(messages[-1]["content"])
+        seen.append(payload["trusted_sibling_fields"]["mutations"])
+        return {"commit": "Commit the validated inventory mutation."}
+    monkeypatch.setattr(
+        fixed_template_generation, "generate_fixed_template_value", model,
+    )
+    projected = [(0, {"atomic_mutations": [
+        {"commit": row["commit"]} for row in original
+    ]})]
+    final, _ = complete_saturated_concern_rows(
+        req, "atomic_mutations", [(0, page)], original, projected,
+        adaptive_transport=True,
+    )
+    assert seen == ["Change inventory 0", "Change inventory 1"]
+    assert all(row["commit"] == "Commit the validated inventory mutation."
+               for row in final)
+
+
+
+def test_atomic_row_repair_and_wide_fallback_never_publish_todo_placeholder(
+    monkeypatch,
+):
+    from minecraft_mod_ai import fixed_template_generation
+    page, original = _four_row_interface_fixture()
+    req = _request()
+    req.section = "integration"
+    req.router = type("Router", (), {"generate_text": lambda *a, **kw: ""})()
+    before = deepcopy(original)
+    checkpoint = [(0, {"module_interfaces": [
+        {"input": row["input"]} for row in original
+    ]})]
+    checkpoint_before = deepcopy(checkpoint)
+    def model(_router, _role, _messages, *, response_schema, **kwargs):
+        if "input" in response_schema["properties"]:
+            return {"input": "TODO"}
+        if "complete_field" in response_schema["properties"]:
+            return {"complete_field": "TODO"}
+        return {"clauses": ["TODO"]}
+    monkeypatch.setattr(
+        fixed_template_generation, "generate_fixed_template_value", model,
+    )
+    with pytest.raises(ValueError, match="REAUTHOR_UNRESOLVED"):
+        complete_saturated_concern_rows(
+            req, "module_interfaces", [(0, page)],
+            original, checkpoint, adaptive_transport=True,
+        )
+    assert original == before
+    assert checkpoint == checkpoint_before
+
+
+
+def test_atomic_row_repair_requires_distinct_trusted_row_anchors(monkeypatch):
+    from minecraft_mod_ai import fixed_template_generation
+    page, source = _four_row_interface_fixture()
+    req = _request()
+    req.section = "integration"
+    req.router = type("Router", (), {"generate_text": lambda *a, **kw: ""})()
+    # Different clipped inputs do not prove different fixed row identities.
+    # All *trusted* siblings are identical after stripping broken output.
+    same = deepcopy(source[0])
+    source = [{**same, "input": src["input"]} for src in source]
+    projected = [(0, {"module_interfaces": [
+        {"input": row["input"]} for row in source
+    ]})]
+    calls = []
+    def model(_router, _role, _messages, *, response_schema, **kwargs):
+        calls.append(tuple(response_schema["properties"]))
+        if "input" in response_schema["properties"]:
+            raise AssertionError("Duplicate source-row anchors must not be guessed")
+        return {"complete_field": "Receive the validated event for this interface."}
+    monkeypatch.setattr(
+        fixed_template_generation, "generate_fixed_template_value", model,
+    )
+    final, _ = complete_saturated_concern_rows(
+        req, "module_interfaces", [(0, page)], source, projected,
+        adaptive_transport=True,
+    )
+    assert all("input" not in props for props in calls)
+    assert all(row["input"] == "Receive the validated event for this interface."
+               for row in final)

@@ -117,10 +117,180 @@ def _is_closed_reauthored_prose(value: str, canonical_max: int) -> bool:
     }
 
 
+
+def _has_unresolved_reauthored_field(
+    *, section: str, concern: str, field: str,
+    value: str, canonical_field: Mapping[str, Any],
+) -> bool:
+    """Apply the normal authored-page placeholder gate to repaired fields."""
+    from .authored_structured_design import _unresolved_authored_page
+
+    return bool(_unresolved_authored_page(
+        {concern: [{field: value}]},
+        {"properties": {concern: {"items": {
+            "required": [field],
+            "properties": {field: dict(canonical_field)},
+        }}}},
+        section=section,
+    ))
+
+
+def _author_source_anchored_single_row_field(
+    request: Any, *, concern: str, field: str, row_index: int,
+    row_count: int, record: Mapping[str, Any],
+    canonical_field: Mapping[str, Any], original_source: str,
+    all_rows: Sequence[Mapping[str, Any]],
+) -> str | None:
+    """Replace a saturated multirow field with one bounded semantic row unit.
+
+    Multirow JSON often forces each field down to ~160 characters even when
+    canonical storage permits more. Reasking for the *feature* in a 512-char
+    string only repeats the same truncation. Instead, make one independent
+    record/field boundary, with host-frozen sibling identity and one exact
+    canonical field contract. No text from an unfinished sibling is treated
+    as evidence; all four rows remain an atomic host transaction.
+    """
+    if row_count <= 1 or canonical_field.get("type") != "string":
+        return None
+    if any(k in canonical_field for k in ("enum", "const", "pattern")):
+        return None
+    from .fixed_template_generation import generate_fixed_template_value
+    from .model_output_atomicity_contract import (
+        effective_structured_output_token_ceiling,
+    )
+    from .planning_timing_provenance import invented_numeric_timing_fields
+    from .task_template_catalog import load_record_template
+    from .llama_finish_reason_contract import (
+        CONTEXT_PRESSURE, OUTPUT_EXHAUSTED, completion_boundary_error,
+    )
+    from .structured_output import StructuredOutputValidationError
+
+    def stable_context(row: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]:
+        certain: dict[str, Any] = {}
+        uncertain: list[str] = []
+        for name, value in row.items():
+            if name == field:
+                continue
+            # A prior page can already contain a decoder-clipped sibling.
+            # Such text is not a trustworthy row anchor or source evidence.
+            if isinstance(value, str) and (
+                not value.strip()
+                or (len(value) >= 128 and not value.rstrip().endswith(_END_MARKERS))
+            ):
+                uncertain.append(name)
+            else:
+                certain[name] = value
+        return certain, uncertain
+
+    stable, excluded = stable_context(record)
+    if not stable:
+        # Without even one stable sibling there is no row-specific identity;
+        # use the ordinary full-field recovery, never invent an ordinal rule.
+        return None
+    if len(all_rows) != row_count:
+        raise ValueError("WORKSHEET_ATOMIC_ROW_CARDINALITY_DRIFT")
+    signatures = [
+        json.dumps(stable_context(row)[0], sort_keys=True,
+                   ensure_ascii=False, default=str)
+        for row in all_rows
+    ]
+    if len(set(signatures)) != row_count:
+        # An ordinal alone cannot distinguish semantically identical rows.
+        # Reuse the old whole-field author rather than inventing identities.
+        return None
+
+    schema = {
+        "type": "object",
+        "properties": {field: deepcopy(dict(canonical_field))},
+        "required": [field], "additionalProperties": False,
+    }
+    try:
+        ceiling = effective_structured_output_token_ceiling(
+            schema, absolute_ceiling=None,
+        )
+    except ValueError:
+        return None
+    task = load_record_template(
+        f"feature/{request.section}/{concern}"
+    )
+    feature = getattr(request, "feature", None)
+    feature_statement = (
+        feature.get("statement") if isinstance(feature, Mapping) else None
+    )
+    evidence = {
+        "original_user_source": original_source,
+        "feature_statement": (
+            feature_statement if isinstance(feature_statement, str) else None
+        ),
+        "section": request.section,
+        "concern": concern,
+        "field": field,
+        "host_fixed_record_index": row_index,
+        "host_fixed_record_count": row_count,
+        "trusted_sibling_fields": stable,
+        "excluded_unfinished_sibling_fields": excluded,
+        "concern_task": task.get("task", ""),
+        "concern_rules": task.get("rules", ()),
+    }
+    if request.budget is not None:
+        request.budget.consume(
+            f"structured.{request.section}.atomic_row_field_reauthor"
+        )
+    try:
+        answer = generate_fixed_template_value(
+            request.router, "planner", (
+                {"role": "system", "content": (
+                    "Author one complete semantic field for ONLY the specified "
+                    "single existing record, using its trusted sibling values "
+                    "as the fixed record identity. Never narrate all records or "
+                    "the whole feature as the field value. This is an atomic "
+                    "single-row authoring operation, not a continuation of a "
+                    "truncated draft. Other row and field values are immutable. "
+                    "Do not turn a design decision into claimed original-source "
+                    "evidence or invent external API facts. Return only the "
+                    "schema-constrained field object."
+                )},
+                {"role": "user", "content": json.dumps(
+                    evidence, ensure_ascii=False, sort_keys=True, default=str,
+                )},
+            ),
+            response_schema=schema,
+            media_paths=getattr(request, "media_paths", ()),
+            enable_tools=False,
+            description="Author one source-anchored atomic worksheet field.",
+            output_token_ceiling=ceiling,
+        )
+    except StructuredOutputValidationError:
+        return None
+    except Exception as exc:
+        boundary = completion_boundary_error(exc)
+        if boundary is not None and boundary.kind in {
+            CONTEXT_PRESSURE, OUTPUT_EXHAUSTED,
+        }:
+            return None
+        raise
+    if not Draft202012Validator(schema).is_valid(answer):
+        return None
+    candidate = answer[field]
+    cap = canonical_field["maxLength"]
+    if not (_is_closed_reauthored_prose(candidate, cap)
+            and not _has_unresolved_reauthored_field(
+                section=request.section, concern=concern, field=field,
+                value=candidate, canonical_field=canonical_field,
+            )
+            and not invented_numeric_timing_fields(
+                original_source, section=request.section, concern=concern,
+                value={concern: [{**record, field: candidate}]},
+            )):
+        return None
+    return candidate
+
+
 def _reauthor_nonverbatim_field(
     request: Any, *, concern: str, field: str, row_index: int,
     prefix: str, record: Mapping[str, Any], canonical_field: Mapping[str, Any],
-    original_source: str,
+    original_source: str, row_count: int = 1,
+    all_rows: Sequence[Mapping[str, Any]] = (),
 ) -> str:
     """Repair a saturated *model paraphrase*, not an original-source quote.
 
@@ -159,6 +329,14 @@ def _reauthor_nonverbatim_field(
             or not isinstance(field_schema.get("maxLength"), int)
             or field_schema["maxLength"] < len(prefix)):
         raise ValueError("WORKSHEET_SEMANTIC_REAUTHOR_NOT_PROSE")
+    source_anchored = _author_source_anchored_single_row_field(
+        request, concern=concern, field=field, row_index=row_index,
+        row_count=row_count, record=record, canonical_field=canonical_field,
+        original_source=original_source, all_rows=all_rows,
+    )
+    if source_anchored is not None:
+        return source_anchored
+
     template = load_record_template(
         f"feature/{request.section}/{concern}"
     )
@@ -258,6 +436,10 @@ def _reauthor_nonverbatim_field(
                     candidate, field_schema["maxLength"],
                 )
                 and Draft202012Validator(canonical_field).is_valid(candidate)
+                and not _has_unresolved_reauthored_field(
+                    section=request.section, concern=concern, field=field,
+                    value=candidate, canonical_field=canonical_field,
+                )
                 and not invented_numeric_timing_fields(
                     original_source, section=request.section,
                     concern=concern,
@@ -277,6 +459,8 @@ def _reauthor_nonverbatim_field(
 def _append_source_owned_tail(
     request: Any, *, concern: str, field: str, row_index: int,
     prefix: str, record: Mapping[str, Any], canonical_field: Mapping[str, Any],
+    row_count: int = 1,
+    all_rows: Sequence[Mapping[str, Any]] = (),
 ) -> str:
     """Restore proven original bytes or reauthor the whole unverified field."""
     from .authored_structured_design import _feature_original_source_text
@@ -309,7 +493,8 @@ def _append_source_owned_tail(
         joined = _reauthor_nonverbatim_field(
             request, concern=concern, field=field, row_index=row_index,
             prefix=prefix, record=record, canonical_field=canonical_field,
-            original_source=source_text,
+            original_source=source_text, row_count=row_count,
+            all_rows=all_rows,
         )
     Draft202012Validator(canonical_field).validate(joined)
     # A newly authored predicate may be a valid expression without punctuation;
@@ -382,6 +567,8 @@ def complete_saturated_concern_rows(
                         request, concern=concern, field=field,
                         row_index=row_index, prefix=prior,
                         record=row, canonical_field=cfields[field],
+                        row_count=len(output_rows),
+                        all_rows=output_rows,
                     )
                     row[field] = finished
                     visible[row_index][field] = finished

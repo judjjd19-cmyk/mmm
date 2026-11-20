@@ -8,6 +8,7 @@ human review and provenance only; executable production consumes the records.
 
 import hashlib
 import json
+import re
 from collections.abc import Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass
@@ -852,6 +853,35 @@ def _state_default_is_explicit_absence(
     return is_explicit_unselected_string_state_default(item, rows[index])
 
 
+
+_MODEL_PROTOCOL_TAG = re.compile(
+    r"</?think(?:\s[^>]*)?>|<\|(?:im_start|im_end|assistant|system|user|"
+    r"fim_prefix|fim_middle|fim_suffix|eot_id)\|>",
+    flags=re.IGNORECASE,
+)
+_SCHEMA_FRAGMENT_ONLY = re.compile(r'^[\s\[\]{}:,;"\x27`]+$')
+
+
+def _is_model_protocol_contamination(value: str) -> bool:
+    """Reject control protocol artifacts inside otherwise schema-valid strings."""
+    if not isinstance(value, str):
+        return False
+    value = value.strip()
+    if not value:
+        return False
+    if _MODEL_PROTOCOL_TAG.search(value):
+        return True
+    if not _SCHEMA_FRAGMENT_ONLY.fullmatch(value):
+        return False
+    # A literal empty JSON object/array can itself be legitimate design data.
+    # Reject punctuation fragments only when they fail JSON's own grammar.
+    try:
+        json.loads(value)
+    except (TypeError, ValueError):
+        return True
+    return False
+
+
 def _unresolved_authored_page(
     value: Any,
     schema: Mapping[str, Any],
@@ -897,6 +927,10 @@ def _unresolved_authored_page(
                     section_context=section_context,
                 ):
                     problems.append(f"{concern}[{index}].{field}: unauthored")
+                if isinstance(item, str) and _is_model_protocol_contamination(item):
+                    problems.append(
+                        f"{concern}[{index}].{field}: model protocol contamination"
+                    )
     return tuple(problems)
 
 
@@ -1256,6 +1290,11 @@ def _load_accepted_concern_batch(
         )
         if next(Draft202012Validator(schema).iter_errors(value), None) is not None:
             return None
+        # An old checkpoint may contain JSON-valid model control text that
+        # escaped the prior shape-only gate. Reject only that tainted batch,
+        # retaining other previously accepted concern stages.
+        if _unresolved_authored_page(value, schema, section=request.section):
+            return None
         result.append((index, deepcopy(dict(value))))
     return result
 
@@ -1443,6 +1482,7 @@ def _generate_concern_pages(
         fixed_count = len(authored_rows)
         saved_initial = results
     field_pages_authored = False
+    fresh_full_results = False
     if saved_initial is not None:
         results = saved_initial
         for _, value in results:
@@ -1455,6 +1495,7 @@ def _generate_concern_pages(
             context=base_context,
         )
         if full_results is not None:
+            fresh_full_results = True
             results = full_results
             for _, value in results:
                 authored_rows = _merge_page_rows(
@@ -1515,7 +1556,12 @@ def _generate_concern_pages(
                     )
                 authored_rows = _merge_page_rows(authored_rows, rows)
                 results.append((index, value))
-    if request.section != "state_model" and results:
+    if (request.section != "state_model" and results
+            and (field_pages_authored or fresh_full_results)):
+        # Run semantic completion on freshly generated fields AND new
+        # full-record model prose: a syntactically valid full-row JSON can
+        # still contain an incomplete model thought. Accepted checkpoints
+        # and initial overrides, however, have already passed this gate.
         from .worksheet_semantic_completion import complete_saturated_concern_rows
         authored_rows, results = complete_saturated_concern_rows(
             request, concern, pages, authored_rows, results,
@@ -1884,11 +1930,9 @@ def _generate_concern_pages(
                     break
                 # Only a fully distinct page reaches the durable host ledger.
             if saved_batch is not None and request.section != "state_model":
-                from .worksheet_semantic_completion import (
-                    complete_saturated_concern_rows,
-                )
-                next_rows, next_results = complete_saturated_concern_rows(
-                    request, concern, pages, next_rows, next_results)
+                # Cached batches passed full canonical validation before
+                # publication. Never infer a transport cut from their length
+                # during replay; only recheck the host-owned row ledger.
                 new_keys = [
                     _concern_record_identity(request.section, concern, row)
                     for row in next_rows
