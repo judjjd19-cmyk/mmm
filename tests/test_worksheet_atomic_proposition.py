@@ -489,15 +489,25 @@ def test_real_9b_trace_shared_caller_callee_recovers_first_512_char_contract(
         {
             "caller": "재배자", "callee": "SeasonalCropManager",
             "contract": (
-                "When the player opens a farm plot after a season change, "
-                + "A" * 512
-            )[:512],
+                "When the player opens the farm plot screen while the current "
+                "in-game season is not spring and the season transition has "
+                "already been announced, the manager re-evaluates the farm plot "
+                "inventory against the active season's crop whitelist: crops "
+                "in the current season's whitelist become farmable, crops "
+                "outside it become unavailable, and the player receives a "
+                "season-change notification listing newly unlocked crops. "
+                "Only crops belonging to the active season are farmable, "
+                "so planting is rejected for off-season and"
+            ),
         },
         {
             "caller": "재배자", "callee": "SeasonalCropManager",
             "contract": (
-                "When the active season crop roster is unlocked, the player "
-                "can plant, harvest and cook the seasonal crops."
+                "When the active season's crop roster is unlocked and the "
+                "player can plant, grow, harvest, and cook that season's crops, "
+                "the farm plot screen presents exactly one unlocked crop set "
+                "and one active recipe set for the current season, and the "
+                "player harvests a carrot and cooks it into a carrot stew."
             ),
         },
     ]
