@@ -74,6 +74,7 @@ def test_clamping_truncated_by_9b_uses_atomic_symbolic_repair_not_literal_abort(
         result_calls.append((messages, response_schema))
         assert set(response_schema["properties"]) == {"basis", "segments"}
         assert "previous_truncated_draft_not_evidence" in messages[-1]["content"]
+        assert "already_completed_design" not in messages[-1]["content"]
         return {"basis": "unit", "segments": ["clamp(quantity, lower, upper)"]}
 
     monkeypatch.setattr(

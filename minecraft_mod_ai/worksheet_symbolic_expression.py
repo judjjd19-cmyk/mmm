@@ -227,7 +227,10 @@ def author_symbolic_expression(
         "accepted_sibling_candidates": siblings,
         "excluded_unfinished_sibling_fields": excluded,
         "previous_truncated_draft_not_evidence": True,
-        "already_completed_design": getattr(request, "completed", {}),
+        # Keep source, stable same-row bindings and field ownership only.
+        # The entire previously authored worksheet is not source evidence.
+        # It can contain thousands of model-invented tokens that distract a
+        # small model and cause it to copy an unfinished semantic explanation.
     }
     if request.budget is not None:
         request.budget.consume(

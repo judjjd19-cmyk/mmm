@@ -2099,7 +2099,7 @@ def _batched_concern_additional_record_totals(
             "required": names,
             "additionalProperties": False,
         }
-        stage = request.section + "::batched-additional-count-v1:" + str(offset)
+        stage = request.section + "::batched-additional-count-v2:" + str(offset)
         saved = (
             request.checkpoint.load_request_design_stage(
                 request.feature, request.shared_state_variables, stage, evidence)
@@ -2136,6 +2136,33 @@ def _batched_concern_additional_record_totals(
             )
             Draft202012Validator(schema).validate(response)
             selected = {name: int(response[name]) for name in names}
+            # A count is a proposal, not source proof. The old planner took
+            # any positive estimate as a new obligation and immediately
+            # authored whole records, even when its first record already
+            # covered the only user requirement. This caused the 9B to fill
+            # unrelated worksheet fields with truncated invented rules.
+            # Review all positive estimates *before* invoking a field author;
+            # the reviewer must cite an exact original-source span, not
+            # another model-generated plan or an unverified paraphrase.
+            source_span = _feature_original_source_text(request.feature)
+            if source_span and request.section != "state_model":
+                for name in names:
+                    if selected[name] <= 0:
+                        continue
+                    proof = _reconcile_duplicate_concern_continuation(
+                        request.router, request.prompt,
+                        section=request.section, concern=name,
+                        accepted=initial[name][0], rejected=(),
+                        remaining=selected[name],
+                        original_source_text=source_span,
+                    )
+                    if proof is None:
+                        selected[name] = 0
+                        print(
+                            "AUTHORED_STRUCTURED_UNPROVEN_EXTRA_ROWS_SUPPRESSED: "
+                            + request.section + "." + name,
+                            flush=True,
+                        )
             if request.checkpoint is not None and request.feature is not None:
                 request.checkpoint.save_request_design_stage(
                     request.feature, request.shared_state_variables, stage,

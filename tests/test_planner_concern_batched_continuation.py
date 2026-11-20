@@ -34,6 +34,11 @@ def test_batched_count_reduces_independent_model_calls_and_retains_source_author
     feature = {"requirement_id": "r1",
                "source_span": {"text": "여러 개의 독립 기능을 구현해줘."}}
     request = _request(model=object(), feature=feature)
+    monkeypatch.setattr(design, "_reconcile_duplicate_concern_continuation",
+                        lambda *_args, **_kwargs: {
+                            "source_quote": feature["source_span"]["text"],
+                            "missing_action": "distinct feature operation",
+                        })
     active = list(request.record_counts)[:4]
     initial = {
         name: ([{"source_requirement_id": "r1", "task": name}], [])
@@ -47,6 +52,61 @@ def test_batched_count_reduces_independent_model_calls_and_retains_source_author
                for ctx, schema in calls)
     assert sum(len(ctx["concerns"]) for ctx, _schema in calls) == 4
     assert all(ctx["concerns"][0]["first_page_records"] for ctx, _schema in calls)
+
+
+
+def test_false_positive_extra_count_is_stopped_before_second_row_generation(monkeypatch):
+    from minecraft_mod_ai import fixed_template_generation
+    calls = []
+    def author(_router, _role, messages, *, response_schema, **kwargs):
+        if "gap_status" in response_schema["properties"]:
+            calls.append(("source_review", messages[-1]["content"]))
+            return {"gap_status": "covered", "source_quote": "", "missing_action": ""}
+        calls.append(("count", messages[-1]["content"]))
+        return {name: "1" for name in response_schema["required"]}
+
+    monkeypatch.setattr(
+        fixed_template_generation, "generate_fixed_template_value", author)
+    feature = {
+        "requirement_id": "seasonal-mechanics",
+        "source_span": {"text": "Seasonally unlock farmable crops."},
+    }
+    request = _request(model=object(), section="algorithm", feature=feature)
+    name = "formulae"
+    initial = {
+        name: ([{
+            "expression": "unlocked = crop.season == active_season",
+            "unit": "crops", "rounding": "none", "clamping": "none",
+        }], []),
+    }
+    result = design._batched_concern_additional_record_totals(
+        request, initial, [name])
+    assert result[name] == 0
+    assert [kind for kind, _ in calls] == ["count", "source_review"]
+
+
+def test_proven_extra_rows_remain_available_without_prompt_specific_limits(monkeypatch):
+    from minecraft_mod_ai import fixed_template_generation
+    def author(_router, _role, messages, *, response_schema, **kwargs):
+        if "gap_status" in response_schema["properties"]:
+            return {
+                "gap_status": "missing_current_concern",
+                "source_quote": "plant crops and harvest crops",
+                "missing_action": "Independently handle harvest crop state.",
+            }
+        return {name: "2" for name in response_schema["required"]}
+
+    monkeypatch.setattr(
+        fixed_template_generation, "generate_fixed_template_value", author)
+    feature = {
+        "requirement_id": "two-source-actions",
+        "source_span": {"text": "plant crops and harvest crops"},
+    }
+    request = _request(model=object(), section="algorithm", feature=feature)
+    name = "steps"
+    result = design._batched_concern_additional_record_totals(
+        request, {name: ([{"step": "plant crops"}], [])}, [name])
+    assert result[name] == 2
 
 
 def test_regular_section_uses_first_pass_exactly_once_and_no_extra_authoring_when_zero(monkeypatch):
