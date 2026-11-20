@@ -25,7 +25,9 @@ def test_literal_full_capacity_still_fits_host_owned_atomic_pages():
     from minecraft_mod_ai.execution_contract_policy import (
         PLANNER_RECORD_PAGE_OUTPUT_TOKEN_CEILING,
     )
-    counts = {"initialization_order": 1}
+    from minecraft_mod_ai.planning_detail_slots import DETAIL_RECORDS
+    counts = {name: int(name == "initialization_order")
+              for name in DETAIL_RECORDS["integration"]}
     chunks = pack_section_concerns("integration", record_counts=counts)
     for chunk in chunks:
         if "initialization_order" not in chunk:
