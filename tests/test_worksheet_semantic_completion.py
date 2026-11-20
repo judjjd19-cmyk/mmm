@@ -100,7 +100,7 @@ def test_incomplete_tail_is_rejected_without_mutating_original(monkeypatch):
     )
     before = [{"commit": "A"*160}]
     checkpoint_page = [(2, {"atomic_mutations": deepcopy(before)})]
-    with pytest.raises(ValueError, match="ORIGINAL_CONTINUATION_UNPROVEN"):
+    with pytest.raises(ValueError, match="REAUTHOR_MODEL_UNAVAILABLE"):
         complete_saturated_concern_rows(
             _request(), "atomic_mutations", [(2, _page())],
             before, checkpoint_page,
@@ -197,6 +197,7 @@ def test_nonverbatim_saturated_prose_reauthors_whole_field(
         fixed_template_generation, "generate_fixed_template_value", model,
     )
     req = _request()
+    req.router = type("Router", (), {"generate_text": lambda *args, **kwargs: ""})()
     req.feature = {"source_span": {"text": source}}
     original = [{"commit": draft}]
     rows, projections = complete_saturated_concern_rows(
@@ -249,7 +250,7 @@ def test_reauthor_preserves_sibling_field_and_checkpoint_transaction(monkeypatch
     req.feature = {"source_span": {"text": "Build a simple mod with one user action."}}
     prefix = "An action with a precondition" + " " * 132
     prefix = prefix[:160]
-    old = [{"commit": prefix, "owner": "ServerAuthority"}]
+    old = [{"commit": prefix, "rollback": "Restore the prior state."}]
     observed = []
     def model(_router, _role, messages, *, response_schema, **kwargs):
         task = json.loads(messages[-1]["content"])
@@ -260,11 +261,11 @@ def test_reauthor_preserves_sibling_field_and_checkpoint_transaction(monkeypatch
     )
     from minecraft_mod_ai.worksheet_atomic_chunker import WorksheetConcernChunk
     page = WorksheetConcernChunk(("atomic_mutations",), {
-        "atomic_mutations": ("commit", "owner")})
+        "atomic_mutations": ("commit", "rollback")})
     result, projected = complete_saturated_concern_rows(
         req, "atomic_mutations", [(1,page)],
         old, [(1,{"atomic_mutations":deepcopy(old)})])
-    assert observed == [{"owner":"ServerAuthority"}]
-    assert result[0]["owner"] == "ServerAuthority"
+    assert observed == [{"rollback": "Restore the prior state."}]
+    assert result[0]["rollback"] == "Restore the prior state."
     assert projected[0][1]["atomic_mutations"] == result
     assert old[0]["commit"] == prefix
