@@ -435,24 +435,41 @@ def test_adaptive_prose_uses_remaining_page_capacity_without_widening_contract(
     from minecraft_mod_ai.execution_contract_policy import (
         PLANNER_RECORD_PAGE_OUTPUT_TOKEN_CEILING,
     )
-    chunk = WorksheetConcernChunk((concern,), {concern: fields})
-    bounded = worksheet_chunk_schema(
-        section, chunk, record_counts={concern: count})
-    widened = worksheet_adaptive_semantic_page_schema(
-        section, chunk, record_counts={concern: count})
-    canonical = worksheet_chunk_schema(
-        section, chunk, record_counts={concern: count},
-        model_transport=False,
-    )
-    for field in fields:
-        b = bounded["properties"][concern]["items"]["properties"][field]["maxLength"]
-        w = widened["properties"][concern]["items"]["properties"][field]["maxLength"]
-        c = canonical["properties"][concern]["items"]["properties"][field]["maxLength"]
-        assert b == 160
-        assert b < w <= c
-    assert effective_structured_output_token_ceiling(
-        widened, absolute_ceiling=PLANNER_RECORD_PAGE_OUTPUT_TOKEN_CEILING,
-    ) <= PLANNER_RECORD_PAGE_OUTPUT_TOKEN_CEILING
+    from minecraft_mod_ai.worksheet_atomic_chunker import pack_section_concerns
+    # Real host packer splits an unsendable wide four-record page into
+    # independent transport pages. Test that actual contract, not a fabricated
+    # too-wide page that the caller is prohibited from sending.
+    all_counts = {key: 0 for key in DETAIL_RECORDS[section]}
+    all_counts[concern] = count
+    pages = [
+        p for p in pack_section_concerns(section, record_counts=all_counts)
+        if p[0] == concern
+    ]
+    assert pages
+    covered = set()
+    for chunk in pages:
+        bounded = worksheet_chunk_schema(
+            section, chunk, record_counts={concern: count})
+        widened = worksheet_adaptive_semantic_page_schema(
+            section, chunk, record_counts={concern: count})
+        canonical = worksheet_chunk_schema(
+            section, chunk, record_counts={concern: count},
+            model_transport=False,
+        )
+        active = chunk.field_projection[concern]
+        covered.update(active)
+        for field in active:
+            b = bounded["properties"][concern]["items"]["properties"][field]["maxLength"]
+            w = widened["properties"][concern]["items"]["properties"][field]["maxLength"]
+            c = canonical["properties"][concern]["items"]["properties"][field]["maxLength"]
+            assert b == 160
+            assert b <= w <= c
+            if count == 1:
+                assert w > b
+        assert effective_structured_output_token_ceiling(
+            widened, absolute_ceiling=PLANNER_RECORD_PAGE_OUTPUT_TOKEN_CEILING,
+        ) <= PLANNER_RECORD_PAGE_OUTPUT_TOKEN_CEILING
+    assert set(fields).issubset(covered)
 
 
 def test_adaptive_schema_preserves_non_prose_fabric_abi_exactly():

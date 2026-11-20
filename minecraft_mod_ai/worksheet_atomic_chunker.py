@@ -356,6 +356,12 @@ def worksheet_adaptive_semantic_page_schema(
     ]
     if not eligible:
         return schema
+    # Invalid caller-created wide pages must not be expanded. The host's
+    # normal packer splits them; a caller using this API with unsplit
+    # impossible pages must get a transparent error, not an invalid schema.
+    effective_structured_output_token_ceiling(
+        schema, absolute_ceiling=PLANNER_RECORD_PAGE_OUTPUT_TOKEN_CEILING,
+    )
     initial = {field: limited[field]["maxLength"] for field in eligible}
     maximum_raise = max(
         full[field]["maxLength"] - initial[field] for field in eligible
