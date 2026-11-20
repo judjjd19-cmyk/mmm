@@ -179,6 +179,14 @@ class SharedStateRouter(FeatureRouter):
         if "Target: state_model.updates[" in content:
             update = {"owner": "player", "trigger": action}
             return json.dumps({field: update[field] for field in fields})
+        # A concern named "interactions" can also be a scalar numeric
+        # continuation-count field. Dispatch by its schema, not its name.
+        if fields and all(
+            value.get("type") == "string"
+            and str(value.get("pattern", "")).startswith("^(0|[1-9]")
+            for value in fields.values()
+        ):
+            return super().generate_text(role, messages, **kwargs)
         if "count" in fields:
             return json.dumps({"count": "one"})
         for field, value in (("target", "credits"), ("operator", "+="),
