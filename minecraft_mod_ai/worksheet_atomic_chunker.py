@@ -530,28 +530,15 @@ def worksheet_chunk_schema(
                 f"worksheet planner page for {key}.{concern} exposes "
                 f"{len(fields)} fields; maximum is {PLANNER_RECORD_PAGE_MAX_FIELDS}"
             )
-        # A literal is not repairable through generic prose continuation.
-        # The prior planner clamped EVERY string to 160 characters while
-        # canonical literal values could require 512; saturation then caused
-        # WORKSHEET_NONPROSE_SATURATION after many unrelated model calls.
-        # Give exact literal fields their original finite canonical transport
-        # capacity. The host's page packer must split wide pages as needed,
-        # rather than silently clipping an unrecoverable value.
-        from .worksheet_field_semantics import semantic_field_kind
-        field_schemas = {}
-        for field in fields:
-            canonical_field = record_field_schema(key, concern, field)
-            if model_transport:
-                literal = semantic_field_kind(key, concern, field) == "literal"
-                cap = (
-                    canonical_field.get("maxLength", PLANNER_RECORD_FIELD_MAX_CHARS)
-                    if literal else PLANNER_RECORD_FIELD_MAX_CHARS
-                )
-                field_schemas[field] = _planner_page_field_schema(
-                    canonical_field, string_cap=cap,
-                )
-            else:
-                field_schemas[field] = canonical_field
+        field_schemas = {
+            field: (
+                _planner_page_field_schema(record_field_schema(
+                    key, concern, field))
+                if model_transport else record_field_schema(
+                    key, concern, field)
+            )
+            for field in fields
+        }
         if (model_transport and key == "resources_and_ui"
                 and concern == "interactions"
                 and "server_action" in field_schemas):
