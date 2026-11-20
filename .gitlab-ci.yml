@@ -277,3 +277,16 @@ bake_native_llama_cuda_sm89:
   extends: .native_cuda_bundle_template
   variables:
     MMM_CUDA_ARCH: "89"
+verify_runtime_source_owner_work:
+  stage: verify
+  image: python:3.13-slim
+  timeout: 25m
+  before_script:
+    - apt-get update -qq && apt-get install -y -qq --no-install-recommends default-jdk-headless
+    - python -m pip install --disable-pip-version-check -e ".[dev]"
+  script:
+    - python -m compileall -q minecraft_mod_ai tests
+    - python -m pytest --noconftest -q tests/test_creative_runtime_source_ownership.py tests/test_runtime_source_authority_worksheet.py tests/test_source_authority_counterexamples.py tests/test_runtime_source_contract_authoring.py tests/test_runtime_source_scheduler.py
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "api" || $CI_PIPELINE_SOURCE == "web"'
+
