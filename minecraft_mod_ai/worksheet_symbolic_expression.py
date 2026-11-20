@@ -188,6 +188,10 @@ def author_symbolic_expression(
 
     if not original_source.strip():
         raise ValueError("WORKSHEET_SYMBOLIC_SOURCE_REQUIRED")
+    if not any(callable(getattr(request.router, name, None)) for name in (
+        "generate_text", "generate_structured_data", "generate_tool_decision",
+    )):
+        raise ValueError("WORKSHEET_SYMBOLIC_MODEL_UNAVAILABLE")
     if (canonical_field.get("type") != "string"
             or not isinstance(canonical_field.get("maxLength"), int)
             or any(k in canonical_field for k in ("enum", "const", "pattern"))):
