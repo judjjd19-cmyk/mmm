@@ -410,3 +410,70 @@ def test_cyclic_schedule_clock_is_a_preflight_producer_dependency(monkeypatch):
             "__mmmSampledClock": done["derived_clock_plans"]["one"],
         }},
     )
+
+
+def test_shared_readonly_value_receipts_cannot_differ_across_behaviors(monkeypatch):
+    from minecraft_mod_ai import runtime_source_authority
+    monkeypatch.setattr(
+        runtime_source_authority, "resolve_owned_design_data_resource",
+        lambda _behavior, _name, _binding, records: records[0],
+    )
+    records = [{
+        "record_ref": "resources_and_ui.data_resources[0]",
+        "record": {"source_requirement_id": "req-shared",
+                   "kind": "registry", "purpose": "shared policy"},
+    }]
+    def author(_router, *, behavior, source_name, **kwargs):
+        data = ("first-record" if behavior["behavior_id"] == "one"
+                else "conflicting-record")
+        return {
+            "java_type": "java.util.Map", "expression": "java.util.Map.of()",
+            "provenance": "host_authored_design_data_unverified",
+            "design_source_receipt": {"source_value_sha256": data},
+        }
+    state = {}
+    with pytest.raises(ValueError, match="SHARED_SOURCE_VALUE_CONFLICT"):
+        _call(
+            monkeypatch,
+            [_behavior("one", "shared_policy"),
+             _behavior("two", "shared_policy")],
+            records=records, producer=author, state=state,
+        )
+    assert state["runtime_producer_preflight"]["jobs"][1]["status"] == "blocked"
+
+
+def test_clock_dependency_cannot_be_removed_from_accepted_graph(monkeypatch):
+    from copy import deepcopy
+    from minecraft_mod_ai import source_runtime_values
+    from minecraft_mod_ai import runtime_source_graph
+    from minecraft_mod_ai.host_clock_schedule import CLOCK_SCHEDULE_CONTRACT
+    from minecraft_mod_ai.runtime_producer_preflight import verify_producer_preflight
+    monkeypatch.setattr(
+        source_runtime_values, "plan_runtime_value",
+        lambda *args, **kwargs: {
+            "java_type": "java.util.Map",
+            "expression": "java.util.Map.of()",
+            "provenance": "host_authored_design_data_unverified",
+            "source_contract": CLOCK_SCHEDULE_CONTRACT,
+        },
+    )
+    monkeypatch.setattr(
+        runtime_source_graph, "unique_inspected_runtime_read",
+        lambda *args, **kwargs: {
+            "java_type": "long", "expression": "world.getGameTime()",
+            "source_symbol_ref": "game-time",
+        },
+    )
+    _, result = _call(monkeypatch, [_behavior("one", "cycle_policy")])
+    derived = {"one": {"__mmmSampledClock": result[
+        "derived_clock_plans"]["one"]}}
+    graph = deepcopy(result["graph"])
+    graph["derived_clock_jobs"] = []
+    with pytest.raises(ValueError, match="DERIVED_CLOCK_COVERAGE_MISSING"):
+        verify_producer_preflight(graph, result["plans"],
+                                  derived_plans=derived)
+    graph = deepcopy(result["graph"])
+    graph["derived_clock_jobs"][0]["expression_sha256"] = "bad"
+    with pytest.raises(ValueError, match="DERIVED_CLOCK_PLAN_DRIFT"):
+        verify_producer_preflight(graph, result["plans"],
+                                  derived_plans=derived)
