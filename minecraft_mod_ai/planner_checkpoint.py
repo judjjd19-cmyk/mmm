@@ -40,6 +40,7 @@ _PLANNER_OWNER_FILES = (
     "worksheet_semantic_completion.py",
     "worksheet_atomic_proposition.py",
     "worksheet_causal_effects.py",
+    "worksheet_value_origins.py",
     "worksheet_field_semantics.py",
     "worksheet_concern_batch_author.py",
     "planner_state_authoring.py",
