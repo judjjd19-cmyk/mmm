@@ -462,3 +462,85 @@ def test_authored_page_rejects_decoder_valid_repeated_filler_but_not_identifiers
     assert not _unresolved_authored_page(
         literal, literal_schema, section="algorithm",
     )
+
+def test_real_9b_trace_shared_caller_callee_recovers_first_512_char_contract(
+    monkeypatch,
+):
+    """The failed 31st production run: two distinct responsibilities share edges."""
+    import json
+    from copy import deepcopy
+    from minecraft_mod_ai import fixed_template_generation
+    from minecraft_mod_ai.worksheet_atomic_chunker import WorksheetConcernChunk
+    from minecraft_mod_ai.worksheet_semantic_completion import (
+        complete_saturated_concern_rows,
+    )
+
+    req = SimpleNamespace(
+        section="integration",
+        feature={
+            "statement": "Seasonal crops are farmed and cooked.",
+            "source_span": {"text": "계절마다 다른 작물을 재배하고 요리하는 모드를 만들어줘."},
+        },
+        prompt="Seasonal crops are farmed and cooked.",
+        router=SimpleNamespace(generate_text=lambda *a, **k: ""),
+        budget=None, media_paths=(),
+    )
+    rows = [
+        {
+            "caller": "재배자", "callee": "SeasonalCropManager",
+            "contract": (
+                "When the player opens a farm plot after a season change, "
+                + "A" * 512
+            )[:512],
+        },
+        {
+            "caller": "재배자", "callee": "SeasonalCropManager",
+            "contract": (
+                "When the active season crop roster is unlocked, the player "
+                "can plant, harvest and cook the seasonal crops."
+            ),
+        },
+    ]
+    calls = []
+    def bounded_atom(_router, _role, messages, *, response_schema, **kwargs):
+        payload = json.loads(messages[-1]["content"])
+        calls.append(payload)
+        assert payload["host_row_disambiguation"]["record_slot"] == 0
+        return {
+            "basis": "callee",
+            "subject": "SeasonalCropManager",
+            "relation": "allows",
+            "object": "planting crops from the active season",
+        }
+
+    monkeypatch.setattr(
+        fixed_template_generation, "generate_fixed_template_value",
+        bounded_atom,
+    )
+    page = WorksheetConcernChunk(
+        ("responsibilities",),
+        {"responsibilities": ("caller", "callee", "contract")},
+    )
+    original = [(0, {"responsibilities": deepcopy(rows)})]
+    restored, projected = complete_saturated_concern_rows(
+        req, "responsibilities", [(0, page)], rows, original,
+        full_row_authored=True,
+    )
+    assert len(calls) == 1
+    assert restored[0]["contract"] == (
+        "SeasonalCropManager allows planting crops from the active season."
+    )
+    assert restored[1] == rows[1]
+    assert projected[0][1]["responsibilities"] == restored
+    assert original[0][1]["responsibilities"] == rows
+
+
+def test_same_sibling_rows_with_identical_target_draft_still_fail_closed():
+    req = SimpleNamespace(section="integration", feature=None)
+    row = {"caller": "Farmer", "callee": "CropService", "contract": "A" * 512}
+    with pytest.raises(ValueError, match="ROW_IDENTITY_UNPROVEN"):
+        render_semantic_evidence(
+            req, concern="responsibilities", field="contract",
+            row_index=0, row_count=2, record=row, all_rows=[row, row],
+            original_source="Implement farming and cooking.",
+        )

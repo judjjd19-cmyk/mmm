@@ -91,3 +91,33 @@ def test_partial_shared_source_page_does_not_deduplicate_before_completion():
     assert removed == 0
     assert len(compact) == 2
     assert all(len(value["ops"]) == 2 for _, value in page_results)
+
+def test_repair_row_slot_distinguishes_duplicate_edges_but_not_identical_rows():
+    from minecraft_mod_ai.worksheet_row_identity import (
+        semantic_repair_row_scope, assert_repaired_row_is_distinct,
+    )
+    rows = [
+        {"caller": "Farmer", "callee": "Service", "contract": "A" * 512},
+        {"caller": "Farmer", "callee": "Service",
+         "contract": "The farmer cooks crops."},
+    ]
+    siblings = [{"caller": "Farmer", "callee": "Service"}] * 2
+    proof = semantic_repair_row_scope(
+        rows, row_index=0, field="contract", accepted_siblings=siblings,
+    )
+    assert proof["record_slot"] == 0
+    assert proof["draft_locator_not_source_evidence"] == "A" * 120
+    assert len(proof["other_same_sibling_slots_not_source_evidence"]) == 1
+    assert_repaired_row_is_distinct(
+        rows, row_index=0, field="contract", candidate="Enable farm planting.",
+    )
+    with pytest.raises(ValueError, match="REPAIR_DUPLICATE_RESULT"):
+        assert_repaired_row_is_distinct(
+            rows, row_index=0, field="contract",
+            candidate="The farmer cooks crops.",
+        )
+    with pytest.raises(ValueError, match="REPAIR_AMBIGUOUS"):
+        semantic_repair_row_scope(
+            [rows[0], rows[0]], row_index=0, field="contract",
+            accepted_siblings=siblings,
+        )
