@@ -259,6 +259,20 @@ def complete_saturated_concern_rows(
                 # A full-row author might already have supplied longer text;
                 # never change it or treat it as an invalid 160-char page.
                 if _needs_completion(prior, tfields[field], cfields[field]):
+                    from .worksheet_field_semantics import semantic_field_kind
+                    role = semantic_field_kind(
+                        request.section, concern, field,
+                    )
+                    if role != "prose":
+                        # An identifier, expression, data field or ABI token
+                        # must never be replaced with descriptive prose.
+                        # Its source-bound literal must be repaired by its
+                        # own typed schema, not a grammar-free text summary.
+                        raise ValueError(
+                            "WORKSHEET_NONPROSE_SATURATION: "
+                            + request.section + "." + concern + "." + field
+                            + " role=" + role
+                        )
                     if visible[row_index].get(field) != prior:
                         raise ValueError(
                             "WORKSHEET_SEMANTIC_COMPLETION_SOURCE_DRIFT")

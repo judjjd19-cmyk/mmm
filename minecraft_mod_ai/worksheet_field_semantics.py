@@ -18,10 +18,9 @@ from .planning_detail_slots import DETAIL_RECORDS
 # All unspecified columns are treated as exact structured/identifier fields.
 _PROSE: dict[str, dict[str, str]] = {
     "behavior_contract": {
-        "actors": "role authority",
         "entry_conditions": "trigger",
         "preconditions": "condition rejection",
-        "outputs": "visibility side_effect",
+        "outputs": "side_effect",
         "success_postconditions": "condition observation",
         "rejection_postconditions": "condition preserved_state observation",
         "boundaries": "limit non_goal",
@@ -31,7 +30,7 @@ _PROSE: dict[str, dict[str, str]] = {
         "iterations": "termination work_bound",
         "randomness": "source determinism",
         "edge_cases": "condition result",
-        "atomic_mutations": "mutations commit rollback",
+        "atomic_mutations": "commit rollback",
     },
     "integration": {
         "responsibilities": "contract",
