@@ -62,20 +62,25 @@ def _checkpoint_replay(path, identity, expected_graph):
         return {}
     from pathlib import Path
     from .construction_direct_writer import _read_checkpoint
-    saved = _read_checkpoint(Path(path), identity)
-    if not saved:
+    # A partial cache is never authoritative. Corruption, a torn prior run,
+    # or an old format must force fresh authoring, not infinite replay of a
+    # broken checkpoint. Only complete receipts verified by the live source
+    # planner can be reused.
+    try:
+        saved = _read_checkpoint(Path(path), identity)
+    except (ValueError, OSError):
         return {}
-    if set(saved) != {"snapshot_json"}:
-        raise ValueError("SOURCE_PREFLIGHT_CHECKPOINT_SHAPE_INVALID")
+    if not saved or set(saved) != {"snapshot_json"}:
+        return {}
     try:
         payload = json.loads(saved["snapshot_json"])
-    except (TypeError, ValueError) as exc:
-        raise ValueError("SOURCE_PREFLIGHT_CHECKPOINT_CORRUPT") from exc
+    except (TypeError, ValueError):
+        return {}
     if (not isinstance(payload, Mapping)
             or payload.get("schema") != "mmm/source-producer-progress-v1"
             or payload.get("runtime_verified") is not False
             or not isinstance(payload.get("graph"), Mapping)):
-        raise ValueError("SOURCE_PREFLIGHT_CHECKPOINT_INVALID")
+        return {}
     if payload["graph"].get("input_sha256") != expected_graph["input_sha256"]:
         # Stale partial work is diagnostic only; no source can inherit it.
         return {}
