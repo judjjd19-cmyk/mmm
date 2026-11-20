@@ -72,7 +72,10 @@ def eligible_concerns() -> tuple[str, ...]:
     return tuple(result)
 
 
-def _selected_graph(selected: Sequence[str]) -> dict[str, dict[str, int]]:
+def _selected_graph(
+    selected: Sequence[str], *,
+    shared_state_variables: Sequence[Mapping[str, Any]] = (),
+) -> dict[str, dict[str, int]]:
     selected_set = set(selected)
     graph: dict[str, dict[str, int]] = {}
     for section in WORKSHEET_SECTIONS:
@@ -80,9 +83,11 @@ def _selected_graph(selected: Sequence[str]) -> dict[str, dict[str, int]]:
             concern: int(f"{section}.{concern}" in selected_set)
             for concern in DETAIL_RECORDS[section]
         }
-    if any(graph["state_model"].values()):
-        # Mutations, transitions and expressions need an authoritative
-        # declared-symbol ledger, even when the 9B omitted it from selection.
+    if any(graph["state_model"].values()) and not shared_state_variables:
+        # A first state transition needs declared symbols. When earlier
+        # features already own shared variables, however, do NOT force a
+        # redundant declaration for every later update. A newly required
+        # variable must instead be selected explicitly by the planner.
         graph["state_model"]["variables"] = 1
     return graph
 
@@ -137,6 +142,11 @@ def author_feature_work_graph(
     evidence = {
         "original_request": prompt,
         "active_source_span": source,
+        "active_feature": {
+            "requirement_id": feature.get("requirement_id"),
+            "statement": feature.get("statement"),
+            "source_span": source,
+        },
         "active_feature_statement": feature.get("statement"),
         "implementation_role": role,
         "previously_declared_state": list(shared_state_variables),
@@ -210,7 +220,10 @@ def author_feature_work_graph(
                 {"revision": _GRAPH_REVISION,
                  "additional_concerns": chosen},
             )
-    graph = _selected_graph(tuple(required) + tuple(chosen))
+    graph = _selected_graph(
+        tuple(required) + tuple(chosen),
+        shared_state_variables=shared_state_variables,
+    )
     if not all(
         graph[section][concern] == 1
         for section, concerns in _BASE_REQUIRED.items()

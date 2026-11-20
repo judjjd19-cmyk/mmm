@@ -168,3 +168,16 @@ def test_no_scope_keeps_existing_full_worksheet_contract(monkeypatch):
     )
     design.author_structured_sections(object(), "One source action", feature=None)
     assert set(visited) == set(WORKSHEET_SECTIONS)
+
+
+def test_followup_feature_reuses_shared_state_without_inventing_second_declaration():
+    graph = author_feature_work_graph(
+        GraphRouter(["state_model.updates"]), "Update existing state",
+        feature=FEATURE,
+        shared_state_variables=[{
+            "name": "counter", "owner": "player", "type": "number",
+            "default": "0", "domain": "nonnegative", "unit": "count",
+        }],
+    )
+    assert graph["state_model"]["variables"] == 0
+    assert graph["state_model"]["updates"] == 1
