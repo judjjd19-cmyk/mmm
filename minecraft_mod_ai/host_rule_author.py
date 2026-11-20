@@ -726,7 +726,8 @@ class RuleAuthor:
         if depth > 8:
             raise ValueError("RULE_VALUE_DEPTH: " + purpose)
         if (depth == 0 and require_grounded and expected == "boolean"
-                and self.p.behavior.get("runtime_source_values")):
+                and self.p.behavior.get("runtime_source_values")
+                and self.p.behavior.get("trigger")):
             complete = self._complete_runtime_predicate(purpose)
             if complete is not None:
                 return complete

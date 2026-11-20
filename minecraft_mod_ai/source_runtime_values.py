@@ -646,17 +646,29 @@ def plan_runtime_value(
     writable = source_name in (behavior.get("runtime_state_writes") or ())
     native = _runtime_owned_state_reference(source_name)
     runtime_owned = requires_live_observer_binding(binding)
-    from .runtime_source_authority import explicitly_owned_design_data
+    from .runtime_source_authority import (
+        explicitly_owned_design_data, original_source_mutates_named_value,
+    )
+    source_changes = original_source_mutates_named_value(behavior, source_name)
     provisional_design = explicitly_owned_design_data(
         behavior, source_name, binding, source_records,
     ) and not native and not runtime_owned
+    # Existing accepted, digest-bound data is different from model permission
+    # to AUTHOR a new immutable value. Reuse only the named original owner.
+    canonical_source = None
+    if (strict_source and not writable and not native
+            and not runtime_owned and not source_changes):
+        canonical_source = _preexisting_source_value(
+            behavior, source_name, source_records, required_java_type,
+            strict_provenance=True,
+        )
     # A canonical value can be a real design constant but is NOT permission
     # to replace a live changing state. Model-authored data records and old
     # checkpoints must pass exactly the same original-source authority as
     # newly generated design-data sources.
     if (strict_source and isinstance(prior_plan, Mapping)
             and prior_plan.get("provenance") == "bound_canonical_source_value_unverified"
-            and not provisional_design):
+            and not (provisional_design or canonical_source is not None)):
         raise ValueError("SOURCE_RUNTIME_CANONICAL_DATA_NOT_ORIGINAL_READONLY")
     if prior_plan is not None:
         if (strict_source and isinstance(prior_plan, Mapping)
@@ -802,10 +814,11 @@ def plan_runtime_value(
     if binding is not None and not isinstance(binding, Mapping):
         raise ValueError("SOURCE_RUNTIME_VALUE_SEMANTIC_BINDING_INVALID")
     if (prior_plan is None and not writable and not native
-            and not runtime_owned and (provisional_design or not strict_source)):
-        # Preview authoring is explicitly non-authoritative. Strict production
-        # requires user-source proof even for an already materialized value.
-        preexisting = _preexisting_source_value(
+            and not runtime_owned and not source_changes
+            and (provisional_design or canonical_source is not None or not strict_source)):
+        # Preview authoring is non-authoritative; strict production reuses
+        # only the canonical, digest-checked source owner.
+        preexisting = canonical_source if canonical_source is not None else _preexisting_source_value(
             behavior, source_name, source_records, required_java_type,
             strict_provenance=strict_source)
         if preexisting is not None:
