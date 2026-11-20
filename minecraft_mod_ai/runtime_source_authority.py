@@ -82,6 +82,46 @@ def _original_source_proves_static_intent(
     )
 
 
+def _owned_resource_names_value(
+    source_name: str, record: Mapping,
+) -> bool:
+    """Match a *named* creative data resource using its declared kind+purpose.
+
+    The canonical resource worksheet does not store a source_value_name.
+    Requiring that missing field (or an English word such as 'table' in a
+    Korean original request) made newly requested game content impossible to
+    produce. We permit a composed match from the record's independent
+    kind and purpose, but NEVER match on requirement-ID alone.
+
+    This is positive ownership of an UNVERIFIED generated design datum, not
+    evidence of a Minecraft API method or of correct gameplay behavior.
+    """
+    from .host_rule_provenance import observation_words
+
+    expected = observation_words(source_name)
+    if not expected:
+        return False
+    declared = (
+        observation_words(record.get("purpose") or "")
+        | observation_words(record.get("kind") or "")
+    )
+    if expected <= declared:
+        return True
+
+    # Common inflections are equivalent only within the record's complete
+    # domain noun, not through arbitrary substring similarity. This is
+    # purpose/kind identity for new content, never JVM symbol matching.
+    def related(noun: str, candidate: str) -> bool:
+        if noun == candidate:
+            return True
+        return candidate in {
+            noun + "s", noun + "es", noun + "al", noun + "ally",
+        } or (noun.endswith("y") and candidate == noun[:-1] + "ies")
+
+    return all(any(related(word, seen) for seen in declared)
+               for word in expected)
+
+
 def explicitly_owned_design_data(
     behavior: Mapping, source_name: str, binding: Mapping | None,
     source_records: Sequence[Mapping],
@@ -109,17 +149,20 @@ def explicitly_owned_design_data(
         "configuration", "registry", "mapping", "table", "schedule",
         "constant", "data", "settings", "list", "set",
     }
-    # The canonical record purpose is itself authored by the 9B planner.
-    # Treat it as a candidate only if the ORIGINAL user source described a
-    # static design-data obligation and did not mutate that same value.
-    if not _original_source_proves_static_intent(behavior, source_name):
-        return False
-    # A *positive* typed resource is not enough when the very same source
-    # value is the mutable target of the original behavior's effect. Model
-    # omission from runtime_state_writes must not erase that dependence.
+    # An explicit user policy is one admission path. A uniquely named,
+    # same-requirement creative data resource is another. The model is allowed
+    # to invent NEW recipes/registries needed to implement a source request,
+    # but those generated values remain unverified design data. Never infer
+    # immutable state from a mere same-owner resource with no value identity.
+    explicit_static = _original_source_proves_static_intent(
+        behavior, source_name,
+    )
+    # The complete target identity in the effect is evidence of a mutable
+    # value; overlapping one word (e.g. current season vs a season registry)
+    # is not proof that the registry itself is being mutated.
     name_words = observation_words(source_name)
     effect_words = observation_words(behavior.get("effects") or "")
-    if not name_words or name_words & effect_words:
+    if not name_words or name_words <= effect_words:
         return False
 
     exact = []
@@ -146,9 +189,15 @@ def explicitly_owned_design_data(
             # concept in the existing original-purpose field instead. This
             # does not use the number/order of resources or a shared owner
             # as evidence; every source-name concept must actually be named.
-            purpose_words = observation_words(record.get("purpose") or "")
-            if name_words <= purpose_words:
+            if _owned_resource_names_value(source_name, record):
                 inferred.append(entry)
     # Never break a tie by model ordering or use the only resource in a
     # requirement if its purpose doesn't name the requested source.
-    return len(exact) == 1 or (not exact and len(inferred) == 1)
+    # A source that never specified an immutable table can still require
+    # one as NEW creative content. In that case the exact canonical resource
+    # identity is mandatory; no model-selected static kind alone can prove it.
+    # Both paths still reject writable/native/live-pinned and mutated values.
+    if explicit_static:
+        return len(exact) == 1 or (not exact and len(inferred) == 1)
+    return (len(exact) == 1 and not inferred
+            or not exact and len(inferred) == 1)
