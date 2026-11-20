@@ -41,6 +41,26 @@ _CHANGE_ACTION = re.compile(
 )
 
 
+def original_source_mutates_named_value(
+    behavior: Mapping, source_name: str,
+) -> bool:
+    """Source-owned data must never stand in for an originally changing value.
+
+    A materialized digest proves the payload identity, not its gameplay meaning.
+    The named mutation must be checked against the original user source.
+    """
+    from .host_rule_provenance import observation_words
+
+    wanted = observation_words(source_name)
+    if not wanted:
+        return False
+    quote = str(behavior.get("source_quote") or "")
+    return any(
+        wanted <= observation_words(clause) and _CHANGE_ACTION.search(clause)
+        for clause in re.split(r"[.;!?\n]", quote)
+    )
+
+
 def _original_source_proves_static_intent(
     behavior: Mapping, source_name: str,
 ) -> bool:
@@ -57,13 +77,9 @@ def _original_source_proves_static_intent(
     quote = str(behavior.get("source_quote") or "")
     if not _DESIGN_DECLARATION.search(quote):
         return False
-    wanted = observation_words(source_name)
-    if not wanted:
-        return False
-    for clause in re.split(r"[.;!?\n]", quote):
-        if wanted <= observation_words(clause) and _CHANGE_ACTION.search(clause):
-            return False
-    return True
+    return bool(observation_words(source_name)) and not original_source_mutates_named_value(
+        behavior, source_name,
+    )
 
 
 def explicitly_owned_design_data(
