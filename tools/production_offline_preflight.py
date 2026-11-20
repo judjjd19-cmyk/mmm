@@ -30,6 +30,7 @@ _PRODUCTION_SMOKE_TESTS = (
     "tests/test_worksheet_atomic_chunker.py",
     # Cross-language prose field saturation and source-ownership recovery.
     "tests/test_worksheet_semantic_completion.py",
+    "tests/test_worksheet_atomic_proposition.py",
     "tests/test_unbounded_worksheet_continuation.py",
     "tests/test_planner_effective_decoder_budget.py",
     "tests/test_host_clock_schedule.py",
