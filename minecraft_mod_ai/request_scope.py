@@ -261,6 +261,68 @@ def _recover_quoted_action_families(
     return found
 
 
+def _completed_scope_has_independent_residue(
+    router: Any, chunk: str, prior: list[dict[str, Any]],
+    *, budget: Any = None,
+) -> bool:
+    """Adjudicate unclaimed source without treating every residual noun as work.
+
+    A model's complete marker does not prove source coverage. An invalid
+    independent review fails toward exact source recovery, not dropping data.
+    The original full requested_prompt remains immutable either way.
+    """
+    residual = [
+        text.strip() for _position, text in _uncovered_spans(chunk, prior)
+        if any(character.isalnum() for character in text)
+    ]
+    if not residual:
+        return False
+    schema = {
+        "type": "object",
+        "properties": {
+            "remaining_source": {
+                "type": "string",
+                "enum": ["independent_feature", "supporting_context"],
+            },
+        },
+        "required": ["remaining_source"],
+        "additionalProperties": False,
+    }
+    evidence = {
+        "original_source": chunk,
+        "accepted_features": [
+            {"statement": item["statement"],
+             "source_quote": item["source_quote"]}
+            for item in prior
+        ],
+        "unclaimed_original_spans": residual,
+    }
+    if budget is not None:
+        budget.consume("request_scope.unclaimed_source_review")
+    try:
+        response = generate_fixed_template_value(
+            router, "planner", (
+                {"role": "system", "content": (
+                    "Review the unclaimed ORIGINAL SOURCE independently from "
+                    "the previous model completion. independent_feature means "
+                    "at least one unclaimed span specifies a distinct new "
+                    "user-requested behavior or action. supporting_context "
+                    "means the spans only supply shared constraints, "
+                    "qualifiers, or artifact type names. Never invent a "
+                    "gameplay feature from a leftover noun; when uncertain "
+                    "use independent_feature to keep its exact source."
+                )},
+                {"role": "user", "content": json.dumps(
+                    evidence, ensure_ascii=False, sort_keys=True,
+                )},
+            ), response_schema=schema, enable_tools=False,
+            description="Review unclaimed original request context.",
+        )
+    except (StructuredOutputValidationError, ValueError):
+        return True
+    return response.get("remaining_source") != "supporting_context"
+
+
 def author_request_scope(router: Any, prompt: str, *, budget: Any = None) -> dict[str, Any]:
     """Identify requested features without making extraction a production gate."""
     try:
@@ -305,8 +367,12 @@ def author_request_scope(router: Any, prompt: str, *, budget: Any = None) -> dic
                     break
                 missing_families = _missing_action_families(chunk, prior)
                 if not missing_families:
-                    features.extend(_source_recovery(
-                        prompt, start, chunk, prior, index))
+                    if _completed_scope_has_independent_residue(
+                        router, chunk, prior, budget=budget,
+                    ):
+                        features.extend(_source_recovery(
+                            prompt, start, chunk, prior, index,
+                        ))
                     break
                 premature_completions += 1
                 if premature_completions >= 3:

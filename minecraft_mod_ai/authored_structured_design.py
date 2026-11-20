@@ -23,16 +23,9 @@ from .planning_detail_template import WORKSHEET_SECTIONS, worksheet_section_sche
 from .worksheet_row_identity import compact_identical_completed_rows
 
 
-# These are the information slots indispensable to any executable gameplay
-# design. They describe the user's requested feature, never an invented feature.
-# Non-essential concerns (including optional state/network/persistence) may be 0.
-_CORE_REQUIRED_CONCERNS: dict[str, tuple[str, ...]] = {
-    "behavior_contract": (
-        "actors", "entry_conditions", "outputs", "success_postconditions",
-    ),
-    "integration": ("entry_points", "responsibilities"),
-    "verification": ("success_cases",),
-}
+# The host-owned baseline lives with the canonical section schema.
+# The legacy local name remains an alias for existing authoring call sites.
+from .planning_detail_template import CORE_REQUIRED_CONCERNS as _CORE_REQUIRED_CONCERNS
 
 
 def _canonical_section_schema(section: str) -> dict[str, Any]:
@@ -1003,6 +996,13 @@ def _generate_authored_chunk(
         wire_schema["properties"][concern]["items"]["properties"][
             "mutations"
         ] = mutation_edits_schema()
+        from .execution_contract_policy import (
+            SCHEMA_PLANNER_BUDGET_PROFILE_KEY,
+            PLANNER_BUDGET_PROFILE_COMPOUND,
+        )
+        wire_schema[SCHEMA_PLANNER_BUDGET_PROFILE_KEY] = (
+            PLANNER_BUDGET_PROFILE_COMPOUND
+        )
     else:
         validation_schema = schema
         wire_schema = schema
@@ -1221,20 +1221,6 @@ def _generate_authored_page_value(
                 existing_rows=existing_rows,
                 on_additional_call=on_additional_call,
             )
-    # Nested typed writes have a larger but still fully finite JSON envelope.
-    # Obtain the exact proven ceiling from the schema instead of using the
-    # legacy 4096-token page default or increasing a magic global constant.
-    from .model_output_atomicity_contract import (
-        effective_structured_output_token_ceiling,
-    )
-    concern_schema = schema["properties"][str(page.concerns[0])]
-    typed_write = (
-        page.section == "algorithm"
-        and str(page.concerns[0]) == "atomic_mutations"
-        and concern_schema["items"]["properties"].get("mutations", {}).get(
-            "type"
-        ) == "object"
-    )
     return generate_fixed_template_value(
         router,
         "planner",
@@ -1243,11 +1229,6 @@ def _generate_authored_page_value(
         media_paths=page.media_paths,
         enable_tools=False,
         description=f"Author bounded canonical {page.section} field page.",
-        output_token_ceiling=(
-            effective_structured_output_token_ceiling(
-                schema, absolute_ceiling=None
-            ) if typed_write else None
-        ),
     )
 
 
@@ -2360,15 +2341,43 @@ def author_structured_sections(
     from .worksheet_atomic_chunker import pack_section_concerns
 
     slots = max(1, router_native_model_parallelism(router, role="planner"))
+    # A decomposed source feature first selects its executable concern DAG.
+    # Standalone/internal callers retain the existing full worksheet contract.
+    # Previously all nine sections and most of their concerns ran before a
+    # single source file could be generated, independent of source relevance.
+    from .planning_work_graph import author_feature_work_graph
+    work_graph = (
+        author_feature_work_graph(
+            router, prompt, feature=feature,
+            shared_state_variables=shared_state_variables,
+            budget=budget, checkpoint=checkpoint,
+        )
+        if isinstance(feature, Mapping) else None
+    )
+    selected = {
+        section for section in WORKSHEET_SECTIONS
+        if work_graph is None or any(work_graph[section].values())
+    }
     completed: dict[str, Any] = {}
-    pending = set(WORKSHEET_SECTIONS)
+    pending = set(selected)
+    print(
+        "PLANNING_WORK_GRAPH: sections=" + str(len(selected))
+        + " concerns=" + str(
+            sum(sum(counts.values()) for counts in work_graph.values())
+            if work_graph is not None
+            else sum(map(len, DETAIL_RECORDS.values()))
+        ),
+        flush=True,
+    )
 
     while pending:
         ready = [
             section
             for section in WORKSHEET_SECTIONS
             if section in pending
-            and set(SECTION_DEPENDENCIES.get(section, ())).issubset(completed)
+            and (
+                set(SECTION_DEPENDENCIES.get(section, ())) & selected
+            ).issubset(completed)
         ]
         if not ready:
             unresolved = {
@@ -2442,7 +2451,14 @@ def author_structured_sections(
                 else None
             )
             required = _CORE_REQUIRED_CONCERNS.get(section, ())
-            if (
+            if work_graph is not None:
+                # Graph-produced counts own applicability. No second 9B
+                # cardinality call is needed for every section; the first
+                # transport page is one row per selected concern. Additional
+                # distinct rows remain source-reviewed through the existing
+                # continuation ledger.
+                record_counts = dict(work_graph[section])
+            elif (
                 isinstance(stored_counts, Mapping)
                 and set(stored_counts) == set(DETAIL_RECORDS[section])
                 and all(

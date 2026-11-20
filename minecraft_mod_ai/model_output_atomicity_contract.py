@@ -412,6 +412,7 @@ def _model_transport_schema(
     """
 
     if isinstance(value, Mapping):
+        from .execution_contract_policy import SCHEMA_PLANNER_BUDGET_PROFILE_KEY
         from .native_string_exclusions import DECODED_SCHEMA_KEY
         if value.get('type') == 'string' and isinstance(value.get(DECODED_SCHEMA_KEY), Mapping):
             # Repeated transport preparation starts from the logical contract;
@@ -431,7 +432,10 @@ def _model_transport_schema(
                 string_class=local_string_class,
             )
             for key, child in value.items()
-            if key not in {SCHEMA_CONTRACT_PROFILE_KEY, SCHEMA_STRING_CLASS_KEY}
+            if key not in {
+                SCHEMA_CONTRACT_PROFILE_KEY, SCHEMA_STRING_CLASS_KEY,
+                SCHEMA_PLANNER_BUDGET_PROFILE_KEY,
+            }
         }
         if _schema_has_type(value, "string") and "maxLength" not in result:
             result["maxLength"] = string_limit_for_schema_class(
