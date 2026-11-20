@@ -114,10 +114,10 @@ def generated_owner_source_context(project_root, spec, *, required_paths=()):
         # unnormalized string prefix with an authorized source directory.
         # Resolve both forms to strictly checked segments before touching
         # the filesystem, and reject traversal/absolute/drive/UNC paths.
-        portable = relative.replace("\\\\", "/")
+        portable = relative.replace("\\", "/")
         segments = PurePosixPath(portable).parts
         if (
-            not portable or "\\x00" in portable
+            not portable or "\x00" in portable
             or PureWindowsPath(relative).is_absolute()
             or PureWindowsPath(relative).drive
             or PurePosixPath(portable).is_absolute()
