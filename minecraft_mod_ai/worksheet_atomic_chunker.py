@@ -203,6 +203,26 @@ def pack_section_concerns(
             chunk,
             record_counts={concern_name: proof_count},
         )
+        surface = f"worksheet page {key}.{concern_name}.{len(chunks) + 1}"
+        assert_atomic_model_schema(
+            schema,
+            surface=surface,
+        )
+        if not per_record_transport:
+            try:
+                effective_structured_output_token_ceiling(schema)
+            except ValueError as exc:
+                if len(fields) <= 1:
+                    raise ValueError(
+                        "WORKSHEET_ATOMIC_PAGE_UNSPLITTABLE: "
+                        f"{key}.{concern_name}.{fields[0]} cannot fit the planner "
+                        "atomic output ceiling even as a single-field page"
+                    ) from exc
+                midpoint = (len(fields) + 1) // 2
+                add_page(concern_name, fields[:midpoint])
+                add_page(concern_name, fields[midpoint:])
+                return
+
         if not per_record_transport and len(fields) > 1:
             # The fixed page-width used to bundle semantically independent
             # prose columns. At two rows × two fields the real decoder gives
@@ -235,26 +255,6 @@ def pack_section_concerns(
                 add_page(concern_name, fields[:midpoint])
                 add_page(concern_name, fields[midpoint:])
                 return
-        surface = f"worksheet page {key}.{concern_name}.{len(chunks) + 1}"
-        assert_atomic_model_schema(
-            schema,
-            surface=surface,
-        )
-        if not per_record_transport:
-            try:
-                effective_structured_output_token_ceiling(schema)
-            except ValueError as exc:
-                if len(fields) <= 1:
-                    raise ValueError(
-                        "WORKSHEET_ATOMIC_PAGE_UNSPLITTABLE: "
-                        f"{key}.{concern_name}.{fields[0]} cannot fit the planner "
-                        "atomic output ceiling even as a single-field page"
-                    ) from exc
-                midpoint = (len(fields) + 1) // 2
-                add_page(concern_name, fields[:midpoint])
-                add_page(concern_name, fields[midpoint:])
-                return
-
         chunks.append(chunk)
 
     for concern, columns in records.items():
