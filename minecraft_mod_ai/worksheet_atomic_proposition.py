@@ -84,7 +84,11 @@ def render_atomic_proposition(
         if value.endswith((",", ":", ";", "-", "/", "(", "[", "{", "\\")):
             return None
         last = value.rstrip(".!?。！？").rsplit(None, 1)[-1].casefold()
-        if (last in _TRAILING_CONNECTIVES
+        dangling = last in _TRAILING_CONNECTIVES
+        if name == "relation" and last in {"is", "are", "was", "were"}:
+            # Copulas are complete relations between the subject and object.
+            dangling = False
+        if (dangling
                 or value.casefold() in _UNAUTHORED_TEXT
                 or _is_model_protocol_contamination(value)):
             return None
