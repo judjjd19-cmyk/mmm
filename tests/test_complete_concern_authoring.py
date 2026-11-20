@@ -215,3 +215,37 @@ def test_model_text_ceiling_cannot_publish_an_unfinished_original_instruction():
     # One whole-row call plus bounded independent field reauthoring attempts.
     # Neither an incomplete full row nor an incomplete reauthor is accepted.
     assert len(router.calls) == 3
+
+
+
+def test_actual_authored_page_model_receives_adaptive_full_prose_schema():
+    from minecraft_mod_ai.worksheet_atomic_chunker import WorksheetConcernChunk
+    class Router:
+        def __init__(self):
+            self.schemas = []
+        def generate_text(self, role, messages, **kwargs):
+            assert role == "planner"
+            schema = kwargs["response_schema"]
+            self.schemas.append(schema)
+            record = schema["properties"]["entry_conditions"]
+            columns = record["items"]["properties"]
+            assert columns["trigger"]["maxLength"] > 160
+            assert columns["owner"]["maxLength"] > 160
+            return json.dumps({"entry_conditions": [{
+                "trigger": "The player starts a permitted inventory operation",
+                "owner": "The authoritative game server",
+            }]})
+    router = Router()
+    projection = WorksheetConcernChunk(
+        ("entry_conditions",), {"entry_conditions": ("trigger", "owner")},
+    )
+    page = design._PlannerPageRequest(
+        section="behavior_contract", chunk_index=1, chunk_count=1,
+        concerns=projection, completed={}, media_paths=(),
+    )
+    result = design._generate_authored_chunk(
+        router, "A generic inventory interaction with server authority",
+        page=page, record_counts={"entry_conditions": 1},
+    )
+    assert len(router.schemas) == 1
+    assert result["entry_conditions"][0]["owner"] == "The authoritative game server"

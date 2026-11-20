@@ -413,3 +413,59 @@ def test_merge_auto_reconciles_empty_concerns_without_inapplicable_reasons():
 
     # Merged section passes canonical validation without ValueError.
     assert validate_worksheet_section(merged, allowed_refs, "behavior_contract") == merged
+
+
+
+@pytest.mark.parametrize("section,concern,fields,count", [
+    ("behavior_contract", "entry_conditions", ("trigger", "owner"), 1),
+    ("behavior_contract", "entry_conditions", ("trigger", "owner"), 4),
+    ("algorithm", "atomic_mutations", ("mutations", "commit"), 1),
+    ("algorithm", "atomic_mutations", ("mutations", "commit"), 4),
+])
+def test_adaptive_prose_uses_remaining_page_capacity_without_widening_contract(
+    section, concern, fields, count,
+):
+    from minecraft_mod_ai.worksheet_atomic_chunker import (
+        WorksheetConcernChunk, worksheet_adaptive_semantic_page_schema,
+        worksheet_chunk_schema,
+    )
+    from minecraft_mod_ai.model_output_atomicity_contract import (
+        effective_structured_output_token_ceiling,
+    )
+    from minecraft_mod_ai.execution_contract_policy import (
+        PLANNER_RECORD_PAGE_OUTPUT_TOKEN_CEILING,
+    )
+    chunk = WorksheetConcernChunk((concern,), {concern: fields})
+    bounded = worksheet_chunk_schema(
+        section, chunk, record_counts={concern: count})
+    widened = worksheet_adaptive_semantic_page_schema(
+        section, chunk, record_counts={concern: count})
+    canonical = worksheet_chunk_schema(
+        section, chunk, record_counts={concern: count},
+        model_transport=False,
+    )
+    for field in fields:
+        b = bounded["properties"][concern]["items"]["properties"][field]["maxLength"]
+        w = widened["properties"][concern]["items"]["properties"][field]["maxLength"]
+        c = canonical["properties"][concern]["items"]["properties"][field]["maxLength"]
+        assert b == 160
+        assert b < w <= c
+    assert effective_structured_output_token_ceiling(
+        widened, absolute_ceiling=PLANNER_RECORD_PAGE_OUTPUT_TOKEN_CEILING,
+    ) <= PLANNER_RECORD_PAGE_OUTPUT_TOKEN_CEILING
+
+
+def test_adaptive_schema_preserves_non_prose_fabric_abi_exactly():
+    from minecraft_mod_ai.worksheet_atomic_chunker import (
+        WorksheetConcernChunk, worksheet_adaptive_semantic_page_schema,
+        worksheet_chunk_schema,
+    )
+    chunk = WorksheetConcernChunk(
+        ("entry_points",), {"entry_points": ("trigger",)}
+    )
+    fixed = {"entry_points": 1}
+    assert worksheet_adaptive_semantic_page_schema(
+        "integration", chunk, record_counts=fixed,
+    ) == worksheet_chunk_schema(
+        "integration", chunk, record_counts=fixed,
+    )

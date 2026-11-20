@@ -294,10 +294,14 @@ def _append_source_owned_tail(
         raise ValueError("WORKSHEET_SEMANTIC_ORIGINAL_SOURCE_REQUIRED")
     source_text = original_span or request.prompt
     if prefix in source_text:
-        # An exact user-source substring may be safely restored from bytes.
-        # Ambiguous continuations remain unresolved; do not guess one.
+        # Only user-source byte spans require source-verbatim continuation.
         suffix = _exact_original_continuation(source_text, prefix, maximum)
         joined = prefix + suffix
+        if not joined.rstrip().endswith(_END_MARKERS):
+            raise ValueError(
+                "WORKSHEET_SEMANTIC_FIELD_CONTINUATION_UNFINISHED: "
+                + request.section + "." + concern + "." + field
+            )
     else:
         # A model-authored paraphrase, especially across languages, has no
         # legitimate original-source *textual* suffix. Rewrite the whole
@@ -308,11 +312,8 @@ def _append_source_owned_tail(
             original_source=source_text,
         )
     Draft202012Validator(canonical_field).validate(joined)
-    if not joined.rstrip().endswith(_END_MARKERS):
-        raise ValueError(
-            "WORKSHEET_SEMANTIC_FIELD_CONTINUATION_UNFINISHED: "
-            + request.section + "." + concern + "." + field
-        )
+    # A newly authored predicate may be a valid expression without punctuation;
+    # never confuse English sentence markers with source/provenance evidence.
     return joined
 
 

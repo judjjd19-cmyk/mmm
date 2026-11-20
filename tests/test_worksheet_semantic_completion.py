@@ -229,7 +229,7 @@ def test_reauthored_tail_or_incomplete_sentence_cannot_be_published(monkeypatch)
     req.router = object()
     prefix = "A" * 160
     responses = iter([
-        {"complete_field": prefix + " and more."},
+        {"complete_field": prefix},
         {"clauses": ["Incomplete output because"]},
     ])
     monkeypatch.setattr(
@@ -289,7 +289,7 @@ def test_reauthor_switches_to_complete_atomic_clauses_without_tail_splice(
     def model(_router, _role, messages, *, response_schema, **kwargs):
         schemas.append(response_schema)
         if len(schemas) == 1:
-            return {"complete_field": draft + " and committed."}
+            return {"complete_field": draft}
         return {"clauses": [
             "Verify that the inventory transaction is permitted.",
             "Commit the change or restore the previous inventory.",
@@ -385,3 +385,85 @@ def test_context_exhausted_full_field_switches_to_atomic_clauses(monkeypatch):
     assert rows[0]["commit"] == (
         "Check the transaction precondition. Commit or roll back atomically."
     )
+
+
+
+@pytest.mark.parametrize("source,tail", [
+    (
+        "계절마다 다른 작물을 재배하고 요리하는 모드를 만들어줘.",
+        " farmable in the current season, and the player selects an eligible crop.",
+    ),
+    (
+        "Implement deliveries where jobs can be accepted, rejected and tracked.",
+        " ready for a verified commit in the job journal.",
+    ),
+])
+def test_reauthored_full_field_may_share_bounded_draft_prefix(
+    monkeypatch, source, tail,
+):
+    from minecraft_mod_ai import fixed_template_generation
+
+    req = _request()
+    req.feature = {"source_span": {"text": source}}
+    req.router = type("Router", (), {"generate_text": lambda *a: ""})()
+    prefix = (
+        "The player opens the relevant game interaction while the active "
+        "state has not yet been committed, or the selected item is not"
+    ).ljust(160)
+    whole_field = prefix + tail
+    assert len(prefix) == 160
+    assert len(whole_field) < 512
+    seen = []
+    def model(_router, _role, _messages, *, response_schema, **kwargs):
+        seen.append(response_schema)
+        return {"complete_field": whole_field}
+    monkeypatch.setattr(
+        fixed_template_generation, "generate_fixed_template_value", model,
+    )
+    rows, pages = complete_saturated_concern_rows(
+        req, "atomic_mutations", [(0, _page())],
+        [{"commit": prefix}],
+        [(0, {"atomic_mutations": [{"commit": prefix}]})],
+    )
+    assert len(seen) == 1
+    assert rows == [{"commit": whole_field}]
+    assert pages[0][1]["atomic_mutations"] == rows
+
+
+def test_reauthored_predicate_does_not_require_terminal_period(monkeypatch):
+    from minecraft_mod_ai import fixed_template_generation
+    req = _request()
+    req.router = type("Router", (), {"generate_text": lambda *a: ""})()
+    draft = "A" * 160
+    candidate = "player is active and the associated delivery remains uncommitted"
+    monkeypatch.setattr(
+        fixed_template_generation, "generate_fixed_template_value",
+        lambda *args, **kwargs: {"complete_field": candidate},
+    )
+    rows, _pages = complete_saturated_concern_rows(
+        req, "atomic_mutations", [(0, _page())],
+        [{"commit": draft}],
+        [(0, {"atomic_mutations": [{"commit": draft}]})],
+    )
+    assert rows[0]["commit"] == candidate
+
+
+def test_reauthored_dangling_connector_cannot_be_accepted(monkeypatch):
+    from minecraft_mod_ai import fixed_template_generation
+    req = _request()
+    req.router = type("Router", (), {"generate_text": lambda *a: ""})()
+    draft = "A" * 160
+    replies = iter([
+        {"complete_field": "Player can commit changes because"},
+        {"clauses": ["Player can commit changes because"]},
+    ])
+    monkeypatch.setattr(
+        fixed_template_generation, "generate_fixed_template_value",
+        lambda *args, **kwargs: next(replies),
+    )
+    with pytest.raises(ValueError, match="REAUTHOR_UNRESOLVED"):
+        complete_saturated_concern_rows(
+            req, "atomic_mutations", [(0, _page())],
+            [{"commit": draft}],
+            [(0, {"atomic_mutations": [{"commit": draft}]})],
+        )
