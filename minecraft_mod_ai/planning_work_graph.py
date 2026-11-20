@@ -35,6 +35,8 @@ _ROLE_REQUIRED: dict[str, dict[str, tuple[str, ...]]] = {
 _WORK_SURFACE_CONCERNS: dict[str, tuple[str, ...]] = {
     "state": (
         "state_model.variables", "state_model.updates",
+    ),
+    "state_transitions": (
         "state_model.transitions",
     ),
     "content": (
@@ -214,7 +216,8 @@ def author_feature_work_graph(
                     "for the active original source feature, not worksheet fields. "
                     "Common behavior, entry points, algorithms and success tests "
                     "are already host-owned. State is for persistent or changing "
-                    "game values; content for registries and data; interaction "
+                    "state_transitions for temporal/conditional state transitions; " 
+                    "content for registries and data; interaction "
                     "for player UI/actions; persistence for saved data; network "
                     "for explicit multiplayer synchronization; branching for "
                     "conditional logic; randomness for random rules; timing for "
