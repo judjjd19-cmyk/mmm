@@ -204,15 +204,20 @@ def author_symbolic_expression(
     siblings, excluded = stable_sibling_evidence(
         record, field=field, transport_bounds=transport_bounds,
     )
-    if len(all_rows) > 1:
-        signatures = [
-            json.dumps(stable_sibling_evidence(
-                r, field=field, transport_bounds=transport_bounds,
-            )[0], ensure_ascii=False, sort_keys=True, default=str)
-            for r in all_rows
-        ]
-        if not siblings or len(set(signatures)) != len(all_rows):
-            raise ValueError("WORKSHEET_SYMBOLIC_ROW_IDENTITY_UNPROVEN")
+    from .worksheet_row_identity import semantic_repair_row_scope
+    if dict(record) != dict(all_rows[row_index]):
+        raise ValueError("WORKSHEET_SYMBOLIC_ROW_SOURCE_DRIFT")
+    try:
+        row_scope = semantic_repair_row_scope(
+            all_rows, row_index=row_index, field=field,
+            accepted_siblings=[
+                stable_sibling_evidence(
+                    r, field=field, transport_bounds=transport_bounds,
+                )[0] for r in all_rows
+            ],
+        )
+    except ValueError as exc:
+        raise ValueError("WORKSHEET_SYMBOLIC_ROW_IDENTITY_UNPROVEN") from exc
     schema = symbolic_segments_schema(list(siblings) or ["original_user_source"])
     feature = getattr(request, "feature", None)
     statement = feature.get("statement") if isinstance(feature, Mapping) else None
@@ -226,6 +231,7 @@ def author_symbolic_expression(
         "host_record_count": len(all_rows),
         "accepted_sibling_candidates": siblings,
         "excluded_unfinished_sibling_fields": excluded,
+        "host_row_disambiguation": row_scope,
         "previous_truncated_draft_not_evidence": True,
         # Keep source, stable same-row bindings and field ownership only.
         # The entire previously authored worksheet is not source evidence.
@@ -270,6 +276,13 @@ def author_symbolic_expression(
         raise ValueError(
             "WORKSHEET_SYMBOLIC_UNRESOLVED: malformed or unfinished expressions"
         )
+    from .worksheet_row_identity import assert_repaired_row_is_distinct
+    try:
+        assert_repaired_row_is_distinct(
+            all_rows, row_index=row_index, field=field, candidate=candidate,
+        )
+    except ValueError as exc:
+        raise ValueError("WORKSHEET_SYMBOLIC_ROW_COLLISION") from exc
     if invented_numeric_timing_fields(
         original_source, section=request.section, concern=concern,
         value={concern: [{**record, field: candidate}]},

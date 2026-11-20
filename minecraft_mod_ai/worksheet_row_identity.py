@@ -58,3 +58,58 @@ def compact_identical_completed_rows(
         compacted_pages,
         count - len(keep),
     )
+
+def semantic_repair_row_scope(
+    rows: Sequence[Mapping[str, Any]], *,
+    row_index: int, field: str,
+    accepted_siblings: Sequence[Mapping[str, Any]],
+) -> dict[str, Any]:
+    """Distinguish a host-owned row slot when legitimate rows share all edges.
+
+    A distinct decoder draft is a locator, not evidence of source semantics.
+    Fully duplicate rows remain ambiguous and cannot authorize new content.
+    """
+    if (row_index < 0 or row_index >= len(rows)
+            or len(rows) != len(accepted_siblings)
+            or not all(isinstance(row, Mapping) for row in rows)):
+        raise ValueError("WORKSHEET_ROW_REPAIR_ADDRESS_INVALID")
+    if len(rows) == 1:
+        return {}
+    encode = lambda obj: json.dumps(obj, ensure_ascii=False, sort_keys=True,
+                                    default=str, separators=(",", ":"))
+    same = [
+        index for index, sibling in enumerate(accepted_siblings)
+        if index != row_index
+        and encode(sibling) == encode(accepted_siblings[row_index])
+    ]
+    if not same:
+        return {}
+    current = rows[row_index].get(field)
+    if not isinstance(current, str) or not current.strip():
+        raise ValueError("WORKSHEET_ROW_REPAIR_AMBIGUOUS")
+    if any(
+        not isinstance(rows[index].get(field), str)
+        or not rows[index][field].strip()
+        or rows[index][field] == current
+        for index in same
+    ):
+        raise ValueError("WORKSHEET_ROW_REPAIR_AMBIGUOUS")
+    return {
+        "record_slot": row_index,
+        "draft_locator_not_source_evidence": current[:120],
+        "other_same_sibling_slots_not_source_evidence": [
+            {"record_slot": index, "draft_locator": rows[index][field][:120]}
+            for index in same
+        ],
+    }
+
+
+def assert_repaired_row_is_distinct(
+    rows: Sequence[Mapping[str, Any]], *,
+    row_index: int, field: str, candidate: str,
+) -> None:
+    """Prevent a repair from silently making two complete records identical."""
+    updated = {**rows[row_index], field: candidate}
+    if any(index != row_index and updated == dict(other)
+           for index, other in enumerate(rows)):
+        raise ValueError("WORKSHEET_ROW_REPAIR_DUPLICATE_RESULT")

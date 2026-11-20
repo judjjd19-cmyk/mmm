@@ -182,16 +182,20 @@ def render_semantic_evidence(
     siblings, excluded = stable_sibling_evidence(
         record, field=field, transport_bounds=transport_bounds,
     )
-    if row_count > 1:
-        signatures = [
-            json.dumps(stable_sibling_evidence(
-                r, field=field, transport_bounds=transport_bounds,
-            )[0],
-                       sort_keys=True, ensure_ascii=False, default=str)
-            for r in all_rows
-        ]
-        if not siblings or len(set(signatures)) != row_count:
-            raise ValueError("WORKSHEET_ATOM_ROW_IDENTITY_UNPROVEN")
+    from .worksheet_row_identity import semantic_repair_row_scope
+    if dict(record) != dict(all_rows[row_index]):
+        raise ValueError("WORKSHEET_ATOM_ROW_SOURCE_DRIFT")
+    try:
+        row_scope = semantic_repair_row_scope(
+            all_rows, row_index=row_index, field=field,
+            accepted_siblings=[
+                stable_sibling_evidence(
+                    r, field=field, transport_bounds=transport_bounds,
+                )[0] for r in all_rows
+            ],
+        )
+    except ValueError as exc:
+        raise ValueError("WORKSHEET_ATOM_ROW_IDENTITY_UNPROVEN") from exc
     feature = getattr(request, "feature", None)
     statement = (
         feature.get("statement")
@@ -236,6 +240,7 @@ def render_semantic_evidence(
         "host_record_count": row_count,
         "accepted_sibling_candidates": siblings,
         "excluded_unfinished_sibling_fields": excluded,
+        "host_row_disambiguation": row_scope,
         "concern_task": template.get("task", ""),
         "concern_rules": template.get("rules", ()),
         "field_semantic_relation": (
@@ -382,6 +387,13 @@ def generate_atomic_semantic_field(
                 else "atom is incomplete"
             )
         )
+    from .worksheet_row_identity import assert_repaired_row_is_distinct
+    try:
+        assert_repaired_row_is_distinct(
+            all_rows, row_index=row_index, field=field, candidate=candidate,
+        )
+    except ValueError as exc:
+        raise ValueError("WORKSHEET_ATOM_ROW_COLLISION") from exc
     if _unresolved_authored_page(
         {concern: [{field: candidate}]},
         {"properties": {concern: {"items": {
