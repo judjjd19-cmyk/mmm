@@ -1221,6 +1221,20 @@ def _generate_authored_page_value(
                 existing_rows=existing_rows,
                 on_additional_call=on_additional_call,
             )
+    # Nested typed writes have a larger but still fully finite JSON envelope.
+    # Obtain the exact proven ceiling from the schema instead of using the
+    # legacy 4096-token page default or increasing a magic global constant.
+    from .model_output_atomicity_contract import (
+        effective_structured_output_token_ceiling,
+    )
+    concern_schema = schema["properties"][str(page.concerns[0])]
+    typed_write = (
+        page.section == "algorithm"
+        and str(page.concerns[0]) == "atomic_mutations"
+        and concern_schema["items"]["properties"].get("mutations", {}).get(
+            "type"
+        ) == "object"
+    )
     return generate_fixed_template_value(
         router,
         "planner",
@@ -1229,6 +1243,11 @@ def _generate_authored_page_value(
         media_paths=page.media_paths,
         enable_tools=False,
         description=f"Author bounded canonical {page.section} field page.",
+        output_token_ceiling=(
+            effective_structured_output_token_ceiling(
+                schema, absolute_ceiling=None
+            ) if typed_write else None
+        ),
     )
 
 
