@@ -660,7 +660,7 @@ def test_source_anchored_atomic_row_repair_is_concern_generic(monkeypatch):
         fixed_template_generation, "generate_fixed_template_value", model,
     )
     projected = [(0, {"atomic_mutations": [
-        {"commit": row["commit"]} for row in original,
+        {"commit": row["commit"]} for row in original
     ]})]
     final, _ = complete_saturated_concern_rows(
         req, "atomic_mutations", [(0, page)], original, projected,
