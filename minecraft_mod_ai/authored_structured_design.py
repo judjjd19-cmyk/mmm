@@ -2099,7 +2099,7 @@ def _batched_concern_additional_record_totals(
             "required": names,
             "additionalProperties": False,
         }
-        stage = request.section + "::batched-additional-count-v2:" + str(offset)
+        stage = request.section + "::batched-additional-count-v3:" + str(offset)
         saved = (
             request.checkpoint.load_request_design_stage(
                 request.feature, request.shared_state_variables, stage, evidence)
@@ -2144,17 +2144,27 @@ def _batched_concern_additional_record_totals(
             # Review all positive estimates *before* invoking a field author;
             # the reviewer must cite an exact original-source span, not
             # another model-generated plan or an unverified paraphrase.
-            source_span = _feature_original_source_text(request.feature)
-            if source_span and request.section != "state_model":
+            # A standalone planner request is itself original source.
+            # A decomposed feature, by contrast, must carry an explicit
+            # original source span; its model-authored focused prompt is not
+            # an admissible substitute for missing source provenance.
+            source_span = (
+                str(request.prompt).strip()
+                if request.feature is None
+                else _feature_original_source_text(request.feature)
+            )
+            if request.section != "state_model":
                 for name in names:
                     if selected[name] <= 0:
                         continue
-                    proof = _reconcile_duplicate_concern_continuation(
-                        request.router, request.prompt,
-                        section=request.section, concern=name,
-                        accepted=initial[name][0], rejected=(),
-                        remaining=selected[name],
-                        original_source_text=source_span,
+                    proof = (
+                        _reconcile_duplicate_concern_continuation(
+                            request.router, request.prompt,
+                            section=request.section, concern=name,
+                            accepted=initial[name][0], rejected=(),
+                            remaining=selected[name],
+                            original_source_text=source_span,
+                        ) if source_span else None
                     )
                     if proof is None:
                         selected[name] = 0
