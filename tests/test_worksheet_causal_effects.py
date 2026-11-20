@@ -95,6 +95,7 @@ def test_invalid_or_duplicate_or_clipped_effects_never_publish(response):
     ("algorithm", "branches", "on_false", "predicate", True),
     ("failure_and_limits", "invalid_inputs", "rejection", "condition", True),
     ("behavior_contract", "preconditions", "rejection", "condition", True),
+    ("behavior_contract", "rejection_postconditions", "preserved_state", "condition", False),
     ("algorithm", "randomness", "source", "seed_owner", False),
     ("integration", "module_interfaces", "input", "consumer", False),
     ("algorithm", "formulae", "expression", "condition", False),

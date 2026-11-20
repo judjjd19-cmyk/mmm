@@ -152,7 +152,7 @@ def verify_field_role_manifest() -> int:
 # ordinary proposition pathway; executable literals remain excluded there.
 _CONSEQUENCE_FIELDS = frozenset({
     "result", "rejection", "rollback", "on_true", "on_false",
-    "observation", "recovery", "action", "preserved_state",
+    "observation", "recovery", "action",
 })
 _GUARD_FIELDS = ("condition", "predicate", "guard", "failure", "hazard", "given")
 
