@@ -372,3 +372,55 @@ def test_other_concerns_are_not_forced_into_interface_subject_roles():
     )
     assert "enum" not in schema["properties"]["subject"]
     assert schema["properties"]["basis"]["enum"] == ["condition"]
+
+
+
+def test_semantic_repair_owner_files_are_explicit_checkpoint_identity_inputs():
+    from minecraft_mod_ai.planner_checkpoint import _PLANNER_OWNER_FILES
+    # Both accepted request-designs and partial concern batches must become
+    # cache-incompatible if the atomic grammar or role schema changes.
+    assert {
+        "worksheet_semantic_completion.py",
+        "worksheet_atomic_proposition.py",
+        "worksheet_field_semantics.py",
+        "worksheet_concern_batch_author.py",
+    } <= set(_PLANNER_OWNER_FILES)
+
+
+def test_actual_model_owner_mismatch_is_rejected_before_publication(monkeypatch):
+    from minecraft_mod_ai import fixed_template_generation
+    from minecraft_mod_ai.worksheet_atomic_proposition import (
+        generate_atomic_semantic_field,
+    )
+    req = SimpleNamespace(
+        section="integration",
+        router=SimpleNamespace(generate_text=lambda *_a, **_k: ""),
+        feature={"statement": "A generic producer-consumer game interface."},
+        budget=None, media_paths=(),
+    )
+    row = {
+        "producer": "StateManager",
+        "consumer": "ViewComponent",
+        "output": "StateManager publishes validated state updates.",
+    }
+    seen = []
+    def invalid_model(*args, **kwargs):
+        schema = kwargs["response_schema"]
+        seen.append(schema)
+        return _atom(
+            basis="consumer", subject="StateManager",
+            relation="sends to", object="the view component",
+        )
+    monkeypatch.setattr(
+        fixed_template_generation, "generate_fixed_template_value",
+        invalid_model,
+    )
+    with pytest.raises(ValueError, match="WORKSHEET_ATOM_UNRESOLVED"):
+        generate_atomic_semantic_field(
+            req, concern="module_interfaces", field="input",
+            row_index=0, row_count=1, record=row, all_rows=[row],
+            canonical_field={"type": "string", "minLength": 1, "maxLength": 512},
+            original_source="Build an authoritative state display.",
+        )
+    assert seen[0]["properties"]["subject"]["enum"] == ["ViewComponent"]
+    assert seen[0]["properties"]["basis"]["enum"] == ["consumer"]
