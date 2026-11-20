@@ -34,6 +34,24 @@ def empty_section(section):
     }}
 
 
+def _active_feature_id(messages):
+    """Decode explicit structured feature identity, not prose prompt markers."""
+    for message in messages:
+        content = message.get("content", "")
+        try:
+            payload = json.loads(content)
+        except (ValueError, TypeError):
+            payload = None
+        if isinstance(payload, dict):
+            active = payload.get("active_feature")
+            if isinstance(active, dict) and active.get("requirement_id"):
+                return active["requirement_id"]
+        match = re.search(r'ACTIVE REQUEST FEATURE:\n([^\n]+)', content)
+        if match:
+            return json.loads(match[1])["requirement_id"]
+    return "launch"
+
+
 class FeatureRouter:
     """External inference fixture: global requests collapse to launch, as in log 31."""
     def __init__(self, *, fail_action=""):
@@ -42,8 +60,7 @@ class FeatureRouter:
 
     def generate_text(self, role, messages, **kwargs):
         content = "\n".join(row["content"] for row in messages)
-        match = re.search(r'ACTIVE REQUEST FEATURE:\n([^\n]+)', content)
-        action = json.loads(match[1])["requirement_id"] if match else "launch"
+        action = _active_feature_id(messages)
         schema = kwargs["response_schema"]
         fields = schema["properties"]
         if "additional_records" in fields:
@@ -146,8 +163,7 @@ class SharedStateRouter(FeatureRouter):
     """Six transactions share one declaration, authored only by the first feature."""
     def generate_text(self, role, messages, **kwargs):
         content = "\n".join(row["content"] for row in messages)
-        match = re.search(r'ACTIVE REQUEST FEATURE:\n([^\n]+)', content)
-        action = json.loads(match[1])["requirement_id"] if match else "launch"
+        action = _active_feature_id(messages)
         fields = kwargs["response_schema"]["properties"]
         if "Concern fields:" in content:
             result = json.loads(super().generate_text(role, messages, **kwargs))

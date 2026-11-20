@@ -162,8 +162,22 @@ def try_author_full_concern_rows(
     fields = schema["properties"][concern]["items"]["required"]
     task = load_record_template(
         "feature/" + request.section + "/" + concern)
+    active_feature = (
+        {
+            "requirement_id": request.feature.get("requirement_id"),
+            "statement": request.feature.get("statement"),
+            "original_source_span": (
+                (request.feature.get("source_span") or {}).get("text")
+                if isinstance(request.feature.get("source_span"), Mapping)
+                else None
+            ),
+        }
+        if isinstance(getattr(request, "feature", None), Mapping)
+        else None
+    )
     evidence = {
         "original_source": original,
+        "active_feature": active_feature,
         "feature_request": request.prompt,
         "section": request.section,
         "concern": concern,
@@ -179,7 +193,9 @@ def try_author_full_concern_rows(
     messages = (
         {"role": "system", "content": (
             "Author complete, source-owned concern records as atomic objects, "
-            "keeping related semantic fields together. The host already fixed "
+            "keeping related semantic fields together. The active_feature "
+            "identity owns this batch; never substitute a neighboring feature. "
+            "The host already fixed "
             "the exact number of records and their complete field names. "
             "Do not add or omit gameplay requirements, source records or fields. "
             "Do not invent external APIs or verified source evidence. "
