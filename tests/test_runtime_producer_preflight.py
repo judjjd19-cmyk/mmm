@@ -169,3 +169,38 @@ def test_sources_declared_as_resource_aliases_cannot_be_silently_duplicated(monk
     }]
     with pytest.raises(ValueError, match="CANONICAL_NAME_CONFLICT"):
         _call(monkeypatch, inputs, records=source)
+
+
+def test_shared_producer_abi_is_reused_before_model_authors_second_value(monkeypatch):
+    required = []
+    def author(router, *, behavior, required_java_type=None, **kwargs):
+        required.append(required_java_type)
+        return {"expression": "example.source()", "java_type": "java.util.Map",
+                "provenance": "host_composed_inspected_source_unverified"}
+    _call(monkeypatch, [_behavior("x", "common"), _behavior("y", "common")],
+          producer=author)
+    assert required == [None, "java.util.Map"]
+
+
+def test_preflight_replay_detects_source_and_consumer_drift(monkeypatch):
+    from copy import deepcopy
+    from minecraft_mod_ai.runtime_producer_preflight import verify_producer_preflight
+    def author(router, *, behavior, source_name, **kwargs):
+        return {"expression": "world.readValue()", "java_type": "long",
+                "provenance": "host_composed_inspected_source_unverified"}
+    _, result = _call(monkeypatch, [_behavior("alpha", "value")],
+                      producer=author)
+    graph, plans = result["graph"], result["plans"]
+    verify_producer_preflight(graph, plans)
+    forged = deepcopy(graph)
+    forged["jobs"][0]["java_type"] = "boolean"
+    with pytest.raises(ValueError, match="PRODUCER_PLAN_DRIFT"):
+        verify_producer_preflight(forged, plans)
+    forged = deepcopy(graph)
+    forged["consumer_edges"] = []
+    with pytest.raises(ValueError, match="CONSUMER_EDGE_DRIFT"):
+        verify_producer_preflight(forged, plans)
+    forged = deepcopy(graph)
+    forged["source_records_sha256"] = "not-original"
+    with pytest.raises(ValueError, match="SOURCE_IDENTITY_DRIFT"):
+        verify_producer_preflight(forged, plans)

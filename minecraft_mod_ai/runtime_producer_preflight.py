@@ -219,11 +219,13 @@ def preflight_source_runtime_producers(
         behavior = rows_by_id[owner]
         name = job["source_name"]
         try:
+            identity = (job["original_requirement_id"], name)
             plan = plan_runtime_value(
                 router, behavior=behavior, source_name=name,
                 callback_params=callbacks[owner],
                 binding=runtime_bindings.get(name),
                 source_records=source_records, symbols=symbols,
+                required_java_type=types_by_source.get(identity),
                 strict_source=True, verified_state_access=verified_state_access,
                 inspected_planner=inspected_planner,
                 allow_source_authoring=True,
@@ -236,7 +238,6 @@ def preflight_source_runtime_producers(
                 raise ValueError(
                     "SOURCE_PREFLIGHT_MATERIALIZED_EXPRESSION_OR_ABI_REQUIRED"
                 )
-            identity = (job["original_requirement_id"], name)
             existing_type = types_by_source.setdefault(identity, plan["java_type"])
             if existing_type != plan["java_type"]:
                 raise ValueError(
@@ -293,3 +294,58 @@ def require_preflight_source(
             + behavior_id + "." + source_name
         )
     return dict(row)
+
+
+def verify_producer_preflight(
+    graph: Mapping[str, Any], plans: Mapping[str, Mapping[str, Mapping]],
+) -> None:
+    """Replay-only check that each consumed producer came from this input DAG.
+
+    The final Java/source-wire verifier is independent and still mandatory.
+    This check prevents a saved compiler candidate from silently omitting or
+    replacing a source plan after its preflight has been accepted.
+    """
+    if (not isinstance(graph, Mapping)
+            or graph.get("schema") != "mmm/source-producer-preflight-v1"
+            or graph.get("runtime_verified") is not False
+            or not isinstance(graph.get("jobs"), list)
+            or not isinstance(graph.get("consumer_edges"), list)
+            or not isinstance(graph.get("input_sha256"), str)):
+        raise ValueError("SOURCE_PREFLIGHT_RECEIPT_INVALID")
+    if graph["input_sha256"] != _digest({
+            k: v for k, v in graph.items()
+            if k not in ("input_sha256", "jobs")
+        } | {"jobs": [
+            {k: v for k, v in row.items() if k not in (
+                "status", "java_type", "expression_sha256", "provenance",
+                "blocking_reason",
+            )} | {"status": "pending"}
+            for row in graph["jobs"]
+        ]}):
+        raise ValueError("SOURCE_PREFLIGHT_SOURCE_IDENTITY_DRIFT")
+    expected = {
+        (row["producer_task_id"], row["consumer_behavior_id"],
+         row["consumer_method"])
+        for row in graph["jobs"]
+    }
+    actual = {
+        (row.get("producer_task_id"), row.get("consumer_behavior_id"),
+         row.get("consumer_method"))
+        for row in graph["consumer_edges"]
+        if isinstance(row, Mapping)
+    }
+    if expected != actual or len(expected) != len(graph["jobs"]):
+        raise ValueError("SOURCE_PREFLIGHT_CONSUMER_EDGE_DRIFT")
+    for job in graph["jobs"]:
+        if (job.get("status") != "expression_authored_unverified"
+                or job.get("runtime_verified") is not False):
+            raise ValueError("SOURCE_PREFLIGHT_UNFINISHED_PRODUCER")
+        plan = plans.get(job["consumer_behavior_id"], {}).get(
+            job["source_name"]
+        )
+        if (not isinstance(plan, Mapping)
+                or not isinstance(plan.get("expression"), str)
+                or job.get("expression_sha256") != _digest(plan["expression"])
+                or job.get("java_type") != plan.get("java_type")
+                or job.get("provenance") != plan.get("provenance")):
+            raise ValueError("SOURCE_PREFLIGHT_PRODUCER_PLAN_DRIFT")
