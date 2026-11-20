@@ -1281,6 +1281,11 @@ def _load_accepted_concern_batch(
         )
         if next(Draft202012Validator(schema).iter_errors(value), None) is not None:
             return None
+        # An old checkpoint may contain JSON-valid model control text that
+        # escaped the prior shape-only gate. Reject only that tainted batch,
+        # retaining other previously accepted concern stages.
+        if _unresolved_authored_page(value, schema, section=request.section):
+            return None
         result.append((index, deepcopy(dict(value))))
     return result
 
