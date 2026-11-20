@@ -1566,6 +1566,7 @@ def _generate_concern_pages(
         authored_rows, results = complete_saturated_concern_rows(
             request, concern, pages, authored_rows, results,
             adaptive_transport=field_pages_authored,
+            full_row_authored=fresh_full_results,
         )
     # Only fully assembled rows have identities. A single repeated field
     # (such as a common source-evidence ID) is NOT an identity collision.
@@ -1866,6 +1867,7 @@ def _generate_concern_pages(
                         next_rows, next_results = complete_saturated_concern_rows(
                             request, concern, pages, next_rows, next_results,
                             adaptive_transport=complete_results is None,
+                            full_row_authored=complete_results is not None,
                         )
                     new_keys = [
                         _concern_record_identity(request.section, concern, row)

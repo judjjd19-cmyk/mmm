@@ -120,6 +120,7 @@ def _reauthor_nonverbatim_field(
     prefix: str, record: Mapping[str, Any], canonical_field: Mapping[str, Any],
     original_source: str, row_count: int = 1,
     all_rows: Sequence[Mapping[str, Any]] = (),
+    transport_bounds: Mapping[str, int] | None = None,
 ) -> str:
     """Replace an unfinished model draft with a short, typed semantic atom.
 
@@ -136,6 +137,7 @@ def _reauthor_nonverbatim_field(
         request, concern=concern, field=field, row_index=row_index,
         row_count=row_count, record=record, all_rows=all_rows or (record,),
         canonical_field=canonical_field, original_source=original_source,
+        transport_bounds=transport_bounds,
     )
 
 
@@ -144,6 +146,7 @@ def _append_source_owned_tail(
     prefix: str, record: Mapping[str, Any], canonical_field: Mapping[str, Any],
     row_count: int = 1,
     all_rows: Sequence[Mapping[str, Any]] = (),
+    transport_bounds: Mapping[str, int] | None = None,
 ) -> str:
     """Restore proven original bytes or reauthor the whole unverified field."""
     from .authored_structured_design import _feature_original_source_text
@@ -177,7 +180,7 @@ def _append_source_owned_tail(
             request, concern=concern, field=field, row_index=row_index,
             prefix=prefix, record=record, canonical_field=canonical_field,
             original_source=source_text, row_count=row_count,
-            all_rows=all_rows,
+            all_rows=all_rows, transport_bounds=transport_bounds,
         )
     Draft202012Validator(canonical_field).validate(joined)
     # A newly authored predicate may be a valid expression without punctuation;
@@ -193,6 +196,7 @@ def complete_saturated_concern_rows(
     results: Sequence[tuple[int, Mapping[str, Any]]],
     *,
     adaptive_transport: bool = False,
+    full_row_authored: bool = False,
 ) -> tuple[list[dict[str, Any]], list[tuple[int, dict[str, Any]]]]:
     """Return full source-owned rows and same-order checkpoint projections.
 
@@ -211,6 +215,8 @@ def complete_saturated_concern_rows(
     if len(by_index) != len(output_results):
         raise ValueError("WORKSHEET_SEMANTIC_COMPLETION_PAGE_INDEX_DUPLICATE")
 
+    page_specs: dict[int, tuple[dict[str, Any], dict[str, Any]]] = {}
+    transport_bounds: dict[str, int] = {}
     for index, projection in pages:
         if index not in by_index:
             raise ValueError("WORKSHEET_SEMANTIC_COMPLETION_PAGE_MISSING")
@@ -232,6 +238,16 @@ def complete_saturated_concern_rows(
             record_counts={concern: len(output_rows)},
             model_transport=False,
         )
+        page_specs[index] = (transport, canonical)
+        tfields = transport["properties"][concern]["items"]["properties"]
+        cfields = canonical["properties"][concern]["items"]["properties"]
+        for name, contract in (cfields if full_row_authored else tfields).items():
+            if (contract.get("type") == "string"
+                    and isinstance(contract.get("maxLength"), int)):
+                transport_bounds[name] = contract["maxLength"]
+
+    for index, projection in pages:
+        transport, canonical = page_specs[index]
         visible = by_index[index].get(concern)
         if not isinstance(visible, list) or len(visible) != len(output_rows):
             raise ValueError("WORKSHEET_SEMANTIC_COMPLETION_ROW_DRIFT")
@@ -251,7 +267,7 @@ def complete_saturated_concern_rows(
                         row_index=row_index, prefix=prior,
                         record=row, canonical_field=cfields[field],
                         row_count=len(output_rows),
-                        all_rows=output_rows,
+                        all_rows=output_rows, transport_bounds=transport_bounds,
                     )
                     row[field] = finished
                     visible[row_index][field] = finished

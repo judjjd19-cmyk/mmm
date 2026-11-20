@@ -121,8 +121,7 @@ def stable_sibling_evidence(
             cap = (transport_bounds or {}).get(key)
             if (not value.strip() or _is_model_protocol_contamination(value)
                     or not _is_closed_reauthored_prose(value, 512)
-                    or (isinstance(cap, int) and len(value) >= cap - 3
-                        and not value.rstrip().endswith((".", "!", "?", "。", "！", "？")))):
+                    or (isinstance(cap, int) and len(value) >= cap - 3)):
                 excluded.append(str(key))
                 continue
         accepted[str(key)] = deepcopy(value)
@@ -134,6 +133,7 @@ def render_semantic_evidence(
     row_count: int, record: Mapping[str, Any],
     all_rows: Sequence[Mapping[str, Any]],
     original_source: str,
+    transport_bounds: Mapping[str, int] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Preserve row identity and original user scope without echoing old drafts."""
     if not original_source.strip():
@@ -142,10 +142,14 @@ def render_semantic_evidence(
         raise ValueError("WORKSHEET_ATOM_ROW_INDEX_INVALID")
     if len(all_rows) != row_count:
         raise ValueError("WORKSHEET_ATOM_ROW_COUNT_DRIFT")
-    siblings, excluded = stable_sibling_evidence(record, field=field)
+    siblings, excluded = stable_sibling_evidence(
+        record, field=field, transport_bounds=transport_bounds,
+    )
     if row_count > 1:
         signatures = [
-            json.dumps(stable_sibling_evidence(r, field=field)[0],
+            json.dumps(stable_sibling_evidence(
+                r, field=field, transport_bounds=transport_bounds,
+            )[0],
                        sort_keys=True, ensure_ascii=False, default=str)
             for r in all_rows
         ]
@@ -186,6 +190,7 @@ def generate_atomic_semantic_field(
     all_rows: Sequence[Mapping[str, Any]],
     canonical_field: Mapping[str, Any],
     original_source: str,
+    transport_bounds: Mapping[str, int] | None = None,
 ) -> str:
     """One source-scoped proposition, one bounded planner call, one validation.
 
@@ -215,7 +220,7 @@ def generate_atomic_semantic_field(
     evidence, schema = render_semantic_evidence(
         request, concern=concern, field=field, row_index=row_index,
         row_count=row_count, record=record, all_rows=all_rows,
-        original_source=original_source,
+        original_source=original_source, transport_bounds=transport_bounds,
     )
     if request.budget is not None:
         request.budget.consume(
