@@ -63,11 +63,11 @@ class FeatureRouter:
         action = _active_feature_id(messages)
         schema = kwargs["response_schema"]
         fields = schema["properties"]
-        if "additional_concerns" in fields:
+        if "work_surfaces" in fields:
             if action == self.fail_action:
                 raise RuntimeError("simulated inference interruption")
             self.started.append(action)
-            return json.dumps({"additional_concerns": []})
+            return json.dumps({"work_surfaces": []})
         if "additional_records" in fields:
             return json.dumps({"additional_records": "0"})
         # The runtime now batches independent source-continuation counts.
@@ -170,17 +170,12 @@ class SharedStateRouter(FeatureRouter):
         content = "\n".join(row["content"] for row in messages)
         action = _active_feature_id(messages)
         fields = kwargs["response_schema"]["properties"]
-        if "additional_concerns" in fields:
+        if "work_surfaces" in fields:
             if action == self.fail_action:
                 raise RuntimeError("simulated inference interruption")
             self.started.append(action)
             # One shared state declaration feeds all six source-owned updates.
-            return json.dumps({"additional_concerns": (
-                ["state_model.variables", "state_model.updates",
-                 "resources_and_ui.interactions"]
-                if action == "mine"
-                else ["state_model.updates", "resources_and_ui.interactions"]
-            )})
+            return json.dumps({"work_surfaces": ["state", "interaction"]})
         if "Concern fields:" in content:
             result = json.loads(super().generate_text(role, messages, **kwargs))
             if "Section: state_model\n" in content:
