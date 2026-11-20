@@ -192,3 +192,56 @@ def test_advisory_planner_packs_using_effective_budget(monkeypatch):
     assert result == {"first": "value-for-first", "second": "value-for-second"}
     assert len(seen) == 1
     assert list(seen[0]["properties"]) == ["first", "second"]
+
+
+
+def test_compound_profile_has_one_common_proven_budget_authority():
+    """Ordinary pages remain capped, pre-paged finite compound values may fit."""
+    import json
+    from minecraft_mod_ai.execution_contract_policy import (
+        SCHEMA_PLANNER_BUDGET_PROFILE_KEY,
+        PLANNER_BUDGET_PROFILE_COMPOUND,
+        PLANNER_RECORD_PAGE_OUTPUT_TOKEN_CEILING,
+        PLANNER_COMPOUND_PAGE_OUTPUT_TOKEN_CEILING,
+    )
+    from minecraft_mod_ai.fixed_template_generation import generate_fixed_template_value
+    from minecraft_mod_ai.model_output_atomicity_contract import (
+        effective_structured_output_token_ceiling,
+    )
+
+    compound = {
+        "type": "object",
+        "properties": {
+            "entries": {
+                "type": "array", "minItems": 1, "maxItems": 6,
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "key": {"type": "string", "maxLength": 64},
+                        "value": {"type": "string", "maxLength": 64},
+                    },
+                    "required": ["key", "value"], "additionalProperties": False,
+                },
+            }
+        },
+        "required": ["entries"], "additionalProperties": False,
+    }
+    derived = effective_structured_output_token_ceiling(
+        compound, absolute_ceiling=None,
+    )
+    assert PLANNER_RECORD_PAGE_OUTPUT_TOKEN_CEILING < derived
+    assert derived <= PLANNER_COMPOUND_PAGE_OUTPUT_TOKEN_CEILING
+    class Router:
+        def generate_text(self, role, messages, **kwargs):
+            assert kwargs["output_token_ceiling"] == derived
+            assert SCHEMA_PLANNER_BUDGET_PROFILE_KEY not in kwargs["response_schema"]
+            return json.dumps({"entries": [{"key": "a", "value": "b"}]})
+    from copy import deepcopy
+    with pytest.raises(ValueError, match="MODEL_TRANSPORT_NOT_FINITE"):
+        generate_fixed_template_value(Router(), "planner", (),
+                                      response_schema=compound)
+    marked = deepcopy(compound)
+    marked[SCHEMA_PLANNER_BUDGET_PROFILE_KEY] = PLANNER_BUDGET_PROFILE_COMPOUND
+    assert generate_fixed_template_value(
+        Router(), "planner", (), response_schema=marked,
+    ) == {"entries": [{"key": "a", "value": "b"}]}

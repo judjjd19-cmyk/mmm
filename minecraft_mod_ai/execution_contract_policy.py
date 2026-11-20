@@ -16,6 +16,10 @@ from typing import Any
 
 SCHEMA_CONTRACT_PROFILE_KEY = "x-mmm-contract-profile"
 SCHEMA_STRING_CLASS_KEY = "x-mmm-string-class"
+# Host-only provenance for large, finite, pre-paged planner schemas.
+# The common fixed-template transport owns their actual token ceiling.
+SCHEMA_PLANNER_BUDGET_PROFILE_KEY = "x-mmm-planner-budget-profile"
+PLANNER_BUDGET_PROFILE_COMPOUND = "finite_compound"
 
 DEFAULT_SCHEMA_PROFILE = "atomic"
 SOURCE_REPAIR_SCHEMA_PROFILE = "source_repair"
@@ -96,6 +100,12 @@ PLANNER_RECORD_FIELD_MAX_CHARS = 160
 PLANNER_RECORD_ARRAY_ITEM_MAX_CHARS = 24
 PLANNER_RECORD_COUNT_OUTPUT_TOKEN_CEILING = 128
 PLANNER_RECORD_PAGE_OUTPUT_TOKEN_CEILING = ATOMIC_CONCERN_OUTPUT_TOKEN_CEILING
+# The existing full-concern author already proves a maximum of four ordinary
+# pages. Typed nested writes and source work graphs use that same finite
+# capability without enlarging every unrelated planner page.
+PLANNER_COMPOUND_PAGE_OUTPUT_TOKEN_CEILING = (
+    4 * PLANNER_RECORD_PAGE_OUTPUT_TOKEN_CEILING
+)
 
 # A response is a transport page, not a Java ownership boundary. The host
 # admits complete AST units transactionally and bounds total work separately.

@@ -119,7 +119,12 @@ def author_feature_work_graph(
     # Array cardinality belongs to the host, and a source requirement may
     # generate additional records through the existing source-cited ledger.
     optional = tuple(ref for ref in eligible if ref not in required)
+    from .execution_contract_policy import (
+        SCHEMA_PLANNER_BUDGET_PROFILE_KEY,
+        PLANNER_BUDGET_PROFILE_COMPOUND,
+    )
     schema = {
+        SCHEMA_PLANNER_BUDGET_PROFILE_KEY: PLANNER_BUDGET_PROFILE_COMPOUND,
         "type": "object",
         "properties": {
             "additional_concerns": {
@@ -173,9 +178,6 @@ def author_feature_work_graph(
         from .fixed_template_generation import generate_fixed_template_value
         if budget is not None:
             budget.consume("structured.source_scoped_work_graph")
-        from .model_output_atomicity_contract import (
-            effective_structured_output_token_ceiling,
-        )
         response = generate_fixed_template_value(
             router, "planner", (
                 {"role": "system", "content": (
@@ -201,9 +203,6 @@ def author_feature_work_graph(
             response_schema=schema,
             enable_tools=False,
             description="Select source-scoped canonical implementation work.",
-            output_token_ceiling=effective_structured_output_token_ceiling(
-                schema, absolute_ceiling=None,
-            ),
         )
         Draft202012Validator(schema).validate(response)
         # Duplicate work-type names are transport noise, not duplicate

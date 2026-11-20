@@ -451,12 +451,27 @@ def generate_fixed_template_value(
             # original 4096-token ceiling and all host-side validation.
             from .execution_contract_policy import (
                 PLANNER_RECORD_PAGE_OUTPUT_TOKEN_CEILING,
+                PLANNER_COMPOUND_PAGE_OUTPUT_TOKEN_CEILING,
+                SCHEMA_PLANNER_BUDGET_PROFILE_KEY,
+                PLANNER_BUDGET_PROFILE_COMPOUND,
+            )
+            profile = response_schema.get(SCHEMA_PLANNER_BUDGET_PROFILE_KEY)
+            if profile not in (None, "", PLANNER_BUDGET_PROFILE_COMPOUND):
+                raise ValueError(
+                    "UNKNOWN_PLANNER_BUDGET_PROFILE: " + str(profile)
+                )
+            # The host schema owns which pre-paged compound responses may
+            # exceed one ordinary field page. Every actual decode ceiling is
+            # still proven here against the EFFECTIVE llama transport schema.
+            base_ceiling = (
+                PLANNER_COMPOUND_PAGE_OUTPUT_TOKEN_CEILING
+                if profile == PLANNER_BUDGET_PROFILE_COMPOUND
+                else PLANNER_RECORD_PAGE_OUTPUT_TOKEN_CEILING
             )
             ceiling = (
-                max(PLANNER_RECORD_PAGE_OUTPUT_TOKEN_CEILING,
-                    int(output_token_ceiling))
-                if output_token_ceiling is not None else
-                PLANNER_RECORD_PAGE_OUTPUT_TOKEN_CEILING
+                max(base_ceiling, int(output_token_ceiling))
+                if output_token_ceiling is not None
+                else base_ceiling
             )
             required_ceiling = structured_output_token_ceiling(
                 effective_schema, absolute_ceiling=ceiling)
