@@ -187,7 +187,7 @@ def test_field_role_registry_covers_real_concern_catalog_and_nongame_prompts():
     assert semantic_field_kind("integration", "module_interfaces", "input") == "prose"
     assert semantic_field_kind("integration", "module_interfaces", "output") == "prose"
     assert semantic_field_kind("verification", "success_cases", "then") == "prose"
-    assert semantic_field_kind("algorithm", "formulae", "expression") == "literal"
+    assert semantic_field_kind("algorithm", "formulae", "expression") == "symbolic"
     assert semantic_field_kind("algorithm", "steps", "operation") == "literal"
     assert semantic_field_kind("integration", "entry_points", "trigger") == "literal"
     assert semantic_field_kind("resources_and_ui", "registries", "identifier") == "literal"
@@ -195,9 +195,7 @@ def test_field_role_registry_covers_real_concern_catalog_and_nongame_prompts():
     assert semantic_field_kind("behavior_contract", "inputs", "type") == "literal"
 
 
-def test_saturated_expression_does_not_become_model_authored_narrative(
-    monkeypatch,
-):
+def test_saturated_expression_uses_typed_syntax_not_narrative(monkeypatch):
     from minecraft_mod_ai import fixed_template_generation
     from minecraft_mod_ai.worksheet_atomic_chunker import WorksheetConcernChunk
     from minecraft_mod_ai.worksheet_semantic_completion import (
@@ -205,29 +203,35 @@ def test_saturated_expression_does_not_become_model_authored_narrative(
     )
     req = SimpleNamespace(
         section="algorithm",
-        router=SimpleNamespace(generate_text=lambda *_a, **_kw: ""),
-        feature={"source_span": {"text": "Calculate a user-selected value."}},
-        prompt="Calculate a user-selected value.",
-        budget=None, media_paths=(),
+        router=SimpleNamespace(generate_text=lambda *a, **kw: ""),
+        feature=None, prompt="Calculate a source-scoped derived value.",
+        budget=None, media_paths=(), completed={},
     )
-    expression = "x" * 160
-    original = [{"expression": expression}]
-    projection = [(0, {"formulae": [{"expression": expression}]})]
+    prior = [{"expression": "x" * 160}]
+    projection = [(0, {"formulae": [{"expression": "x" * 160}]})]
+    model_calls = []
+    def typed_model(*args, **kwargs):
+        schema = kwargs["response_schema"]
+        model_calls.append(schema)
+        assert set(schema["properties"]) == {"basis", "segments"}
+        assert "subject" not in schema["properties"]
+        return {
+            "basis": "original_user_source",
+            "segments": ["derived_value = source_value + 1"],
+        }
     monkeypatch.setattr(
         fixed_template_generation, "generate_fixed_template_value",
-        lambda *_a, **_kw: (_ for _ in ()).throw(
-            AssertionError("An expression must never be rewritten as prose")),
+        typed_model,
     )
-    with pytest.raises(ValueError, match="WORKSHEET_NONPROSE_SATURATION"):
-        complete_saturated_concern_rows(
-            req, "formulae",
-            [(0, WorksheetConcernChunk(
-                ("formulae",), {"formulae": ("expression",)},
-            ))],
-            original, projection,
-        )
-    assert original[0]["expression"] == expression
-    assert projection[0][1]["formulae"] == original
+    repaired, snapshots = complete_saturated_concern_rows(
+        req, "formulae", [(0, WorksheetConcernChunk(
+            ("formulae",), {"formulae": ("expression",)},
+        ))], prior, projection,
+    )
+    assert len(model_calls) == 1
+    assert repaired[0]["expression"] == "derived_value = source_value + 1"
+    assert snapshots[0][1]["formulae"][0]["expression"] == repaired[0]["expression"]
+    assert prior == [{"expression": "x" * 160}]
 
 
 def test_every_declared_role_maps_to_real_canonical_fields():
@@ -237,7 +241,7 @@ def test_every_declared_role_maps_to_real_canonical_fields():
         for concern, fields in concerns.items():
             for field in fields.split():
                 role = semantic_field_kind(section, concern, field)
-                assert role in {"prose", "literal", "typed"}
+                assert role in {"prose", "literal", "typed", "symbolic"}
                 if section == "state_model":
                     assert role == "typed"
                 count += 1

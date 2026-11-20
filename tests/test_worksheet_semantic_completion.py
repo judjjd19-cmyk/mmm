@@ -715,7 +715,7 @@ def test_full_record_canonical_max_literal_expression_fails_closed():
     req = _request()
     req.section = "algorithm"
     expression = "x" * 512
-    with pytest.raises(ValueError, match="WORKSHEET_NONPROSE_SATURATION"):
+    with pytest.raises(ValueError, match="WORKSHEET_SYMBOLIC_MODEL_UNAVAILABLE"):
         complete_saturated_concern_rows(
             req, "formulae", [(0, WorksheetConcernChunk(
                 ("formulae",), {"formulae": ("expression",)},

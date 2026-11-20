@@ -91,6 +91,11 @@ def is_closed_symbolic_expression(value: str, cap: int) -> bool:
         text = statement.strip()
         if not text or _DANGLING.search(text) or _DANGLING_WORD.search(text):
             return False
+        # A single bounded segment must carry one assignment/predicate,
+        # not a repeated concatenation of many implicit statements.
+        # Exclude comparison operators from the assignment count.
+        if len(re.findall(r"(?<![=!<>])=(?!=)", text)) > 1:
+            return False
         if text.endswith(("…", "...", "\\", "->", "=>")):
             return False
     return True
