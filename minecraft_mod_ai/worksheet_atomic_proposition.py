@@ -314,13 +314,16 @@ def generate_atomic_semantic_field(
     is_mutation = "edits" in schema["properties"]
     if is_mutation:
         semantic_instruction = (
-            "Author the ATOMIC STATE CHANGES as separate bounded edits. For "
-            "each edit return one concrete target and one complete change "
-            "to its value or availability. Cover every distinct state change "
-            "required by the active feature; do not copy a clipped draft, "
-            "echo prerequisite design, or replace multiple updates with a "
-            "generic summary. A state edit is not an API or fabricated "
-            "external fact. Return only bounded typed edits."
+            "Author concrete state writes as typed operations, never a "
+            "narrative. Every edit MUST name a specific mutable target "
+            "identifier (not a system, class or feature title), choose one "
+            "operation from the host enum, and provide a short VALUE/SOURCE "
+            "identifier as operand when required (otherwise empty string). "
+            "The operand is an identifier or scalar value, NOT prose. "
+            "Capture distinct source-required state changes separately; "
+            "do not silently collapse writes into one generic operation. "
+            "Never continue a clipped draft, invent a state variable/API, "
+            "or treat a prior generated description as original source."
         )
     elif is_causal:
         semantic_instruction = (

@@ -555,7 +555,7 @@ def test_same_sibling_rows_with_identical_target_draft_still_fail_closed():
             original_source="Implement farming and cooking.",
         )
 
-def test_atomic_mutation_33rd_run_is_a_prose_role_with_bounded_edits():
+def test_atomic_mutation_typed_operation_contract_rejects_narrative_caps():
     from minecraft_mod_ai.worksheet_field_semantics import semantic_field_kind
     from minecraft_mod_ai.worksheet_mutation_effects import (
         mutation_edits_schema, render_mutation_edits,
@@ -563,35 +563,56 @@ def test_atomic_mutation_33rd_run_is_a_prose_role_with_bounded_edits():
     assert semantic_field_kind("algorithm", "atomic_mutations", "mutations") == "prose"
     schema = mutation_edits_schema()
     canonical = {"type": "string", "minLength": 1, "maxLength": 512}
-    result = render_mutation_edits({
-        "basis": "original_user_source",
-        "edits": [
-            {"target": "seasonal crop roster", "change": "unlock crops for the current season"},
-            {"target": "farm plot state", "change": "reject planting crops outside the active season"},
-            {"target": "harvest inventory", "change": "add harvested in-season crops"},
-            {"target": "cooking recipes", "change": "enable recipes using the current crops"},
-        ],
-    }, schema, canonical)
-    assert result == (
-        "seasonal crop roster: unlock crops for the current season; "
-        "farm plot state: reject planting crops outside the active season; "
-        "harvest inventory: add harvested in-season crops; "
-        "cooking recipes: enable recipes using the current crops."
+    item = schema["properties"]["edits"]["items"]
+    assert "change" not in item["properties"]  # the failed free-prose transport
+    assert "enum" in item["properties"]["operation"]
+    valid = {"basis": "original_user_source", "edits": [
+        {"target": "active_season", "operation": "assign", "operand": "next_season"},
+        {"target": "farmable_crops", "operation": "recompute", "operand": "active_season"},
+        {"target": "off_season_crops", "operation": "disable", "operand": ""},
+        {"target": "harvested_crops", "operation": "insert", "operand": "crop_id"},
+    ]}
+    assert render_mutation_edits(valid, schema, canonical) == (
+        "active_season: assign next_season; "
+        "farmable_crops: recompute active_season; "
+        "off_season_crops: disable; harvested_crops: insert crop_id."
     )
     assert render_mutation_edits({
-        "basis": "original_user_source",
-        "edits": [{"target": "inventory", "change": "A" * 68}],
-    }, schema, canonical) is None
+        "basis": "original_user_source", "edits": [
+            {"target": "seasonal_crop_system", "operation": "Define a seasonal system",
+             "operand": ""}
+        ]}, schema, canonical) is None
     assert render_mutation_edits({
-        "basis": "original_user_source",
-        "edits": [
-            {"target": "inventory", "change": "update saved items"},
-            {"target": "inventory", "change": "update saved items"},
-        ],
-    }, schema, canonical) is None
+        "basis": "original_user_source", "edits": [
+            {"target": "farmable_crops", "operation": "assign", "operand": ""}
+        ]}, schema, canonical) is None
+    assert render_mutation_edits({
+        "basis": "original_user_source", "edits": [
+            {"target": "seasonal crops", "operation": "enable", "operand": ""}
+        ]}, schema, canonical) is None
+    assert render_mutation_edits({
+        "basis": "original_user_source", "edits": [
+            {"target": "farmable_crops", "operation": "enable", "operand": ""},
+            {"target": "farmable_crops", "operation": "enable", "operand": ""},
+        ]}, schema, canonical) is None
 
 
-def test_real_33rd_run_truncated_atomic_mutations_reauthors_all_state_edits(
+def test_real_35th_run_freestyle_change_payload_cannot_recur():
+    import json
+    from jsonschema import Draft202012Validator
+    from minecraft_mod_ai.worksheet_mutation_effects import mutation_edits_schema
+    actual_35th_trace = json.loads(
+        '{"basis":"original_user_source","edits":['
+        '{"target":"seasonal_crop_system",'
+        '"change":"Define a seasonal crop system in which each season unlocks a fixed, "}]}'
+    )
+    schema = mutation_edits_schema()
+    assert not Draft202012Validator(schema).is_valid(actual_35th_trace)
+    item = schema["properties"]["edits"]["items"]
+    assert tuple(item["required"]) == ("target", "operation", "operand")
+
+
+def test_real_33rd_run_truncated_atomic_mutations_authors_typed_writes(
     monkeypatch,
 ):
     import json
@@ -621,13 +642,14 @@ def test_real_33rd_run_truncated_atomic_mutations_reauthors_all_state_edits(
         evidence = json.loads(messages[-1]["content"])
         seen.append(evidence)
         assert "edits" in response_schema["properties"]
+        assert "change" not in response_schema["properties"]["edits"]["items"]["properties"]
         return {
             "basis": "original_user_source",
             "edits": [
-                {"target": "farmable crops", "change": "refresh availability by season"},
-                {"target": "farm plot inventory", "change": "prevent planting locked crops"},
-                {"target": "harvest", "change": "add seasonally harvested crops"},
-                {"target": "cooking", "change": "make recipes for unlocked crops available"},
+                {"target": "active_season", "operation": "assign", "operand": "next_season"},
+                {"target": "farmable_crops", "operation": "recompute", "operand": "active_season"},
+                {"target": "farm_plot_inventory", "operation": "recompute", "operand": "farmable_crops"},
+                {"target": "harvested_crops", "operation": "insert", "operand": "crop_id"},
             ],
         }
     monkeypatch.setattr(
@@ -644,12 +666,12 @@ def test_real_33rd_run_truncated_atomic_mutations_reauthors_all_state_edits(
     )
     assert len(seen) == 1
     assert len(actual) == 1
-    assert len(actual[0]["mutations"]) > 160
-    assert "farm plot inventory:" in actual[0]["mutations"]
-    assert "cooking:" in actual[0]["mutations"]
+    assert "active_season: assign next_season" in actual[0]["mutations"]
+    assert "farm_plot_inventory: recompute farmable_crops" in actual[0]["mutations"]
     assert actual[0]["commit"] == rows[0]["commit"]
     assert projected[0][1]["atomic_mutations"] == actual
     assert outputs[0][1]["atomic_mutations"] == rows
+
 
 def test_semantic_template_roles_do_not_silently_reclassify_prose_as_literal():
     """Protect all canonical concerns against the 33rd run's role mismatch."""
