@@ -312,38 +312,42 @@ def generate_atomic_semantic_field(
     is_causal = "effects" in schema["properties"]
     is_origin = "kind" in schema["properties"]
     is_mutation = "edits" in schema["properties"]
-    semantic_instruction = (
-        "Author the ATOMIC STATE CHANGES as separate bounded edits. For each "
-        "edit return one concrete target and one complete change to its "
-        "value or availability. Cover every distinct state change required "
-        "by the active feature; do not copy the clipped draft, echo a "
-        "prerequisite design, or replace multiple updates with a generic "
-        "summary. A state edit is not an API, Java symbol or fabricated "
-        "external fact. Return only source-scoped, bounded typed edits."
-        if is_mutation else (
-        "The existing guarded condition is already stored in another field. "
-        "Author ONLY the resulting state changes, rejections, preserved state "
-        "and observable feedback as a list of distinct, SHORT, self-contained "
-        "effect statements. Do not restate the condition or entire feature "
-        "in any effect. One effect is one consequence; return all distinct "
-        "consequences that are necessary, without placeholders. The 'basis' "
-        "is the host-owned preceding guard field, not external evidence."
-        if is_causal else (
-            "Specify the ACTUAL SOURCE of the generated or derived value, "
-            "not which module owns the source. Choose the value origin kind, "
-            "a concrete source reference, and the derivation rule separately. "
-            "Do not copy the owner statement as the source and never invent "
-            "an external API fact. Return only the bounded typed origin."
-        ) if is_origin else (
-            "Produce exactly one concise, source-scoped assertion for the "
-            "named worksheet field. Return its subject, relation and object "
-            "as separate ATOMIC parts, not a whole-feature narrative or an "
-            "extension of a prior clipped draft. The basis must select an "
-            "available existing sibling key or original_user_source. A "
-            "sibling is previous authored design, never proof that the "
-            "user requested it."
+    if is_mutation:
+        semantic_instruction = (
+            "Author the ATOMIC STATE CHANGES as separate bounded edits. For "
+            "each edit return one concrete target and one complete change "
+            "to its value or availability. Cover every distinct state change "
+            "required by the active feature; do not copy a clipped draft, "
+            "echo prerequisite design, or replace multiple updates with a "
+            "generic summary. A state edit is not an API or fabricated "
+            "external fact. Return only bounded typed edits."
         )
-    )
+    elif is_causal:
+        semantic_instruction = (
+            "The existing guarded condition is already stored in another "
+            "field. Author ONLY the resulting state changes, rejections, "
+            "preserved state and observable feedback as distinct short effect "
+            "statements. Do not restate the condition or entire feature. "
+            "One effect is one consequence; return all necessary distinct "
+            "consequences, without placeholders. The basis is the host-owned "
+            "preceding guard field, not external evidence."
+        )
+    elif is_origin:
+        semantic_instruction = (
+            "Specify the actual source of the generated or derived value, "
+            "not which module owns it. Choose its origin kind, a concrete "
+            "source reference and derivation rule separately. Never invent "
+            "external API facts. Return only the bounded typed origin."
+        )
+    else:
+        semantic_instruction = (
+            "Produce exactly one concise source-scoped assertion for the "
+            "named worksheet field. Return subject, relation and object "
+            "as separate atomic parts, not a whole-feature narrative or "
+            "an extension of a clipped draft. Basis selects an existing "
+            "sibling key or original_user_source; a sibling is prior model "
+            "design, never proof that the user requested it."
+        )
     try:
         answer = generate_fixed_template_value(
             request.router, "planner", (
