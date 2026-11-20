@@ -118,6 +118,23 @@ def _is_closed_reauthored_prose(value: str, canonical_max: int) -> bool:
 
 
 
+def _has_unresolved_reauthored_field(
+    *, section: str, concern: str, field: str,
+    value: str, canonical_field: Mapping[str, Any],
+) -> bool:
+    """Apply the normal authored-page placeholder gate to repaired fields."""
+    from .authored_structured_design import _unresolved_authored_page
+
+    return bool(_unresolved_authored_page(
+        {concern: [{field: value}]},
+        {"properties": {concern: {"items": {
+            "required": [field],
+            "properties": {field: dict(canonical_field)},
+        }}}},
+        section=section,
+    ))
+
+
 def _author_source_anchored_single_row_field(
     request: Any, *, concern: str, field: str, row_index: int,
     row_count: int, record: Mapping[str, Any],
@@ -240,6 +257,10 @@ def _author_source_anchored_single_row_field(
     candidate = answer[field]
     cap = canonical_field["maxLength"]
     if not (_is_closed_reauthored_prose(candidate, cap)
+            and not _has_unresolved_reauthored_field(
+                section=request.section, concern=concern, field=field,
+                value=candidate, canonical_field=canonical_field,
+            )
             and not invented_numeric_timing_fields(
                 original_source, section=request.section, concern=concern,
                 value={concern: [{**record, field: candidate}]},
@@ -397,6 +418,10 @@ def _reauthor_nonverbatim_field(
                     candidate, field_schema["maxLength"],
                 )
                 and Draft202012Validator(canonical_field).is_valid(candidate)
+                and not _has_unresolved_reauthored_field(
+                    section=request.section, concern=concern, field=field,
+                    value=candidate, canonical_field=canonical_field,
+                )
                 and not invented_numeric_timing_fields(
                     original_source, section=request.section,
                     concern=concern,
