@@ -113,6 +113,8 @@ def test_request_decomposition_retains_more_than_four_features(monkeypatch, tmp_
         def generate_text(self, role, messages, **kwargs):
             self.messages.append(messages)
             assert "feature_count" not in kwargs["response_schema"]["properties"]
+            if "remaining_source" in kwargs["response_schema"]["properties"]:
+                return json.dumps({"remaining_source": "supporting_context"})
             if self.ordinal == len(FEATURES):
                 return json.dumps({"status": "complete", "statement": "", "search_query": "",
                                    "source_quote": "", "implementation_role": "gameplay"})
@@ -261,10 +263,14 @@ def test_constraints_only_do_not_force_a_gameplay_feature(monkeypatch):
     from minecraft_mod_ai import request_scope
 
     monkeypatch.setattr(request_scope, "_template_rag", lambda: None)
-    router = type("Router", (), {"generate_text": lambda self, *args, **kwargs: json.dumps({
-        "status": "complete", "statement": "", "search_query": "", "source_quote": "",
-        "implementation_role": "infrastructure",
-    })})()
+    def complete_or_context(self, *args, **kwargs):
+        if "remaining_source" in kwargs["response_schema"]["properties"]:
+            return json.dumps({"remaining_source": "supporting_context"})
+        return json.dumps({
+            "status": "complete", "statement": "", "search_query": "",
+            "source_quote": "", "implementation_role": "infrastructure",
+        })
+    router = type("Router", (), {"generate_text": complete_or_context})()
     scope = request_scope.author_request_scope(router, "Fabric only; keep the original package name")
     assert scope["requirements"] == []
 
@@ -367,3 +373,37 @@ def test_complete_scope_keeps_global_source_context_without_inventing_a_feature(
     assert len(scope["requirements"]) == 2
     assert scope["requested_prompt"] == prompt
     assert not any(row.get("source_recovery") for row in scope["requirements"])
+
+
+
+def test_complete_source_review_retains_unknown_action(monkeypatch):
+    from minecraft_mod_ai import request_scope
+    monkeypatch.setattr(request_scope, "_template_rag", lambda: None)
+    class Router:
+        def generate_text(self, _role, _messages, **kwargs):
+            if "remaining_source" in kwargs["response_schema"]["properties"]:
+                return json.dumps({"remaining_source": "independent_feature"})
+            return json.dumps({
+                "status": "complete", "statement": "", "search_query": "",
+                "source_quote": "", "implementation_role": "gameplay",
+            })
+    source = "Provide a fantasy aurora that changes with moonlight."
+    scope = request_scope.author_request_scope(Router(), source)
+    assert scope["requirements"]
+    assert scope["requirements"][0]["source_span"]["text"] == source
+    assert scope["requirements"][0]["source_recovery"] is True
+
+
+def test_complete_scope_reviewer_invalid_response_fails_toward_recovery(monkeypatch):
+    from minecraft_mod_ai import request_scope
+    monkeypatch.setattr(request_scope, "_template_rag", lambda: None)
+    class Incompatible:
+        def generate_text(self, _role, _messages, **_kwargs):
+            return json.dumps({
+                "status": "complete", "statement": "", "search_query": "",
+                "source_quote": "", "implementation_role": "gameplay",
+            })
+    source = "Implement an unknown custom gameplay mechanic."
+    scope = request_scope.author_request_scope(Incompatible(), source)
+    assert scope["requirements"]
+    assert scope["requirements"][0].get("source_recovery")
