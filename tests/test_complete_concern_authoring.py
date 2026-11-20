@@ -288,3 +288,107 @@ def test_accepted_replayed_canonical_batch_is_not_reclassified_as_transport_cut(
     assert authored == [row]
     assert projected == results
     assert router.calls == 0
+
+
+
+@pytest.mark.parametrize("leak", [
+    "},{",
+    "]}]}` — I need to fill these with concrete values.</think>{",
+    "<|im_start|>assistant",
+    "Please finish a valid design</think>",
+])
+def test_semantic_protocol_fragments_are_not_accepted_as_canonical_prose(leak):
+    from minecraft_mod_ai.worksheet_atomic_chunker import (
+        WorksheetConcernChunk, worksheet_chunk_schema,
+    )
+
+    concern = "initialization_order"
+    page = WorksheetConcernChunk(
+        (concern,), {concern: ("order",)},
+    )
+    schema = worksheet_chunk_schema(
+        "integration", page, record_counts={concern: 1},
+    )
+    assert design._unresolved_authored_page(
+        {concern: [{"order": leak}]}, schema, section="integration",
+    ) == (f"{concern}[0].order: model protocol contamination",)
+    assert not design._is_model_protocol_contamination(
+        'Accept a JSON payload {"season": "spring"} from the client.'
+    )
+    assert not design._is_model_protocol_contamination(
+        "season_id and crop_registry are both required"
+    )
+
+
+def test_protocol_contaminated_multirow_page_is_reauthored_before_acceptance():
+    from minecraft_mod_ai.worksheet_atomic_chunker import WorksheetConcernChunk
+
+    class Router:
+        def __init__(self):
+            self.calls = 0
+        def generate_text(self, role, messages, **kwargs):
+            self.calls += 1
+            assert role == "planner"
+            properties = kwargs["response_schema"]["properties"]
+            assert set(properties) == {"initialization_order"}
+            if self.calls == 1:
+                values = [
+                    "},{",
+                    "]}]}` — I need to fill these with concrete values.</think>{",
+                    "},{",
+                ]
+            else:
+                values = [
+                    "Initialize the authoritative game state.",
+                    "Construct the season-dependent registry.",
+                    "Enable the gameplay entry point after initialization.",
+                ]
+            return json.dumps({"initialization_order": [
+                {"order": item} for item in values
+            ]})
+
+    concern = "initialization_order"
+    page = design._PlannerPageRequest(
+        section="integration", chunk_index=1, chunk_count=1,
+        concerns=WorksheetConcernChunk(
+            (concern,), {concern: ("order",)},
+        ),
+        completed={}, media_paths=(),
+    )
+    router = Router()
+    extra_calls = []
+    result = design._generate_authored_chunk(
+        router, "Implement a generic seasonal gameplay feature",
+        page=page, record_counts={concern: 3},
+        on_additional_call=lambda: extra_calls.append(True),
+    )
+    assert router.calls == 2
+    assert len(extra_calls) == 1
+    assert len(result[concern]) == 3
+    assert all("think" not in row["order"] and "},{" not in row["order"]
+               for row in result[concern])
+
+
+def test_protocol_contaminated_canonical_checkpoint_is_rejected_on_replay():
+    from dataclasses import replace
+    from minecraft_mod_ai.worksheet_atomic_chunker import WorksheetConcernChunk
+    concern = "initialization_order"
+    page = WorksheetConcernChunk(
+        (concern,), {concern: ("order",)},
+    )
+    accepted = [{concern: [{"order": "},{"} for _ in range(3)]}]
+    class Checkpoint:
+        def load_request_design_stage(self, *_args, **_kwargs):
+            return [{"index": 5, "value": accepted[0]}]
+    req = replace(
+        _request(FullRowRouter(), "integration", concern, count=3),
+        checkpoint=Checkpoint(),
+        feature={"source_span": {"text": "Create a seasonal mod."}},
+    )
+    loaded = design._load_accepted_concern_batch(
+        req, concern, [(5, page)],
+        stage="integration::initialization_order::batch:0",
+        inputs={"content_sha": "example"},
+        expected_count=3,
+    )
+    assert loaded is None
