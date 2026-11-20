@@ -92,9 +92,29 @@ def _needs_completion(
     # At the wire limit a syntactically complete clause might still be
     # shortened. Do not rewrite finished clauses. Very near the limit, an
     # unterminated sentence is strong evidence of truncation pressure.
-    return (cap < maximum
+    return (cap <= maximum
             and cap - 4 <= len(value) <= cap
             and not value.rstrip().endswith(_END_MARKERS))
+
+
+def _is_closed_reauthored_prose(value: str, canonical_max: int) -> bool:
+    """Reject obvious open output; punctuation is not semantic proof.
+
+    Predicate expressions, identifiers and natural-language descriptions
+    need not end with a full stop. A result that again reaches its true
+    canonical bound is suspect, as are dangling delimiters or connectives.
+    """
+    if not isinstance(value, str) or not value or value != value.strip():
+        return False
+    if len(value) >= canonical_max - 4:
+        return False
+    if value.endswith((",", ":", ";", "-", "/", "(", "[", "{")):
+        return False
+    last = value.rstrip(".!?。！？").rsplit(None, 1)[-1].lower()
+    return last not in {
+        "and", "or", "not", "because", "while", "when", "if",
+        "is", "are", "was", "were", "a", "an", "the", "to", "of", "by",
+    }
 
 
 def _reauthor_nonverbatim_field(
@@ -137,7 +157,7 @@ def _reauthor_nonverbatim_field(
     field_schema = schema["properties"]["complete_field"]
     if (field_schema.get("type") != "string"
             or not isinstance(field_schema.get("maxLength"), int)
-            or field_schema["maxLength"] <= len(prefix)):
+            or field_schema["maxLength"] < len(prefix)):
         raise ValueError("WORKSHEET_SEMANTIC_REAUTHOR_NOT_PROSE")
     template = load_record_template(
         f"feature/{request.section}/{concern}"
@@ -154,7 +174,7 @@ def _reauthor_nonverbatim_field(
         "sibling_fields": {
             key: value for key, value in record.items() if key != field
         },
-        "rejected_truncated_draft": prefix,
+        "transport_field_length": len(prefix),
         "reason": "model_transport_field_saturation",
     }
     # A bounded two-stage representation repair, not repeated sampling of
@@ -229,10 +249,14 @@ def _reauthor_nonverbatim_field(
                 evidence["previous_repair_rejected"] = "Unfinished or duplicated clause"
                 continue
             candidate = " ".join(parts)
-        # Text-shape closure is a necessary gate, not semantic source proof.
-        # Do not accept a repeated/extended draft or exceed canonical storage.
-        if (candidate != prefix and not candidate.startswith(prefix)
-                and candidate.rstrip().endswith(_END_MARKERS)
+        # A valid whole-field regeneration may naturally share the
+        # original draft's beginning. It is never a host-spliced suffix.
+        # Length, structural closure and source-dependent validation control
+        # acceptance, not character-level similarity to an old model draft.
+        if (candidate != prefix
+                and _is_closed_reauthored_prose(
+                    candidate, field_schema["maxLength"],
+                )
                 and Draft202012Validator(canonical_field).is_valid(candidate)
                 and not invented_numeric_timing_fields(
                     original_source, section=request.section,
@@ -246,6 +270,7 @@ def _reauthor_nonverbatim_field(
     raise ValueError(
         "WORKSHEET_SEMANTIC_REAUTHOR_UNRESOLVED: "
         + request.section + "." + concern + "." + field
+        + " reason=" + str(evidence.get("previous_repair_rejected", "unknown"))
     )
 
 
@@ -257,7 +282,7 @@ def _append_source_owned_tail(
     from .authored_structured_design import _feature_original_source_text
 
     maximum = canonical_field.get("maxLength")
-    if not isinstance(maximum, int) or maximum <= len(prefix):
+    if not isinstance(maximum, int) or maximum < len(prefix):
         raise ValueError(
             "WORKSHEET_SEMANTIC_FIELD_CANONICAL_CAPACITY_MISSING: "
             + request.section + "." + concern + "." + field
@@ -269,10 +294,14 @@ def _append_source_owned_tail(
         raise ValueError("WORKSHEET_SEMANTIC_ORIGINAL_SOURCE_REQUIRED")
     source_text = original_span or request.prompt
     if prefix in source_text:
-        # An exact user-source substring may be safely restored from bytes.
-        # Ambiguous continuations remain unresolved; do not guess one.
+        # Only user-source byte spans require source-verbatim continuation.
         suffix = _exact_original_continuation(source_text, prefix, maximum)
         joined = prefix + suffix
+        if not joined.rstrip().endswith(_END_MARKERS):
+            raise ValueError(
+                "WORKSHEET_SEMANTIC_FIELD_CONTINUATION_UNFINISHED: "
+                + request.section + "." + concern + "." + field
+            )
     else:
         # A model-authored paraphrase, especially across languages, has no
         # legitimate original-source *textual* suffix. Rewrite the whole
@@ -283,11 +312,8 @@ def _append_source_owned_tail(
             original_source=source_text,
         )
     Draft202012Validator(canonical_field).validate(joined)
-    if not joined.rstrip().endswith(_END_MARKERS):
-        raise ValueError(
-            "WORKSHEET_SEMANTIC_FIELD_CONTINUATION_UNFINISHED: "
-            + request.section + "." + concern + "." + field
-        )
+    # A newly authored predicate may be a valid expression without punctuation;
+    # never confuse English sentence markers with source/provenance evidence.
     return joined
 
 
@@ -297,6 +323,8 @@ def complete_saturated_concern_rows(
     pages: Sequence[tuple[int, Sequence[str]]],
     rows: Sequence[Mapping[str, Any]],
     results: Sequence[tuple[int, Mapping[str, Any]]],
+    *,
+    adaptive_transport: bool = False,
 ) -> tuple[list[dict[str, Any]], list[tuple[int, dict[str, Any]]]]:
     """Return full source-owned rows and same-order checkpoint projections.
 
@@ -318,10 +346,19 @@ def complete_saturated_concern_rows(
     for index, projection in pages:
         if index not in by_index:
             raise ValueError("WORKSHEET_SEMANTIC_COMPLETION_PAGE_MISSING")
-        transport = worksheet_chunk_schema(
-            request.section, projection,
-            record_counts={concern: len(output_rows)},
-        )
+        if adaptive_transport:
+            from .worksheet_atomic_chunker import (
+                worksheet_adaptive_semantic_page_schema,
+            )
+            transport = worksheet_adaptive_semantic_page_schema(
+                request.section, projection,
+                record_counts={concern: len(output_rows)},
+            )
+        else:
+            transport = worksheet_chunk_schema(
+                request.section, projection,
+                record_counts={concern: len(output_rows)},
+            )
         canonical = worksheet_chunk_schema(
             request.section, projection,
             record_counts={concern: len(output_rows)},

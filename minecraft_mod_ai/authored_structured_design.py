@@ -913,7 +913,7 @@ def _generate_authored_chunk(
     """Generate exactly one host-bounded concern field page."""
 
     from .worksheet_atomic_chunker import (
-        worksheet_chunk_schema,
+        worksheet_adaptive_semantic_page_schema,
     )
 
     if len(page.concerns) != 1:
@@ -927,7 +927,7 @@ def _generate_authored_chunk(
             f"record count for {page.section}.{concern}"
         )
 
-    schema = worksheet_chunk_schema(
+    schema = worksheet_adaptive_semantic_page_schema(
         page.section,
         page.concerns,
         record_counts=record_counts,
@@ -1209,7 +1209,7 @@ def _concern_batch_cache_input(
             for index, page in pages
         ],
         "count": count,
-        "semantic_contract_revision": "source_authority_only_stop_rule_v5",
+        "semantic_contract_revision": "adaptive_prose_transport_source_contract_v6",
         "base_context": base_context,
         "prior_digest": prior_digest,
         "state_symbols": (
@@ -1297,7 +1297,7 @@ def _generate_source_gap_targeted_page(
     canonical page and its duplicate identities before accepting anything.
     """
     from .fixed_template_generation import generate_fixed_template_value
-    from .worksheet_atomic_chunker import worksheet_chunk_schema
+    from .worksheet_atomic_chunker import worksheet_adaptive_semantic_page_schema
     from .task_template_catalog import load_record_template
     from .planning_timing_provenance import invented_numeric_timing_fields
 
@@ -1305,9 +1305,9 @@ def _generate_source_gap_targeted_page(
     gap = section_context.get("uncovered_source_action")
     if not isinstance(gap, Mapping) or not str(gap.get("missing_action", "")).strip():
         raise ValueError("AUTHORED_STRUCTURED_GAP_ACTION_REQUIRED")
-    schema = worksheet_chunk_schema(
-        page.section, page.concerns,
-        record_counts=record_counts, state_symbols=state_symbols,
+    schema = worksheet_adaptive_semantic_page_schema(
+        page.section, page.concerns, record_counts=record_counts,
+        state_symbols=state_symbols,
     )
     evidence = {
         "original_feature_request": prompt,
@@ -1442,6 +1442,7 @@ def _generate_concern_pages(
         # generation. Cardinality is now fixed by those exact accepted rows.
         fixed_count = len(authored_rows)
         saved_initial = results
+    field_pages_authored = False
     if saved_initial is not None:
         results = saved_initial
         for _, value in results:
@@ -1459,6 +1460,7 @@ def _generate_concern_pages(
                 authored_rows = _merge_page_rows(
                     authored_rows, value[concern])
         else:
+            field_pages_authored = True
             for i, (index, concerns) in enumerate(pages):
                 context = deepcopy(dict(base_context or {}))
                 if authored_rows:
@@ -1516,7 +1518,9 @@ def _generate_concern_pages(
     if request.section != "state_model" and results:
         from .worksheet_semantic_completion import complete_saturated_concern_rows
         authored_rows, results = complete_saturated_concern_rows(
-            request, concern, pages, authored_rows, results)
+            request, concern, pages, authored_rows, results,
+            adaptive_transport=field_pages_authored,
+        )
     # Only fully assembled rows have identities. A single repeated field
     # (such as a common source-evidence ID) is NOT an identity collision.
     # A model-selected cardinality is not proof that identical complete rows
@@ -1589,7 +1593,7 @@ def _generate_concern_pages(
         # first page so a restarted run does not change its remaining count.
         total_stage = request.section + "::" + concern + "::additional-total"
         total_inputs = {
-            "semantic_contract_revision": "source_authority_only_stop_rule_v5",
+            "semantic_contract_revision": "adaptive_prose_transport_source_contract_v6",
             "prompt": request.prompt,
             "completed": request.completed,
             "first_rows": accepted,
@@ -1814,7 +1818,9 @@ def _generate_concern_pages(
                             complete_saturated_concern_rows,
                         )
                         next_rows, next_results = complete_saturated_concern_rows(
-                            request, concern, pages, next_rows, next_results)
+                            request, concern, pages, next_rows, next_results,
+                            adaptive_transport=complete_results is None,
+                        )
                     new_keys = [
                         _concern_record_identity(request.section, concern, row)
                         for row in next_rows

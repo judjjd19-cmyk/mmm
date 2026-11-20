@@ -178,7 +178,7 @@ def test_cardinality_decision_is_tiny_and_content_free():
         "behavior_contract",
         "actors",
     )
-    assert "Do not author record content" in prompt
+    assert "do not author fields" in prompt
     assert "0 through 4" in prompt
 
 def test_state_variable_name_is_authored_after_semantic_context():
@@ -302,12 +302,14 @@ def test_persistence_missing_default_accepts_and_preserves_empty_list():
     validate_structured_output(
         json.dumps({
             "missing_defaults": [
-                {"field": "unlockable_blueprint_ids", "default": []}
+                {"default": []}
             ]
         }),
         response_format="json",
         response_schema=schema,
     )
+    # Only projected model fields travel in this page. The canonical row's
+    # source field identity is supplied by its separate host-owned page.
     assert_atomic_model_schema(schema, surface="persistence missing_defaults")
 
     canonical = row("persistence")
@@ -344,7 +346,7 @@ def test_merge_rejects_missing_chunk_page():
         merge_worksheet_section_chunks("behavior_contract", supplied_chunks, set())
 
 
-def test_chunk_schema_projects_undeclared_fields_before_merge():
+def test_chunk_schema_rejects_undeclared_fields_before_merge():
     concern_group = pack_section_concerns("behavior_contract")[0]
     schema = worksheet_chunk_schema(
         "behavior_contract",
@@ -367,13 +369,17 @@ def test_chunk_schema_projects_undeclared_fields_before_merge():
         "extra_hallucinated_field": "bad",
     })
 
-    validated = json.loads(
+    # Decoder outputs are strictly closed: silently dropping unknown fields
+    # could hide fabricated requirements and would contradict the source ABI.
+    from minecraft_mod_ai.structured_output import StructuredOutputValidationError
+    with pytest.raises(StructuredOutputValidationError):
         validate_structured_output(
-            output,
-            response_format="json",
-            response_schema=schema,
+            output, response_format="json", response_schema=schema,
         )
-    )
+    validated = json.loads(validate_structured_output(
+        json.dumps({concern: [page_item]}),
+        response_format="json", response_schema=schema,
+    ))
     assert validated == {concern: [page_item]}
 
 
@@ -413,3 +419,76 @@ def test_merge_auto_reconciles_empty_concerns_without_inapplicable_reasons():
 
     # Merged section passes canonical validation without ValueError.
     assert validate_worksheet_section(merged, allowed_refs, "behavior_contract") == merged
+
+
+
+@pytest.mark.parametrize("section,concern,fields,count", [
+    ("behavior_contract", "entry_conditions", ("trigger", "owner"), 1),
+    ("behavior_contract", "entry_conditions", ("trigger", "owner"), 4),
+    ("algorithm", "atomic_mutations", ("mutations", "commit"), 1),
+    ("algorithm", "atomic_mutations", ("mutations", "commit"), 4),
+])
+def test_adaptive_prose_uses_remaining_page_capacity_without_widening_contract(
+    section, concern, fields, count,
+):
+    from minecraft_mod_ai.worksheet_atomic_chunker import (
+        WorksheetConcernChunk, worksheet_adaptive_semantic_page_schema,
+        worksheet_chunk_schema,
+    )
+    from minecraft_mod_ai.model_output_atomicity_contract import (
+        effective_structured_output_token_ceiling,
+    )
+    from minecraft_mod_ai.execution_contract_policy import (
+        PLANNER_RECORD_PAGE_OUTPUT_TOKEN_CEILING,
+    )
+    from minecraft_mod_ai.worksheet_atomic_chunker import pack_section_concerns
+    # Real host packer splits an unsendable wide four-record page into
+    # independent transport pages. Test that actual contract, not a fabricated
+    # too-wide page that the caller is prohibited from sending.
+    all_counts = {key: 0 for key in DETAIL_RECORDS[section]}
+    all_counts[concern] = count
+    pages = [
+        p for p in pack_section_concerns(section, record_counts=all_counts)
+        if p[0] == concern
+    ]
+    assert pages
+    covered = set()
+    for chunk in pages:
+        bounded = worksheet_chunk_schema(
+            section, chunk, record_counts={concern: count})
+        widened = worksheet_adaptive_semantic_page_schema(
+            section, chunk, record_counts={concern: count})
+        canonical = worksheet_chunk_schema(
+            section, chunk, record_counts={concern: count},
+            model_transport=False,
+        )
+        active = chunk.field_projection[concern]
+        covered.update(active)
+        for field in active:
+            b = bounded["properties"][concern]["items"]["properties"][field]["maxLength"]
+            w = widened["properties"][concern]["items"]["properties"][field]["maxLength"]
+            c = canonical["properties"][concern]["items"]["properties"][field]["maxLength"]
+            assert b == 160
+            assert b <= w <= c
+            if count == 1:
+                assert w > b
+        assert effective_structured_output_token_ceiling(
+            widened, absolute_ceiling=PLANNER_RECORD_PAGE_OUTPUT_TOKEN_CEILING,
+        ) <= PLANNER_RECORD_PAGE_OUTPUT_TOKEN_CEILING
+    assert set(fields).issubset(covered)
+
+
+def test_adaptive_schema_preserves_non_prose_fabric_abi_exactly():
+    from minecraft_mod_ai.worksheet_atomic_chunker import (
+        WorksheetConcernChunk, worksheet_adaptive_semantic_page_schema,
+        worksheet_chunk_schema,
+    )
+    chunk = WorksheetConcernChunk(
+        ("entry_points",), {"entry_points": ("trigger",)}
+    )
+    fixed = {"entry_points": 1}
+    assert worksheet_adaptive_semantic_page_schema(
+        "integration", chunk, record_counts=fixed,
+    ) == worksheet_chunk_schema(
+        "integration", chunk, record_counts=fixed,
+    )
