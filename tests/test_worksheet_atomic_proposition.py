@@ -251,3 +251,176 @@ def test_short_copula_relation_is_not_mistaken_for_truncated_prose():
         _atom(subject="The validation state", relation="is", object="ready"),
         schema, {"type": "string", "maxLength": 512},
     ) == "The validation state is ready."
+
+
+
+def test_semantic_composition_checks_complete_triple_not_relation_suffix():
+    schema = atomic_proposition_schema(["original_user_source"])
+    relation = (
+        "emits seasonal_crop_unlock(season_id) and "
+        "seasonal_crop_registry(season_id, crops) to"
+    )
+    assert len(relation) == 85
+    # Reproduces the actual transport shape in planning-logs (21):
+    # relation at 85/88 chars ending in "to" + a completed object.
+    assert render_atomic_proposition(
+        _atom(
+            subject="SeasonalCropManager", relation=relation,
+            object="world_state",
+        ), schema, {"type": "string", "maxLength": 512},
+    ) == "SeasonalCropManager " + relation + " world_state."
+    # The actual final boundary, unlike an interior connective, is unfinished.
+    assert render_atomic_proposition(
+        _atom(subject="SeasonalCropManager", relation=relation, object="because"),
+        schema, {"type": "string", "maxLength": 512},
+    ) is None
+
+
+def test_host_owned_interface_contract_binds_input_to_consumer_and_output_to_producer():
+    req = SimpleNamespace(
+        section="integration", feature={"statement": "A generic multiplayer mod."},
+    )
+    original = "Connect game-facing modules with typed interfaces."
+    row = {
+        "producer": "StateAuthority",
+        "consumer": "WorldDisplay",
+        "input": "A" * 160,
+        "output": "B" * 160,
+    }
+    _data, input_schema = render_semantic_evidence(
+        req, concern="module_interfaces", field="input", row_index=0,
+        row_count=1, record=row, all_rows=[row], original_source=original,
+        transport_bounds={"producer": 160, "consumer": 160},
+    )
+    assert input_schema["properties"]["subject"]["enum"] == ["WorldDisplay"]
+    assert input_schema["properties"]["basis"]["enum"] == ["consumer"]
+    assert render_atomic_proposition(
+        _atom(
+            basis="consumer", subject="StateAuthority",
+            relation="sends", object="an item reference",
+        ), input_schema, {"type": "string", "maxLength": 512},
+    ) is None
+    assert render_atomic_proposition(
+        _atom(
+            basis="consumer", subject="WorldDisplay",
+            relation="receives", object="the verified item reference",
+        ), input_schema, {"type": "string", "maxLength": 512},
+    ) == "WorldDisplay receives the verified item reference."
+    _data, output_schema = render_semantic_evidence(
+        req, concern="module_interfaces", field="output", row_index=0,
+        row_count=1, record=row, all_rows=[row], original_source=original,
+    )
+    assert output_schema["properties"]["subject"]["enum"] == ["StateAuthority"]
+    assert output_schema["properties"]["basis"]["enum"] == ["producer"]
+
+
+def test_real_trace_wrong_owner_and_boundary_are_separate_validity_dimensions():
+    req = SimpleNamespace(section="integration", feature=None)
+    original = "Create a seasonal system with distinct producer and consumer modules."
+    row = {
+        "producer": "SeasonalCropManager",
+        "consumer": "CookingStation",
+        "output": (
+            "SeasonalCropManager emits seasonal_crop_unlock(season_id) "
+            "and seasonal_crop_registry(season_id, crops) to world_state"
+        ),
+    }
+    _, schema = render_semantic_evidence(
+        req, concern="module_interfaces", field="input", row_index=0,
+        row_count=1, record=row, all_rows=[row], original_source=original,
+    )
+    invalid_role = _atom(
+        basis="consumer", subject="SeasonalCropManager",
+        relation=(
+            "emits seasonal_crop_unlock(season_id) and "
+            "seasonal_crop_registry(season_id, crops) to"
+        ),
+        object="world_state",
+    )
+    assert render_atomic_proposition(
+        invalid_role, schema, {"type": "string", "maxLength": 512},
+    ) is None
+    correct_role = {
+        **invalid_role,
+        "subject": "CookingStation",
+        "relation": "receives seasonal registry updates from",
+        "object": "SeasonalCropManager",
+    }
+    assert render_atomic_proposition(
+        correct_role, schema, {"type": "string", "maxLength": 512},
+    ) == "CookingStation receives seasonal registry updates from SeasonalCropManager."
+
+
+def test_missing_interface_owner_fails_before_any_model_sampling():
+    req = SimpleNamespace(section="integration", feature=None)
+    row = {"producer": "SomeProducer", "input": "A" * 160}
+    with pytest.raises(ValueError, match="INTERFACE_OWNER_UNPROVEN"):
+        render_semantic_evidence(
+            req, concern="module_interfaces", field="input", row_index=0,
+            row_count=1, record=row, all_rows=[row],
+            original_source="Provide a typed module interface.",
+        )
+
+
+def test_other_concerns_are_not_forced_into_interface_subject_roles():
+    req = SimpleNamespace(section="algorithm", feature=None)
+    row = {"condition": "The action is invalid."}
+    _, schema = render_semantic_evidence(
+        req, concern="edge_cases", field="result", row_index=0,
+        row_count=1, record=row, all_rows=[row],
+        original_source="Reject invalid operations.",
+    )
+    assert "enum" not in schema["properties"]["subject"]
+    assert schema["properties"]["basis"]["enum"] == ["condition"]
+
+
+
+def test_semantic_repair_owner_files_are_explicit_checkpoint_identity_inputs():
+    from minecraft_mod_ai.planner_checkpoint import _PLANNER_OWNER_FILES
+    # Both accepted request-designs and partial concern batches must become
+    # cache-incompatible if the atomic grammar or role schema changes.
+    assert {
+        "worksheet_semantic_completion.py",
+        "worksheet_atomic_proposition.py",
+        "worksheet_field_semantics.py",
+        "worksheet_concern_batch_author.py",
+    } <= set(_PLANNER_OWNER_FILES)
+
+
+def test_actual_model_owner_mismatch_is_rejected_before_publication(monkeypatch):
+    from minecraft_mod_ai import fixed_template_generation
+    from minecraft_mod_ai.worksheet_atomic_proposition import (
+        generate_atomic_semantic_field,
+    )
+    req = SimpleNamespace(
+        section="integration",
+        router=SimpleNamespace(generate_text=lambda *_a, **_k: ""),
+        feature={"statement": "A generic producer-consumer game interface."},
+        budget=None, media_paths=(),
+    )
+    row = {
+        "producer": "StateManager",
+        "consumer": "ViewComponent",
+        "output": "StateManager publishes validated state updates.",
+    }
+    seen = []
+    def invalid_model(*args, **kwargs):
+        schema = kwargs["response_schema"]
+        seen.append(schema)
+        return _atom(
+            basis="consumer", subject="StateManager",
+            relation="sends to", object="the view component",
+        )
+    monkeypatch.setattr(
+        fixed_template_generation, "generate_fixed_template_value",
+        invalid_model,
+    )
+    with pytest.raises(ValueError, match="WORKSHEET_ATOM_UNRESOLVED"):
+        generate_atomic_semantic_field(
+            req, concern="module_interfaces", field="input",
+            row_index=0, row_count=1, record=row, all_rows=[row],
+            canonical_field={"type": "string", "minLength": 1, "maxLength": 512},
+            original_source="Build an authoritative state display.",
+        )
+    assert seen[0]["properties"]["subject"]["enum"] == ["ViewComponent"]
+    assert seen[0]["properties"]["basis"]["enum"] == ["consumer"]

@@ -34,6 +34,13 @@ _PLANNER_OWNER_FILES = (
     "planning_detail_slots.py",
     "planning_section_dependencies.py",
     "worksheet_atomic_chunker.py",
+    # Explicit semantic owners: dynamic intra-function imports may not be
+    # visible to an import-closure scanner. Cache identity must change when
+    # a role-ownership or atomic-composition contract changes.
+    "worksheet_semantic_completion.py",
+    "worksheet_atomic_proposition.py",
+    "worksheet_field_semantics.py",
+    "worksheet_concern_batch_author.py",
     "planner_state_authoring.py",
     "typed_action_authoring.py",
     "structured_state_runtime.py",
