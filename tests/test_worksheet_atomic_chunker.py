@@ -541,14 +541,23 @@ def test_adaptive_page_does_not_waste_prose_budget_on_identifiers():
     )
     chunk = WorksheetConcernChunk(
         ("module_interfaces",),
-        {"module_interfaces": ("producer", "consumer", "input", "output")},
+        {"module_interfaces": ("consumer", "input", "output")},
     )
     schema = worksheet_adaptive_semantic_page_schema(
         "integration", chunk,
         record_counts={"module_interfaces": 1},
     )
     fields = schema["properties"]["module_interfaces"]["items"]["properties"]
-    assert fields["producer"]["maxLength"] == 160
     assert fields["consumer"]["maxLength"] == 160
     assert fields["input"]["maxLength"] > 160
     assert fields["output"]["maxLength"] > 160
+    producer_page = WorksheetConcernChunk(
+        ("module_interfaces",),
+        {"module_interfaces": ("producer", "output")},
+    )
+    producer_fields = worksheet_adaptive_semantic_page_schema(
+        "integration", producer_page,
+        record_counts={"module_interfaces": 1},
+    )["properties"]["module_interfaces"]["items"]["properties"]
+    assert producer_fields["producer"]["maxLength"] == 160
+    assert producer_fields["output"]["maxLength"] > 160
