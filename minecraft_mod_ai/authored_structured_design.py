@@ -1443,6 +1443,7 @@ def _generate_concern_pages(
         fixed_count = len(authored_rows)
         saved_initial = results
     field_pages_authored = False
+    fresh_full_results = False
     if saved_initial is not None:
         results = saved_initial
         for _, value in results:
@@ -1455,6 +1456,7 @@ def _generate_concern_pages(
             context=base_context,
         )
         if full_results is not None:
+            fresh_full_results = True
             results = full_results
             for _, value in results:
                 authored_rows = _merge_page_rows(
@@ -1515,15 +1517,16 @@ def _generate_concern_pages(
                     )
                 authored_rows = _merge_page_rows(authored_rows, rows)
                 results.append((index, value))
-    if request.section != "state_model" and results and field_pages_authored:
-        # Only an actually decoded field page may have saturated its model
-        # transport. A full-record result, an accepted checkpoint or an
-        # initial override is already canonical. Re-running a 160-char
-        # heuristic on replay can corrupt valid authoring or spend new calls.
+    if (request.section != "state_model" and results
+            and (field_pages_authored or fresh_full_results)):
+        # Run semantic completion on freshly generated fields AND new
+        # full-record model prose: a syntactically valid full-row JSON can
+        # still contain an incomplete model thought. Accepted checkpoints
+        # and initial overrides, however, have already passed this gate.
         from .worksheet_semantic_completion import complete_saturated_concern_rows
         authored_rows, results = complete_saturated_concern_rows(
             request, concern, pages, authored_rows, results,
-            adaptive_transport=True,
+            adaptive_transport=field_pages_authored,
         )
     # Only fully assembled rows have identities. A single repeated field
     # (such as a common source-evidence ID) is NOT an identity collision.
