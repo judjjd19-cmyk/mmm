@@ -350,7 +350,9 @@ def test_complete_scope_keeps_global_source_context_without_inventing_a_feature(
     prompt = "Craft tools, trade goods, keep configuration compatible"
     class Router:
         def __init__(self): self.calls = 0
-        def generate_text(self, *_args, **_kwargs):
+        def generate_text(self, *_args, **kwargs):
+            if "remaining_source" in kwargs["response_schema"]["properties"]:
+                return json.dumps({"remaining_source": "supporting_context"})
             self.calls += 1
             if self.calls == 1:
                 return json.dumps({

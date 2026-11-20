@@ -6,7 +6,7 @@ import json
 import re
 from collections.abc import Mapping
 from copy import deepcopy
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 TYPED_UI_OWNER = "__typed_ui__"
 
@@ -102,11 +102,35 @@ def generated_owner_source_context(project_root, spec, *, required_paths=()):
     ):
         raise ValueError("RUNTIME_OWNER_REQUIRED_SOURCE_LIST_INVALID")
     paths = [*optional_paths, *source_required, *required_paths]
+    if not isinstance(optional_paths, list) or any(
+        not isinstance(item, str) for item in paths
+    ):
+        raise ValueError("RUNTIME_OWNER_SOURCE_PATH_LIST_INVALID")
     required = {*source_required, *required_paths}
     readable = []
     for relative in dict.fromkeys(paths):
-        path = (root / relative).resolve()
-        if not path.is_relative_to(root) or not str(relative).startswith(("src/main/java/", "src/client/java/")):
+        # Source paths in artifacts are portable POSIX strings, but native
+        # Windows Path.relative_to() supplies backslashes. Never equate an
+        # unnormalized string prefix with an authorized source directory.
+        # Resolve both forms to strictly checked segments before touching
+        # the filesystem, and reject traversal/absolute/drive/UNC paths.
+        portable = relative.replace("\\\\", "/")
+        segments = PurePosixPath(portable).parts
+        if (
+            not portable or "\\x00" in portable
+            or PureWindowsPath(relative).is_absolute()
+            or PureWindowsPath(relative).drive
+            or PurePosixPath(portable).is_absolute()
+            or ".." in portable.split("/")
+            or any(segment in {"", ".", ".."} for segment in segments)
+            or tuple(segments[:3]) not in (
+                ("src", "main", "java"), ("src", "client", "java")
+            )
+            or len(segments) < 5
+        ):
+            raise ValueError("RUNTIME_OWNER_SOURCE_PATH_INVALID")
+        path = root.joinpath(*segments).resolve()
+        if not path.is_relative_to(root):
             raise ValueError("RUNTIME_OWNER_SOURCE_PATH_INVALID")
         if not path.is_file() or path.stat().st_size > 512 * 1024:
             if relative in required:

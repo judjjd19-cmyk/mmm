@@ -306,3 +306,43 @@ def test_invalid_runtime_owner_batch_never_silently_drops_record(monkeypatch):
 
     with pytest.raises(StructuredOutputValidationError):
         _choose_runtime_owner_batch(Router(), rows, features, [], None)
+
+
+@pytest.mark.parametrize("invalid", [
+    "../src/main/java/a/B.java",
+    "src/main/java/../../outside.java",
+    "src/main/resources/a.java",
+    "/src/main/java/a/B.java",
+    "C:\\\\src\\\\main\\\\java\\\\a\\\\B.java",
+    "src\\\\main\\\\java\\\\..\\\\resources\\\\bad.java",
+])
+def test_owner_source_path_rejects_portable_and_windows_traversal(tmp_path, invalid):
+    from minecraft_mod_ai.request_runtime_ownership import (
+        generated_owner_source_context,
+    )
+    with pytest.raises(ValueError, match="RUNTIME_OWNER_SOURCE_PATH_INVALID"):
+        generated_owner_source_context(
+            tmp_path, {"bindings": {
+                "content_dependency_paths_json": json.dumps([invalid]),
+            }},
+        )
+
+
+def test_owner_source_path_accepts_mixed_portable_separators(tmp_path):
+    from minecraft_mod_ai.request_runtime_ownership import (
+        generated_owner_source_context,
+    )
+    source = tmp_path / "src" / "main" / "java" / "test" / "Example.java"
+    source.parent.mkdir(parents=True)
+    source.write_text("public final class Example { public void run() {} }")
+    for relative in (
+        "src/main/java/test/Example.java",
+        "src\\\\main\\\\java\\\\test\\\\Example.java",
+    ):
+        actual = generated_owner_source_context(
+            tmp_path, {"bindings": {
+                "content_dependency_paths_json": json.dumps([relative]),
+            }},
+        )
+        assert len(actual) == 1
+        assert actual[0]["public_declarations"]
