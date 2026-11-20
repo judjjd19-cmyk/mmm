@@ -378,9 +378,11 @@ def worksheet_adaptive_semantic_page_schema(
     concern = str(concerns[0])
     limited = schema["properties"][concern]["items"]["properties"]
     full = canonical["properties"][concern]["items"]["properties"]
+    from .worksheet_field_semantics import semantic_field_kind
     eligible = [
         field for field, entry in limited.items()
-        if (entry.get("type") == "string"
+        if (semantic_field_kind(section, concern, field) == "prose"
+            and entry.get("type") == "string"
             and full[field].get("type") == "string"
             and not any(tag in entry or tag in full[field]
                         for tag in ("enum", "const", "pattern"))
