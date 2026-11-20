@@ -170,6 +170,9 @@ def author_feature_work_graph(
         from .fixed_template_generation import generate_fixed_template_value
         if budget is not None:
             budget.consume("structured.source_scoped_work_graph")
+        from .model_output_atomicity_contract import (
+            effective_structured_output_token_ceiling,
+        )
         response = generate_fixed_template_value(
             router, "planner", (
                 {"role": "system", "content": (
@@ -195,6 +198,9 @@ def author_feature_work_graph(
             response_schema=schema,
             enable_tools=False,
             description="Select source-scoped canonical implementation work.",
+            output_token_ceiling=effective_structured_output_token_ceiling(
+                schema, absolute_ceiling=None,
+            ),
         )
         Draft202012Validator(schema).validate(response)
         chosen = list(response["additional_concerns"])

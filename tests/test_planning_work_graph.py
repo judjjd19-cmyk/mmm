@@ -160,5 +160,11 @@ def test_no_scope_keeps_existing_full_worksheet_contract(monkeypatch):
             "constraint_evidence_refs": [],
         }
     monkeypatch.setattr(design, "_author_section", author)
+    from minecraft_mod_ai import source_transfer_intent
+    monkeypatch.setattr(
+        source_transfer_intent,
+        "classify_source_transfer_intent",
+        lambda *_args, **_kwargs: "not_a_state_transfer",
+    )
     design.author_structured_sections(object(), "One source action", feature=None)
     assert set(visited) == set(WORKSHEET_SECTIONS)
