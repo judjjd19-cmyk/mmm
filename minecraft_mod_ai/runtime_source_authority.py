@@ -160,19 +160,19 @@ def _owned_resource_names_value(
                for word in expected)
 
 
-def explicitly_owned_design_data(
+def resolve_owned_design_data_resource(
     behavior: Mapping, source_name: str, binding: Mapping | None,
     source_records: Sequence[Mapping],
-) -> bool:
+) -> Mapping | None:
     if (not isinstance(behavior, Mapping) or not isinstance(source_name, str)
             or not source_name or source_name in
             (behavior.get("runtime_state_writes") or ())):
-        return False
+        return None
     owner = behavior.get("requirement_id")
     quote = behavior.get("source_quote")
     if (not isinstance(owner, str) or not owner
             or not isinstance(quote, str) or not quote.strip()):
-        return False
+        return None
     if (binding is not None and (
         not isinstance(binding, Mapping)
         or binding.get("binding") != "world_state"
@@ -180,7 +180,7 @@ def explicitly_owned_design_data(
         or binding.get("original_name") != source_name
         or binding.get("verified_symbol_ref")
     )):
-        return False
+        return None
     from .host_rule_provenance import observation_words
 
     static_kinds = {
@@ -201,10 +201,10 @@ def explicitly_owned_design_data(
     name_words = observation_words(source_name)
     effect_words = observation_words(behavior.get("effects") or "")
     if not name_words or name_words <= effect_words:
-        return False
+        return None
     if (not explicit_static
             and _original_source_requires_live_domain(behavior, source_name)):
-        return False
+        return None
 
     exact = []
     inferred = []
@@ -238,7 +238,18 @@ def explicitly_owned_design_data(
     # one as NEW creative content. In that case the exact canonical resource
     # identity is mandatory; no model-selected static kind alone can prove it.
     # Both paths still reject writable/native/live-pinned and mutated values.
-    if explicit_static:
-        return len(exact) == 1 or (not exact and len(inferred) == 1)
-    return (len(exact) == 1 and not inferred
-            or not exact and len(inferred) == 1)
+    if len(exact) == 1 and (explicit_static or not inferred):
+        return exact[0]
+    if not exact and len(inferred) == 1:
+        return inferred[0]
+    return None
+
+
+def explicitly_owned_design_data(
+    behavior: Mapping, source_name: str, binding: Mapping | None,
+    source_records: Sequence[Mapping],
+) -> bool:
+    """One admission decision and one exact record for all source stages."""
+    return resolve_owned_design_data_resource(
+        behavior, source_name, binding, source_records,
+    ) is not None

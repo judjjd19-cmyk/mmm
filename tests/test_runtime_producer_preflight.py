@@ -151,12 +151,9 @@ def test_preflight_input_digest_changes_when_original_requirement_changes(monkey
 def test_sources_declared_as_resource_aliases_cannot_be_silently_duplicated(monkeypatch):
     from minecraft_mod_ai import runtime_source_authority
     monkeypatch.setattr(
-        runtime_source_authority, "explicitly_owned_design_data",
-        lambda *args, **kwargs: True,
-    )
-    monkeypatch.setattr(
-        runtime_source_authority, "_owned_resource_names_value",
-        lambda *args, **kwargs: True,
+        runtime_source_authority, "resolve_owned_design_data_resource",
+        lambda _behavior, _name, _binding, source_records:
+            source_records[0],
     )
     inputs = [_behavior("one", "phase_registry"),
               _behavior("two", "phase_calendar_registry")]
@@ -266,3 +263,217 @@ def test_javac_candidate_cannot_drop_producer_after_preflight(monkeypatch):
     )}
     with pytest.raises(ValueError, match="PRODUCER_PLAN_DRIFT"):
         load_candidate(altered, {}, True)
+
+
+def test_original_owner_precedence_between_explicit_and_inferred_records():
+    from minecraft_mod_ai.runtime_source_authority import (
+        explicitly_owned_design_data, resolve_owned_design_data_resource,
+    )
+    behavior = _behavior("alpha", "season_registry")
+    behavior["source_quote"] = "Configure a static seasonal registry"
+    explicit = {
+        "record_ref": "resources_and_ui.data_resources[1]",
+        "record": {
+            "kind": "registry", "source_requirement_id": "req-shared",
+            "source_value_name": "season_registry",
+            "purpose": "Exact seasonal source",
+        },
+    }
+    inferred = {
+        "record_ref": "resources_and_ui.data_resources[2]",
+        "record": {
+            "kind": "registry", "source_requirement_id": "req-shared",
+            "purpose": "season registry",
+        },
+    }
+    records = [explicit, inferred]
+    assert explicitly_owned_design_data(
+        behavior, "season_registry", None, records,
+    )
+    assert resolve_owned_design_data_resource(
+        behavior, "season_registry", None, records,
+    )["record_ref"] == explicit["record_ref"]
+    assert resolve_owned_design_data_resource(
+        behavior, "season_registry", None, [inferred, inferred],
+    ) is None
+
+
+def test_producer_progress_checkpoint_persists_failure_and_resumes_receipted_work(
+        monkeypatch, tmp_path):
+    from minecraft_mod_ai.runtime_producer_preflight import (
+        preflight_source_runtime_producers,
+    )
+    from minecraft_mod_ai.construction_direct_writer import _read_checkpoint
+    from minecraft_mod_ai import first_pass_java_declarations
+    from minecraft_mod_ai import host_source_callback_values
+    from minecraft_mod_ai import source_runtime_values
+    monkeypatch.setattr(first_pass_java_declarations,
+                        "callback_parameter_metadata",
+                        lambda event: [{"name": "world", "type": "example.World"}])
+    monkeypatch.setattr(
+        host_source_callback_values, "partition_callback_runtime_reads",
+        lambda *_: ([], ["first", "second"]),
+    )
+    behaviors = [{
+        **_behavior("one", "first"),
+        "runtime_state_reads": ["first", "second"],
+    }]
+    callbacks = {"one": _event("one")}
+    graph = _graph(behaviors, callbacks)
+    path = str(tmp_path / "source-preflight.json")
+    attempts = []
+    def author(router, *, behavior, source_name, prior_plan=None, **kwargs):
+        attempts.append((source_name, prior_plan is not None))
+        if source_name == "second" and len([
+                x for x in attempts if x[0] == "second"]) == 1:
+            raise RuntimeSourceWorkRequired(pending_runtime_source_work(
+                behavior, source_name, required_java_type=None,
+                binding=None, inspected_callback=[], source_record_refs=[],
+            ))
+        if prior_plan is not None:
+            return prior_plan
+        return {
+            "name": source_runtime_values.runtime_value_method(
+                behavior["behavior_id"], source_name,
+            ),
+            "source_name": source_name,
+            "java_type": "java.util.Map",
+            "expression": "java.util.Map.of()",
+            "source_work_receipt": {"schema": "tested-external-receipt"},
+            "provenance": "host_composed_inspected_source_unverified",
+        }
+    monkeypatch.setattr(source_runtime_values, "plan_runtime_value", author)
+    kwargs = dict(
+        router=object(), behaviors=behaviors, selected_events=callbacks,
+        symbols={}, runtime_bindings={}, source_records=[],
+        verified_state_access=[], inspected_planner=object(),
+        source_work_graph=graph, checkpoint_path=path,
+        checkpoint_identity="source-work-identity",
+    )
+    with pytest.raises(RuntimeSourceWorkRequired):
+        preflight_source_runtime_producers(
+            **kwargs, incremental_state={},
+        )
+    saved = _read_checkpoint(
+        tmp_path / "source-preflight.json", "source-work-identity")
+    assert "snapshot_json" in saved
+    snapshot = __import__("json").loads(saved["snapshot_json"])
+    assert snapshot["graph"]["jobs"][0]["status"] == "expression_authored_unverified"
+    assert snapshot["graph"]["jobs"][1]["status"] == "blocked"
+    _, done = preflight_source_runtime_producers(
+        **kwargs, incremental_state={},
+    )
+    assert attempts == [
+        ("first", False), ("second", False),
+        ("first", True), ("second", False),
+    ]
+    assert len(done["plans"]["one"]) == 2
+
+
+def test_cyclic_schedule_clock_is_a_preflight_producer_dependency(monkeypatch):
+    from minecraft_mod_ai import first_pass_java_declarations
+    from minecraft_mod_ai import host_source_callback_values
+    from minecraft_mod_ai import source_runtime_values
+    from minecraft_mod_ai import runtime_source_graph
+    from minecraft_mod_ai.host_clock_schedule import CLOCK_SCHEDULE_CONTRACT
+    monkeypatch.setattr(
+        first_pass_java_declarations, "callback_parameter_metadata",
+        lambda event: [{"name": "world", "type": "example.World"}],
+    )
+    monkeypatch.setattr(
+        host_source_callback_values, "partition_callback_runtime_reads",
+        lambda *_: ([], ["cycle_policy"]),
+    )
+    monkeypatch.setattr(
+        source_runtime_values, "plan_runtime_value",
+        lambda *args, **kwargs: {
+            "java_type": "java.util.Map", "expression": "java.util.Map.of()",
+            "source_contract": CLOCK_SCHEDULE_CONTRACT,
+            "provenance": "host_authored_design_data_unverified",
+        },
+    )
+    monkeypatch.setattr(
+        runtime_source_graph, "unique_inspected_runtime_read",
+        lambda *args, **kwargs: {
+            "java_type": "long", "expression": "world.getGameTime()",
+            "source_symbol_ref": "inspected:game-time",
+            "source_symbol_refs": ["inspected:game-time"],
+        },
+    )
+    _, done = _call(monkeypatch, [_behavior("one", "cycle_policy")])
+    assert done["graph"]["derived_clock_jobs"]
+    assert done["derived_clock_plans"]["one"]["java_type"] == "long"
+    from minecraft_mod_ai.runtime_producer_preflight import verify_producer_preflight
+    verify_producer_preflight(
+        done["graph"], done["plans"],
+        derived_plans={"one": {
+            "__mmmSampledClock": done["derived_clock_plans"]["one"],
+        }},
+    )
+
+
+def test_shared_readonly_value_receipts_cannot_differ_across_behaviors(monkeypatch):
+    from minecraft_mod_ai import runtime_source_authority
+    monkeypatch.setattr(
+        runtime_source_authority, "resolve_owned_design_data_resource",
+        lambda _behavior, _name, _binding, records: records[0],
+    )
+    records = [{
+        "record_ref": "resources_and_ui.data_resources[0]",
+        "record": {"source_requirement_id": "req-shared",
+                   "kind": "registry", "purpose": "shared policy"},
+    }]
+    def author(_router, *, behavior, source_name, **kwargs):
+        data = ("first-record" if behavior["behavior_id"] == "one"
+                else "conflicting-record")
+        return {
+            "java_type": "java.util.Map", "expression": "java.util.Map.of()",
+            "provenance": "host_authored_design_data_unverified",
+            "design_source_receipt": {"source_value_sha256": data},
+        }
+    state = {}
+    with pytest.raises(ValueError, match="SHARED_SOURCE_VALUE_CONFLICT"):
+        _call(
+            monkeypatch,
+            [_behavior("one", "shared_policy"),
+             _behavior("two", "shared_policy")],
+            records=records, producer=author, state=state,
+        )
+    assert state["runtime_producer_preflight"]["jobs"][1]["status"] == "blocked"
+
+
+def test_clock_dependency_cannot_be_removed_from_accepted_graph(monkeypatch):
+    from copy import deepcopy
+    from minecraft_mod_ai import source_runtime_values
+    from minecraft_mod_ai import runtime_source_graph
+    from minecraft_mod_ai.host_clock_schedule import CLOCK_SCHEDULE_CONTRACT
+    from minecraft_mod_ai.runtime_producer_preflight import verify_producer_preflight
+    monkeypatch.setattr(
+        source_runtime_values, "plan_runtime_value",
+        lambda *args, **kwargs: {
+            "java_type": "java.util.Map",
+            "expression": "java.util.Map.of()",
+            "provenance": "host_authored_design_data_unverified",
+            "source_contract": CLOCK_SCHEDULE_CONTRACT,
+        },
+    )
+    monkeypatch.setattr(
+        runtime_source_graph, "unique_inspected_runtime_read",
+        lambda *args, **kwargs: {
+            "java_type": "long", "expression": "world.getGameTime()",
+            "source_symbol_ref": "game-time",
+        },
+    )
+    _, result = _call(monkeypatch, [_behavior("one", "cycle_policy")])
+    derived = {"one": {"__mmmSampledClock": result[
+        "derived_clock_plans"]["one"]}}
+    graph = deepcopy(result["graph"])
+    graph["derived_clock_jobs"] = []
+    with pytest.raises(ValueError, match="DERIVED_CLOCK_COVERAGE_MISSING"):
+        verify_producer_preflight(graph, result["plans"],
+                                  derived_plans=derived)
+    graph = deepcopy(result["graph"])
+    graph["derived_clock_jobs"][0]["expression_sha256"] = "bad"
+    with pytest.raises(ValueError, match="DERIVED_CLOCK_PLAN_DRIFT"):
+        verify_producer_preflight(graph, result["plans"],
+                                  derived_plans=derived)

@@ -147,6 +147,9 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
     data_proof_path = root / ".mmm" / "construction_host_runtime_values" / (identifier + ".json")
     work_proof_path = root / ".mmm" / "construction_host_source_work" / (identifier + ".json")
     platform_proof_path = root / ".mmm" / "construction_host_platform" / (identifier + ".json")
+    source_preflight_path = root / ".mmm" / "construction_host_source_preflights" / (identifier + ".json")
+    context["source_producer_checkpoint_path"] = str(source_preflight_path)
+    context["source_producer_checkpoint_identity"] = identifier
     from .runtime_mutation_author import verify_native_runtime_mutation_coverage
     from .incremental_java_work_order import native_mutation_receipts_required
     # The source-owned route for newly requested features now emits native
@@ -193,6 +196,18 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                 materialized_proof = json.loads(proof_json)
                 required_plans = json.loads(plans_json)
                 derived_plans = json.loads(derived_json)
+                if (saved_source_plan.get("preflight_json") is not None
+                        or (spec.get("bindings", {}).get("request_feature_entrypoint")
+                            and isinstance(materialized_proof, dict)
+                            and materialized_proof.get("required_manifest") is not None)):
+                    from .runtime_producer_preflight import verify_producer_preflight
+                    raw_preflight = saved_source_plan.get("preflight_json")
+                    if not isinstance(raw_preflight, str):
+                        raise ValueError("SOURCE_PREFLIGHT_COMPLETED_CHECKPOINT_MISSING")
+                    verify_producer_preflight(
+                        json.loads(raw_preflight), required_plans,
+                        derived_plans=derived_plans,
+                    )
                 if not isinstance(materialized_proof, dict) or (
                         "required_manifest" not in materialized_proof):
                     raise ValueError("SOURCE_RUNTIME_VALUE_CHECKPOINT_PROOF_MISSING")
@@ -223,6 +238,9 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                 # Do not certify an old source after a prerequisite change.
                 pass
             else:
+                # A completed compiler-verified source wins over an abandoned
+                # producer-progress snapshot from a crash after publication.
+                source_preflight_path.unlink(missing_ok=True)
                 return saved["source"]
 
         contract, requirement, behavior_rows, prompt, state_access = (
@@ -525,6 +543,8 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                         verify_producer_preflight(
                             incremental_state.get("runtime_producer_preflight"),
                             data_plans,
+                            derived_plans=incremental_state.get(
+                                "derived_runtime_source_plans", {}),
                         )
                     data_proof = verify_materialized_runtime_values(
                         source, behavior_rows,
@@ -551,6 +571,10 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                 "target": spec["target_path"], "error": str(exc),
                 "source": locals().get("source") or getattr(exc, "failed_source", None),
                 "failed_response": getattr(exc, "failed_response", None),
+                "source_preflight": incremental_state.get(
+                    "runtime_producer_preflight"),
+                "pending_runtime_sources": incremental_state.get(
+                    "pending_runtime_source_work", {}),
             }, ensure_ascii=False, indent=2), encoding="utf-8")
             raise
         from .construction_coverage import record_authored_source_calls
@@ -580,6 +604,11 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                 incremental_state.get("derived_runtime_source_plans", {})
                 if data_proof["required_manifest"] is not None else {},
                 ensure_ascii=False, sort_keys=True),
+            **({"preflight_json": json.dumps(
+                incremental_state["runtime_producer_preflight"],
+                ensure_ascii=False, sort_keys=True)}
+               if incremental_state.get("runtime_producer_preflight") is not None
+               else {}),
         })
         if data_proof["required_manifest"] is not None:
             _save_checkpoint(work_proof_path, identifier, {
@@ -590,6 +619,7 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
             })
         _save_checkpoint(checkpoint, identifier, {"source": source})
         candidate.unlink(missing_ok=True)
+        source_preflight_path.unlink(missing_ok=True)
         partial_checkpoint.unlink(missing_ok=True)
         if partial_mirror is not None:
             try:

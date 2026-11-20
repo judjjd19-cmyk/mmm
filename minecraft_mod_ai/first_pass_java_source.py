@@ -782,8 +782,7 @@ def compose_first_pass_java(
                     chosen, behavior, canonical_state_owners,
                     state_identity_api, state_access_contracts)
     runtime_producer_preflight = None
-    if (source_work_graph is not None and not direct_feature
-            and bindings.get("request_feature_entrypoint")):
+    if source_work_graph is not None and not direct_feature:
         # The selected occurrence ABI and verified state-access owner are
         # available now. Collect and execute every missing source producer
         # BEFORE declaring any Java consumer method. Never let each consumer
@@ -806,6 +805,10 @@ def compose_first_pass_java(
                 source_work_graph=source_work_graph,
                 incremental_state=(construction_context or {})[
                     "incremental_state"],
+                checkpoint_path=str((construction_context or {}).get(
+                    "source_producer_checkpoint_path") or ""),
+                checkpoint_identity=str((construction_context or {}).get(
+                    "source_producer_checkpoint_identity") or ""),
             )
         )
     units = []
@@ -928,67 +931,43 @@ def compose_first_pass_java(
                                     **slot, "plan": producer, "behavior_id": behavior_id,
                                     "local_name": runtime_value_local(behavior_id, name),
                                 })
-                            # A period table defines WHEN the event should
-                            # fire but cannot observe the current game tick.
-                            # Wire a separate, symbol-inspected live long
-                            # clock before any predicate or Java body is
-                            # authored. No fictional static date or free-form
-                            # getter can satisfy this dependency.
+                            # The independent game-clock dependency was
+                            # inspected and materialized during preflight, not
+                            # discovered after consumer authoring begins.
                             from .host_clock_schedule import CLOCK_SCHEDULE_CONTRACT
                             if any(
                                 entry["plan"].get("source_contract") ==
                                 CLOCK_SCHEDULE_CONTRACT for entry in value_slots
                             ):
-                                from .runtime_source_graph import (
-                                    unique_inspected_runtime_read,
-                                    pending_runtime_source_work,
-                                )
-                                from .runtime_source_scheduler import (
-                                    _inspected_chain_candidates,
-                                )
+                                clock_name = "__mmmSampledClock"
+                                clock = runtime_producer_preflight[
+                                    "derived_clock_plans"].get(behavior_id)
+                                if not isinstance(clock, Mapping):
+                                    raise ValueError(
+                                        "SOURCE_PREFLIGHT_CYCLIC_CLOCK_NOT_MATERIALIZED"
+                                    )
                                 from .source_runtime_values import (
                                     runtime_value_method,
                                 )
-                                params = callback_parameter_metadata(event)
-                                clock = unique_inspected_runtime_read(
-                                    "game_time", params, symbol_index, "long",
-                                )
-                                if clock is None:
-                                    clock_candidates = _inspected_chain_candidates(
-                                        "game_time", params, symbol_index, "long",
-                                        inspected_planner=runtime_source_planner,
-                                    )
-                                    if len(clock_candidates) == 1:
-                                        clock = clock_candidates[0]
-                                if clock is None:
-                                    raise RuntimeSourceWorkRequired(
-                                        pending_runtime_source_work(
-                                            row, "game_time",
-                                            required_java_type="long",
-                                            binding=None,
-                                            inspected_callback=params,
-                                            source_record_refs=[],
-                                        )
-                                    )
-                                clock_name = "__mmmSampledClock"
-                                clock_plan = {
-                                    **clock,
-                                    "name": runtime_value_method(
-                                        behavior_id, clock_name),
-                                    "source_name": clock_name,
-                                }
+                                if (clock.get("java_type") != "long"
+                                        or clock.get("name") != runtime_value_method(
+                                            behavior_id, clock_name)):
+                                    raise ValueError("SOURCE_PREFLIGHT_CLOCK_ABI_DRIFT")
+                                clock_job = next((
+                                    job for job in runtime_producer_preflight[
+                                        "graph"]["derived_clock_jobs"]
+                                    if job.get("consumer_behavior_id") == behavior_id
+                                    and job.get("source_name") == clock_name
+                                ), None)
+                                if clock_job is None:
+                                    raise ValueError("SOURCE_PREFLIGHT_CLOCK_EDGE_MISSING")
                                 clock_slot = {
                                     "source_name": clock_name,
                                     "behavior_id": behavior_id,
-                                    "task_id": "inspected-clock:" +
-                                        hashlib.sha256((
-                                            behavior_id + ":" +
-                                            str(clock.get("source_symbol_ref") or
-                                                clock.get("source_symbol_refs"))
-                                        ).encode()).hexdigest()[:20],
+                                    "task_id": clock_job["producer_task_id"],
                                     "local_name": runtime_value_local(
                                         behavior_id, clock_name),
-                                    "plan": clock_plan,
+                                    "plan": dict(clock),
                                     "derived_runtime_dependency": True,
                                     "sampled_clock_for": [
                                         entry["source_name"]
