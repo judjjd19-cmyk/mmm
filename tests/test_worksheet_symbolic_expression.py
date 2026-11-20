@@ -36,7 +36,7 @@ def test_symbolic_expression_has_its_own_role_across_any_prompt():
     assert semantic_field_kind(
         "algorithm", "formulae", "expression",
     ) == "symbolic"
-    assert semantic_field_kind("algorithm", "formulae", "clamping") == "symbolic"
+    assert semantic_field_kind("algorithm", "formulae", "clamping") == "prose"
     assert semantic_field_kind("algorithm", "formulae", "rounding") == "prose"
     assert semantic_field_kind("algorithm", "formulae", "unit") == "literal"
     assert semantic_field_kind(
@@ -48,7 +48,7 @@ def test_symbolic_expression_has_its_own_role_across_any_prompt():
 
 
 
-def test_clamping_truncated_by_9b_uses_atomic_symbolic_repair_not_literal_abort(
+def test_clamping_policy_is_not_rewritten_as_an_executable_formula(
     monkeypatch,
 ):
     from minecraft_mod_ai import fixed_template_generation
@@ -72,10 +72,15 @@ def test_clamping_truncated_by_9b_uses_atomic_symbolic_repair_not_literal_abort(
 
     def model(_router, _role, messages, *, response_schema, **kwargs):
         result_calls.append((messages, response_schema))
-        assert set(response_schema["properties"]) == {"basis", "segments"}
-        assert "previous_truncated_draft_not_evidence" in messages[-1]["content"]
-        assert "already_completed_design" not in messages[-1]["content"]
-        return {"basis": "unit", "segments": ["clamp(quantity, lower, upper)"]}
+        assert set(response_schema["properties"]) == {
+            "basis", "subject", "relation", "object",
+        }
+        assert "previous_truncated_draft_not_evidence" not in messages[-1]["content"]
+        return {
+            "basis": "unit", "subject": "Quantity",
+            "relation": "is limited by",
+            "object": "clamp(quantity, lower, upper)",
+        }
 
     monkeypatch.setattr(
         fixed_template_generation, "generate_fixed_template_value", model,
@@ -87,7 +92,7 @@ def test_clamping_truncated_by_9b_uses_atomic_symbolic_repair_not_literal_abort(
         req, "formulae", [(0, page)], [row], checkpoint,
     )
     assert len(result_calls) == 1
-    assert restored[0]["clamping"] == "clamp(quantity, lower, upper)"
+    assert restored[0]["clamping"] == "Quantity is limited by clamp(quantity, lower, upper)."
     assert projections[0][1]["formulae"][0]["clamping"] == restored[0]["clamping"]
     assert row == baseline
     assert checkpoint == original_checkpoint
@@ -96,7 +101,7 @@ def test_clamping_truncated_by_9b_uses_atomic_symbolic_repair_not_literal_abort(
 def test_clamping_role_manifest_is_host_owned_and_audited():
     from minecraft_mod_ai.worksheet_field_semantics import verify_field_role_manifest
     assert verify_field_role_manifest() > 0
-    assert semantic_field_kind("algorithm", "formulae", "clamping") == "symbolic"
+    assert semantic_field_kind("algorithm", "formulae", "clamping") == "prose"
 
 def test_actual_9b_multi_statement_160_char_decoder_cap_no_longer_starves_formula():
     counts = {name: 0 for name in DETAIL_RECORDS["algorithm"]}

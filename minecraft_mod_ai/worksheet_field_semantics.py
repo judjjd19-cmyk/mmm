@@ -12,14 +12,28 @@ This registry is a field/ABI rule, never a user prompt or mod-feature rule.
 """
 from __future__ import annotations
 
+from functools import lru_cache
+
 from .planning_detail_slots import DETAIL_RECORDS
+
+@lru_cache(maxsize=None)
+def _template_field_role(section: str, concern: str, field: str) -> str | None:
+    """Let each canonical concern declare its own semantic scalar contract."""
+    from .task_template_catalog import load_record_template
+    record = load_record_template(f"feature/{section}/{concern}")["record_schema"]
+    role = record.get("properties", {}).get(field, {}).get("x-mmm-semantic-role")
+    if role is not None and role not in {"prose", "symbolic", "literal"}:
+        raise ValueError(
+            "WORKSHEET_FIELD_ROLE_INVALID_TEMPLATE: "
+            + section + "." + concern + "." + field
+        )
+    return role
+
 
 # Format: section -> concern -> field names with a reviewed semantic role.
 # Unknown fields remain literal and fail closed; these are schema roles, not
 # individual game mechanics or prompt-dependent special cases.
-_SYMBOLIC: dict[str, dict[str, str]] = {
-    "algorithm": {"formulae": "expression clamping"},
-}
+_SYMBOLIC: dict[str, dict[str, str]] = {}
 _PROSE: dict[str, dict[str, str]] = {
     "behavior_contract": {
         "entry_conditions": "trigger",
@@ -30,7 +44,7 @@ _PROSE: dict[str, dict[str, str]] = {
         "boundaries": "limit non_goal",
     },
     "algorithm": {
-        "formulae": "rounding",
+        "formulae": "rounding clamping",
         "branches": "on_true on_false",
         "iterations": "termination work_bound",
         "randomness": "source determinism",
@@ -123,6 +137,9 @@ def semantic_field_kind(section: str, concern: str, field: str) -> str:
     # a bounded formula, then repair under a typed expression contract.
     # This classification is derived from the canonical field role, never
     # the text of a particular prompt or game feature.
+    explicit = _template_field_role(section, concern, field)
+    if explicit is not None:
+        return explicit
     if field == "expression" or field in _SYMBOLIC.get(section, {}).get(concern, "").split():
         return "symbolic"
     return (

@@ -12,15 +12,19 @@ record_schema:
     expression:
       type: string
       minLength: 1
+      x-mmm-semantic-role: symbolic
     unit:
       type: string
       minLength: 1
+      x-mmm-semantic-role: literal
     rounding:
       type: string
       minLength: 1
+      x-mmm-semantic-role: prose
     clamping:
       type: string
       minLength: 1
+      x-mmm-semantic-role: prose
   required:
   - expression
   - unit
