@@ -196,6 +196,73 @@ def _append_source_owned_tail(
     return joined
 
 
+
+def _literal_transport_saturated(value: Any, transport: Mapping[str, Any],
+                                 canonical: Mapping[str, Any]) -> bool:
+    """A literal has no sentence-termination syntax; only budget saturation counts."""
+    if not isinstance(value, str) or transport.get("type") != "string":
+        return False
+    cap, maximum = transport.get("maxLength"), canonical.get("maxLength")
+    return (type(cap) is int and type(maximum) is int and cap < maximum
+            and cap - 4 <= len(value) <= cap
+            and not any(k in transport or k in canonical
+                        for k in ("enum", "const", "pattern")))
+
+
+def _reauthor_unfinished_literal(
+    request: Any, *, concern: str, field: str, row_index: int,
+    record: Mapping[str, Any], canonical_field: Mapping[str, Any],
+    prior: str,
+) -> str:
+    """Use one canonical exact-scalar transport instead of a prose-tail retry."""
+    from .authored_structured_design import _feature_original_source_text
+    from .fixed_template_generation import generate_fixed_template_value
+    import json
+
+    original = _feature_original_source_text(request.feature)
+    if request.feature is not None and not original:
+        raise ValueError("WORKSHEET_LITERAL_ORIGINAL_SOURCE_REQUIRED")
+    if not callable(getattr(request.router, "generate_text", None)):
+        raise ValueError("WORKSHEET_LITERAL_MODEL_UNAVAILABLE")
+    schema = {
+        "type": "object",
+        "properties": {"value": dict(canonical_field)},
+        "required": ["value"], "additionalProperties": False,
+    }
+    if request.budget is not None:
+        request.budget.consume("structured.exact_literal_atom")
+    evidence = {
+        "original_user_source": original or request.prompt,
+        "target": f"{request.section}.{concern}[{row_index}].{field}",
+        "accepted_siblings": {k: v for k, v in record.items() if k != field},
+        "clipped_draft_diagnostic": prior,
+    }
+    response = generate_fixed_template_value(
+        request.router, "planner", (
+            {"role": "system", "content": (
+                "Supply one complete exact literal value for the target field. "
+                "The earlier draft was clipped and must not be continued. "
+                "Preserve the original user requirement and accepted sibling "
+                "identities; do not invent unrelated behavior. This is a "
+                "canonical scalar, not a narrative explanation."
+            )},
+            {"role": "user", "content": json.dumps(
+                evidence, ensure_ascii=False, sort_keys=True, default=str,
+            )},
+        ), response_schema=schema, enable_tools=False,
+    )
+    value = response["value"]
+    max_length = canonical_field.get("maxLength")
+    if (not isinstance(value, str) or not value.strip()
+            or value != value.strip() or value == prior
+            or (type(max_length) is int and len(value) >= max_length - 4)):
+        raise ValueError(
+            f"WORKSHEET_LITERAL_ATOM_UNRESOLVED: {request.section}.{concern}.{field}"
+        )
+    Draft202012Validator(canonical_field).validate(value)
+    return value
+
+
 def complete_saturated_concern_rows(
     request: Any,
     concern: str,
@@ -282,8 +349,12 @@ def complete_saturated_concern_rows(
                 needs = (
                     symbolic_expression_requires_reauthor(
                         prior, observed_transport, cfields[field],
-                    ) if role == "symbolic" else _needs_completion(
-                        prior, observed_transport, cfields[field],
+                    ) if role == "symbolic" else (
+                        _literal_transport_saturated(
+                            prior, observed_transport, cfields[field],
+                        ) if role == "literal" else _needs_completion(
+                            prior, observed_transport, cfields[field],
+                        )
                     )
                 )
                 if needs:
@@ -321,10 +392,15 @@ def complete_saturated_concern_rows(
                             all_rows=output_rows,
                             transport_bounds=transport_bounds,
                         )
+                    elif role == "literal":
+                        finished = _reauthor_unfinished_literal(
+                            request, concern=concern, field=field,
+                            row_index=row_index, record=row,
+                            canonical_field=cfields[field], prior=prior,
+                        )
                     else:
-                        # Exact short ABI/DSL identifiers remain fail-closed.
                         raise ValueError(
-                            "WORKSHEET_NONPROSE_SATURATION: "
+                            "WORKSHEET_TYPED_ATOM_UNRESOLVED: "
                             + request.section + "." + concern + "." + field
                             + " role=" + role
                         )

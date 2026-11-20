@@ -31,10 +31,10 @@ class GraphRouter:
         assert role == "planner"
         self.calls += 1
         schema = kwargs["response_schema"]
-        assert set(schema["properties"]) == {"additional_concerns"}
+        assert set(schema["properties"]) == {"work_surfaces"}
         assert schema["additionalProperties"] is False
         assert "active_source_span" in messages[-1]["content"]
-        return json.dumps({"additional_concerns": self.concerns})
+        return json.dumps({"work_surfaces": self.concerns})
 
 
 def test_graph_derived_from_canonical_concern_catalog_without_magic_task_names():
@@ -49,8 +49,8 @@ def test_graph_derived_from_canonical_concern_catalog_without_magic_task_names()
 
 def test_graph_is_sparse_source_scoped_and_preserves_state_symbol_closure():
     router = GraphRouter([
-        "state_model.transitions", "resources_and_ui.interactions",
-        "persistence.save_triggers",
+        "state", "state_transitions", "interaction",
+        "persistence",
     ])
     graph = author_feature_work_graph(
         router, "Create a mod with the supplied player action",
@@ -81,11 +81,11 @@ def test_graph_is_sparse_source_scoped_and_preserves_state_symbol_closure():
 def test_graph_rejects_unknown_concern_and_compacts_repeated_type_identity():
     with pytest.raises(Exception):
         author_feature_work_graph(
-            GraphRouter(["unknown.module"]), "Source-owned action",
+            GraphRouter(["not_a_surface"]), "Source-owned action",
             feature=FEATURE,
         )
     graph = author_feature_work_graph(
-        GraphRouter(["algorithm.branches", "algorithm.branches"]),
+        GraphRouter(["branching", "branching"]),
         "Source-owned action", feature=FEATURE,
     )
     assert graph["algorithm"]["branches"] == 1
@@ -99,7 +99,7 @@ def test_graph_checkpoint_reuses_exact_source_scope_without_model_replay():
             return deepcopy(self.saved[1]) if self.saved and self.saved[0] == evidence else None
         def save_request_design_stage(self, _feature, _shared, _stage, evidence, data):
             self.saved = (deepcopy(evidence), deepcopy(data))
-    router = GraphRouter(["algorithm.branches"])
+    router = GraphRouter(["branching"])
     checkpoint = Checkpoint()
     first = author_feature_work_graph(
         router, "One gameplay feature", feature=FEATURE, checkpoint=checkpoint,
@@ -112,7 +112,7 @@ def test_graph_checkpoint_reuses_exact_source_scope_without_model_replay():
 
 
 def test_scoped_author_visits_only_selected_dag_nodes(monkeypatch):
-    router = GraphRouter(["state_model.transitions", "resources_and_ui.interactions"])
+    router = GraphRouter(["state", "state_transitions", "interaction"])
     visited = []
 
     def authored_section(request, *, allow_parallel):
@@ -178,7 +178,7 @@ def test_no_scope_keeps_existing_full_worksheet_contract(monkeypatch):
 
 def test_followup_feature_reuses_shared_state_without_inventing_second_declaration():
     graph = author_feature_work_graph(
-        GraphRouter(["state_model.updates"]), "Update existing state",
+        GraphRouter(["state"]), "Update existing state",
         feature=FEATURE,
         shared_state_variables=[{
             "name": "counter", "owner": "player", "type": "number",
@@ -187,3 +187,24 @@ def test_followup_feature_reuses_shared_state_without_inventing_second_declarati
     )
     assert graph["state_model"]["variables"] == 0
     assert graph["state_model"]["updates"] == 1
+
+
+def test_adversarial_trace37_all_optional_choices_cannot_allocate_all_73_concerns():
+    """On the exact failure shape, model-wide enthusiasm stays a finite seed."""
+    from minecraft_mod_ai.planning_work_graph import _WORK_SURFACE_CONCERNS
+    router = GraphRouter(list(_WORK_SURFACE_CONCERNS))
+    graph = author_feature_work_graph(
+        router, "계절마다 다른 작물을 재배하고 요리하는 모드를 만들어줘.",
+        feature={"requirement_id": "crop", "statement": "Plant seasonal crops",
+                 "implementation_role": "gameplay",
+                 "source_span": {"text": "계절마다 다른 작물을 재배하고 요리하는 모드를 만들어줘."}},
+    )
+    assert router.calls == 1
+    assert sum(sum(counts.values()) for counts in graph.values()) <= (
+        len(mandatory_concerns("gameplay"))
+        + sum(len(refs) for refs in _WORK_SURFACE_CONCERNS.values())
+    )
+    assert sum(sum(counts.values()) for counts in graph.values()) < 35
+    assert graph["integration"]["initialization_order"] == 0
+    assert graph["persistence"]["migration"] == 0
+    assert graph["authority_and_network"]["invalid_packets"] == 0
