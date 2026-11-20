@@ -348,6 +348,10 @@ def preflight_source_runtime_producers(
         job["java_type"] = plan["java_type"]
         job["expression_sha256"] = _digest(plan["expression"])
         job["provenance"] = plan.get("provenance")
+        # Commit the completed source even if its subsequent dependent clock
+        # cannot be found. Never repeat already verified inference after a
+        # restart solely because a downstream producer was unavailable.
+        persist()
         # A cyclic policy is a new static datum; it must have a separate,
         # actually inspected changing game-clock producer before its consumer.
         from .host_clock_schedule import CLOCK_SCHEDULE_CONTRACT
@@ -474,6 +478,9 @@ def verify_producer_preflight(
     }
     if expected != actual or len(expected) != len(graph["jobs"]):
         raise ValueError("SOURCE_PREFLIGHT_CONSUMER_EDGE_DRIFT")
+    shared_types = {}
+    shared_design_values = {}
+    required_clock_owners = set()
     for job in graph["jobs"]:
         if (job.get("status") != "expression_authored_unverified"
                 or job.get("runtime_verified") is not False):
@@ -487,6 +494,26 @@ def verify_producer_preflight(
                 or job.get("java_type") != plan.get("java_type")
                 or job.get("provenance") != plan.get("provenance")):
             raise ValueError("SOURCE_PREFLIGHT_PRODUCER_PLAN_DRIFT")
+        identity = (job["original_requirement_id"], job["source_name"])
+        abi = shared_types.setdefault(identity, plan["java_type"])
+        if abi != plan["java_type"]:
+            raise ValueError("SOURCE_PREFLIGHT_SHARED_SOURCE_ABI_CONFLICT")
+        if job.get("source_class") == "owned_readonly_design_data":
+            receipt = plan.get("design_source_receipt")
+            value_hash = (receipt.get("source_value_sha256")
+                          if isinstance(receipt, Mapping) else None)
+            if not value_hash:
+                if plan.get("provenance") != "bound_canonical_source_value_unverified":
+                    raise ValueError("SOURCE_PREFLIGHT_DESIGN_DATA_RECEIPT_REQUIRED")
+                value_hash = _digest([
+                    plan.get("expression"), plan.get("source_record_ref"),
+                ])
+            prior_value = shared_design_values.setdefault(identity, value_hash)
+            if prior_value != value_hash:
+                raise ValueError("SOURCE_PREFLIGHT_SHARED_SOURCE_VALUE_CONFLICT")
+        from .host_clock_schedule import CLOCK_SCHEDULE_CONTRACT
+        if plan.get("source_contract") == CLOCK_SCHEDULE_CONTRACT:
+            required_clock_owners.add(job["consumer_behavior_id"])
 
     derived = graph.get("derived_clock_jobs", [])
     if not isinstance(derived, list):
@@ -515,3 +542,5 @@ def verify_producer_preflight(
                 or job.get("expression_sha256") !=
                     _digest(value["expression"])):
             raise ValueError("SOURCE_PREFLIGHT_DERIVED_CLOCK_PLAN_DRIFT")
+    if checked_clock_owners != required_clock_owners:
+        raise ValueError("SOURCE_PREFLIGHT_DERIVED_CLOCK_COVERAGE_MISSING")
