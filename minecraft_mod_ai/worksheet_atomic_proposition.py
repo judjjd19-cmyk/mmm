@@ -25,8 +25,22 @@ _TRAILING_CONNECTIVES = frozenset({
     "is", "are", "was", "were", "a", "an", "the", "to", "of", "by",
 })
 
+# The host owns structural roles in its existing canonical record schema.
+# These roles do not depend on the user's prompt or on model-chosen prose.
+# In an interface record, the consumer receives input and the producer
+# provides output. Descriptive text must not silently assign a port to a
+# different module. Other record families retain their own source scope.
+_ATOM_SUBJECT_BINDINGS = {
+    ("integration", "module_interfaces", "input"): "consumer",
+    ("integration", "module_interfaces", "output"): "producer",
+}
 
-def atomic_proposition_schema(anchors: Sequence[str]) -> dict[str, Any]:
+
+def atomic_proposition_schema(
+    anchors: Sequence[str], *,
+    bound_subject: str | None = None,
+    bound_basis: str | None = None,
+) -> dict[str, Any]:
     """Prove a provenance *reference*, and constrain three small text atoms.
 
     The reference is a host-owned existing field key, not a model-supplied
@@ -36,6 +50,14 @@ def atomic_proposition_schema(anchors: Sequence[str]) -> dict[str, Any]:
     allowed = tuple(dict.fromkeys(str(x) for x in anchors if str(x)))
     if not allowed:
         allowed = ("original_user_source",)
+    if bound_basis is not None:
+        if bound_basis not in allowed:
+            raise ValueError("WORKSHEET_ATOM_BOUND_BASIS_MISSING")
+        allowed = (bound_basis,)
+    if bound_subject is not None and (
+        not bound_subject or len(bound_subject) > _ATOM_CAPS["subject"]
+    ):
+        raise ValueError("WORKSHEET_ATOM_BOUND_SUBJECT_UNREPRESENTABLE")
     schema = {
         "type": "object",
         "properties": {
@@ -48,6 +70,8 @@ def atomic_proposition_schema(anchors: Sequence[str]) -> dict[str, Any]:
         "required": ["basis", *_ATOM_CAPS],
         "additionalProperties": False,
     }
+    if bound_subject is not None:
+        schema["properties"]["subject"]["enum"] = [bound_subject]
     from .model_output_atomicity_contract import (
         assert_atomic_model_schema, effective_structured_output_token_ceiling,
     )
@@ -62,10 +86,12 @@ def render_atomic_proposition(
     response: Any, schema: Mapping[str, Any],
     canonical_field: Mapping[str, Any],
 ) -> str | None:
-    """Return a canonical scalar only when every authored atom is closed.
+    """Validate and render an entire relation, not three independent sentences.
 
-    The model cannot hide a trailing truncated thought in a long free-form
-    string. Never append an arbitrary source tail or silently clip a field.
+    A relation may legitimately end in 'to', 'of', 'if', or a copula because
+    the object completes its grammar. Independently rejecting that connector
+    falsely invalidates complete records. Require a closed subject/object
+    and a host-owned canonical scalar without silently clipping content.
     """
     if not isinstance(response, Mapping):
         return None
@@ -79,19 +105,20 @@ def render_atomic_proposition(
         value = response[name]
         if not isinstance(value, str) or value != value.strip() or not value:
             return None
-        if len(value) >= cap - 3:
+        # The JSON decoder already enforces maxLength. A field exactly at the
+        # hard decoder cap is still suspicious, but near-cap is not proof of
+        # truncation. Do not invent a three-character safety margin.
+        if len(value) == cap:
             return None
         if value.endswith((",", ":", ";", "-", "/", "(", "[", "{", "\\")):
             return None
         last = value.rstrip(".!?。！？").rsplit(None, 1)[-1].casefold()
-        dangling = last in _TRAILING_CONNECTIVES
-        if name == "relation" and last in {"is", "are", "was", "were"}:
-            # Copulas are complete relations between the subject and object.
-            dangling = False
-        if (dangling
+        if (name != "relation" and last in _TRAILING_CONNECTIVES
                 or value.casefold() in _UNAUTHORED_TEXT
                 or _is_model_protocol_contamination(value)):
             return None
+        # Only the final object must close a proposition. A relation is
+        # deliberately open at its right edge because its object follows.
         pieces.append(value.rstrip(".!?。！？"))
     candidate = " ".join(pieces)
     if not candidate.endswith((".", "!", "?", "。", "！", "？")):
@@ -172,6 +199,18 @@ def render_semantic_evidence(
         f"feature/{request.section}/{concern}"
     )
     anchors = list(siblings) or ["original_user_source"]
+    role = _ATOM_SUBJECT_BINDINGS.get((request.section, concern, field))
+    bound_subject = None
+    if role is not None:
+        # Host row shape supplies these edges. If the model clipped or omitted
+        # the owner we must rebuild the record, not hallucinate a new port.
+        value = siblings.get(role)
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(
+                "WORKSHEET_ATOM_INTERFACE_OWNER_UNPROVEN: "
+                + request.section + "." + concern + "." + field
+            )
+        bound_subject = value
     evidence = {
         "original_user_source": original_source,
         "active_feature_statement": statement,
@@ -185,7 +224,9 @@ def render_semantic_evidence(
         "concern_task": template.get("task", ""),
         "concern_rules": template.get("rules", ()),
     }
-    return evidence, atomic_proposition_schema(anchors)
+    return evidence, atomic_proposition_schema(
+        anchors, bound_subject=bound_subject, bound_basis=role,
+    )
 
 
 def generate_atomic_semantic_field(
