@@ -239,7 +239,7 @@ def pack_section_concerns(
             )
             bounded_fields = dynamic["properties"][concern_name]["items"]["properties"]
             under_capacity = any(
-                semantic_field_kind(key, concern_name, name) == "prose"
+                semantic_field_kind(key, concern_name, name) in {"prose", "symbolic"}
                 and field.get("type") == "string"
                 and isinstance(field.get("maxLength"), int)
                 and isinstance(record_field_schema(
@@ -381,7 +381,7 @@ def worksheet_adaptive_semantic_page_schema(
     from .worksheet_field_semantics import semantic_field_kind
     eligible = [
         field for field, entry in limited.items()
-        if (semantic_field_kind(section, concern, field) == "prose"
+        if (semantic_field_kind(section, concern, field) in {"prose", "symbolic"}
             and entry.get("type") == "string"
             and full[field].get("type") == "string"
             and not any(tag in entry or tag in full[field]

@@ -50,7 +50,7 @@ def full_concern_transport_schema(
             # instruction. Allow canonical prose when the exact whole-row
             # decoder proof fits; never widen enums, IDs or ABI patterns.
             from .worksheet_field_semantics import semantic_field_kind
-            if (semantic_field_kind(section, concern, name) == "prose"
+            if (semantic_field_kind(section, concern, name) in {"prose", "symbolic"}
                     and contract.get("type") == "string"
                     and full.get("type") == "string"
                     and not any(key in contract for key in (
