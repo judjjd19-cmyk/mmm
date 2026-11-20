@@ -96,8 +96,6 @@ def semantic_field_kind(section: str, concern: str, field: str) -> str:
     Literal does not mean 'source-proven'; it only means converting an exact
     data value into a generic English/Korean sentence is disallowed.
     """
-    if section == "state_model":
-        return "typed"
     if section not in DETAIL_RECORDS or concern not in DETAIL_RECORDS[section]:
         raise ValueError(
             "WORKSHEET_FIELD_ROLE_UNKNOWN_CONCERN: " + section + "." + concern
@@ -106,6 +104,18 @@ def semantic_field_kind(section: str, concern: str, field: str) -> str:
         raise ValueError(
             "WORKSHEET_FIELD_ROLE_UNKNOWN_FIELD: " + section + "." + concern
             + "." + field
+        )
+    if section == "state_model":
+        # State IR expressions/mutations and exact variables remain typed.
+        # Only these two canonical free-text descriptions may use the
+        # full 512-character decoder surface and closure validation.
+        return (
+            "prose"
+            if (concern, field) in {
+                ("invariants", "enforcement"),
+                ("concurrency", "reentrancy_rule"),
+            }
+            else "typed"
         )
     from .planning_detail_slots import record_field_schema
     contract = record_field_schema(section, concern, field)

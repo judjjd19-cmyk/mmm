@@ -265,6 +265,17 @@ def author_state_semantic_page(
                 semantic_schema = _state_scalar_schema(
                     concern, field, raw_schema, current
                 )
+                from .worksheet_field_semantics import semantic_field_kind
+                if semantic_field_kind("state_model", concern, field) == "prose":
+                    from .planning_detail_slots import record_field_schema
+                    # Scalar state prose is not executable typed IR. The old
+                    # planner page exposed 160 characters even though storage
+                    # allows 512, and accepted '... recipes by ' as finished
+                    # enforcement. Expand only an explicitly prose field to
+                    # the ORIGINAL canonical 512 limit before model inference.
+                    semantic_schema = record_field_schema(
+                        "state_model", concern, field,
+                    )
                 projected_properties[field] = semantic_schema
                 transport_schema = _state_scalar_transport_schema(
                     concern, field, semantic_schema
@@ -352,6 +363,22 @@ def author_state_semantic_page(
                     raise ValueError(
                         f"STATE_SEMANTIC_FIELD_INVALID: {concern}[{index}].{field}: {detail}"
                     )
+                from .worksheet_field_semantics import semantic_field_kind
+                if (semantic_field_kind("state_model", concern, field) == "prose"
+                        and isinstance(value, str)):
+                    from .worksheet_semantic_completion import (
+                        _is_closed_reauthored_prose,
+                    )
+                    from .authored_structured_design import (
+                        _is_model_protocol_contamination,
+                    )
+                    cap = projected_properties[field].get("maxLength", 512)
+                    if (not _is_closed_reauthored_prose(value, cap)
+                            or _is_model_protocol_contamination(value)):
+                        raise ValueError(
+                            "STATE_SEMANTIC_PROSE_INCOMPLETE: "
+                            + concern + "[" + str(index) + "]." + field
+                        )
                 if concern == "variables" and field == "name":
                     value = _canonical_state_variable_name(
                         str(value).strip(),
@@ -384,16 +411,23 @@ def author_state_semantic_page(
             row = author_fields(requested, fixed)
         except Exception as exc:
             boundary = completion_boundary_error(exc)
-            if boundary is None or boundary.kind != OUTPUT_EXHAUSTED:
+            incomplete_prose = (
+                isinstance(exc, ValueError)
+                and str(exc).startswith("STATE_SEMANTIC_PROSE_INCOMPLETE:")
+            )
+            if not incomplete_prose and (
+                    boundary is None or boundary.kind != OUTPUT_EXHAUSTED):
                 raise
             if len(requested) == 1:
                 if on_additional_call is not None:
                     on_additional_call()
                 print(
-                    f"STATE_SCALAR_OUTPUT_EXHAUSTED: one bounded transport "
-                    f"retry for {concern}[{index}].{requested[0]}",
+                    f"STATE_SCALAR_REAUTHOR: one bounded semantic recovery "
+                    f"for {concern}[{index}].{requested[0]}",
                     flush=True,
                 )
+                # The failed draft is discarded; the host preserves the row
+                # and reauthors the same typed/canonical scalar once only.
                 row = author_fields(
                     requested, fixed, recover_transport=True,
                 )
