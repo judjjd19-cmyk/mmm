@@ -554,3 +554,99 @@ def test_same_sibling_rows_with_identical_target_draft_still_fail_closed():
             row_index=0, row_count=2, record=row, all_rows=[row, row],
             original_source="Implement farming and cooking.",
         )
+
+def test_atomic_mutation_33rd_run_is_a_prose_role_with_bounded_edits():
+    from minecraft_mod_ai.worksheet_field_semantics import semantic_field_kind
+    from minecraft_mod_ai.worksheet_mutation_effects import (
+        mutation_edits_schema, render_mutation_edits,
+    )
+    assert semantic_field_kind("algorithm", "atomic_mutations", "mutations") == "prose"
+    schema = mutation_edits_schema()
+    canonical = {"type": "string", "minLength": 1, "maxLength": 512}
+    result = render_mutation_edits({
+        "basis": "original_user_source",
+        "edits": [
+            {"target": "seasonal crop roster", "change": "unlock crops for the current season"},
+            {"target": "farm plot state", "change": "reject planting crops outside the active season"},
+            {"target": "harvest inventory", "change": "add harvested in-season crops"},
+            {"target": "cooking recipes", "change": "enable recipes using the current crops"},
+        ],
+    }, schema, canonical)
+    assert result == (
+        "seasonal crop roster: unlock crops for the current season; "
+        "farm plot state: reject planting crops outside the active season; "
+        "harvest inventory: add harvested in-season crops; "
+        "cooking recipes: enable recipes using the current crops."
+    )
+    assert render_mutation_edits({
+        "basis": "original_user_source",
+        "edits": [{"target": "inventory", "change": "A" * 68}],
+    }, schema, canonical) is None
+    assert render_mutation_edits({
+        "basis": "original_user_source",
+        "edits": [
+            {"target": "inventory", "change": "update saved items"},
+            {"target": "inventory", "change": "update saved items"},
+        ],
+    }, schema, canonical) is None
+
+
+def test_real_33rd_run_truncated_atomic_mutations_reauthors_all_state_edits(
+    monkeypatch,
+):
+    import json
+    from copy import deepcopy
+    from minecraft_mod_ai import fixed_template_generation
+    from minecraft_mod_ai.worksheet_atomic_chunker import WorksheetConcernChunk
+    from minecraft_mod_ai.worksheet_semantic_completion import (
+        complete_saturated_concern_rows,
+    )
+    source = "계절마다 다른 작물을 재배하고 요리하는 모드를 만들어줘."
+    req = SimpleNamespace(
+        section="algorithm",
+        feature={"statement": "Farm seasonal crops.",
+                 "source_span": {"text": source}},
+        prompt=source, budget=None, media_paths=(),
+        router=SimpleNamespace(generate_text=lambda *a, **k: ""),
+    )
+    rows = [{
+        "mutations": ("On entering the farm plot screen, "
+                      "SeasonalCropManager reads active_season and "
+                      "re-evaluates the farm plot inventory: for each "
+                      "stored crop, if crop.season equals ")[:160],
+        "commit": "Reject planting off-season crops after re-evaluation.",
+    }]
+    seen = []
+    def author(_router, _role, messages, *, response_schema, **kwargs):
+        evidence = json.loads(messages[-1]["content"])
+        seen.append(evidence)
+        assert "edits" in response_schema["properties"]
+        return {
+            "basis": "original_user_source",
+            "edits": [
+                {"target": "farmable crops", "change": "refresh availability by season"},
+                {"target": "farm plot inventory", "change": "prevent planting locked crops"},
+                {"target": "harvest", "change": "add seasonally harvested crops"},
+                {"target": "cooking", "change": "make recipes for unlocked crops available"},
+            ],
+        }
+    monkeypatch.setattr(
+        fixed_template_generation, "generate_fixed_template_value", author,
+    )
+    page = WorksheetConcernChunk(
+        ("atomic_mutations",),
+        {"atomic_mutations": ("mutations", "commit")},
+    )
+    outputs = [(1, {"atomic_mutations": deepcopy(rows)})]
+    actual, projected = complete_saturated_concern_rows(
+        req, "atomic_mutations", [(1, page)], rows, outputs,
+        adaptive_transport=True,
+    )
+    assert len(seen) == 1
+    assert len(actual) == 1
+    assert len(actual[0]["mutations"]) > 160
+    assert "farm plot inventory:" in actual[0]["mutations"]
+    assert "cooking:" in actual[0]["mutations"]
+    assert actual[0]["commit"] == rows[0]["commit"]
+    assert projected[0][1]["atomic_mutations"] == actual
+    assert outputs[0][1]["atomic_mutations"] == rows

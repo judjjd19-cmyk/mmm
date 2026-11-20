@@ -250,6 +250,12 @@ def render_semantic_evidence(
             else "source_scoped_proposition"
         ),
     }
+    if (request.section == "algorithm"
+            and concern == "atomic_mutations" and field == "mutations"):
+        # The field contains one or more state edits, not a literal ABI
+        # symbol and not an unlimited narrative. Keep each edit independent.
+        from .worksheet_mutation_effects import mutation_edits_schema
+        return evidence, mutation_edits_schema()
     if causal_anchor:
         from .worksheet_causal_effects import causal_effects_schema
         return evidence, causal_effects_schema(causal_anchor)
@@ -305,7 +311,16 @@ def generate_atomic_semantic_field(
         )
     is_causal = "effects" in schema["properties"]
     is_origin = "kind" in schema["properties"]
+    is_mutation = "edits" in schema["properties"]
     semantic_instruction = (
+        "Author the ATOMIC STATE CHANGES as separate bounded edits. For each "
+        "edit return one concrete target and one complete change to its "
+        "value or availability. Cover every distinct state change required "
+        "by the active feature; do not copy the clipped draft, echo a "
+        "prerequisite design, or replace multiple updates with a generic "
+        "summary. A state edit is not an API, Java symbol or fabricated "
+        "external fact. Return only source-scoped, bounded typed edits."
+        if is_mutation else (
         "The existing guarded condition is already stored in another field. "
         "Author ONLY the resulting state changes, rejections, preserved state "
         "and observable feedback as a list of distinct, SHORT, self-contained "
@@ -363,7 +378,10 @@ def generate_atomic_semantic_field(
                 "WORKSHEET_ATOM_UNRESOLVED: model transport exhausted"
             ) from exc
         raise
-    if is_causal:
+    if is_mutation:
+        from .worksheet_mutation_effects import render_mutation_edits
+        candidate = render_mutation_edits(answer, schema, canonical_field)
+    elif is_causal:
         from .worksheet_causal_effects import render_causal_effects
         anchor = schema["properties"]["basis"]["enum"][0]
         antecedent = evidence["accepted_sibling_candidates"][anchor]
@@ -383,7 +401,8 @@ def generate_atomic_semantic_field(
         raise ValueError(
             "WORKSHEET_ATOM_UNRESOLVED: "
             + (
-                "causal effects incomplete" if is_causal
+                "mutation edits incomplete" if is_mutation
+                else "causal effects incomplete" if is_causal
                 else "value source unresolved" if is_origin
                 else "atom is incomplete"
             )

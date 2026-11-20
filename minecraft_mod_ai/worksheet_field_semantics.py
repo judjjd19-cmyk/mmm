@@ -49,7 +49,7 @@ _PROSE: dict[str, dict[str, str]] = {
         "iterations": "termination work_bound",
         "randomness": "source determinism",
         "edge_cases": "condition result",
-        "atomic_mutations": "commit rollback",
+        "atomic_mutations": "mutations commit rollback",
     },
     "integration": {
         "responsibilities": "contract",

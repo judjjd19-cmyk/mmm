@@ -11,6 +11,7 @@ record_schema:
   properties:
     mutations:
       type: string
+      x-mmm-semantic-role: prose
       minLength: 1
       maxLength: 256
       pattern: '^[^{}\[\]]+$'
