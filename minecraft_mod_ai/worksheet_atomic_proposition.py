@@ -11,6 +11,7 @@ original user request, or claim that a model statement is source-verified.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Mapping, Sequence
 from copy import deepcopy
 from typing import Any
@@ -109,6 +110,11 @@ def render_atomic_proposition(
         # hard decoder cap is still suspicious, but near-cap is not proof of
         # truncation. Do not invent a three-character safety margin.
         if len(value) == cap:
+            return None
+        # Long repeated decoder fill is not a semantic fact. This gate is
+        # independent of field name, prompt, language and the three-character
+        # margin that falsely rejected complete linked relations.
+        if re.search(r"(.)\\1{23,}", value):
             return None
         if value.endswith((",", ":", ";", "-", "/", "(", "[", "{", "\\")):
             return None
