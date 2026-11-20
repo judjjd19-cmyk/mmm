@@ -238,6 +238,9 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                 # Do not certify an old source after a prerequisite change.
                 pass
             else:
+                # A completed compiler-verified source wins over an abandoned
+                # producer-progress snapshot from a crash after publication.
+                source_preflight_path.unlink(missing_ok=True)
                 return saved["source"]
 
         contract, requirement, behavior_rows, prompt, state_access = (
