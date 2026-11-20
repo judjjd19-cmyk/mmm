@@ -71,7 +71,9 @@ def render_atomic_proposition(
         return None
     if not Draft202012Validator(schema).is_valid(response):
         return None
-    from .authored_structured_design import _is_model_protocol_contamination
+    from .authored_structured_design import (
+        _is_model_protocol_contamination, _UNAUTHORED_TEXT,
+    )
     pieces = []
     for name, cap in _ATOM_CAPS.items():
         value = response[name]
@@ -82,7 +84,9 @@ def render_atomic_proposition(
         if value.endswith((",", ":", ";", "-", "/", "(", "[", "{", "\\")):
             return None
         last = value.rstrip(".!?。！？").rsplit(None, 1)[-1].casefold()
-        if last in _TRAILING_CONNECTIVES or _is_model_protocol_contamination(value):
+        if (last in _TRAILING_CONNECTIVES
+                or value.casefold() in _UNAUTHORED_TEXT
+                or _is_model_protocol_contamination(value)):
             return None
         pieces.append(value.rstrip(".!?。！？"))
     candidate = " ".join(pieces)
