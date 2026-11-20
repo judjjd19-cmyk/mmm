@@ -163,311 +163,220 @@ def test_unchanged_source_prefix_must_be_contiguous_not_shared_vocabulary():
         )
 
 
-@pytest.mark.parametrize("source,draft,replacement", [
-    (
-        "계절마다 다른 작물을 재배하고 요리하는 모드를 만들어줘.",
-        "The player opens the farm plot screen while the current in-game "
-        "season is not the season that unlocked the currently selected crop, "
-        "or the selected crop is not ",
-        "Open the farm interface to select a crop appropriate to the season.",
-    ),
-    (
-        "Create a delivery system with delivery history.",
-        "Record every event from each delivery job while the current job is"
-        + " " * 90,
-        "Record the completed delivery in its history.",
-    ),
+
+def _atomic_response(*, basis="original_user_source",
+                     subject="The game server", relation="commits",
+                     object_value="the validated gameplay transaction"):
+    return {
+        "basis": basis, "subject": subject,
+        "relation": relation, "object": object_value,
+    }
+
+
+@pytest.mark.parametrize("source", [
+    "계절마다 다른 작물을 재배하고 요리하는 모드를 만들어줘.",
+    "Create a delivery system with delivery history.",
+    "Implement a world interaction with transaction rollback.",
 ])
-def test_nonverbatim_saturated_prose_reauthors_whole_field(
-    monkeypatch, source, draft, replacement,
+def test_saturated_prose_uses_typed_atomic_representation_for_all_languages(
+    monkeypatch, source,
 ):
     import json
     from minecraft_mod_ai import fixed_template_generation
-
-    # Force a real, schema-constrained planner call on the semantic field.
-    # No prefix matching against the source and no arbitrary tail stitching.
-    draft = draft[:160].ljust(160, " ")
-    assert len(draft) == 160
-    seen = []
+    req = _request()
+    req.feature = {"source_span": {"text": source}}
+    req.router = type("Router", (), {"generate_text": lambda *a, **k: ""})()
+    prior = [{"commit": "A" * 160}]
+    observed = []
     def model(_router, role, messages, *, response_schema, **kwargs):
-        task = json.loads(messages[-1]["content"])
-        seen.append((task, response_schema, kwargs))
-        return {"complete_field": replacement}
+        observed.append((json.loads(messages[-1]["content"]), response_schema))
+        assert role == "planner"
+        assert set(response_schema["properties"]) == {
+            "basis", "subject", "relation", "object",
+        }
+        assert all(
+            response_schema["properties"][field]["maxLength"] < 200
+            for field in ("subject", "relation", "object")
+        )
+        return _atomic_response()
     monkeypatch.setattr(
         fixed_template_generation, "generate_fixed_template_value", model,
     )
-    req = _request()
-    req.router = type("Router", (), {"generate_text": lambda *args, **kwargs: ""})()
-    req.feature = {"source_span": {"text": source}}
-    original = [{"commit": draft}]
     rows, projections = complete_saturated_concern_rows(
-        req, "atomic_mutations", [(0, _page())], original,
-        [(0, {"atomic_mutations": deepcopy(original)})],
+        req, "atomic_mutations", [(0, _page())], prior,
+        [(0, {"atomic_mutations": deepcopy(prior)})],
     )
-    assert len(seen) == 1
-    assert seen[0][0]["original_user_source"] == source
-    assert seen[0][1]["properties"]["complete_field"]["maxLength"] == 512
-    assert rows == [{"commit": replacement}]
+    assert rows == [{"commit": "The game server commits the validated gameplay transaction."}]
     assert projections[0][1]["atomic_mutations"] == rows
-    assert original == [{"commit": draft}]
+    assert observed[0][0]["original_user_source"] == source
+    assert prior == [{"commit": "A" * 160}]
+    assert len(observed) == 1
 
 
-def test_saturated_paraphrase_fails_closed_without_model():
-    req = _request()
-    draft = "A" * 160
+def test_saturated_model_draft_fails_closed_without_router():
     with pytest.raises(ValueError, match="REAUTHOR_MODEL_UNAVAILABLE"):
         complete_saturated_concern_rows(
-            req, "atomic_mutations", [(0, _page())],
-            [{"commit": draft}],
-            [(0, {"atomic_mutations": [{"commit": draft}]})],
+            _request(), "atomic_mutations", [(0, _page())],
+            [{"commit": "A" * 160}],
+            [(0, {"atomic_mutations": [{"commit": "A" * 160}]})],
         )
 
 
-def test_reauthored_tail_or_incomplete_sentence_cannot_be_published(monkeypatch):
+@pytest.mark.parametrize("bad_atom", [
+    {"basis": "original_user_source", "subject": "Player",
+     "relation": "commits", "object": "the change because"},
+    {"basis": "original_user_source", "subject": "Player",
+     "relation": "commits", "object": "B" * 160},
+    {"basis": "original_user_source", "subject": "TODO",
+     "relation": "commits", "object": "a change"},
+    {"basis": "original_user_source", "subject": "Player",
+     "relation": "commits", "object": "C" * 508},
+    {"basis": "invented_provenance", "subject": "Player",
+     "relation": "commits", "object": "a change"},
+])
+def test_invalid_atomic_response_never_enters_checkpoint(
+    monkeypatch, bad_atom,
+):
     from minecraft_mod_ai import fixed_template_generation
     req = _request()
-    req.router = object()
-    prefix = "A" * 160
-    responses = iter([
-        {"complete_field": prefix},
-        {"clauses": ["Incomplete output because"]},
-    ])
+    req.router = type("Router", (), {"generate_text": lambda *a, **k: ""})()
+    original = [{"commit": "A" * 160}]
+    checkpoint = [(2, {"atomic_mutations": deepcopy(original)})]
     monkeypatch.setattr(
         fixed_template_generation, "generate_fixed_template_value",
-        lambda *args, **kwargs: next(responses),
+        lambda *a, **k: bad_atom,
     )
-    req.router = type("Router", (), {"generate_text": lambda *a: ""})()
-    with pytest.raises(ValueError, match="REAUTHOR_UNRESOLVED"):
+    with pytest.raises(ValueError, match="WORKSHEET_ATOM_UNRESOLVED"):
         complete_saturated_concern_rows(
-            req, "atomic_mutations", [(0, _page())],
-            [{"commit": prefix}],
-            [(0, {"atomic_mutations": [{"commit": prefix}]})],
+            req, "atomic_mutations", [(2, _page())],
+            original, checkpoint,
         )
+    assert original == [{"commit": "A" * 160}]
+    assert checkpoint == [(2, {"atomic_mutations": [{"commit": "A" * 160}]})]
 
 
-def test_reauthor_preserves_sibling_field_and_checkpoint_transaction(monkeypatch):
-    from minecraft_mod_ai import fixed_template_generation
-    import json
-    req = _request()
-    req.router = type("Router", (), {"generate_text": lambda *a: ""})()
-    req.feature = {"source_span": {"text": "Build a simple mod with one user action."}}
-    prefix = "An action with a precondition" + " " * 132
-    prefix = prefix[:160]
-    old = [{"commit": prefix, "rollback": "Restore the prior state."}]
-    observed = []
-    def model(_router, _role, messages, *, response_schema, **kwargs):
-        task = json.loads(messages[-1]["content"])
-        observed.append(task["sibling_fields"])
-        return {"complete_field": "Perform the action on the validated server owner."}
-    monkeypatch.setattr(
-        fixed_template_generation, "generate_fixed_template_value", model,
-    )
-    from minecraft_mod_ai.worksheet_atomic_chunker import WorksheetConcernChunk
-    page = WorksheetConcernChunk(("atomic_mutations",), {
-        "atomic_mutations": ("commit", "rollback")})
-    result, projected = complete_saturated_concern_rows(
-        req, "atomic_mutations", [(1,page)],
-        old, [(1,{"atomic_mutations":deepcopy(old)})])
-    assert observed == [{"rollback": "Restore the prior state."}]
-    assert result[0]["rollback"] == "Restore the prior state."
-    assert projected[0][1]["atomic_mutations"] == result
-    assert old[0]["commit"] == prefix
-
-
-
-def test_reauthor_switches_to_complete_atomic_clauses_without_tail_splice(
+def test_accepted_sibling_identity_is_preserved_and_not_source_authority(
     monkeypatch,
 ):
     import json
     from minecraft_mod_ai import fixed_template_generation
-
     req = _request()
-    req.feature = {"source_span": {"text": "Build an inventory interaction with rollback."}}
-    req.router = type("Router", (), {"generate_text": lambda *args, **kw: ""})()
-    draft = "A" * 160
-    schemas = []
+    req.router = type("Router", (), {"generate_text": lambda *a, **k: ""})()
+    req.feature = {
+        "source_span": {"text": "Implement a mod with one user action."},
+    }
+    prior = [{"commit": "A" * 160, "rollback": "Restore prior state."}]
+    seen = []
     def model(_router, _role, messages, *, response_schema, **kwargs):
-        schemas.append(response_schema)
-        if len(schemas) == 1:
-            return {"complete_field": draft}
-        return {"clauses": [
-            "Verify that the inventory transaction is permitted.",
-            "Commit the change or restore the previous inventory.",
-        ]}
+        evidence = json.loads(messages[-1]["content"])
+        seen.append(evidence)
+        return _atomic_response(
+            basis="rollback", subject="The server",
+            relation="validates", object_value="the pending mutation",
+        )
     monkeypatch.setattr(
         fixed_template_generation, "generate_fixed_template_value", model,
+    )
+    page = WorksheetConcernChunk(
+        ("atomic_mutations",),
+        {"atomic_mutations": ("commit", "rollback")},
     )
     rows, projections = complete_saturated_concern_rows(
-        req, "atomic_mutations", [(1, _page())],
-        [{"commit": draft}],
-        [(1, {"atomic_mutations": [{"commit": draft}]})],
+        req, "atomic_mutations", [(3, page)], prior,
+        [(3, {"atomic_mutations": deepcopy(prior)})],
     )
-    assert len(schemas) == 2
-    assert "clauses" in schemas[1]["properties"]
-    assert rows[0]["commit"] == (
-        "Verify that the inventory transaction is permitted. "
-        "Commit the change or restore the previous inventory."
-    )
+    assert rows[0]["rollback"] == "Restore prior state."
+    assert rows[0]["commit"] == "The server validates the pending mutation."
     assert projections[0][1]["atomic_mutations"] == rows
+    assert seen[0]["accepted_sibling_candidates"] == {
+        "rollback": "Restore prior state.",
+    }
+    assert seen[0]["original_user_source"] == "Implement a mod with one user action."
 
 
-def test_atomic_clauses_cannot_evade_canonical_field_length(monkeypatch):
+def test_original_source_is_required_for_atom_authoring(monkeypatch):
     from minecraft_mod_ai import fixed_template_generation
     req = _request()
-    req.router = type("Router", (), {"generate_text": lambda *a: ""})()
-    prefix = "A" * 160
-    def model(_router, _role, _messages, *, response_schema, **kwargs):
-        if "clauses" in response_schema["properties"]:
-            return {"clauses": ["B" * 158 + str(i) + "." for i in range(4)]}
-        return {"complete_field": prefix}
-    monkeypatch.setattr(
-        fixed_template_generation, "generate_fixed_template_value", model,
-    )
-    with pytest.raises(ValueError, match="REAUTHOR_UNRESOLVED"):
-        complete_saturated_concern_rows(
-            req, "atomic_mutations", [(1, _page())],
-            [{"commit": prefix}],
-            [(1, {"atomic_mutations": [{"commit": prefix}]})],
-        )
-
-
-
-def test_model_summary_without_original_span_never_becomes_source_authority(
-    monkeypatch,
-):
-    from minecraft_mod_ai import fixed_template_generation
-    req = _request()
-    req.feature = {"statement": "A model-generated feature summary."}
-    req.router = type("Router", (), {"generate_text": lambda *a: ""})()
+    req.feature = {"statement": "A model-generated summary without a source."}
+    req.router = type("Router", (), {"generate_text": lambda *a, **k: ""})()
     monkeypatch.setattr(
         fixed_template_generation, "generate_fixed_template_value",
-        lambda *a, **kw: (_ for _ in ()).throw(
-            AssertionError("No original source authority")),
+        lambda *a, **k: (_ for _ in ()).throw(
+            AssertionError("Absent source may not call the model")),
     )
-    prefix = "A" * 160
     with pytest.raises(ValueError, match="ORIGINAL_SOURCE_REQUIRED"):
         complete_saturated_concern_rows(
             req, "atomic_mutations", [(0, _page())],
-            [{"commit": prefix}],
-            [(0, {"atomic_mutations": [{"commit": prefix}]})],
+            [{"commit": "A" * 160}],
+            [(0, {"atomic_mutations": [{"commit": "A" * 160}]})],
         )
 
 
-def test_context_exhausted_full_field_switches_to_atomic_clauses(monkeypatch):
+def test_model_context_exhaustion_fails_closed_without_same_shape_retry(
+    monkeypatch,
+):
     from minecraft_mod_ai import fixed_template_generation
     from minecraft_mod_ai.llama_finish_reason_contract import (
         CONTEXT_PRESSURE, LlamaCompletionBoundaryError,
     )
     req = _request()
-    req.router = type("Router", (), {"generate_text": lambda *a: ""})()
-    req.feature = {"source_span": {"text": "Build a transaction with rollback."}}
+    req.router = type("Router", (), {"generate_text": lambda *a, **k: ""})()
     seen = []
-    def model(_router, _role, _messages, *, response_schema, **kwargs):
-        seen.append(list(response_schema["properties"]))
-        if len(seen) == 1:
-            raise LlamaCompletionBoundaryError(
-                "Model context exhausted", kind=CONTEXT_PRESSURE,
-            )
-        return {"clauses": [
-            "Check the transaction precondition.",
-            "Commit or roll back atomically.",
-        ]}
+    def model(*a, **kwargs):
+        seen.append(tuple(kwargs["response_schema"]["properties"]))
+        raise LlamaCompletionBoundaryError(
+            "context unavailable", kind=CONTEXT_PRESSURE,
+        )
     monkeypatch.setattr(
         fixed_template_generation, "generate_fixed_template_value", model,
     )
-    prefix = "A" * 160
-    rows, _projections = complete_saturated_concern_rows(
-        req, "atomic_mutations", [(0, _page())],
-        [{"commit": prefix}],
-        [(0, {"atomic_mutations": [{"commit": prefix}]})],
-    )
-    assert seen == [["complete_field"], ["clauses"]]
-    assert rows[0]["commit"] == (
-        "Check the transaction precondition. Commit or roll back atomically."
-    )
-
-
-
-@pytest.mark.parametrize("source,tail", [
-    (
-        "계절마다 다른 작물을 재배하고 요리하는 모드를 만들어줘.",
-        " farmable in the current season, and the player selects an eligible crop.",
-    ),
-    (
-        "Implement deliveries where jobs can be accepted, rejected and tracked.",
-        " ready for a verified commit in the job journal.",
-    ),
-])
-def test_reauthored_full_field_may_share_bounded_draft_prefix(
-    monkeypatch, source, tail,
-):
-    from minecraft_mod_ai import fixed_template_generation
-
-    req = _request()
-    req.feature = {"source_span": {"text": source}}
-    req.router = type("Router", (), {"generate_text": lambda *a: ""})()
-    prefix = (
-        "The player opens the relevant game interaction while the active "
-        "state has not yet been committed, or the selected item is not"
-    ).ljust(160)
-    whole_field = prefix + tail
-    assert len(prefix) == 160
-    assert len(whole_field) < 512
-    seen = []
-    def model(_router, _role, _messages, *, response_schema, **kwargs):
-        seen.append(response_schema)
-        return {"complete_field": whole_field}
-    monkeypatch.setattr(
-        fixed_template_generation, "generate_fixed_template_value", model,
-    )
-    rows, pages = complete_saturated_concern_rows(
-        req, "atomic_mutations", [(0, _page())],
-        [{"commit": prefix}],
-        [(0, {"atomic_mutations": [{"commit": prefix}]})],
-    )
+    with pytest.raises(ValueError, match="model transport exhausted"):
+        complete_saturated_concern_rows(
+            req, "atomic_mutations", [(0, _page())],
+            [{"commit": "A" * 160}],
+            [(0, {"atomic_mutations": [{"commit": "A" * 160}]})],
+        )
     assert len(seen) == 1
-    assert rows == [{"commit": whole_field}]
-    assert pages[0][1]["atomic_mutations"] == rows
 
 
-def test_reauthored_predicate_does_not_require_terminal_period(monkeypatch):
+def test_model_can_reuse_draft_words_without_host_tail_splicing(monkeypatch):
     from minecraft_mod_ai import fixed_template_generation
     req = _request()
-    req.router = type("Router", (), {"generate_text": lambda *a: ""})()
-    draft = "A" * 160
-    candidate = "player is active and the associated delivery remains uncommitted"
+    req.router = type("Router", (), {"generate_text": lambda *a, **k: ""})()
+    prior = "The game server commits" + " " * 137
+    prior = prior[:160].ljust(160)
     monkeypatch.setattr(
         fixed_template_generation, "generate_fixed_template_value",
-        lambda *args, **kwargs: {"complete_field": candidate},
+        lambda *a, **k: _atomic_response(
+            subject="The game server",
+            relation="commits",
+            object_value="the source-owned transaction",
+        ),
     )
     rows, _pages = complete_saturated_concern_rows(
         req, "atomic_mutations", [(0, _page())],
-        [{"commit": draft}],
-        [(0, {"atomic_mutations": [{"commit": draft}]})],
+        [{"commit": prior}],
+        [(0, {"atomic_mutations": [{"commit": prior}]})],
     )
-    assert rows[0]["commit"] == candidate
+    assert rows[0]["commit"] == "The game server commits the source-owned transaction."
 
 
-def test_reauthored_dangling_connector_cannot_be_accepted(monkeypatch):
+def test_truncated_connective_is_not_accepted_as_complete_atom(monkeypatch):
     from minecraft_mod_ai import fixed_template_generation
     req = _request()
-    req.router = type("Router", (), {"generate_text": lambda *a: ""})()
-    draft = "A" * 160
-    replies = iter([
-        {"complete_field": "Player can commit changes because"},
-        {"clauses": ["Player can commit changes because"]},
-    ])
+    req.router = type("Router", (), {"generate_text": lambda *a, **k: ""})()
     monkeypatch.setattr(
         fixed_template_generation, "generate_fixed_template_value",
-        lambda *args, **kwargs: next(replies),
+        lambda *a, **k: _atomic_response(
+            object_value="the world state when",
+        ),
     )
-    with pytest.raises(ValueError, match="REAUTHOR_UNRESOLVED"):
+    with pytest.raises(ValueError, match="WORKSHEET_ATOM_UNRESOLVED"):
         complete_saturated_concern_rows(
             req, "atomic_mutations", [(0, _page())],
-            [{"commit": draft}],
-            [(0, {"atomic_mutations": [{"commit": draft}]})],
+            [{"commit": "A" * 160}],
+            [(0, {"atomic_mutations": [{"commit": "A" * 160}]})],
         )
-
 
 
 def test_adaptive_transport_does_not_treat_160_chars_as_a_complete_page():
