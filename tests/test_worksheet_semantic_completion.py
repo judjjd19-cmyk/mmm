@@ -392,7 +392,7 @@ def test_adaptive_transport_does_not_treat_160_chars_as_a_complete_page():
     )
     properties = schema["properties"][concern]["items"]["properties"]
     assert properties["trigger"]["maxLength"] > 160
-    assert properties["owner"]["maxLength"] > 160
+    assert properties["owner"]["maxLength"] == 160
     from minecraft_mod_ai.worksheet_semantic_completion import _needs_completion
     assert not _needs_completion(
         "X" * 160, properties["trigger"],
@@ -656,12 +656,10 @@ def test_real_trace_edge_case_result_uses_one_atomic_outcome_not_prose_retry(
         assert evidence["concern"] == "edge_cases"
         assert evidence["field"] == "result"
         assert evidence["accepted_sibling_candidates"]["condition"] == condition
-        assert "complete_field" not in response_schema["properties"]
-        assert "clauses" not in response_schema["properties"]
-        return _atomic_response(
-            basis="condition", subject="The server",
-            relation="rejects", object_value="the unauthorized state change",
-        )
+        assert set(response_schema["properties"]) == {"basis", "effects"}
+        return {"basis": "condition", "effects": [
+            "The server rejects the unauthorized state change"
+        ]}
     monkeypatch.setattr(
         fixed_template_generation, "generate_fixed_template_value", model,
     )

@@ -153,17 +153,17 @@ def test_atomic_proposition_is_a_single_bounded_model_call(monkeypatch):
         budget=SimpleNamespace(consume=lambda _s: None),
         media_paths=(),
     )
-    prior = {"condition": "The requested action is allowed."}
+    prior = {"seed_owner": "The requested action is owned by the server."}
     calls = []
     def generate(*args, **kwargs):
         calls.append(kwargs["response_schema"])
-        return _atom(basis="condition")
+        return _atom(basis="seed_owner")
     monkeypatch.setattr(
         fixed_template_generation, "generate_fixed_template_value",
         generate,
     )
     value = generate_atomic_semantic_field(
-        req, concern="edge_cases", field="result", row_index=0,
+        req, concern="randomness", field="source", row_index=0,
         row_count=1, record=prior, all_rows=[prior],
         canonical_field={"type": "string", "minLength": 1, "maxLength": 512},
         original_source="Implement a world interaction.",
@@ -370,7 +370,8 @@ def test_other_concerns_are_not_forced_into_interface_subject_roles():
         row_count=1, record=row, all_rows=[row],
         original_source="Reject invalid operations.",
     )
-    assert "enum" not in schema["properties"]["subject"]
+    assert "subject" not in schema["properties"]
+    assert "effects" in schema["properties"]
     assert schema["properties"]["basis"]["enum"] == ["condition"]
 
 

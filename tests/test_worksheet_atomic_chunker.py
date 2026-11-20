@@ -471,7 +471,11 @@ def test_adaptive_prose_uses_remaining_page_capacity_without_widening_contract(
             assert b == 160
             assert b <= w <= c
             if count == 1:
-                assert w > b
+                from minecraft_mod_ai.worksheet_field_semantics import semantic_field_kind
+                if semantic_field_kind(section, concern, field) == "prose":
+                    assert w > b
+                else:
+                    assert w == b
         assert effective_structured_output_token_ceiling(
             widened, absolute_ceiling=PLANNER_RECORD_PAGE_OUTPUT_TOKEN_CEILING,
         ) <= PLANNER_RECORD_PAGE_OUTPUT_TOKEN_CEILING

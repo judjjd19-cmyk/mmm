@@ -237,7 +237,7 @@ def test_actual_authored_page_model_receives_adaptive_full_prose_schema():
             record = schema["properties"]["entry_conditions"]
             columns = record["items"]["properties"]
             assert columns["trigger"]["maxLength"] > 160
-            assert columns["owner"]["maxLength"] > 160
+            assert columns["owner"]["maxLength"] == 160
             return json.dumps({"entry_conditions": [{
                 "trigger": "The player starts a permitted inventory operation",
                 "owner": "The authoritative game server",
