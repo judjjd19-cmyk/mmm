@@ -318,7 +318,7 @@ def test_atomic_clauses_cannot_evade_canonical_field_length(monkeypatch):
     prefix = "A" * 160
     def model(_router, _role, _messages, *, response_schema, **kwargs):
         if "clauses" in response_schema["properties"]:
-            return {"clauses": ["B" * 159 + "."] * 4}
+            return {"clauses": ["B" * 158 + str(i) + "." for i in range(4)]}
         return {"complete_field": prefix}
     monkeypatch.setattr(
         fixed_template_generation, "generate_fixed_template_value", model,
