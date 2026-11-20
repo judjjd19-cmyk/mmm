@@ -653,7 +653,7 @@ def _reconcile_duplicate_concern_continuation(
                 flush=True,
             )
         return None
-    from .request_scope import _source_quote_bounds
+    from .source_quote_contract import _source_quote_bounds
     if (
         not source_quote or not missing_action
         or _source_quote_bounds(source, source_quote) is None

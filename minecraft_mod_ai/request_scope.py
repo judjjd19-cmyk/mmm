@@ -16,6 +16,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
+from .source_quote_contract import _source_quote_bounds
 from .fixed_template_generation import generate_fixed_template_value
 from .rag_index import ProjectRAGIndex
 from .task_template_catalog import RUNTIME_TEMPLATE_ROOT
@@ -75,16 +76,6 @@ def _request_chunks(prompt: str, *, limit: int = 768):
                 end = boundary + 1
         yield start, prompt[start:end]
         start = end
-
-
-def _source_quote_bounds(source: str, quote: str) -> tuple[int, int] | None:
-    """Find a verbatim source span allowing only whitespace differences."""
-    words = str(quote).split()
-    if not words:
-        return None
-    pattern = r"\s+".join(re.escape(word) for word in words)
-    match = re.search(pattern, source)
-    return (match.start(), match.end()) if match else None
 
 
 def _identity(row: Mapping[str, Any]) -> tuple[str, str]:
