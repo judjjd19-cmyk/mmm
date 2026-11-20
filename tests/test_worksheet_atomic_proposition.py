@@ -147,23 +147,23 @@ def test_atomic_proposition_is_a_single_bounded_model_call(monkeypatch):
         generate_atomic_semantic_field,
     )
     req = SimpleNamespace(
-        section="algorithm",
+        section="behavior_contract",
         router=SimpleNamespace(generate_text=lambda *_a, **_k: ""),
         feature={"statement": "Describe a valid action."},
         budget=SimpleNamespace(consume=lambda _s: None),
         media_paths=(),
     )
-    prior = {"seed_owner": "The requested action is owned by the server."}
+    prior = {"owner": "The authoritative game server"}
     calls = []
     def generate(*args, **kwargs):
         calls.append(kwargs["response_schema"])
-        return _atom(basis="seed_owner")
+        return _atom(basis="owner")
     monkeypatch.setattr(
         fixed_template_generation, "generate_fixed_template_value",
         generate,
     )
     value = generate_atomic_semantic_field(
-        req, concern="randomness", field="source", row_index=0,
+        req, concern="entry_conditions", field="trigger", row_index=0,
         row_count=1, record=prior, all_rows=[prior],
         canonical_field={"type": "string", "minLength": 1, "maxLength": 512},
         original_source="Implement a world interaction.",
