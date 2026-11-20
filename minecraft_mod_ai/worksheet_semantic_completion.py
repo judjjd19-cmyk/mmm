@@ -117,6 +117,10 @@ def _reauthor_nonverbatim_field(
     )
     from .planning_timing_provenance import invented_numeric_timing_fields
     from .task_template_catalog import load_record_template
+    from .llama_finish_reason_contract import (
+        CONTEXT_PRESSURE, OUTPUT_EXHAUSTED, completion_boundary_error,
+    )
+    from .structured_output import StructuredOutputValidationError
 
     if not original_source.strip():
         raise ValueError("WORKSHEET_SEMANTIC_REAUTHOR_ORIGINAL_SOURCE_REQUIRED")
@@ -176,31 +180,46 @@ def _reauthor_nonverbatim_field(
                 f"structured.{request.section}.semantic_field_reauthor"
             )
         evidence["requested_representation"] = mode
-        answer = generate_fixed_template_value(
-            request.router, "planner", (
-                {"role": "system", "content": (
-                    "Reauthor this incomplete semantic field using the "
-                    "original requirement and fixed sibling fields. The "
-                    "truncated draft is not an accepted source quotation. "
-                    "Generate a complete independent replacement, not an "
-                    "appended tail. In clauses mode, return separate complete "
-                    "sentences in order; the host will assemble and validate "
-                    "them. Do not invent user requirements or verified facts. "
-                    "Return only the schema-constrained response."
-                )},
-                {"role": "user", "content": json.dumps(
-                    evidence, ensure_ascii=False, sort_keys=True, default=str,
-                )},
-            ),
-            response_schema=active_schema,
-            media_paths=getattr(request, "media_paths", ()),
-            enable_tools=False,
-            description="Independently reauthor incomplete worksheet prose.",
-            output_token_ceiling=effective_structured_output_token_ceiling(
-                active_schema, absolute_ceiling=None,
-            ),
-        )
-        Draft202012Validator(active_schema).validate(answer)
+        try:
+            answer = generate_fixed_template_value(
+                request.router, "planner", (
+                    {"role": "system", "content": (
+                        "Reauthor this incomplete semantic field using the "
+                        "original requirement and fixed sibling fields. The "
+                        "truncated draft is not an accepted source quotation. "
+                        "Generate a complete independent replacement, not an "
+                        "appended tail. In clauses mode, return separate complete "
+                        "sentences in order; the host will assemble and validate "
+                        "them. Do not invent user requirements or verified facts. "
+                        "Return only the schema-constrained response."
+                    )},
+                    {"role": "user", "content": json.dumps(
+                        evidence, ensure_ascii=False, sort_keys=True, default=str,
+                    )},
+                ),
+                response_schema=active_schema,
+                media_paths=getattr(request, "media_paths", ()),
+                enable_tools=False,
+                description="Independently reauthor incomplete worksheet prose.",
+                output_token_ceiling=effective_structured_output_token_ceiling(
+                    active_schema, absolute_ceiling=None,
+                ),
+            )
+        except StructuredOutputValidationError:
+            # A failed decoder shape is not an accepted source decision.
+            evidence["previous_repair_rejected"] = "Invalid bounded response"
+            continue
+        except Exception as exc:
+            boundary = completion_boundary_error(exc)
+            if boundary is not None and boundary.kind in {
+                CONTEXT_PRESSURE, OUTPUT_EXHAUSTED,
+            }:
+                evidence["previous_repair_rejected"] = "Transport exhausted"
+                continue
+            raise
+        if not Draft202012Validator(active_schema).is_valid(answer):
+            evidence["previous_repair_rejected"] = "Invalid field schema"
+            continue
         if mode == "complete_field":
             candidate = answer["complete_field"]
         else:
@@ -243,7 +262,12 @@ def _append_source_owned_tail(
             "WORKSHEET_SEMANTIC_FIELD_CANONICAL_CAPACITY_MISSING: "
             + request.section + "." + concern + "." + field
         )
-    source_text = _feature_original_source_text(request.feature) or request.prompt
+    original_span = _feature_original_source_text(request.feature)
+    if request.feature is not None and not original_span:
+        # A model summary cannot stand in for an absent original source span.
+        # A standalone request without a feature wrapper uses its direct prompt.
+        raise ValueError("WORKSHEET_SEMANTIC_ORIGINAL_SOURCE_REQUIRED")
+    source_text = original_span or request.prompt
     if prefix in source_text:
         # An exact user-source substring may be safely restored from bytes.
         # Ambiguous continuations remain unresolved; do not guess one.
