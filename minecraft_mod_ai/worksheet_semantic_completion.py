@@ -97,6 +97,26 @@ def _needs_completion(
             and not value.rstrip().endswith(_END_MARKERS))
 
 
+def _is_closed_reauthored_prose(value: str, canonical_max: int) -> bool:
+    """Reject obvious open output; punctuation is not semantic proof.
+
+    Predicate expressions, identifiers and natural-language descriptions
+    need not end with a full stop. A result that again reaches its true
+    canonical bound is suspect, as are dangling delimiters or connectives.
+    """
+    if not isinstance(value, str) or not value or value != value.strip():
+        return False
+    if len(value) >= canonical_max - 4:
+        return False
+    if value.endswith((",", ":", ";", "-", "/", "(", "[", "{")):
+        return False
+    last = value.rstrip(".!?。！？").rsplit(None, 1)[-1].lower()
+    return last not in {
+        "and", "or", "not", "because", "while", "when", "if",
+        "is", "are", "was", "were", "a", "an", "the", "to", "of", "by",
+    }
+
+
 def _reauthor_nonverbatim_field(
     request: Any, *, concern: str, field: str, row_index: int,
     prefix: str, record: Mapping[str, Any], canonical_field: Mapping[str, Any],
@@ -154,7 +174,7 @@ def _reauthor_nonverbatim_field(
         "sibling_fields": {
             key: value for key, value in record.items() if key != field
         },
-        "rejected_truncated_draft": prefix,
+        "transport_field_length": len(prefix),
         "reason": "model_transport_field_saturation",
     }
     # A bounded two-stage representation repair, not repeated sampling of
@@ -229,10 +249,14 @@ def _reauthor_nonverbatim_field(
                 evidence["previous_repair_rejected"] = "Unfinished or duplicated clause"
                 continue
             candidate = " ".join(parts)
-        # Text-shape closure is a necessary gate, not semantic source proof.
-        # Do not accept a repeated/extended draft or exceed canonical storage.
-        if (candidate != prefix and not candidate.startswith(prefix)
-                and candidate.rstrip().endswith(_END_MARKERS)
+        # A valid whole-field regeneration may naturally share the
+        # original draft's beginning. It is never a host-spliced suffix.
+        # Length, structural closure and source-dependent validation control
+        # acceptance, not character-level similarity to an old model draft.
+        if (candidate != prefix
+                and _is_closed_reauthored_prose(
+                    candidate, field_schema["maxLength"],
+                )
                 and Draft202012Validator(canonical_field).is_valid(candidate)
                 and not invented_numeric_timing_fields(
                     original_source, section=request.section,
@@ -246,6 +270,7 @@ def _reauthor_nonverbatim_field(
     raise ValueError(
         "WORKSHEET_SEMANTIC_REAUTHOR_UNRESOLVED: "
         + request.section + "." + concern + "." + field
+        + " reason=" + str(evidence.get("previous_repair_rejected", "unknown"))
     )
 
 

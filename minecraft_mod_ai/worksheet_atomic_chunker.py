@@ -318,6 +318,97 @@ def worksheet_concern_batch_capacity(
     )
 
 
+
+def worksheet_adaptive_semantic_page_schema(
+    section: str,
+    concerns: Sequence[str],
+    *,
+    record_counts: Mapping[str, int | None],
+) -> dict[str, Any]:
+    """Widen unconstrained prose according to the real bounded page budget.
+
+    A model-facing character limit is not a gameplay-instruction boundary.
+    Preserve enums, patterns, ABI selectors, state IR, arrays and canonical
+    storage; only plain prose strings may use the leftover decoder capacity.
+    The resulting page is still proven to fit the same finite token ceiling.
+    """
+    schema = worksheet_chunk_schema(
+        section, concerns, record_counts=record_counts,
+    )
+    if section == "state_model":
+        return schema
+    canonical = worksheet_chunk_schema(
+        section, concerns, record_counts=record_counts,
+        model_transport=False,
+    )
+    concern = str(concerns[0])
+    limited = schema["properties"][concern]["items"]["properties"]
+    full = canonical["properties"][concern]["items"]["properties"]
+    eligible = [
+        field for field, entry in limited.items()
+        if (entry.get("type") == "string"
+            and full[field].get("type") == "string"
+            and not any(tag in entry or tag in full[field]
+                        for tag in ("enum", "const", "pattern"))
+            and isinstance(entry.get("maxLength"), int)
+            and isinstance(full[field].get("maxLength"), int)
+            and full[field]["maxLength"] > entry["maxLength"])
+    ]
+    if not eligible:
+        return schema
+    initial = {field: limited[field]["maxLength"] for field in eligible}
+    maximum_raise = max(
+        full[field]["maxLength"] - initial[field] for field in eligible
+    )
+
+    def fits(delta: int) -> bool:
+        for field in eligible:
+            limited[field]["maxLength"] = min(
+                full[field]["maxLength"], initial[field] + delta,
+            )
+        try:
+            effective_structured_output_token_ceiling(
+                schema,
+                absolute_ceiling=PLANNER_RECORD_PAGE_OUTPUT_TOKEN_CEILING,
+            )
+        except ValueError:
+            return False
+        return True
+
+    # Expand sibling prose fields fairly rather than starving later columns.
+    lo, hi = 0, maximum_raise
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if fits(mid):
+            lo = mid
+        else:
+            hi = mid - 1
+    fits(lo)
+    # Use any residual capacity, with exact schema proof after every change.
+    for field in eligible:
+        low = limited[field]["maxLength"]
+        high = full[field]["maxLength"]
+        while low < high:
+            mid = (low + high + 1) // 2
+            limited[field]["maxLength"] = mid
+            try:
+                effective_structured_output_token_ceiling(
+                    schema,
+                    absolute_ceiling=PLANNER_RECORD_PAGE_OUTPUT_TOKEN_CEILING,
+                )
+                low = mid
+            except ValueError:
+                high = mid - 1
+        limited[field]["maxLength"] = low
+    assert_atomic_model_schema(
+        schema, surface=f"adaptive worksheet {section}.{concern}",
+    )
+    effective_structured_output_token_ceiling(
+        schema, absolute_ceiling=PLANNER_RECORD_PAGE_OUTPUT_TOKEN_CEILING,
+    )
+    return schema
+
+
 def worksheet_concern_cardinality_schema(
     section: str,
     concern: str,

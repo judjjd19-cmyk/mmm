@@ -913,7 +913,7 @@ def _generate_authored_chunk(
     """Generate exactly one host-bounded concern field page."""
 
     from .worksheet_atomic_chunker import (
-        worksheet_chunk_schema,
+        worksheet_adaptive_semantic_page_schema,
     )
 
     if len(page.concerns) != 1:
@@ -927,11 +927,10 @@ def _generate_authored_chunk(
             f"record count for {page.section}.{concern}"
         )
 
-    schema = worksheet_chunk_schema(
+    schema = worksheet_adaptive_semantic_page_schema(
         page.section,
         page.concerns,
         record_counts=record_counts,
-        state_symbols=state_symbols,
     )
     if (page.section == "state_model" and page.fixed_state_trigger
             and concern in {"updates", "transitions"}):
@@ -1297,7 +1296,7 @@ def _generate_source_gap_targeted_page(
     canonical page and its duplicate identities before accepting anything.
     """
     from .fixed_template_generation import generate_fixed_template_value
-    from .worksheet_atomic_chunker import worksheet_chunk_schema
+    from .worksheet_atomic_chunker import worksheet_adaptive_semantic_page_schema
     from .task_template_catalog import load_record_template
     from .planning_timing_provenance import invented_numeric_timing_fields
 
@@ -1305,9 +1304,8 @@ def _generate_source_gap_targeted_page(
     gap = section_context.get("uncovered_source_action")
     if not isinstance(gap, Mapping) or not str(gap.get("missing_action", "")).strip():
         raise ValueError("AUTHORED_STRUCTURED_GAP_ACTION_REQUIRED")
-    schema = worksheet_chunk_schema(
-        page.section, page.concerns,
-        record_counts=record_counts, state_symbols=state_symbols,
+    schema = worksheet_adaptive_semantic_page_schema(
+        page.section, page.concerns, record_counts=record_counts,
     )
     evidence = {
         "original_feature_request": prompt,
