@@ -198,6 +198,7 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                 derived_plans = json.loads(derived_json)
                 if (saved_source_plan.get("preflight_json") is not None
                         or (spec.get("bindings", {}).get("request_feature_entrypoint")
+                            and isinstance(materialized_proof, dict)
                             and materialized_proof.get("required_manifest") is not None)):
                     from .runtime_producer_preflight import verify_producer_preflight
                     raw_preflight = saved_source_plan.get("preflight_json")

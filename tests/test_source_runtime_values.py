@@ -470,13 +470,14 @@ def test_compile_failure_resume_restores_original_value_obligations_and_graph():
     }
     candidate = candidate_data("public class A {}", "javac-error", original)
     restored_state = {}
+    # Legacy source candidates have no producer-first executable receipt.
+    # Reauthor rather than silently replay an orphaned Java consumer.
     loaded = load_candidate(candidate, restored_state, True)
-    assert loaded["source"] == "public class A {}"
-    assert restored_state["required_runtime_value_producers"] == {
-        "b1": ["assigned_table"]}
-    assert restored_state["runtime_value_source_work_graph"] == previous_graph
-    assert restored_state["runtime_value_producer_plans"] == (
-        original["runtime_value_producer_plans"])
+    assert loaded == {}
+    assert restored_state["engine"] == "host_members"
+    assert "required_runtime_value_producers" not in restored_state
+    assert "runtime_value_source_work_graph" not in restored_state
+    assert "runtime_value_producer_plans" not in restored_state
     stale = dict(candidate)
     del stale["runtime_value_manifest_json"]
     assert load_candidate(stale, {}, True) == {}
