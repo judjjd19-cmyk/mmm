@@ -239,7 +239,12 @@ def test_every_declared_role_maps_to_real_canonical_fields():
                 role = semantic_field_kind(section, concern, field)
                 assert role in {"prose", "literal", "typed"}
                 if section == "state_model":
-                    assert role == "typed"
+                    assert role == (
+                        "prose" if (concern, field) in {
+                            ("invariants", "enforcement"),
+                            ("concurrency", "reentrancy_rule"),
+                        } else "typed"
+                    )
                 count += 1
     assert count >= 200
 

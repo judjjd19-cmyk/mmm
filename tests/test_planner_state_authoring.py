@@ -595,3 +595,110 @@ def test_state_mutation_can_express_three_or_more_atomic_assignments():
         "fuel", "heat", "shield",
     ]
     assert len(coder.calls) == 14
+
+
+
+def _state_field_page_schema(concern, fields):
+    from minecraft_mod_ai.worksheet_atomic_chunker import (
+        WorksheetConcernChunk, worksheet_chunk_schema,
+    )
+    chunk = WorksheetConcernChunk((concern,), {concern: tuple(fields)})
+    return worksheet_chunk_schema(
+        "state_model", chunk, record_counts={concern: 1},
+    )["properties"][concern]["items"]
+
+
+def test_state_invariant_prose_uses_canonical_model_capacity_and_closure():
+    # Reproduces the actual log-23 state.invariants.enforcement text that
+    # previously ended at the hard decoder maxLength of 160 with "by ".
+    bad = (
+        "Reject planting when crop.season != active_season; reject cooking "
+        "when recipe.season != active_season; on season change recompute "
+        "unlocked crops and recipes by "
+    )
+    assert len(bad) == 160
+    valid = (
+        "When a requested operation violates the current authoritative "
+        "state condition, reject the operation, keep all mutable world "
+        "state unchanged, and report the rejected condition to the caller."
+    )
+    assert len(valid) > 160
+    router = StateChoices([
+        {"enforcement": bad},
+        {"enforcement": valid},
+    ])
+    calls = []
+    value = author_state_semantic_page(
+        router, "Implement world-state invariants for a generic mod.",
+        concern="invariants", fields=("enforcement",), count=1,
+        item_schema=_state_field_page_schema(
+            "invariants", ("enforcement",),
+        ),
+        existing_rows=[{}],
+        on_additional_call=lambda: calls.append("semantic_retry"),
+    )
+    assert value == {"invariants": [{"enforcement": valid}]}
+    assert calls == ["semantic_retry"]
+    assert len(router.calls) == 2
+    assert all(
+        call["response_schema"]["properties"]["enforcement"]["maxLength"] == 512
+        for call in router.calls
+    )
+
+
+def test_state_invariant_second_open_draft_fails_without_partial_publication():
+    bad = "The controller recomputes all derived state by "
+    router = StateChoices([{"enforcement": bad}, {"enforcement": bad}])
+    with pytest.raises(ValueError, match="STATE_SEMANTIC_PROSE_INCOMPLETE"):
+        author_state_semantic_page(
+            router, "Implement stable invariants for a generic mod.",
+            concern="invariants", fields=("enforcement",), count=1,
+            item_schema=_state_field_page_schema(
+                "invariants", ("enforcement",),
+            ),
+            existing_rows=[{}],
+        )
+    assert len(router.calls) == 2
+
+
+def test_state_concurrency_prose_widens_without_mutating_literal_owner_fields():
+    long_rule = (
+        "Reject reentrant execution while an authoritative state transaction "
+        "is active, and release ownership only after the previous mutation "
+        "has atomically committed or rolled back."
+    )
+    assert len(long_rule) > 160
+    router = StateChoices([{
+        "entry_path": "state_transaction_listener",
+        "reentrancy_rule": long_rule,
+    }])
+    value = author_state_semantic_page(
+        router, "Ensure state mutation is atomic.",
+        concern="concurrency",
+        fields=("entry_path", "reentrancy_rule"), count=1,
+        item_schema=_state_field_page_schema(
+            "concurrency", ("entry_path", "reentrancy_rule"),
+        ),
+    )
+    schema = router.calls[0]["response_schema"]["properties"]
+    assert schema["entry_path"]["maxLength"] == 160
+    assert schema["reentrancy_rule"]["maxLength"] == 512
+    assert value["concurrency"][0]["reentrancy_rule"] == long_rule
+
+
+def test_state_model_semantic_role_registry_preserves_executable_and_literal_fields():
+    from minecraft_mod_ai.worksheet_field_semantics import semantic_field_kind
+    assert semantic_field_kind("state_model", "invariants", "enforcement") == "prose"
+    assert semantic_field_kind("state_model", "concurrency", "reentrancy_rule") == "prose"
+    for concern, field in [
+        ("invariants", "condition"),
+        ("transitions", "guard"),
+        ("transitions", "mutation"),
+        ("variables", "name"),
+        ("variables", "type"),
+        ("variables", "default"),
+        ("updates", "mutation"),
+        ("cleanup", "action"),
+        ("concurrency", "ownership"),
+    ]:
+        assert semantic_field_kind("state_model", concern, field) == "typed"
