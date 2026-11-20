@@ -178,7 +178,7 @@ def test_cardinality_decision_is_tiny_and_content_free():
         "behavior_contract",
         "actors",
     )
-    assert "Do not author record content" in prompt
+    assert "do not author fields" in prompt
     assert "0 through 4" in prompt
 
 def test_state_variable_name_is_authored_after_semantic_context():
@@ -302,12 +302,14 @@ def test_persistence_missing_default_accepts_and_preserves_empty_list():
     validate_structured_output(
         json.dumps({
             "missing_defaults": [
-                {"field": "unlockable_blueprint_ids", "default": []}
+                {"default": []}
             ]
         }),
         response_format="json",
         response_schema=schema,
     )
+    # Only projected model fields travel in this page. The canonical row's
+    # source field identity is supplied by its separate host-owned page.
     assert_atomic_model_schema(schema, surface="persistence missing_defaults")
 
     canonical = row("persistence")
@@ -344,7 +346,7 @@ def test_merge_rejects_missing_chunk_page():
         merge_worksheet_section_chunks("behavior_contract", supplied_chunks, set())
 
 
-def test_chunk_schema_projects_undeclared_fields_before_merge():
+def test_chunk_schema_rejects_undeclared_fields_before_merge():
     concern_group = pack_section_concerns("behavior_contract")[0]
     schema = worksheet_chunk_schema(
         "behavior_contract",
@@ -367,13 +369,17 @@ def test_chunk_schema_projects_undeclared_fields_before_merge():
         "extra_hallucinated_field": "bad",
     })
 
-    validated = json.loads(
+    # Decoder outputs are strictly closed: silently dropping unknown fields
+    # could hide fabricated requirements and would contradict the source ABI.
+    from minecraft_mod_ai.structured_output import StructuredOutputValidationError
+    with pytest.raises(StructuredOutputValidationError):
         validate_structured_output(
-            output,
-            response_format="json",
-            response_schema=schema,
+            output, response_format="json", response_schema=schema,
         )
-    )
+    validated = json.loads(validate_structured_output(
+        json.dumps({concern: [page_item]}),
+        response_format="json", response_schema=schema,
+    ))
     assert validated == {concern: [page_item]}
 
 
