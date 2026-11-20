@@ -45,6 +45,16 @@ def full_concern_transport_schema(
         full_fields = canonical["properties"][concern]["items"]["properties"]
         for name, original_contract in row["properties"].items():
             contract = deepcopy(original_contract)
+            if (section, concern, name) == (
+                "algorithm", "atomic_mutations", "mutations"
+            ):
+                # Source-author executable-shape state edits on the FIRST pass.
+                # A free 512-char narrative here predictably fills its cap on
+                # real quantized 9B and the subsequent free-prose 'repair'
+                # repeats the same problem. The output adapter below renders
+                # typed edits into the original string storage ABI.
+                from .worksheet_mutation_effects import mutation_edits_schema
+                contract = mutation_edits_schema()
             full = full_fields[name]
             # A short model page is not the storage limit for a semantic
             # instruction. Allow canonical prose when the exact whole-row
@@ -201,6 +211,9 @@ def try_author_full_concern_rows(
             "Do not invent external APIs or verified source evidence. "
             "Every returned row must implement the specified concern rather "
             "than paraphrase an unrelated part of the feature. "
+            "Where a field schema requests typed writes, output the exact "
+            "typed target, operator and operand fields; never a free prose "
+            "description or an invented API. "
             "Return only the schema-constrained object."
         )},
         {"role": "user", "content": json.dumps(
@@ -233,8 +246,32 @@ def try_author_full_concern_rows(
         raise
     Draft202012Validator(schema).validate(answer)
     answer = _normalize_authored_nullable_absence(answer, schema)
+    # Decoder grammar can be stricter than the canonical storage ABI.
+    # Render each typed write transaction BEFORE checking/publishing pages.
+    # Do not downgrade invalid typed writes into a source-owned string.
+    validated_schema = schema
+    if request.section == "algorithm" and concern == "atomic_mutations":
+        from .worksheet_mutation_effects import render_mutation_edits
+        from .planning_detail_slots import record_field_schema
+        validated_schema = deepcopy(schema)
+        canonical_mutations = record_field_schema(
+            "algorithm", "atomic_mutations", "mutations"
+        )
+        for row in answer[concern]:
+            candidate = render_mutation_edits(
+                row["mutations"],
+                schema["properties"][concern]["items"]["properties"]["mutations"],
+                canonical_mutations,
+            )
+            if candidate is None:
+                return None
+            row["mutations"] = candidate
+        validated_schema["properties"][concern]["items"]["properties"][
+            "mutations"
+        ] = canonical_mutations
+        Draft202012Validator(validated_schema).validate(answer)
     missing = (
-        *_unresolved_authored_page(answer, schema, section=request.section,
+        *_unresolved_authored_page(answer, validated_schema, section=request.section,
                                    section_context=context),
         *invented_numeric_timing_fields(
             request.prompt, section=request.section,

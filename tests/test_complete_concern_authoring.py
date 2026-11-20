@@ -410,3 +410,90 @@ def test_protocol_contaminated_canonical_checkpoint_is_rejected_on_replay():
         expected_count=3,
     )
     assert loaded is None
+
+
+
+def test_atomic_mutations_first_pass_is_typed_before_any_textual_storage():
+    """The 35th production trace must not be possible in the full-row decoder."""
+    from minecraft_mod_ai.worksheet_concern_batch_author import (
+        full_concern_transport_schema, try_author_full_concern_rows,
+    )
+    from jsonschema import Draft202012Validator
+
+    class TypedOperationRouter:
+        def __init__(self):
+            self.calls = 0
+
+        def generate_text(self, role, messages, **kwargs):
+            self.calls += 1
+            schema = kwargs["response_schema"]
+            payload = schema["properties"]["atomic_mutations"]["items"]["properties"]
+            mutation = payload["mutations"]
+            assert "edits" in mutation["properties"]
+            assert "change" not in mutation["properties"]["edits"]["items"]["properties"]
+            # Formerly accepted under the first-pass string contract, now
+            # incompatible even with an otherwise valid JSON response.
+            assert not Draft202012Validator(schema).is_valid({
+                "atomic_mutations": [{
+                    "mutations": (
+                        "Define a seasonal crop system in which each season "
+                        "unlocks a fixed, "
+                    ),
+                    "commit": "Commit all related writes together.",
+                    "rollback": "Restore prior state after rejection.",
+                }]
+            })
+            return json.dumps({"atomic_mutations": [{
+                "mutations": {"basis": "original_user_source", "edits": [
+                    {"target": "active_season", "operation": "assign",
+                     "operand": "next_season"},
+                    {"target": "farmable_crops", "operation": "recompute",
+                     "operand": "active_season"},
+                ]},
+                "commit": "Publish all related writes after validation.",
+                "rollback": "Restore the previous state on failure.",
+            }]})
+
+    router = TypedOperationRouter()
+    request = _request(router, "algorithm", "atomic_mutations", 1)
+    pages = [(i, page) for i, page in enumerate(request.chunks, 1)
+             if page[0] == "atomic_mutations"]
+    assert len(pages) >= 2
+    schema = full_concern_transport_schema(
+        "algorithm", "atomic_mutations", pages, record_count=1
+    )
+    assert schema is not None
+    projections = try_author_full_concern_rows(
+        request, "atomic_mutations", pages, record_count=1
+    )
+    assert projections is not None
+    assert router.calls == 1
+    combined = {}
+    for _, page in projections:
+        combined.update(page["atomic_mutations"][0])
+    assert combined["mutations"] == (
+        "active_season: assign next_season; "
+        "farmable_crops: recompute active_season."
+    )
+    assert combined["commit"] == "Publish all related writes after validation."
+    assert combined["rollback"] == "Restore the previous state on failure."
+
+
+def test_atomic_mutations_first_pass_rejects_invented_duplicate_writes():
+    """Typed data that fails semantic shape may not become a checkpoint."""
+    class DuplicateWrites:
+        def generate_text(self, *_args, **kwargs):
+            return json.dumps({"atomic_mutations": [{
+                "mutations": {"basis": "original_user_source", "edits": [
+                    {"target": "count", "operation": "increase", "operand": "one"},
+                    {"target": "count", "operation": "increase", "operand": "one"},
+                ]},
+                "commit": "Commit the increment.",
+                "rollback": "Restore the original count.",
+            }]})
+    request = _request(DuplicateWrites(), "algorithm", "atomic_mutations", 1)
+    pages = [(i, page) for i, page in enumerate(request.chunks, 1)
+             if page[0] == "atomic_mutations"]
+    assert try_author_full_concern_rows(
+        request, "atomic_mutations", pages, record_count=1
+    ) is None
