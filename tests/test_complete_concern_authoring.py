@@ -318,6 +318,10 @@ def test_semantic_protocol_fragments_are_not_accepted_as_canonical_prose(leak):
     assert not design._is_model_protocol_contamination(
         "season_id and crop_registry are both required"
     )
+    assert not design._is_model_protocol_contamination("{}")
+    assert not design._is_model_protocol_contamination("[]")
+    assert design._is_model_protocol_contamination("},{")
+    assert design._is_model_protocol_contamination("]}]}")
 
 
 def test_protocol_contaminated_multirow_page_is_reauthored_before_acceptance():
