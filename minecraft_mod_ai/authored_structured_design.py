@@ -8,6 +8,7 @@ human review and provenance only; executable production consumes the records.
 
 import hashlib
 import json
+import re
 from collections.abc import Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass
@@ -852,6 +853,26 @@ def _state_default_is_explicit_absence(
     return is_explicit_unselected_string_state_default(item, rows[index])
 
 
+
+_MODEL_PROTOCOL_TAG = re.compile(
+    r"</?think(?:\s[^>]*)?>|<\|(?:im_start|im_end|assistant|system|user|"
+    r"fim_prefix|fim_middle|fim_suffix|eot_id)\|>",
+    flags=re.IGNORECASE,
+)
+_SCHEMA_FRAGMENT_ONLY = re.compile(r'^[\s\[\]{}:,;"\x27`]+$')
+
+
+def _is_model_protocol_contamination(value: str) -> bool:
+    """Reject control protocol artifacts inside otherwise schema-valid strings."""
+    if not isinstance(value, str):
+        return False
+    value = value.strip()
+    return bool(value and (
+        _MODEL_PROTOCOL_TAG.search(value)
+        or _SCHEMA_FRAGMENT_ONLY.fullmatch(value)
+    ))
+
+
 def _unresolved_authored_page(
     value: Any,
     schema: Mapping[str, Any],
@@ -897,6 +918,10 @@ def _unresolved_authored_page(
                     section_context=section_context,
                 ):
                     problems.append(f"{concern}[{index}].{field}: unauthored")
+                if isinstance(item, str) and _is_model_protocol_contamination(item):
+                    problems.append(
+                        f"{concern}[{index}].{field}: model protocol contamination"
+                    )
     return tuple(problems)
 
 
