@@ -189,37 +189,76 @@ def run_offline_production_preflight(
             "PRODUCTION_OFFLINE_TEST_FILES_MISSING: " + ", ".join(missing)
         )
     _validate_repository_python_syntax(root)
+    # The earlier 46-file monolithic pytest could exceed 300 seconds even
+    # when every test passed; its outer timeout then reported a misleading
+    # production blocker. Partition by *test module*, preserve the exact
+    # required test set, and verify every JUnit receipt separately.
+    # No skipped module or synthetic green receipt can satisfy this gate.
+    batch_size = 22
+    batches = tuple(
+        tuple(test_paths[offset:offset + batch_size])
+        for offset in range(0, len(test_paths), batch_size)
+    )
+    if not batches or tuple(path for batch in batches for path in batch) != test_paths:
+        raise RuntimeError("PRODUCTION_OFFLINE_PREFLIGHT_BATCH_COVERAGE_DRIFT")
+    passed = skipped = total = 0
     with tempfile.TemporaryDirectory(prefix="mmm-offline-pytest-") as reports_dir:
-        junit = Path(reports_dir) / "results.xml"
-        command = [
-            python_executable, "-m", "pytest", "--noconftest",
-            "-o", "addopts=", "-q", "--junitxml", str(junit), *test_paths,
-        ]
-        try:
-            finished = subprocess.run(
-                command, cwd=root, capture_output=True, text=True,
-                encoding="utf-8", errors="replace",
-                timeout=timeout_seconds, check=False,
-                env={**os.environ, "PYTHONUTF8": "1",
-                     "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
-                     "PYTEST_ADDOPTS": ""},
+        for number, batch in enumerate(batches, 1):
+            junit = Path(reports_dir) / ("results-" + str(number) + ".xml")
+            command = [
+                python_executable, "-m", "pytest", "--noconftest",
+                "-o", "addopts=", "-q", "--junitxml", str(junit), *batch,
+            ]
+            print(
+                "PRODUCTION_OFFLINE_PREFLIGHT: batch_start="
+                + str(number) + "/" + str(len(batches))
+                + " modules=" + str(len(batch)),
+                flush=True,
             )
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            raise RuntimeError(
-                "PRODUCTION_OFFLINE_TESTS_UNAVAILABLE_OR_TIMED_OUT: "
-                + type(exc).__name__
-            ) from exc
-        if finished.returncode:
-            # The final pytest traceback belongs to the LAST failing case.
-            # Previously truncating to 5K concealed every earlier failure,
-            # forcing repeated long Colab setup runs for a single diagnosis.
-            summary = _pytest_failure_summary(junit)
-            tail = (finished.stdout + "\n" + finished.stderr)[-1800:]
-            raise RuntimeError(
-                "PRODUCTION_OFFLINE_TESTS_FAILED: exit="
-                + str(finished.returncode) + "\n" + summary + "\n" + tail
+            try:
+                finished = subprocess.run(
+                    command, cwd=root, capture_output=True, text=True,
+                    encoding="utf-8", errors="replace",
+                    timeout=timeout_seconds, check=False,
+                    env={**os.environ, "PYTHONUTF8": "1",
+                         "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
+                         "PYTEST_ADDOPTS": ""},
+                )
+            except subprocess.TimeoutExpired as exc:
+                raise RuntimeError(
+                    "PRODUCTION_OFFLINE_TESTS_UNAVAILABLE_OR_TIMED_OUT: "
+                    + "TimeoutExpired batch=" + str(number)
+                    + " modules=" + repr(batch)
+                ) from exc
+            except OSError as exc:
+                raise RuntimeError(
+                    "PRODUCTION_OFFLINE_TESTS_UNAVAILABLE_OR_TIMED_OUT: "
+                    + type(exc).__name__ + " batch=" + str(number)
+                    + " modules=" + repr(batch)
+                ) from exc
+            if finished.returncode:
+                summary = _pytest_failure_summary(junit)
+                tail = (finished.stdout + "\n" + finished.stderr)[-1800:]
+                raise RuntimeError(
+                    "PRODUCTION_OFFLINE_TESTS_FAILED: batch="
+                    + str(number) + "/" + str(len(batches))
+                    + " exit=" + str(finished.returncode)
+                    + "\n" + summary + "\n" + tail
+                )
+            batch_passed, batch_skipped, batch_total = _verified_pytest_results(junit)
+            passed += batch_passed
+            skipped += batch_skipped
+            total += batch_total
+            print(
+                "PRODUCTION_OFFLINE_PREFLIGHT: batch_pass="
+                + str(number) + "/" + str(len(batches))
+                + " passed=" + str(batch_passed)
+                + " skipped=" + str(batch_skipped),
+                flush=True,
             )
-        passed, skipped, total = _verified_pytest_results(junit)
+    if passed < 1 or total != passed + skipped:
+        raise RuntimeError("PRODUCTION_OFFLINE_PREFLIGHT_UNVERIFIED_TEST_AGGREGATE")
+
     print(
         "PRODUCTION_OFFLINE_PREFLIGHT: status=PASS "
         + "test_modules=" + str(len(test_paths))
