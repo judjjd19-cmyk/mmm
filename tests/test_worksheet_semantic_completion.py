@@ -669,3 +669,35 @@ def test_source_anchored_atomic_row_repair_is_concern_generic(monkeypatch):
     assert seen == ["Change inventory 0", "Change inventory 1"]
     assert all(row["commit"] == "Commit the validated inventory mutation."
                for row in final)
+
+
+
+def test_atomic_row_repair_and_wide_fallback_never_publish_todo_placeholder(
+    monkeypatch,
+):
+    from minecraft_mod_ai import fixed_template_generation
+    page, original = _four_row_interface_fixture()
+    req = _request()
+    req.section = "integration"
+    req.router = type("Router", (), {"generate_text": lambda *a, **kw: ""})()
+    before = deepcopy(original)
+    checkpoint = [(0, {"module_interfaces": [
+        {"input": row["input"]} for row in original
+    ]})]
+    checkpoint_before = deepcopy(checkpoint)
+    def model(_router, _role, _messages, *, response_schema, **kwargs):
+        if "input" in response_schema["properties"]:
+            return {"input": "TODO"}
+        if "complete_field" in response_schema["properties"]:
+            return {"complete_field": "TODO"}
+        return {"clauses": ["TODO"]}
+    monkeypatch.setattr(
+        fixed_template_generation, "generate_fixed_template_value", model,
+    )
+    with pytest.raises(ValueError, match="REAUTHOR_UNRESOLVED"):
+        complete_saturated_concern_rows(
+            req, "module_interfaces", [(0, page)],
+            original, checkpoint, adaptive_transport=True,
+        )
+    assert original == before
+    assert checkpoint == checkpoint_before
