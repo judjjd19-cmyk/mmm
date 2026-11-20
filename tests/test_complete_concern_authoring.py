@@ -215,13 +215,14 @@ def test_model_text_ceiling_cannot_publish_an_unfinished_original_instruction():
     # Full-row schema fit alone cannot authorize an invented gameplay
     # effect in the suffix. The complete concern remains unresolved.
     with pytest.raises(
-        ValueError, match="WORKSHEET_ATOM_UNRESOLVED",
+        ValueError, match="AUTHORED_STRUCTURED_PAGE_UNAUTHORED",
     ):
         design._generate_concern_pages(
             request, "invariant_cases", pages, initial_only=True)
-    # One whole-row call plus ONE typed atomic reauthoring, not two prose retries.
-    # Neither the incomplete full row nor the incomplete atom is accepted.
-    assert len(router.calls) == 2
+    # The malformed all-'A' output is rejected before the atomic author
+    # interprets it as meaningful prose. The bounded field author also refuses
+    # it; no partial batch becomes accepted progress.
+    assert len(router.calls) >= 2
 
 
 

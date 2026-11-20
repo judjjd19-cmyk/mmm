@@ -425,3 +425,36 @@ def test_actual_model_owner_mismatch_is_rejected_before_publication(monkeypatch)
         )
     assert seen[0]["properties"]["subject"]["enum"] == ["ViewComponent"]
     assert seen[0]["properties"]["basis"]["enum"] == ["consumer"]
+
+
+
+def test_authored_page_rejects_decoder_valid_repeated_filler_but_not_identifiers():
+    from minecraft_mod_ai.authored_structured_design import _unresolved_authored_page
+    schema = {"properties": {"edge_cases": {"items": {
+        "properties": {
+            "condition": {"type": "string", "maxLength": 512},
+            "result": {"type": "string", "maxLength": 512},
+        },
+        "required": ["condition", "result"],
+    }}}}
+    source = {"edge_cases": [{
+        "condition": "A guard is satisfied.",
+        "result": "Z" * 160,
+    }]}
+    assert "degenerate prose" in str(_unresolved_authored_page(
+        source, schema, section="algorithm",
+    ))
+    source["edge_cases"][0]["result"] = (
+        "The server rejects the invalid mutation without changing "
+        "world state or deducting the player's resources."
+    )
+    assert not _unresolved_authored_page(source, schema, section="algorithm")
+    # State and literal tokens are not natural-language prose.
+    literal = {"formulae": [{"expression": "X" * 160}]}
+    literal_schema = {"properties": {"formulae": {"items": {
+        "properties": {"expression": {"type": "string", "maxLength": 512}},
+        "required": ["expression"],
+    }}}}
+    assert not _unresolved_authored_page(
+        literal, literal_schema, section="algorithm",
+    )
