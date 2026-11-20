@@ -982,6 +982,30 @@ def _generate_authored_chunk(
         record_counts=record_counts,
         state_symbols=state_symbols,
     )
+    # The same typed-to-canonical adapter used by the full-record author
+    # must also own the field-page fallback, including count-inference pages.
+    # Otherwise an invalid full record falls back to the very free-prose
+    # mutation schema whose truncation caused the original failure.
+    typed_mutations = (
+        page.section == "algorithm" and concern == "atomic_mutations"
+        and "mutations" in
+        schema["properties"][concern]["items"]["properties"]
+    )
+    if typed_mutations:
+        from .worksheet_mutation_effects import mutation_edits_schema
+        from .worksheet_atomic_chunker import worksheet_chunk_schema
+        from .planning_detail_slots import record_field_schema
+        validation_schema = worksheet_chunk_schema(
+            page.section, page.concerns,
+            record_counts=record_counts, model_transport=False,
+        )
+        wire_schema = deepcopy(schema)
+        wire_schema["properties"][concern]["items"]["properties"][
+            "mutations"
+        ] = mutation_edits_schema()
+    else:
+        validation_schema = schema
+        wire_schema = schema
     if (page.section == "state_model" and page.fixed_state_trigger
             and concern in {"updates", "transitions"}):
         # Make the exact event identity part of the decoder contract, not
@@ -1007,29 +1031,63 @@ def _generate_authored_chunk(
             section_context=section_context,
             record_counts=record_counts,
         )
+    if typed_mutations:
+        messages = (
+            {"role": "system", "content": (
+                "This page authors typed state writes. The 'mutations' field "
+                "must be a typed object of concrete mutable target identifiers, "
+                "enumerated operations and scalar operand references. "
+                "Never return a prose string, feature description or JSON "
+                "serialized into that field."
+            )},
+            *messages,
+        )
     # Recover exactly the missing bounded page rather than inventing defaults.
-    for attempt in range(3 if page.section != "state_model" else 1):
+    # A typed write is NOT re-sampled with unconstrained prose on failure.
+    for attempt in range(1 if typed_mutations or page.section == "state_model" else 3):
         value = _generate_authored_page_value(
             router,
             prompt,
             messages,
             page,
-            schema,
+            wire_schema,
             state_symbols,
             section_context=section_context,
             on_additional_call=on_additional_call,
         )
-        value = _normalize_authored_nullable_absence(value, schema)
+        value = _normalize_authored_nullable_absence(value, wire_schema)
+        if typed_mutations:
+            from .worksheet_mutation_effects import render_mutation_edits
+            from .planning_detail_slots import record_field_schema
+            field_schema = record_field_schema(
+                "algorithm", "atomic_mutations", "mutations"
+            )
+            for row in value[concern]:
+                candidate = render_mutation_edits(
+                    row["mutations"],
+                    wire_schema["properties"][concern]["items"][
+                        "properties"
+                    ]["mutations"],
+                    field_schema,
+                )
+                if candidate is None:
+                    raise ValueError(
+                        "AUTHORED_TYPED_MUTATION_UNRESOLVED: "
+                        "reject the complete field page without accepting "
+                        "a partial or invented state write"
+                    )
+                row["mutations"] = candidate
         from .planning_timing_provenance import invented_numeric_timing_fields
 
         missing = _unresolved_authored_page(
-            value, schema, section=page.section, section_context=section_context,
+            value, validation_schema, section=page.section,
+            section_context=section_context,
         ) + invented_numeric_timing_fields(
             prompt, section=page.section, concern=concern, value=value,
         )
         if not missing:
             return dict(value)
-        if page.section == "state_model" or attempt == 2:
+        if page.section == "state_model" or typed_mutations or attempt == 2:
             raise ValueError(
                 "AUTHORED_STRUCTURED_PAGE_UNAUTHORED: "
                 + ", ".join(missing)

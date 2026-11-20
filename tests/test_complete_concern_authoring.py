@@ -497,3 +497,84 @@ def test_atomic_mutations_first_pass_rejects_invented_duplicate_writes():
     assert try_author_full_concern_rows(
         request, "atomic_mutations", pages, record_count=1
     ) is None
+
+
+
+def test_atomic_mutation_narrow_field_fallback_also_requires_typed_writes():
+    """An invalid full row may NOT revert to a prose mutation field-page."""
+    from minecraft_mod_ai.worksheet_atomic_chunker import WorksheetConcernChunk
+
+    class NarrowRouter:
+        def __init__(self):
+            self.schemas = []
+        def generate_text(self, _role, _messages, **kwargs):
+            schema = kwargs["response_schema"]
+            self.schemas.append(schema)
+            item = schema["properties"]["atomic_mutations"]["items"]
+            props = item["properties"]
+            assert list(props) == ["mutations"]
+            assert "edits" in props["mutations"]["properties"]
+            return json.dumps({"atomic_mutations": [{
+                "mutations": {
+                    "basis": "original_user_source",
+                    "edits": [
+                        {"target": "inventory", "operation": "insert",
+                         "operand": "item_id"},
+                        {"target": "currency", "operation": "decrease",
+                         "operand": "price"},
+                    ],
+                }
+            }]})
+
+    router = NarrowRouter()
+    page = design._PlannerPageRequest(
+        section="algorithm", chunk_index=1, chunk_count=1,
+        concerns=WorksheetConcernChunk(
+            ("atomic_mutations",),
+            {"atomic_mutations": ("mutations",)},
+        ),
+        completed={}, media_paths=(),
+    )
+    result = design._generate_authored_chunk(
+        router, "Buy an item with currency",
+        page=page, record_counts={"atomic_mutations": 1},
+    )
+    assert result == {"atomic_mutations": [{
+        "mutations": "inventory: insert item_id; currency: decrease price."
+    }]}
+    assert len(router.schemas) == 1
+
+
+def test_atomic_mutation_narrow_invalid_typed_write_is_fail_closed():
+    from minecraft_mod_ai.worksheet_atomic_chunker import WorksheetConcernChunk
+
+    class InvalidRouter:
+        def __init__(self):
+            self.calls = 0
+        def generate_text(self, _role, _messages, **kwargs):
+            self.calls += 1
+            return json.dumps({"atomic_mutations": [{
+                "mutations": {
+                    "basis": "original_user_source",
+                    "edits": [
+                        {"target": "inventory", "operation": "assign",
+                         "operand": ""},
+                    ]
+                }
+            }]})
+
+    router = InvalidRouter()
+    page = design._PlannerPageRequest(
+        section="algorithm", chunk_index=1, chunk_count=1,
+        concerns=WorksheetConcernChunk(
+            ("atomic_mutations",),
+            {"atomic_mutations": ("mutations",)},
+        ),
+        completed={}, media_paths=(),
+    )
+    with pytest.raises(ValueError, match="AUTHORED_TYPED_MUTATION_UNRESOLVED"):
+        design._generate_authored_chunk(
+            router, "Change inventory",
+            page=page, record_counts={"atomic_mutations": 1},
+        )
+    assert router.calls == 1
