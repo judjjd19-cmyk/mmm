@@ -266,33 +266,60 @@ def complete_saturated_concern_rows(
                 observed_transport = (
                     cfields[field] if full_row_authored else tfields[field]
                 )
-                if _needs_completion(
-                    prior, observed_transport, cfields[field],
-                ):
-                    from .worksheet_field_semantics import semantic_field_kind
-                    role = semantic_field_kind(
-                        request.section, concern, field,
+                from .worksheet_field_semantics import semantic_field_kind
+                role = semantic_field_kind(request.section, concern, field)
+                from .worksheet_symbolic_expression import (
+                    symbolic_expression_requires_reauthor,
+                )
+                needs = (
+                    symbolic_expression_requires_reauthor(
+                        prior, observed_transport, cfields[field],
+                    ) if role == "symbolic" else _needs_completion(
+                        prior, observed_transport, cfields[field],
                     )
-                    if role != "prose":
-                        # An identifier, expression, data field or ABI token
-                        # must never be replaced with descriptive prose.
-                        # Its source-bound literal must be repaired by its
-                        # own typed schema, not a grammar-free text summary.
+                )
+                if needs:
+                    if visible[row_index].get(field) != prior:
+                        raise ValueError(
+                            "WORKSHEET_SEMANTIC_COMPLETION_SOURCE_DRIFT")
+                    if role == "symbolic":
+                        from .authored_structured_design import (
+                            _feature_original_source_text,
+                        )
+                        from .worksheet_symbolic_expression import (
+                            author_symbolic_expression,
+                        )
+                        original_span = _feature_original_source_text(
+                            request.feature
+                        )
+                        if request.feature is not None and not original_span:
+                            raise ValueError(
+                                "WORKSHEET_SYMBOLIC_ORIGINAL_SOURCE_REQUIRED"
+                            )
+                        finished = author_symbolic_expression(
+                            request, concern=concern, field=field,
+                            row_index=row_index, record=row,
+                            all_rows=output_rows,
+                            canonical_field=cfields[field],
+                            original_source=original_span or request.prompt,
+                            transport_bounds=transport_bounds,
+                        )
+                    elif role == "prose":
+                        finished = _append_source_owned_tail(
+                            request, concern=concern, field=field,
+                            row_index=row_index, prefix=prior,
+                            record=row, canonical_field=cfields[field],
+                            row_count=len(output_rows),
+                            all_rows=output_rows,
+                            transport_bounds=transport_bounds,
+                        )
+                    else:
+                        # Exact short ABI/DSL identifiers remain fail-closed.
                         raise ValueError(
                             "WORKSHEET_NONPROSE_SATURATION: "
                             + request.section + "." + concern + "." + field
                             + " role=" + role
                         )
-                    if visible[row_index].get(field) != prior:
-                        raise ValueError(
-                            "WORKSHEET_SEMANTIC_COMPLETION_SOURCE_DRIFT")
-                    finished = _append_source_owned_tail(
-                        request, concern=concern, field=field,
-                        row_index=row_index, prefix=prior,
-                        record=row, canonical_field=cfields[field],
-                        row_count=len(output_rows),
-                        all_rows=output_rows, transport_bounds=transport_bounds,
-                    )
                     row[field] = finished
                     visible[row_index][field] = finished
         Draft202012Validator(canonical).validate(by_index[index])

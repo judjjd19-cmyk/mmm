@@ -39,6 +39,7 @@ _PLANNER_OWNER_FILES = (
     # a role-ownership or atomic-composition contract changes.
     "worksheet_semantic_completion.py",
     "worksheet_atomic_proposition.py",
+    "worksheet_symbolic_expression.py",
     "worksheet_causal_effects.py",
     "worksheet_value_origins.py",
     "worksheet_field_semantics.py",

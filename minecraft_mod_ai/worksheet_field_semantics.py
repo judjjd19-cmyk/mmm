@@ -91,7 +91,7 @@ _PROSE: dict[str, dict[str, str]] = {
 
 
 def semantic_field_kind(section: str, concern: str, field: str) -> str:
-    """Return prose / literal / typed, derived from host column contracts.
+    """Return prose / symbolic / literal / typed from host field contracts.
 
     Literal does not mean 'source-proven'; it only means converting an exact
     data value into a generic English/Korean sentence is disallowed.
@@ -113,6 +113,13 @@ def semantic_field_kind(section: str, concern: str, field: str) -> str:
             or "enum" in contract or "const" in contract
             or "pattern" in contract):
         return "typed"
+    # Symbolic expressions are neither narrative prose nor short ABI names.
+    # Preserve their exact syntax while granting enough decoder capacity for
+    # a bounded formula, then repair under a typed expression contract.
+    # This classification is derived from the canonical field role, never
+    # the text of a particular prompt or game feature.
+    if field == "expression":
+        return "symbolic"
     return (
         "prose" if field in _PROSE.get(section, {}).get(concern, "").split()
         else "literal"
