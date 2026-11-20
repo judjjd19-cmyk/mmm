@@ -517,6 +517,15 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                         raise ValueError("SOURCE_RUNTIME_VALUE_WORK_MANIFEST_MISSING")
                     data_plans = incremental_state.get(
                         "runtime_value_producer_plans", {})
+                    if (incremental_state.get("engine") == "host_members"
+                            and context.get("host_source_owned")):
+                        from .runtime_producer_preflight import (
+                            verify_producer_preflight,
+                        )
+                        verify_producer_preflight(
+                            incremental_state.get("runtime_producer_preflight"),
+                            data_plans,
+                        )
                     data_proof = verify_materialized_runtime_values(
                         source, behavior_rows,
                         required_manifest=incremental_state.get(
