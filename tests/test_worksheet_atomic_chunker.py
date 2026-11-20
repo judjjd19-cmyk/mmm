@@ -496,3 +496,59 @@ def test_adaptive_schema_preserves_non_prose_fabric_abi_exactly():
     ) == worksheet_chunk_schema(
         "integration", chunk, record_counts=fixed,
     )
+
+
+
+def test_model_page_packer_proves_semantic_space_before_inference():
+    from minecraft_mod_ai.worksheet_atomic_chunker import (
+        WorksheetConcernChunk, worksheet_adaptive_semantic_page_schema,
+        pack_section_concerns,
+    )
+    # A two-row / two-column page leaves only ~166 chars per field; the
+    # canonical prose contract is 512. Splitting the field projection gives
+    # each authored field ~335 chars without altering row count or schema.
+    section, concern = "algorithm", "edge_cases"
+    shared = WorksheetConcernChunk(
+        (concern,), {concern: ("condition", "result")},
+    )
+    tight = worksheet_adaptive_semantic_page_schema(
+        section, shared, record_counts={concern: 2},
+    )["properties"][concern]["items"]["properties"]
+    canonical = {key: 2 for key in DETAIL_RECORDS[section]}
+    chunks = [
+        chunk for chunk in pack_section_concerns(
+            section, record_counts=canonical,
+        ) if concern in chunk
+    ]
+    assert [chunk.field_projection[concern] for chunk in chunks] == [
+        ("condition",), ("result",),
+    ]
+    actual = {
+        field: worksheet_adaptive_semantic_page_schema(
+            section, chunk, record_counts={concern: 2},
+        )["properties"][concern]["items"]["properties"][field]["maxLength"]
+        for chunk in chunks for field in chunk.field_projection[concern]
+    }
+    assert all(actual[field] > tight[field]["maxLength"]
+               for field in ("condition", "result"))
+    assert set(actual) == {"condition", "result"}
+    assert all(actual[field] <= 512 for field in actual)
+
+
+def test_adaptive_page_does_not_waste_prose_budget_on_identifiers():
+    from minecraft_mod_ai.worksheet_atomic_chunker import (
+        WorksheetConcernChunk, worksheet_adaptive_semantic_page_schema,
+    )
+    chunk = WorksheetConcernChunk(
+        ("module_interfaces",),
+        {"module_interfaces": ("producer", "consumer", "input", "output")},
+    )
+    schema = worksheet_adaptive_semantic_page_schema(
+        "integration", chunk,
+        record_counts={"module_interfaces": 1},
+    )
+    fields = schema["properties"]["module_interfaces"]["items"]["properties"]
+    assert fields["producer"]["maxLength"] == 160
+    assert fields["consumer"]["maxLength"] == 160
+    assert fields["input"]["maxLength"] > 160
+    assert fields["output"]["maxLength"] > 160
