@@ -89,9 +89,15 @@ def _needs_completion(
     # At the wire limit a syntactically complete clause might still be
     # shortened. Do not rewrite finished clauses. Very near the limit, an
     # unterminated sentence is strong evidence of truncation pressure.
-    return (cap <= maximum
-            and cap - 4 <= len(value) <= cap
-            and not value.rstrip().endswith(_END_MARKERS))
+    # Transport saturation is not the only failure shape: a model may
+    # stop in the middle of a sentence well below its configured limit.
+    # Only natural-language columns enter this predicate. A dangling
+    # preposition, comparison or connective cannot be accepted as a full
+    # mutation/condition even when JSON syntax is valid.
+    at_decoder_cap = (cap <= maximum
+                      and cap - 4 <= len(value) <= cap
+                      and not value.rstrip().endswith(_END_MARKERS))
+    return at_decoder_cap or not _is_closed_reauthored_prose(value, maximum)
 
 
 def _is_closed_reauthored_prose(value: str, canonical_max: int) -> bool:
@@ -111,6 +117,8 @@ def _is_closed_reauthored_prose(value: str, canonical_max: int) -> bool:
     return last not in {
         "and", "or", "not", "because", "while", "when", "if",
         "is", "are", "was", "were", "a", "an", "the", "to", "of", "by",
+        "equals", "equal", "becomes", "contains", "includes", "then",
+        "with", "from", "into", "using", "as", "at", "for", "in",
     }
 
 
