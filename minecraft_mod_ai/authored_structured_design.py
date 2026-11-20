@@ -867,10 +867,19 @@ def _is_model_protocol_contamination(value: str) -> bool:
     if not isinstance(value, str):
         return False
     value = value.strip()
-    return bool(value and (
-        _MODEL_PROTOCOL_TAG.search(value)
-        or _SCHEMA_FRAGMENT_ONLY.fullmatch(value)
-    ))
+    if not value:
+        return False
+    if _MODEL_PROTOCOL_TAG.search(value):
+        return True
+    if not _SCHEMA_FRAGMENT_ONLY.fullmatch(value):
+        return False
+    # A literal empty JSON object/array can itself be legitimate design data.
+    # Reject punctuation fragments only when they fail JSON's own grammar.
+    try:
+        json.loads(value)
+    except (TypeError, ValueError):
+        return True
+    return False
 
 
 def _unresolved_authored_page(
