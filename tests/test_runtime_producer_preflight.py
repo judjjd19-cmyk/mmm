@@ -1,0 +1,170 @@
+"""Selected callback/source preflight runs *all* producers before Java bodies.
+
+The tests model unrelated, source-neutral requirements; producer execution
+is mocked at the exact existing planner boundary (not by an error-message
+whitelist or a fake successful Java build).
+"""
+from types import SimpleNamespace
+import pytest
+
+from minecraft_mod_ai.runtime_producer_preflight import (
+    preflight_source_runtime_producers, require_preflight_source,
+)
+from minecraft_mod_ai.feature_source_work_graph import build_source_work_graph
+from minecraft_mod_ai.runtime_source_graph import RuntimeSourceWorkRequired, pending_runtime_source_work
+
+
+def _behavior(owner="one", source="weather_policy"):
+    return {
+        "behavior_id": owner, "requirement_id": "req-shared",
+        "source_quote": "Provide weather policy and another source-owned resource.",
+        "intent": "Read original value", "effects": "Display a value",
+        "trigger": "On a verified event",
+        "runtime_state_reads": [source], "runtime_state_writes": [],
+    }
+
+
+def _event(owner="one"):
+    return {
+        "event_id": "inspected:" + owner,
+        "parameters": [], "return_type": "void",
+    }
+
+
+def _graph(behaviors, events):
+    return build_source_work_graph(
+        behaviors, producer_obligations=[], inspected_hooks=list(events.values()),
+    )
+
+
+def _call(monkeypatch, behaviors, *, records=(), router=None,
+          producer=None, events=None, state=None):
+    from minecraft_mod_ai import host_source_callback_values
+    from minecraft_mod_ai import source_runtime_values
+    from minecraft_mod_ai import host_fabric_callback_abi
+
+    events = events or {b["behavior_id"]: _event(b["behavior_id"])
+                        for b in behaviors}
+    monkeypatch.setattr(
+        host_fabric_callback_abi, "callback_parameter_metadata",
+        lambda event: [{"name": "world", "type": "example.World"}],
+    )
+    monkeypatch.setattr(
+        host_source_callback_values, "partition_callback_runtime_reads",
+        lambda planner, callback, behavior, params, bindings:
+            ([], list(behavior["runtime_state_reads"])),
+    )
+    if producer is not None:
+        monkeypatch.setattr(source_runtime_values, "plan_runtime_value", producer)
+    state = {} if state is None else state
+    return preflight_source_runtime_producers(
+        router or object(), behaviors=behaviors, selected_events=events,
+        symbols={}, runtime_bindings={}, source_records=list(records),
+        verified_state_access=(), inspected_planner=object(),
+        source_work_graph=_graph(behaviors, events), incremental_state=state,
+    )
+
+
+def test_two_sources_produced_before_any_consumer_and_all_edges_preserved(monkeypatch):
+    inputs = [_behavior("a", "configured_policy"), _behavior("b", "local_weather")]
+    calls = []
+    def author(router, *, behavior, source_name, **kwargs):
+        calls.append((behavior["behavior_id"], source_name))
+        return {
+            "java_type": "java.util.Map", "expression": "java.util.Map.of()",
+            "provenance": "host_authored_design_data_unverified",
+            "runtime_verified": False,
+        }
+    state = {}
+    graph, result = _call(monkeypatch, inputs, producer=author, state=state)
+    assert calls == [("a", "configured_policy"), ("b", "local_weather")]
+    assert len(result["graph"]["jobs"]) == 2
+    assert len(result["graph"]["consumer_edges"]) == 2
+    assert all(row["status"] == "expression_authored_unverified"
+               for row in state["runtime_producer_preflight"]["jobs"])
+    assert all(row["runtime_verified"] is False for row in result["graph"]["jobs"])
+    for owner, value in calls:
+        assert require_preflight_source(result, owner, value)["java_type"] == "java.util.Map"
+    assert len([x for x in graph["tasks"] if x["kind"] == "runtime_producer"]) == 2
+
+
+def test_unresolved_source_preserves_complete_graph_without_fake_receipt(monkeypatch):
+    inputs = [_behavior("a", "unavailable"), _behavior("b", "next")]
+    def author(router, *, behavior, source_name, **kwargs):
+        raise RuntimeSourceWorkRequired(pending_runtime_source_work(
+            behavior, source_name, required_java_type=None,
+            binding=None, inspected_callback=[], source_record_refs=[],
+        ))
+    state = {}
+    with pytest.raises(RuntimeSourceWorkRequired) as caught:
+        _call(monkeypatch, inputs, producer=author, state=state)
+    pending = state["runtime_producer_preflight"]
+    assert len(pending["jobs"]) == 2
+    assert pending["jobs"][0]["status"] == "blocked"
+    assert pending["jobs"][1]["status"] == "pending"
+    assert caught.value.graph["producer_preflight"] == pending
+    assert len(state["pending_runtime_source_work"]) == 1
+
+
+def test_shared_source_type_conflict_rejected_with_full_pending_plan(monkeypatch):
+    inputs = [_behavior("a", "configured_policy"), _behavior("b", "configured_policy")]
+    def author(router, *, behavior, source_name, **kwargs):
+        return {
+            "java_type": "java.util.Map" if behavior["behavior_id"] == "a"
+                          else "java.lang.String",
+            "expression": "example.source()", "provenance": "checked",
+        }
+    state = {}
+    with pytest.raises(ValueError, match="SHARED_SOURCE_ABI_CONFLICT"):
+        _call(monkeypatch, inputs, producer=author, state=state)
+    assert state["runtime_producer_preflight"]["jobs"][1]["status"] == "blocked"
+
+
+def test_missing_consumer_producer_never_succeeds():
+    with pytest.raises(ValueError, match="CONSUMER_WITHOUT_PRODUCER"):
+        require_preflight_source({"plans": {"abc": {}}}, "abc", "unbound")
+
+
+def test_unbound_selected_callback_fails_before_any_model_work(monkeypatch):
+    seen = []
+    def author(*args, **kwargs):
+        seen.append(True)
+        raise AssertionError("model must not be called")
+    with pytest.raises(ValueError, match="CALLBACK_MISSING"):
+        _call(monkeypatch, [_behavior("x")], events={}, producer=author)
+    assert seen == []
+
+
+def test_preflight_input_digest_changes_when_original_requirement_changes(monkeypatch):
+    def author(router, *, behavior, source_name, **kwargs):
+        return {"expression": "1L", "java_type": "long",
+                "provenance": "checked_callback_member_type_unverified"}
+    initial = [_behavior()]
+    _, a = _call(monkeypatch, initial, producer=author)
+    altered = [{**initial[0], "source_quote": "Different original request."}]
+    _, b = _call(monkeypatch, altered, producer=author)
+    assert a["graph"]["original_source_sha256"] != b["graph"]["original_source_sha256"]
+    assert a["graph"]["input_sha256"] != b["graph"]["input_sha256"]
+
+
+def test_sources_declared_as_resource_aliases_cannot_be_silently_duplicated(monkeypatch):
+    from minecraft_mod_ai import runtime_source_authority
+    monkeypatch.setattr(
+        runtime_source_authority, "explicitly_owned_design_data",
+        lambda *args, **kwargs: True,
+    )
+    monkeypatch.setattr(
+        runtime_source_authority, "_owned_resource_names_value",
+        lambda *args, **kwargs: True,
+    )
+    inputs = [_behavior("one", "phase_registry"),
+              _behavior("two", "phase_calendar_registry")]
+    source = [{
+        "record_ref": "resources_and_ui.data_resources[4]",
+        "record": {
+            "source_requirement_id": "req-shared",
+            "kind": "registry", "purpose": "Phase calendar registry",
+        },
+    }]
+    with pytest.raises(ValueError, match="CANONICAL_NAME_CONFLICT"):
+        _call(monkeypatch, inputs, records=source)

@@ -781,6 +781,32 @@ def compose_first_pass_java(
                 require_callback_state_write_accessors(
                     chosen, behavior, canonical_state_owners,
                     state_identity_api, state_access_contracts)
+    runtime_producer_preflight = None
+    if source_work_graph is not None and not direct_feature:
+        # The selected occurrence ABI and verified state-access owner are
+        # available now. Collect and execute every missing source producer
+        # BEFORE declaring any Java consumer method. Never let each consumer
+        # invent an independent source while its siblings are unknown.
+        from .runtime_producer_preflight import preflight_source_runtime_producers
+        from .host_rule_source_plan import RuntimeSourcePlanner
+        if runtime_source_planner is None:
+            runtime_source_planner = RuntimeSourcePlanner(symbol_index)
+        source_records = json.loads(
+            bindings.get("source_platform_records_json") or "[]")
+        owned_records = json.loads(
+            bindings.get("owned_runtime_records_json") or "[]")
+        source_work_graph, runtime_producer_preflight = (
+            preflight_source_runtime_producers(
+                router, behaviors=behaviors, selected_events=bound_events,
+                symbols=symbol_index, runtime_bindings=runtime_bindings,
+                source_records=[*source_records, *owned_records],
+                verified_state_access=state_access_contracts or (),
+                inspected_planner=runtime_source_planner,
+                source_work_graph=source_work_graph,
+                incremental_state=(construction_context or {})[
+                    "incremental_state"],
+            )
+        )
     units = []
     callback_values = {}
     value_producers = {}
@@ -874,32 +900,12 @@ def compose_first_pass_java(
                                 from .runtime_source_graph import (
                                     RuntimeSourceWorkRequired,
                                 )
-                                try:
-                                    producer = plan_runtime_value(
-                                        router, behavior=row, source_name=name,
-                                        callback_params=callback_parameter_metadata(event),
-                                        binding=runtime_bindings.get(name),
-                                        source_records=[*source_records, *owned_records],
-                                        symbols=symbol_index,
-                                        strict_source=True,
-                                        verified_state_access=(
-                                            (construction_context or {}).get(
-                                                "host_state_access") or ()),
-                                        inspected_planner=runtime_source_planner,
-                                        allow_source_authoring=True,
-                                    )
-                                except RuntimeSourceWorkRequired as exc:
-                                    # A source obligation is not permission to
-                                    # invent immutable configuration. Preserve
-                                    # the exact producer/consumer edge for the
-                                    # generation scheduler and failure report.
-                                    state = (construction_context or {}).get(
-                                        "incremental_state")
-                                    if isinstance(state, dict):
-                                        pending = state.setdefault(
-                                            "pending_runtime_source_work", {})
-                                        pending[exc.graph["tasks"][1]["id"]] = exc.graph
-                                    raise
+                                from .runtime_producer_preflight import (
+                                    require_preflight_source,
+                                )
+                                producer = require_preflight_source(
+                                    runtime_producer_preflight, behavior_id, name,
+                                )
                                 value_slots.append({
                                     **slot, "plan": producer, "behavior_id": behavior_id,
                                     "local_name": runtime_value_local(behavior_id, name),
