@@ -533,9 +533,7 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                     data_plans = incremental_state.get(
                         "runtime_value_producer_plans", {})
                     if (incremental_state.get("engine") == "host_members"
-                            and context.get("host_source_owned")
-                            and spec.get("bindings", {}).get(
-                                "request_feature_entrypoint")):
+                            and context.get("host_source_owned")):
                         from .runtime_producer_preflight import (
                             verify_producer_preflight,
                         )
