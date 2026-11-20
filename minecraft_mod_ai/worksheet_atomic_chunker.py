@@ -324,6 +324,7 @@ def worksheet_adaptive_semantic_page_schema(
     concerns: Sequence[str],
     *,
     record_counts: Mapping[str, int | None],
+    state_symbols: Any = None,
 ) -> dict[str, Any]:
     """Widen unconstrained prose according to the real bounded page budget.
 
@@ -334,12 +335,13 @@ def worksheet_adaptive_semantic_page_schema(
     """
     schema = worksheet_chunk_schema(
         section, concerns, record_counts=record_counts,
+        state_symbols=state_symbols,
     )
     if section == "state_model":
         return schema
     canonical = worksheet_chunk_schema(
         section, concerns, record_counts=record_counts,
-        model_transport=False,
+        state_symbols=state_symbols, model_transport=False,
     )
     concern = str(concerns[0])
     limited = schema["properties"][concern]["items"]["properties"]

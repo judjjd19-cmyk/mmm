@@ -931,6 +931,7 @@ def _generate_authored_chunk(
         page.section,
         page.concerns,
         record_counts=record_counts,
+        state_symbols=state_symbols,
     )
     if (page.section == "state_model" and page.fixed_state_trigger
             and concern in {"updates", "transitions"}):
@@ -1306,6 +1307,7 @@ def _generate_source_gap_targeted_page(
         raise ValueError("AUTHORED_STRUCTURED_GAP_ACTION_REQUIRED")
     schema = worksheet_adaptive_semantic_page_schema(
         page.section, page.concerns, record_counts=record_counts,
+        state_symbols=state_symbols,
     )
     evidence = {
         "original_feature_request": prompt,
