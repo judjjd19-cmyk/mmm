@@ -160,10 +160,10 @@ def _owned_resource_names_value(
                for word in expected)
 
 
-def explicitly_owned_design_data(
+def resolve_owned_design_data_resource(
     behavior: Mapping, source_name: str, binding: Mapping | None,
     source_records: Sequence[Mapping],
-) -> bool:
+) -> Mapping | None:
     if (not isinstance(behavior, Mapping) or not isinstance(source_name, str)
             or not source_name or source_name in
             (behavior.get("runtime_state_writes") or ())):
@@ -238,7 +238,18 @@ def explicitly_owned_design_data(
     # one as NEW creative content. In that case the exact canonical resource
     # identity is mandatory; no model-selected static kind alone can prove it.
     # Both paths still reject writable/native/live-pinned and mutated values.
-    if explicit_static:
-        return len(exact) == 1 or (not exact and len(inferred) == 1)
-    return (len(exact) == 1 and not inferred
-            or not exact and len(inferred) == 1)
+    if len(exact) == 1 and (explicit_static or not inferred):
+        return exact[0]
+    if not exact and len(inferred) == 1:
+        return inferred[0]
+    return None
+
+
+def explicitly_owned_design_data(
+    behavior: Mapping, source_name: str, binding: Mapping | None,
+    source_records: Sequence[Mapping],
+) -> bool:
+    """One admission decision and one exact record for all source stages."""
+    return resolve_owned_design_data_resource(
+        behavior, source_name, binding, source_records,
+    ) is not None
