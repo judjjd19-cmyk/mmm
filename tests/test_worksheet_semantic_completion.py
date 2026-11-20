@@ -329,3 +329,59 @@ def test_atomic_clauses_cannot_evade_canonical_field_length(monkeypatch):
             [{"commit": prefix}],
             [(1, {"atomic_mutations": [{"commit": prefix}]})],
         )
+
+
+
+def test_model_summary_without_original_span_never_becomes_source_authority(
+    monkeypatch,
+):
+    from minecraft_mod_ai import fixed_template_generation
+    req = _request()
+    req.feature = {"statement": "A model-generated feature summary."}
+    req.router = type("Router", (), {"generate_text": lambda *a: ""})()
+    monkeypatch.setattr(
+        fixed_template_generation, "generate_fixed_template_value",
+        lambda *a, **kw: (_ for _ in ()).throw(
+            AssertionError("No original source authority")),
+    )
+    prefix = "A" * 160
+    with pytest.raises(ValueError, match="ORIGINAL_SOURCE_REQUIRED"):
+        complete_saturated_concern_rows(
+            req, "atomic_mutations", [(0, _page())],
+            [{"commit": prefix}],
+            [(0, {"atomic_mutations": [{"commit": prefix}]})],
+        )
+
+
+def test_context_exhausted_full_field_switches_to_atomic_clauses(monkeypatch):
+    from minecraft_mod_ai import fixed_template_generation
+    from minecraft_mod_ai.llama_finish_reason_contract import (
+        CONTEXT_PRESSURE, LlamaCompletionBoundaryError,
+    )
+    req = _request()
+    req.router = type("Router", (), {"generate_text": lambda *a: ""})()
+    req.feature = {"source_span": {"text": "Build a transaction with rollback."}}
+    seen = []
+    def model(_router, _role, _messages, *, response_schema, **kwargs):
+        seen.append(list(response_schema["properties"]))
+        if len(seen) == 1:
+            raise LlamaCompletionBoundaryError(
+                "Model context exhausted", kind=CONTEXT_PRESSURE,
+            )
+        return {"clauses": [
+            "Check the transaction precondition.",
+            "Commit or roll back atomically.",
+        ]}
+    monkeypatch.setattr(
+        fixed_template_generation, "generate_fixed_template_value", model,
+    )
+    prefix = "A" * 160
+    rows, _projections = complete_saturated_concern_rows(
+        req, "atomic_mutations", [(0, _page())],
+        [{"commit": prefix}],
+        [(0, {"atomic_mutations": [{"commit": prefix}]})],
+    )
+    assert seen == [["complete_field"], ["clauses"]]
+    assert rows[0]["commit"] == (
+        "Check the transaction precondition. Commit or roll back atomically."
+    )
