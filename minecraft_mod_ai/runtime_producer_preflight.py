@@ -21,26 +21,65 @@ def _digest(value: Any) -> str:
     ).encode("utf-8")).hexdigest()
 
 
-def _owned_resource_refs(behavior: Mapping, source_name: str, records: Sequence[Mapping]) -> list[str]:
-    """Identify exact named resource owners; same requirement alone is not proof."""
-    from .runtime_source_authority import _owned_resource_names_value
+def _preflight_input_digest(graph: Mapping[str, Any]) -> str:
+    """Immutable request/receiver identity, independent of execution status."""
+    return _digest({
+        **{key: value for key, value in graph.items()
+           if key not in {"input_sha256", "jobs", "derived_clock_jobs"}},
+        "jobs": [
+            {key: value for key, value in row.items()
+             if key not in {
+                 "status", "java_type", "expression_sha256", "provenance",
+                 "blocking_reason",
+             }} | {"status": "pending"}
+            for row in graph["jobs"]
+        ],
+    })
 
-    requirement = str(behavior.get("requirement_id") or "")
-    matches: list[str] = []
-    for item in records:
-        if (not isinstance(item, Mapping)
-                or not isinstance(item.get("record_ref"), str)
-                or not item["record_ref"].startswith("resources_and_ui.data_resources[")
-                or not isinstance(item.get("record"), Mapping)):
-            continue
-        row = item["record"]
-        if row.get("source_requirement_id") != requirement:
-            continue
-        exact = row.get("source_value_name")
-        if (exact == source_name or
-                (not exact and _owned_resource_names_value(source_name, row))):
-            matches.append(item["record_ref"])
-    return sorted(set(matches))
+
+def _checkpoint_snapshot(path, identity, graph, plans, resolved, derived):
+    """Persist each committed planning step atomically, including blocked work."""
+    if not path:
+        return
+    from pathlib import Path
+    from .construction_direct_writer import _save_checkpoint
+    payload = {
+        "schema": "mmm/source-producer-progress-v1",
+        "graph": graph,
+        "plans": plans,
+        "available_reads": resolved,
+        "derived_clock_plans": derived,
+        "runtime_verified": False,
+    }
+    _save_checkpoint(Path(path), identity, {
+        "snapshot_json": json.dumps(
+            payload, ensure_ascii=False, sort_keys=True, default=str),
+    })
+
+
+def _checkpoint_replay(path, identity, expected_graph):
+    if not path:
+        return {}
+    from pathlib import Path
+    from .construction_direct_writer import _read_checkpoint
+    saved = _read_checkpoint(Path(path), identity)
+    if not saved:
+        return {}
+    if set(saved) != {"snapshot_json"}:
+        raise ValueError("SOURCE_PREFLIGHT_CHECKPOINT_SHAPE_INVALID")
+    try:
+        payload = json.loads(saved["snapshot_json"])
+    except (TypeError, ValueError) as exc:
+        raise ValueError("SOURCE_PREFLIGHT_CHECKPOINT_CORRUPT") from exc
+    if (not isinstance(payload, Mapping)
+            or payload.get("schema") != "mmm/source-producer-progress-v1"
+            or payload.get("runtime_verified") is not False
+            or not isinstance(payload.get("graph"), Mapping)):
+        raise ValueError("SOURCE_PREFLIGHT_CHECKPOINT_INVALID")
+    if payload["graph"].get("input_sha256") != expected_graph["input_sha256"]:
+        # Stale partial work is diagnostic only; no source can inherit it.
+        return {}
+    return payload
 
 
 def preflight_source_runtime_producers(
@@ -54,6 +93,8 @@ def preflight_source_runtime_producers(
     inspected_planner: Any,
     source_work_graph: Mapping[str, Any],
     incremental_state: dict[str, Any],
+    checkpoint_path: str = "",
+    checkpoint_identity: str = "",
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Execute all source producers before declaring their Java consumers.
 
@@ -67,7 +108,7 @@ def preflight_source_runtime_producers(
     )
     from .first_pass_java_declarations import callback_parameter_metadata
     from .host_source_callback_values import partition_callback_runtime_reads
-    from .runtime_source_authority import explicitly_owned_design_data
+    from .runtime_source_authority import resolve_owned_design_data_resource
     from .runtime_source_graph import RuntimeSourceWorkRequired
     from .source_runtime_values import plan_runtime_value, runtime_value_method
 
@@ -84,6 +125,7 @@ def preflight_source_runtime_producers(
     resource_names: dict[tuple[str, str], str] = {}
     rows_by_id: dict[str, Mapping] = {}
     callbacks: dict[str, list[Mapping]] = {}
+    derived_clock_plans: dict[str, dict[str, Any]] = {}
 
     # Complete the graph FIRST. No 9B call may start before a consumer can
     # point to a specific producer obligation and original source owner.
@@ -136,17 +178,11 @@ def preflight_source_runtime_producers(
             if binding is not None and not isinstance(binding, Mapping):
                 raise ValueError("SOURCE_PREFLIGHT_RUNTIME_BINDING_INVALID")
             owner = str(behavior.get("requirement_id") or "")
-            source_ref = _owned_resource_refs(behavior, name, source_records)
-            readonly = explicitly_owned_design_data(
+            owned = resolve_owned_design_data_resource(
                 behavior, name, binding, source_records,
             )
-            # Multiple worksheet resources do not make an inspected live
-            # getter ambiguous. Ownership cardinality is a requirement ONLY
-            # when creating a brand-new immutable design datum.
-            if readonly and len(source_ref) != 1:
-                raise ValueError(
-                    "SOURCE_PREFLIGHT_DESIGN_DATA_OWNER_AMBIGUOUS: " + name
-                )
+            source_ref = ([owned["record_ref"]] if owned is not None else [])
+            readonly = owned is not None
             if readonly:
                 key = (owner, source_ref[0])
                 previous = resource_names.setdefault(key, name)
@@ -184,6 +220,7 @@ def preflight_source_runtime_producers(
     graph = {
         "schema": "mmm/source-producer-preflight-v1",
         "jobs": jobs,
+        "derived_clock_jobs": [],
         "consumer_edges": [{
             "producer_task_id": row["producer_task_id"],
             "consumer_behavior_id": row["consumer_behavior_id"],
@@ -208,17 +245,40 @@ def preflight_source_runtime_producers(
         "verified_state_access_sha256": _digest(verified_state_access),
         "runtime_verified": False,
     }
-    graph["input_sha256"] = _digest({
-        k: v for k, v in graph.items() if k != "input_sha256"
-    })
+    graph["input_sha256"] = _preflight_input_digest(graph)
+    prior = _checkpoint_replay(
+        checkpoint_path, checkpoint_identity, graph,
+    ) if checkpoint_path and checkpoint_identity else {}
+    if bool(checkpoint_path) != bool(checkpoint_identity):
+        raise ValueError("SOURCE_PREFLIGHT_CHECKPOINT_IDENTITY_REQUIRED")
+    prior_plans = prior.get("plans") or {}
+    if not isinstance(prior_plans, Mapping):
+        raise ValueError("SOURCE_PREFLIGHT_CHECKPOINT_PLANS_INVALID")
     incremental_state["runtime_producer_preflight"] = deepcopy(graph)
     types_by_source: dict[tuple[str, str], str] = {}
+    readonly_values: dict[tuple[str, str], str] = {}
+    def persist():
+        incremental_state["runtime_producer_preflight"] = deepcopy(graph)
+        _checkpoint_snapshot(
+            checkpoint_path, checkpoint_identity, graph,
+            plans, resolved, derived_clock_plans,
+        )
     for job in jobs:
         owner = job["consumer_behavior_id"]
         behavior = rows_by_id[owner]
         name = job["source_name"]
         try:
             identity = (job["original_requirement_id"], name)
+            saved_plan = (
+                prior_plans.get(owner, {}).get(name)
+                if isinstance(prior_plans.get(owner), Mapping) else None
+            )
+            # Only a complete, host-verifiable source DAG receipt is safe to
+            # reuse; bare model claims and old Java expressions are reauthored.
+            if (not isinstance(saved_plan, Mapping)
+                    or not isinstance(saved_plan.get("source_work_receipt"),
+                                      Mapping)):
+                saved_plan = None
             plan = plan_runtime_value(
                 router, behavior=behavior, source_name=name,
                 callback_params=callbacks[owner],
@@ -227,6 +287,7 @@ def preflight_source_runtime_producers(
                 required_java_type=types_by_source.get(identity),
                 strict_source=True, verified_state_access=verified_state_access,
                 inspected_planner=inspected_planner,
+                prior_plan=saved_plan,
                 allow_source_authoring=True,
             )
             if (not isinstance(plan, Mapping)
@@ -242,12 +303,30 @@ def preflight_source_runtime_producers(
                 raise ValueError(
                     "SOURCE_PREFLIGHT_SHARED_SOURCE_ABI_CONFLICT: " + name
                 )
+            if job["source_class"] == "owned_readonly_design_data":
+                receipt = plan.get("design_source_receipt")
+                digest = (receipt.get("source_value_sha256")
+                          if isinstance(receipt, Mapping) else None)
+                if (plan.get("provenance") !=
+                        "host_authored_design_data_unverified"
+                        or not isinstance(digest, str) or not digest):
+                    # A separately accepted canonical source can also be
+                    # handled by its own verifier; it must not pose as new
+                    # generated design data.
+                    if plan.get("provenance") != "bound_canonical_source_value_unverified":
+                        raise ValueError("SOURCE_PREFLIGHT_DESIGN_DATA_RECEIPT_REQUIRED")
+                    digest = _digest([plan.get("expression"), plan.get("source_record_ref")])
+                prev_value = readonly_values.setdefault(identity, digest)
+                if prev_value != digest:
+                    raise ValueError(
+                        "SOURCE_PREFLIGHT_SHARED_SOURCE_VALUE_CONFLICT: " + name
+                    )
         except RuntimeSourceWorkRequired as exc:
             job["status"] = "blocked"
             job["blocking_reason"] = (
                 exc.graph.get("blocking_reason") or "producer_not_materialized"
             )
-            incremental_state["runtime_producer_preflight"] = deepcopy(graph)
+            persist()
             pending = incremental_state.setdefault(
                 "pending_runtime_source_work", {},
             )
@@ -262,19 +341,87 @@ def preflight_source_runtime_producers(
             job["blocking_reason"] = (
                 type(exc).__name__ + ": " + str(exc)[:600]
             )
-            incremental_state["runtime_producer_preflight"] = deepcopy(graph)
+            persist()
             raise
         plans[owner][name] = dict(plan)
         job["status"] = "expression_authored_unverified"
         job["java_type"] = plan["java_type"]
         job["expression_sha256"] = _digest(plan["expression"])
         job["provenance"] = plan.get("provenance")
-        incremental_state["runtime_producer_preflight"] = deepcopy(graph)
+        # A cyclic policy is a new static datum; it must have a separate,
+        # actually inspected changing game-clock producer before its consumer.
+        from .host_clock_schedule import CLOCK_SCHEDULE_CONTRACT
+        if plan.get("source_contract") == CLOCK_SCHEDULE_CONTRACT:
+            from .runtime_source_graph import (
+                RuntimeSourceWorkRequired, pending_runtime_source_work,
+                unique_inspected_runtime_read,
+            )
+            from .runtime_source_scheduler import _inspected_chain_candidates
+            from .source_runtime_values import runtime_value_method
+            params = callbacks[owner]
+            clock = unique_inspected_runtime_read(
+                "game_time", params, symbols, "long",
+            )
+            if clock is None:
+                options = _inspected_chain_candidates(
+                    "game_time", params, symbols, "long",
+                    inspected_planner=inspected_planner,
+                )
+                if len(options) == 1:
+                    clock = options[0]
+            if clock is None:
+                waiting = pending_runtime_source_work(
+                    behavior, "game_time", required_java_type="long",
+                    binding=None, inspected_callback=params,
+                    source_record_refs=[],
+                )
+                clock_job = {
+                    "producer_task_id": waiting["tasks"][1]["id"],
+                    "consumer_behavior_id": owner,
+                    "source_name": "game_time",
+                    "depends_on": [job["producer_task_id"]],
+                    "status": "blocked",
+                    "runtime_verified": False,
+                }
+                graph["derived_clock_jobs"].append(clock_job)
+                persist()
+                incremental_state.setdefault("pending_runtime_source_work", {})[
+                    clock_job["producer_task_id"]] = waiting
+                raise RuntimeSourceWorkRequired({
+                    **waiting, "producer_preflight": deepcopy(graph),
+                })
+            clock_name = "__mmmSampledClock"
+            clock_plan = {
+                **clock,
+                "name": runtime_value_method(owner, clock_name),
+                "source_name": clock_name,
+                "runtime_verified": False,
+            }
+            clock_job = {
+                "producer_task_id": "inspected-clock:" + _digest([
+                    owner, clock.get("source_symbol_refs",
+                                     clock.get("source_symbol_ref")),
+                ])[:20],
+                "consumer_behavior_id": owner,
+                "source_name": clock_name,
+                "depends_on": [job["producer_task_id"]],
+                "expression_sha256": _digest(clock_plan["expression"]),
+                "status": "expression_authored_unverified",
+                "runtime_verified": False,
+            }
+            previous = derived_clock_plans.get(owner)
+            if previous is not None and previous != clock_plan:
+                raise ValueError("SOURCE_PREFLIGHT_CLOCK_ABI_CONFLICT")
+            if previous is None:
+                derived_clock_plans[owner] = clock_plan
+                graph["derived_clock_jobs"].append(clock_job)
+        persist()
     return amended, {
         "schema": graph["schema"],
         "graph": deepcopy(graph),
         "plans": plans,
         "available_reads": resolved,
+        "derived_clock_plans": derived_clock_plans,
         "runtime_verified": False,
     }
 
@@ -297,6 +444,7 @@ def require_preflight_source(
 
 def verify_producer_preflight(
     graph: Mapping[str, Any], plans: Mapping[str, Mapping[str, Mapping]],
+    *, derived_plans: Mapping[str, Mapping] | None = None,
 ) -> None:
     """Replay-only check that each consumed producer came from this input DAG.
 
@@ -311,16 +459,7 @@ def verify_producer_preflight(
             or not isinstance(graph.get("consumer_edges"), list)
             or not isinstance(graph.get("input_sha256"), str)):
         raise ValueError("SOURCE_PREFLIGHT_RECEIPT_INVALID")
-    if graph["input_sha256"] != _digest({
-            k: v for k, v in graph.items()
-            if k not in ("input_sha256", "jobs")
-        } | {"jobs": [
-            {k: v for k, v in row.items() if k not in (
-                "status", "java_type", "expression_sha256", "provenance",
-                "blocking_reason",
-            )} | {"status": "pending"}
-            for row in graph["jobs"]
-        ]}):
+    if graph["input_sha256"] != _preflight_input_digest(graph):
         raise ValueError("SOURCE_PREFLIGHT_SOURCE_IDENTITY_DRIFT")
     expected = {
         (row["producer_task_id"], row["consumer_behavior_id"],
@@ -348,3 +487,31 @@ def verify_producer_preflight(
                 or job.get("java_type") != plan.get("java_type")
                 or job.get("provenance") != plan.get("provenance")):
             raise ValueError("SOURCE_PREFLIGHT_PRODUCER_PLAN_DRIFT")
+
+    derived = graph.get("derived_clock_jobs", [])
+    if not isinstance(derived, list):
+        raise ValueError("SOURCE_PREFLIGHT_DERIVED_DEPENDENCY_INVALID")
+    expected_parents = {
+        (row["consumer_behavior_id"], row["producer_task_id"])
+        for row in graph["jobs"]
+    }
+    checked_clock_owners = set()
+    for job in derived:
+        if (not isinstance(job, Mapping)
+                or job.get("status") != "expression_authored_unverified"
+                or job.get("runtime_verified") is not False
+                or len(job.get("depends_on") or ()) != 1
+                or (job.get("consumer_behavior_id"), job["depends_on"][0])
+                   not in expected_parents):
+            raise ValueError("SOURCE_PREFLIGHT_DERIVED_DEPENDENCY_INVALID")
+        owner = job["consumer_behavior_id"]
+        if owner in checked_clock_owners:
+            raise ValueError("SOURCE_PREFLIGHT_DUPLICATE_DERIVED_CLOCK")
+        checked_clock_owners.add(owner)
+        value = (derived_plans or {}).get(owner, {}).get(job["source_name"])
+        if (not isinstance(value, Mapping)
+                or value.get("java_type") != "long"
+                or value.get("expression") is None
+                or job.get("expression_sha256") !=
+                    _digest(value["expression"])):
+            raise ValueError("SOURCE_PREFLIGHT_DERIVED_CLOCK_PLAN_DRIFT")
