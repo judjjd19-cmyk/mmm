@@ -25,6 +25,8 @@ _PRODUCTION_SMOKE_TESTS = (
     "tests/test_generation_output_budget_structural.py",
     "tests/test_host_owned_source_production.py",
     "tests/test_complete_concern_authoring.py",
+    # Cross-language prose field saturation and source-ownership recovery.
+    "tests/test_worksheet_semantic_completion.py",
     "tests/test_unbounded_worksheet_continuation.py",
     "tests/test_planner_effective_decoder_budget.py",
     "tests/test_host_clock_schedule.py",
