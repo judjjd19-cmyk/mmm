@@ -305,8 +305,17 @@ def author_request_scope(router: Any, prompt: str, *, budget: Any = None) -> dic
                     break
                 missing_families = _missing_action_families(chunk, prior)
                 if not missing_families:
-                    features.extend(_source_recovery(
-                        prompt, start, chunk, prior, index))
+                    # An explicit successful completion with every detected
+                    # source action accounted for is NOT a recovery failure.
+                    # The previous code promoted leftover connective words,
+                    # platform labels, and trailing artifact nouns to a new
+                    # gameplay feature for EACH completed source chunk.
+                    # The full original request remains immutable in
+                    # requested_prompt, so such context is still available
+                    # to all downstream feature authors. A failed/repeated
+                    # model response still takes the lossless source-recovery
+                    # route below; an explicitly missing action family still
+                    # triggers the source-quoted challenge.
                     break
                 premature_completions += 1
                 if premature_completions >= 3:

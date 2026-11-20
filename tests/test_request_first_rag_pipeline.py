@@ -336,3 +336,34 @@ def test_broad_source_quote_does_not_hide_unhandled_trade(monkeypatch):
         prompt[row["source_span"]["start"]:row["source_span"]["end"]]
         == row["source_span"]["text"] for row in rows
     )
+
+
+def test_complete_scope_keeps_global_source_context_without_inventing_a_feature(monkeypatch):
+    from minecraft_mod_ai import request_scope
+    monkeypatch.setattr(request_scope, "_template_rag", lambda: None)
+    prompt = "Craft tools, trade goods, keep configuration compatible"
+    class Router:
+        def __init__(self): self.calls = 0
+        def generate_text(self, *_args, **_kwargs):
+            self.calls += 1
+            if self.calls == 1:
+                return json.dumps({
+                    "status": "feature", "statement": "Craft tools",
+                    "search_query": "craft", "source_quote": "Craft tools",
+                    "implementation_role": "gameplay",
+                })
+            if self.calls == 2:
+                return json.dumps({
+                    "status": "feature", "statement": "Trade goods",
+                    "search_query": "trade", "source_quote": "trade goods",
+                    "implementation_role": "gameplay",
+                })
+            return json.dumps({
+                "status": "complete", "statement": "",
+                "search_query": "", "source_quote": "",
+                "implementation_role": "gameplay",
+            })
+    scope = request_scope.author_request_scope(Router(), prompt)
+    assert len(scope["requirements"]) == 2
+    assert scope["requested_prompt"] == prompt
+    assert not any(row.get("source_recovery") for row in scope["requirements"])
