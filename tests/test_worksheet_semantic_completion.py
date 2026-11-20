@@ -451,7 +451,7 @@ def _four_row_interface_fixture():
     return page, rows
 
 
-def test_multirow_saturated_field_is_reauthored_as_atomic_rows_not_feature_summary(
+def test_multirow_saturation_authors_one_short_atom_per_unique_source_row(
     monkeypatch,
 ):
     import json
@@ -459,186 +459,215 @@ def test_multirow_saturated_field_is_reauthored_as_atomic_rows_not_feature_summa
     page, original = _four_row_interface_fixture()
     req = _request()
     req.section = "integration"
-    req.prompt = "Implement seasonal farming and cooking with a shared registry."
     req.feature = {
-        "statement": "Publish season-sensitive crop states.",
+        "statement": "Publish a generic source-scoped interaction.",
         "source_span": {"text": "계절에 따라 농작물을 심고 수확하고 요리할 수 있어야 한다."},
     }
-    req.router = type("Router", (), {"generate_text": lambda *a, **kw: ""})()
-    costs = []
+    req.router = type("Router", (), {"generate_text": lambda *a, **k: ""})()
+    charges = []
     req.budget = type("Budget", (), {
-        "consume": lambda _self, stage: costs.append(stage),
+        "consume": lambda self, stage: charges.append(stage),
     })()
-    received = []
+    observations = []
     def model(_router, _role, messages, *, response_schema, **kwargs):
         payload = json.loads(messages[-1]["content"])
-        received.append((payload, response_schema))
-        assert set(response_schema["properties"]) == {"input"}
-        # The last model-facing sibling was decoder-truncated. It cannot
-        # contaminate the new row-specific evidence.
-        assert "output" not in payload["trusted_sibling_fields"]
+        observations.append((payload, response_schema))
+        assert set(response_schema["properties"]) == {
+            "basis", "subject", "relation", "object",
+        }
+        assert "output" not in payload["accepted_sibling_candidates"]
         assert "output" in payload["excluded_unfinished_sibling_fields"]
-        assert payload["feature_statement"] == req.feature["statement"]
-        target = payload["trusted_sibling_fields"]["consumer"]
-        return {"input": "Accept authorized season data for " + target + "."}
+        consumer = payload["accepted_sibling_candidates"]["consumer"]
+        return _atomic_response(
+            basis="consumer", subject=consumer, relation="reads",
+            object_value="validated seasonal crop data",
+        )
     monkeypatch.setattr(
         fixed_template_generation, "generate_fixed_template_value", model,
     )
-    projection = [(1, {"module_interfaces": [
-        {"input": row["input"]} for row in original]})]
-    restored, pages = complete_saturated_concern_rows(
-        req, "module_interfaces", [(1, page)], original, projection,
+    checkpoints = [(1, {"module_interfaces": [
+        {"input": row["input"]} for row in original
+    ]})]
+    snapshot = deepcopy(checkpoints)
+    restored, projections = complete_saturated_concern_rows(
+        req, "module_interfaces", [(1, page)], original, checkpoints,
         adaptive_transport=True,
     )
-    assert len(received) == 4
-    assert [ctx["host_fixed_record_index"] for ctx, _ in received] == list(range(4))
-    assert all(ctx["host_fixed_record_count"] == 4 for ctx, _ in received)
-    assert len(costs) == 4
-    assert all("atomic_row_field_reauthor" in c for c in costs)
+    assert len(observations) == 4
+    assert len(charges) == 4
+    assert all(c.endswith(".atomic_semantic_proposition") for c in charges)
+    assert [x[0]["host_record_index"] for x in observations] == list(range(4))
     assert [row["input"] for row in restored] == [
-        "Accept authorized season data for " + r["consumer"] + "."
-        for r in original
+        consumer + " reads validated seasonal crop data."
+        for consumer in ("PlotScreen", "CookingStation", "SeasonClock", "CropRegistry")
     ]
-    assert [row["input"] for row in pages[0][1]["module_interfaces"]] == [
+    assert [row["input"] for row in projections[0][1]["module_interfaces"]] == [
         row["input"] for row in restored
     ]
-    # Caller-owned source and checkpoint remain immutable.
-    assert all(row["input"].startswith("Operation for ") for row in original)
-    assert all(row["input"].startswith("Operation for ") for row in projection[0][1]["module_interfaces"])
+    assert checkpoints == snapshot
 
 
-def test_atomic_row_repair_failing_mid_batch_does_not_publish_partial_rows(
-    monkeypatch,
-):
+def test_atomic_multirow_fails_without_partial_checkpoint(monkeypatch):
     import json
     from minecraft_mod_ai import fixed_template_generation
     page, original = _four_row_interface_fixture()
     req = _request()
     req.section = "integration"
-    req.router = type("Router", (), {"generate_text": lambda *a, **kw: ""})()
-    projection = [(1, {"module_interfaces": [
-        {"input": row["input"]} for row in original]})]
-    rows_snapshot = deepcopy(original)
-    projections_snapshot = deepcopy(projection)
+    req.router = type("Router", (), {"generate_text": lambda *a, **k: ""})()
+    pages = [(0, {"module_interfaces": [
+        {"input": row["input"]} for row in original
+    ]})]
+    original_snapshot, pages_snapshot = deepcopy(original), deepcopy(pages)
     def model(_router, _role, messages, *, response_schema, **kwargs):
-        if "input" in response_schema["properties"]:
-            idx = json.loads(messages[-1]["content"])["host_fixed_record_index"]
-            if idx == 2:
-                return {"input": "Incomplete operation because"}
-            return {"input": "Apply the verified record field."}
-        if "complete_field" in response_schema["properties"]:
-            return {"complete_field": "Incomplete operation because"}
-        return {"clauses": ["Incomplete operation because"]}
+        evidence = json.loads(messages[-1]["content"])
+        if evidence["host_record_index"] == 2:
+            return _atomic_response(
+                basis="consumer", object_value="change is allowed because",
+            )
+        return _atomic_response(basis="consumer")
     monkeypatch.setattr(
         fixed_template_generation, "generate_fixed_template_value", model,
     )
-    with pytest.raises(ValueError, match="REAUTHOR_UNRESOLVED"):
+    with pytest.raises(ValueError, match="WORKSHEET_ATOM_UNRESOLVED"):
         complete_saturated_concern_rows(
-            req, "module_interfaces", [(1, page)], original, projection,
+            req, "module_interfaces", [(0, page)], original, pages,
             adaptive_transport=True,
         )
-    assert original == rows_snapshot
-    assert projection == projections_snapshot
+    assert original == original_snapshot
+    assert pages == pages_snapshot
 
 
-def test_source_anchored_atomic_row_repair_is_concern_generic(monkeypatch):
+def test_bounded_semantic_repair_is_generic_across_algorithm_concerns(monkeypatch):
     import json
     from minecraft_mod_ai import fixed_template_generation
     from minecraft_mod_ai.worksheet_atomic_chunker import (
         worksheet_adaptive_semantic_page_schema,
     )
     req = _request()
-    req.router = type("Router", (), {"generate_text": lambda *a, **kw: ""})()
+    req.router = type("Router", (), {"generate_text": lambda *a, **k: ""})()
     page = WorksheetConcernChunk(
         ("atomic_mutations",), {"atomic_mutations": ("commit",)},
     )
-    size = worksheet_adaptive_semantic_page_schema(
+    cap = worksheet_adaptive_semantic_page_schema(
         "algorithm", page, record_counts={"atomic_mutations": 2},
     )["properties"]["atomic_mutations"]["items"]["properties"]["commit"]["maxLength"]
     original = [
-        {"mutations": "Change inventory " + str(i),
-         "commit": ("Write commit " + str(i)).ljust(size)[:size]}
+        {
+            "mutations": "Change inventory " + str(i),
+            "commit": ("Write commit " + str(i)).ljust(cap)[:cap],
+        }
         for i in range(2)
     ]
     seen = []
     def model(_router, _role, messages, *, response_schema, **kwargs):
-        payload = json.loads(messages[-1]["content"])
-        seen.append(payload["trusted_sibling_fields"]["mutations"])
-        return {"commit": "Commit the validated inventory mutation."}
+        evidence = json.loads(messages[-1]["content"])
+        label = evidence["accepted_sibling_candidates"]["mutations"]
+        seen.append(label)
+        return _atomic_response(
+            basis="mutations", subject="The server",
+            relation="commits", object_value=label.lower(),
+        )
     monkeypatch.setattr(
         fixed_template_generation, "generate_fixed_template_value", model,
     )
     projected = [(0, {"atomic_mutations": [
         {"commit": row["commit"]} for row in original
     ]})]
-    final, _ = complete_saturated_concern_rows(
+    restored, _ = complete_saturated_concern_rows(
         req, "atomic_mutations", [(0, page)], original, projected,
         adaptive_transport=True,
     )
     assert seen == ["Change inventory 0", "Change inventory 1"]
-    assert all(row["commit"] == "Commit the validated inventory mutation."
-               for row in final)
+    assert restored[0]["commit"] == "The server commits change inventory 0."
+    assert restored[1]["commit"] == "The server commits change inventory 1."
 
 
-
-def test_atomic_row_repair_and_wide_fallback_never_publish_todo_placeholder(
-    monkeypatch,
-):
+def test_multirow_todo_or_control_tokens_cannot_be_published(monkeypatch):
     from minecraft_mod_ai import fixed_template_generation
     page, original = _four_row_interface_fixture()
     req = _request()
     req.section = "integration"
-    req.router = type("Router", (), {"generate_text": lambda *a, **kw: ""})()
-    before = deepcopy(original)
-    checkpoint = [(0, {"module_interfaces": [
+    req.router = type("Router", (), {"generate_text": lambda *a, **k: ""})()
+    checkpoints = [(0, {"module_interfaces": [
         {"input": row["input"]} for row in original
     ]})]
-    checkpoint_before = deepcopy(checkpoint)
-    def model(_router, _role, _messages, *, response_schema, **kwargs):
-        if "input" in response_schema["properties"]:
-            return {"input": "TODO"}
-        if "complete_field" in response_schema["properties"]:
-            return {"complete_field": "TODO"}
-        return {"clauses": ["TODO"]}
+    snapshot = deepcopy(checkpoints)
     monkeypatch.setattr(
-        fixed_template_generation, "generate_fixed_template_value", model,
+        fixed_template_generation, "generate_fixed_template_value",
+        lambda *a, **k: _atomic_response(
+            basis="consumer", object_value="</think>"),
     )
-    with pytest.raises(ValueError, match="REAUTHOR_UNRESOLVED"):
+    with pytest.raises(ValueError, match="WORKSHEET_ATOM_UNRESOLVED"):
         complete_saturated_concern_rows(
-            req, "module_interfaces", [(0, page)],
-            original, checkpoint, adaptive_transport=True,
+            req, "module_interfaces", [(0, page)], original, checkpoints,
+            adaptive_transport=True,
         )
-    assert original == before
-    assert checkpoint == checkpoint_before
+    assert checkpoints == snapshot
 
 
-
-def test_atomic_row_repair_requires_distinct_trusted_row_anchors(monkeypatch):
+def test_multirow_duplicate_sibling_signatures_are_not_invented(monkeypatch):
     from minecraft_mod_ai import fixed_template_generation
-    page, source = _four_row_interface_fixture()
+    page, original = _four_row_interface_fixture()
     req = _request()
     req.section = "integration"
-    req.router = type("Router", (), {"generate_text": lambda *a, **kw: ""})()
-    # Different clipped inputs do not prove different fixed row identities.
-    # All *trusted* siblings are identical after stripping broken output.
-    same = deepcopy(source[0])
-    source = [{**same, "input": src["input"]} for src in source]
-    projected = [(0, {"module_interfaces": [
-        {"input": row["input"]} for row in source
+    req.router = type("Router", (), {"generate_text": lambda *a, **k: ""})()
+    # A different clipped input does not prove distinct row semantics.
+    identical = deepcopy(original[0])
+    original = [{**identical, "input": item["input"]} for item in original]
+    projection = [(0, {"module_interfaces": [
+        {"input": row["input"]} for row in original
     ]})]
-    calls = []
-    def model(_router, _role, _messages, *, response_schema, **kwargs):
-        calls.append(tuple(response_schema["properties"]))
-        if "input" in response_schema["properties"]:
-            raise AssertionError("Duplicate source-row anchors must not be guessed")
-        return {"complete_field": "Receive the validated event for this interface."}
+    monkeypatch.setattr(
+        fixed_template_generation, "generate_fixed_template_value",
+        lambda *a, **k: (_ for _ in ()).throw(
+            AssertionError("Model cannot invent duplicate row identities")),
+    )
+    with pytest.raises(ValueError, match="ROW_IDENTITY_UNPROVEN"):
+        complete_saturated_concern_rows(
+            req, "module_interfaces", [(0, page)], original, projection,
+            adaptive_transport=True,
+        )
+
+
+def test_real_trace_edge_case_result_uses_one_atomic_outcome_not_prose_retry(
+    monkeypatch,
+):
+    import json
+    from minecraft_mod_ai import fixed_template_generation
+    req = _request()
+    req.section = "algorithm"
+    req.router = type("Router", (), {"generate_text": lambda *a, **k: ""})()
+    req.feature = {"source_span": {
+        "text": "사용자가 게임에서 정한 조건을 만족해야 작업이 실행된다.",
+    }}
+    condition = (
+        "The player attempts an operation that violates the current world "
+        "state condition, so the requested change is not authorized."
+    )
+    page = WorksheetConcernChunk(
+        ("edge_cases",), {"edge_cases": ("result",)},
+    )
+    # The observed 9B model made an unfinished 512-char whole-game narrative.
+    original = [{"condition": condition, "result": "A" * 160}]
+    called = []
+    def model(_router, _role, messages, *, response_schema, **kwargs):
+        evidence = json.loads(messages[-1]["content"])
+        called.append(response_schema)
+        assert evidence["concern"] == "edge_cases"
+        assert evidence["field"] == "result"
+        assert evidence["accepted_sibling_candidates"]["condition"] == condition
+        assert "complete_field" not in response_schema["properties"]
+        assert "clauses" not in response_schema["properties"]
+        return _atomic_response(
+            basis="condition", subject="The server",
+            relation="rejects", object_value="the unauthorized state change",
+        )
     monkeypatch.setattr(
         fixed_template_generation, "generate_fixed_template_value", model,
     )
-    final, _ = complete_saturated_concern_rows(
-        req, "module_interfaces", [(0, page)], source, projected,
-        adaptive_transport=True,
+    projections = [(0, {"edge_cases": [{"result": original[0]["result"]}]})]
+    result, _ = complete_saturated_concern_rows(
+        req, "edge_cases", [(0, page)], original, projections,
     )
-    assert all("input" not in props for props in calls)
-    assert all(row["input"] == "Receive the validated event for this interface."
-               for row in final)
+    assert result[0]["result"] == "The server rejects the unauthorized state change."
+    assert len(called) == 1
