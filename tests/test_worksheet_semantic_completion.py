@@ -228,10 +228,13 @@ def test_reauthored_tail_or_incomplete_sentence_cannot_be_published(monkeypatch)
     req = _request()
     req.router = object()
     prefix = "A" * 160
-    responses = iter([prefix + " and more.", "Incomplete output because"])
+    responses = iter([
+        {"complete_field": prefix + " and more."},
+        {"clauses": ["Incomplete output because"]},
+    ])
     monkeypatch.setattr(
         fixed_template_generation, "generate_fixed_template_value",
-        lambda *args, **kwargs: {"complete_field": next(responses)},
+        lambda *args, **kwargs: next(responses),
     )
     req.router = type("Router", (), {"generate_text": lambda *a: ""})()
     with pytest.raises(ValueError, match="REAUTHOR_UNRESOLVED"):
@@ -269,3 +272,60 @@ def test_reauthor_preserves_sibling_field_and_checkpoint_transaction(monkeypatch
     assert result[0]["rollback"] == "Restore the prior state."
     assert projected[0][1]["atomic_mutations"] == result
     assert old[0]["commit"] == prefix
+
+
+
+def test_reauthor_switches_to_complete_atomic_clauses_without_tail_splice(
+    monkeypatch,
+):
+    import json
+    from minecraft_mod_ai import fixed_template_generation
+
+    req = _request()
+    req.feature = {"source_span": {"text": "Build an inventory interaction with rollback."}}
+    req.router = type("Router", (), {"generate_text": lambda *args, **kw: ""})()
+    draft = "A" * 160
+    schemas = []
+    def model(_router, _role, messages, *, response_schema, **kwargs):
+        schemas.append(response_schema)
+        if len(schemas) == 1:
+            return {"complete_field": draft + " and committed."}
+        return {"clauses": [
+            "Verify that the inventory transaction is permitted.",
+            "Commit the change or restore the previous inventory.",
+        ]}
+    monkeypatch.setattr(
+        fixed_template_generation, "generate_fixed_template_value", model,
+    )
+    rows, projections = complete_saturated_concern_rows(
+        req, "atomic_mutations", [(1, _page())],
+        [{"commit": draft}],
+        [(1, {"atomic_mutations": [{"commit": draft}]})],
+    )
+    assert len(schemas) == 2
+    assert "clauses" in schemas[1]["properties"]
+    assert rows[0]["commit"] == (
+        "Verify that the inventory transaction is permitted. "
+        "Commit the change or restore the previous inventory."
+    )
+    assert projections[0][1]["atomic_mutations"] == rows
+
+
+def test_atomic_clauses_cannot_evade_canonical_field_length(monkeypatch):
+    from minecraft_mod_ai import fixed_template_generation
+    req = _request()
+    req.router = type("Router", (), {"generate_text": lambda *a: ""})()
+    prefix = "A" * 160
+    def model(_router, _role, _messages, *, response_schema, **kwargs):
+        if "clauses" in response_schema["properties"]:
+            return {"clauses": ["B" * 159 + "."] * 4}
+        return {"complete_field": prefix}
+    monkeypatch.setattr(
+        fixed_template_generation, "generate_fixed_template_value", model,
+    )
+    with pytest.raises(ValueError, match="REAUTHOR_UNRESOLVED"):
+        complete_saturated_concern_rows(
+            req, "atomic_mutations", [(1, _page())],
+            [{"commit": prefix}],
+            [(1, {"atomic_mutations": [{"commit": prefix}]})],
+        )

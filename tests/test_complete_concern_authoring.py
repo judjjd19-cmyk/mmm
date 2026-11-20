@@ -188,6 +188,8 @@ def test_model_text_ceiling_cannot_publish_an_unfinished_original_instruction():
             if set(schema["properties"]) == {"complete_field"}:
                 assert schema["properties"]["complete_field"]["maxLength"] == 512
                 return json.dumps({"complete_field": "A" * 160})
+            if set(schema["properties"]) == {"clauses"}:
+                return json.dumps({"clauses": ["A" * 160]})
             assert "invariant_cases" in schema["properties"]
             field_schema = schema["properties"]["invariant_cases"]["items"]["properties"]
             # Full-row author must use the larger canonical schema, not the

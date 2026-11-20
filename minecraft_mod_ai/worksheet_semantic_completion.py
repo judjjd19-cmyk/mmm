@@ -153,43 +153,68 @@ def _reauthor_nonverbatim_field(
         "rejected_truncated_draft": prefix,
         "reason": "model_transport_field_saturation",
     }
-    # A bounded retry is part of planning work, never a hidden free call.
-    # Generate independently, rather than asking the model to finish a tail
-    # whose provenance and syntax cannot be proven from the original source.
-    for attempt in range(2):
+    # A bounded two-stage representation repair, not repeated sampling of
+    # the same failed text. First try the canonical field. If that is still
+    # unfinished, request independent complete clauses and assemble only
+    # host-validated sentences. No arbitrary tail can be synthesized.
+    clauses_schema = {
+        "type": "object",
+        "properties": {"clauses": {
+            "type": "array", "minItems": 1, "maxItems": 4,
+            "items": {
+                "type": "string", "minLength": 1,
+                "maxLength": min(len(prefix), field_schema["maxLength"]),
+            },
+        }},
+        "required": ["clauses"], "additionalProperties": False,
+    }
+    for mode, active_schema in (
+        ("complete_field", schema), ("clauses", clauses_schema),
+    ):
         if request.budget is not None:
             request.budget.consume(
                 f"structured.{request.section}.semantic_field_reauthor"
             )
+        evidence["requested_representation"] = mode
         answer = generate_fixed_template_value(
             request.router, "planner", (
                 {"role": "system", "content": (
-                    "Produce one COMPLETE replacement for this semantic field. "
-                    "The prior draft was cut by a model transport limit; it is "
-                    "not an accepted source quote. Reauthor the whole field "
-                    "using the original user request, the concern contract and "
-                    "the fixed sibling fields. Do not append a suffix to the "
-                    "draft or claim new gameplay details were specified by the "
-                    "user. Keep the result within the canonical field schema. "
+                    "Reauthor this incomplete semantic field using the "
+                    "original requirement and fixed sibling fields. The "
+                    "truncated draft is not an accepted source quotation. "
+                    "Generate a complete independent replacement, not an "
+                    "appended tail. In clauses mode, return separate complete "
+                    "sentences in order; the host will assemble and validate "
+                    "them. Do not invent user requirements or verified facts. "
                     "Return only the schema-constrained response."
                 )},
                 {"role": "user", "content": json.dumps(
                     evidence, ensure_ascii=False, sort_keys=True, default=str,
                 )},
             ),
-            response_schema=schema, media_paths=(), enable_tools=False,
+            response_schema=active_schema,
+            media_paths=getattr(request, "media_paths", ()),
+            enable_tools=False,
             description="Independently reauthor incomplete worksheet prose.",
             output_token_ceiling=effective_structured_output_token_ceiling(
-                schema, absolute_ceiling=None,
+                active_schema, absolute_ceiling=None,
             ),
         )
-        Draft202012Validator(schema).validate(answer)
-        candidate = answer["complete_field"]
-        # Punctuation alone is not semantic evidence. It is only a cheap
-        # necessary closure signal for a field KNOWN to have been truncated.
-        # Never accept the old draft or a literal extension of it as repair.
+        Draft202012Validator(active_schema).validate(answer)
+        if mode == "complete_field":
+            candidate = answer["complete_field"]
+        else:
+            parts = [part.strip() for part in answer["clauses"]]
+            if (len(set(parts)) != len(parts)
+                    or any(not part.endswith(_END_MARKERS) for part in parts)):
+                evidence["previous_repair_rejected"] = "Unfinished or duplicated clause"
+                continue
+            candidate = " ".join(parts)
+        # Text-shape closure is a necessary gate, not semantic source proof.
+        # Do not accept a repeated/extended draft or exceed canonical storage.
         if (candidate != prefix and not candidate.startswith(prefix)
                 and candidate.rstrip().endswith(_END_MARKERS)
+                and Draft202012Validator(canonical_field).is_valid(candidate)
                 and not invented_numeric_timing_fields(
                     original_source, section=request.section,
                     concern=concern,
@@ -197,7 +222,7 @@ def _reauthor_nonverbatim_field(
                 )):
             return candidate
         evidence["previous_repair_rejected"] = (
-            "Unfinished, repeated, appended, or ungrounded numeric field"
+            "Incomplete, duplicate, appended, overlong or unsupported numeric data"
         )
     raise ValueError(
         "WORKSHEET_SEMANTIC_REAUTHOR_UNRESOLVED: "
@@ -209,7 +234,7 @@ def _append_source_owned_tail(
     request: Any, *, concern: str, field: str, row_index: int,
     prefix: str, record: Mapping[str, Any], canonical_field: Mapping[str, Any],
 ) -> str:
-    """Deterministically restore exact source bytes; no model suffix calls."""
+    """Restore proven original bytes or reauthor the whole unverified field."""
     from .authored_structured_design import _feature_original_source_text
 
     maximum = canonical_field.get("maxLength")
