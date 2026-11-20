@@ -1,0 +1,297 @@
+"""Bounded semantic atoms for source-anchored model-authored worksheet prose.
+
+A canonical worksheet string is *storage*, not a license to ask a small model
+for 512 characters of feature narrative. Transport a single independently
+checkable assertion instead: a record-owned subject, relation and object.
+The host, not the model, renders and validates the stored string.
+
+This module does not decide Minecraft mechanics, invent defaults, extend the
+original user request, or claim that a model statement is source-verified.
+"""
+from __future__ import annotations
+
+import json
+from collections.abc import Mapping, Sequence
+from copy import deepcopy
+from typing import Any
+
+from jsonschema import Draft202012Validator
+
+# The entire projected assertion is < 400 characters, comfortably under the
+# canonical 512-char storage bound. None of the atoms may consume that cap.
+_ATOM_CAPS = {"subject": 72, "relation": 88, "object": 160}
+_TRAILING_CONNECTIVES = frozenset({
+    "and", "or", "not", "because", "while", "when", "if",
+    "is", "are", "was", "were", "a", "an", "the", "to", "of", "by",
+})
+
+
+def atomic_proposition_schema(anchors: Sequence[str]) -> dict[str, Any]:
+    """Prove a provenance *reference*, and constrain three small text atoms.
+
+    The reference is a host-owned existing field key, not a model-supplied
+    excerpt or a claim of semantic entailment. 'original_user_source' is the
+    only allowed basis when no valid sibling is available.
+    """
+    allowed = tuple(dict.fromkeys(str(x) for x in anchors if str(x)))
+    if not allowed:
+        allowed = ("original_user_source",)
+    schema = {
+        "type": "object",
+        "properties": {
+            "basis": {"type": "string", "enum": list(allowed)},
+            **{
+                name: {"type": "string", "minLength": 1, "maxLength": cap}
+                for name, cap in _ATOM_CAPS.items()
+            },
+        },
+        "required": ["basis", *_ATOM_CAPS],
+        "additionalProperties": False,
+    }
+    from .model_output_atomicity_contract import (
+        assert_atomic_model_schema, effective_structured_output_token_ceiling,
+    )
+    assert_atomic_model_schema(
+        schema, surface="worksheet generic semantic proposition",
+    )
+    effective_structured_output_token_ceiling(schema, absolute_ceiling=None)
+    return schema
+
+
+def render_atomic_proposition(
+    response: Any, schema: Mapping[str, Any],
+    canonical_field: Mapping[str, Any],
+) -> str | None:
+    """Return a canonical scalar only when every authored atom is closed.
+
+    The model cannot hide a trailing truncated thought in a long free-form
+    string. Never append an arbitrary source tail or silently clip a field.
+    """
+    if not isinstance(response, Mapping):
+        return None
+    if not Draft202012Validator(schema).is_valid(response):
+        return None
+    from .authored_structured_design import (
+        _is_model_protocol_contamination, _UNAUTHORED_TEXT,
+    )
+    pieces = []
+    for name, cap in _ATOM_CAPS.items():
+        value = response[name]
+        if not isinstance(value, str) or value != value.strip() or not value:
+            return None
+        if len(value) >= cap - 3:
+            return None
+        if value.endswith((",", ":", ";", "-", "/", "(", "[", "{", "\\")):
+            return None
+        last = value.rstrip(".!?。！？").rsplit(None, 1)[-1].casefold()
+        dangling = last in _TRAILING_CONNECTIVES
+        if name == "relation" and last in {"is", "are", "was", "were"}:
+            # Copulas are complete relations between the subject and object.
+            dangling = False
+        if (dangling
+                or value.casefold() in _UNAUTHORED_TEXT
+                or _is_model_protocol_contamination(value)):
+            return None
+        pieces.append(value.rstrip(".!?。！？"))
+    candidate = " ".join(pieces)
+    if not candidate.endswith((".", "!", "?", "。", "！", "？")):
+        candidate += "."
+    if (len(candidate) >= 400
+            or not Draft202012Validator(canonical_field).is_valid(candidate)):
+        return None
+    return candidate
+
+
+def stable_sibling_evidence(
+    record: Mapping[str, Any], *,
+    field: str,
+    transport_bounds: Mapping[str, int] | None = None,
+) -> tuple[dict[str, Any], tuple[str, ...]]:
+    """Use actual decoder bounds when known; do not guess a 128-char cutoff.
+
+    Candidate sibling records are *model authored*, never certified user
+    source. With a known bound, omit a field at that boundary unless closed.
+    Otherwise omit obvious incomplete strings but retain long valid facts.
+    """
+    from .authored_structured_design import _is_model_protocol_contamination
+    from .worksheet_semantic_completion import _is_closed_reauthored_prose
+
+    accepted: dict[str, Any] = {}
+    excluded = []
+    for key, value in record.items():
+        if key == field:
+            continue
+        if isinstance(value, str):
+            cap = (transport_bounds or {}).get(key)
+            if (not value.strip() or _is_model_protocol_contamination(value)
+                    or not _is_closed_reauthored_prose(value, 512)
+                    or (isinstance(cap, int) and len(value) >= cap - 3)):
+                excluded.append(str(key))
+                continue
+        accepted[str(key)] = deepcopy(value)
+    return accepted, tuple(excluded)
+
+
+def render_semantic_evidence(
+    request: Any, *, concern: str, field: str, row_index: int,
+    row_count: int, record: Mapping[str, Any],
+    all_rows: Sequence[Mapping[str, Any]],
+    original_source: str,
+    transport_bounds: Mapping[str, int] | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Preserve row identity and original user scope without echoing old drafts."""
+    if not original_source.strip():
+        raise ValueError("WORKSHEET_ATOM_ORIGINAL_SOURCE_REQUIRED")
+    if row_count < 1 or row_index < 0 or row_index >= row_count:
+        raise ValueError("WORKSHEET_ATOM_ROW_INDEX_INVALID")
+    if len(all_rows) != row_count:
+        raise ValueError("WORKSHEET_ATOM_ROW_COUNT_DRIFT")
+    siblings, excluded = stable_sibling_evidence(
+        record, field=field, transport_bounds=transport_bounds,
+    )
+    if row_count > 1:
+        signatures = [
+            json.dumps(stable_sibling_evidence(
+                r, field=field, transport_bounds=transport_bounds,
+            )[0],
+                       sort_keys=True, ensure_ascii=False, default=str)
+            for r in all_rows
+        ]
+        if not siblings or len(set(signatures)) != row_count:
+            raise ValueError("WORKSHEET_ATOM_ROW_IDENTITY_UNPROVEN")
+    feature = getattr(request, "feature", None)
+    statement = (
+        feature.get("statement")
+        if isinstance(feature, Mapping) and isinstance(
+            feature.get("statement"), str
+        )
+        else None
+    )
+    from .task_template_catalog import load_record_template
+    template = load_record_template(
+        f"feature/{request.section}/{concern}"
+    )
+    anchors = list(siblings) or ["original_user_source"]
+    evidence = {
+        "original_user_source": original_source,
+        "active_feature_statement": statement,
+        "section": request.section,
+        "concern": concern,
+        "field": field,
+        "host_record_index": row_index,
+        "host_record_count": row_count,
+        "accepted_sibling_candidates": siblings,
+        "excluded_unfinished_sibling_fields": excluded,
+        "concern_task": template.get("task", ""),
+        "concern_rules": template.get("rules", ()),
+    }
+    return evidence, atomic_proposition_schema(anchors)
+
+
+def generate_atomic_semantic_field(
+    request: Any, *, concern: str, field: str, row_index: int,
+    row_count: int, record: Mapping[str, Any],
+    all_rows: Sequence[Mapping[str, Any]],
+    canonical_field: Mapping[str, Any],
+    original_source: str,
+    transport_bounds: Mapping[str, int] | None = None,
+) -> str:
+    """One source-scoped proposition, one bounded planner call, one validation.
+
+    This is not another free-form completion retry. On failure the batch is
+    rejected as a whole; a later independent source/representation review is
+    required rather than repeating the same unconstrained generation.
+    """
+    from .fixed_template_generation import generate_fixed_template_value
+    from .llama_finish_reason_contract import (
+        CONTEXT_PRESSURE, OUTPUT_EXHAUSTED, completion_boundary_error,
+    )
+    from .model_output_atomicity_contract import (
+        effective_structured_output_token_ceiling,
+    )
+    from .planning_timing_provenance import invented_numeric_timing_fields
+    from .structured_output import StructuredOutputValidationError
+    from .authored_structured_design import _unresolved_authored_page
+    if (canonical_field.get("type") != "string"
+            or any(flag in canonical_field for flag in ("const", "enum", "pattern"))
+            or canonical_field.get("maxLength", 0) < 400):
+        raise ValueError("WORKSHEET_ATOM_NONPROSE_FIELD")
+    if not any(callable(getattr(request.router, name, None)) for name in (
+        "generate_structured_data", "generate_text", "generate_tool_decision",
+    )):
+        raise ValueError("WORKSHEET_SEMANTIC_REAUTHOR_MODEL_UNAVAILABLE")
+
+    evidence, schema = render_semantic_evidence(
+        request, concern=concern, field=field, row_index=row_index,
+        row_count=row_count, record=record, all_rows=all_rows,
+        original_source=original_source, transport_bounds=transport_bounds,
+    )
+    if request.budget is not None:
+        request.budget.consume(
+            f"structured.{request.section}.atomic_semantic_proposition"
+        )
+    try:
+        answer = generate_fixed_template_value(
+            request.router, "planner", (
+                {"role": "system", "content": (
+                    "Produce exactly one concise, source-scoped assertion for "
+                    "the named worksheet field. Return its subject, relation "
+                    "and object as separate ATOMIC parts, not a whole-feature "
+                    "narrative or an extension of a prior clipped draft. "
+                    "The basis must select an available existing sibling key "
+                    "or original_user_source. A sibling is previous authored "
+                    "design, never proof that the user requested it. Never "
+                    "invent external API facts or numeric gameplay constraints. "
+                    "Return only the constrained JSON object."
+                )},
+                {"role": "user", "content": json.dumps(
+                    evidence, ensure_ascii=False, sort_keys=True,
+                    default=str,
+                )},
+            ),
+            response_schema=schema,
+            media_paths=getattr(request, "media_paths", ()),
+            enable_tools=False,
+            description="Author one typed bounded semantic fact.",
+            output_token_ceiling=effective_structured_output_token_ceiling(
+                schema, absolute_ceiling=None,
+            ),
+        )
+    except StructuredOutputValidationError as exc:
+        raise ValueError(
+            "WORKSHEET_ATOM_UNRESOLVED: invalid structured model result"
+        ) from exc
+    except Exception as exc:
+        boundary = completion_boundary_error(exc)
+        if boundary is not None and boundary.kind in {
+            CONTEXT_PRESSURE, OUTPUT_EXHAUSTED,
+        }:
+            raise ValueError(
+                "WORKSHEET_ATOM_UNRESOLVED: model transport exhausted"
+            ) from exc
+        raise
+    candidate = render_atomic_proposition(answer, schema, canonical_field)
+    if candidate is None:
+        raise ValueError("WORKSHEET_ATOM_UNRESOLVED: atom is incomplete")
+    if _unresolved_authored_page(
+        {concern: [{field: candidate}]},
+        {"properties": {concern: {"items": {
+            "required": [field],
+            "properties": {field: canonical_field},
+        }}}},
+        section=request.section,
+    ):
+        raise ValueError("WORKSHEET_ATOM_UNRESOLVED: unauthored semantic field")
+    if invented_numeric_timing_fields(
+        original_source, section=request.section, concern=concern,
+        value={concern: [{**record, field: candidate}]},
+    ):
+        raise ValueError("WORKSHEET_ATOM_UNRESOLVED: unsupported timing")
+    return candidate
+
+
+__all__ = [
+    "atomic_proposition_schema", "render_atomic_proposition",
+    "stable_sibling_evidence", "render_semantic_evidence",
+    "generate_atomic_semantic_field",
+]

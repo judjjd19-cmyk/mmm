@@ -1243,7 +1243,7 @@ def _concern_batch_cache_input(
             for index, page in pages
         ],
         "count": count,
-        "semantic_contract_revision": "adaptive_prose_transport_source_contract_v6",
+        "semantic_contract_revision": "typed_proposition_source_contract_v7",
         "base_context": base_context,
         "prior_digest": prior_digest,
         "state_symbols": (
@@ -1566,6 +1566,7 @@ def _generate_concern_pages(
         authored_rows, results = complete_saturated_concern_rows(
             request, concern, pages, authored_rows, results,
             adaptive_transport=field_pages_authored,
+            full_row_authored=fresh_full_results,
         )
     # Only fully assembled rows have identities. A single repeated field
     # (such as a common source-evidence ID) is NOT an identity collision.
@@ -1639,7 +1640,7 @@ def _generate_concern_pages(
         # first page so a restarted run does not change its remaining count.
         total_stage = request.section + "::" + concern + "::additional-total"
         total_inputs = {
-            "semantic_contract_revision": "adaptive_prose_transport_source_contract_v6",
+            "semantic_contract_revision": "typed_proposition_source_contract_v7",
             "prompt": request.prompt,
             "completed": request.completed,
             "first_rows": accepted,
@@ -1866,6 +1867,7 @@ def _generate_concern_pages(
                         next_rows, next_results = complete_saturated_concern_rows(
                             request, concern, pages, next_rows, next_results,
                             adaptive_transport=complete_results is None,
+                            full_row_authored=complete_results is not None,
                         )
                     new_keys = [
                         _concern_record_identity(request.section, concern, row)

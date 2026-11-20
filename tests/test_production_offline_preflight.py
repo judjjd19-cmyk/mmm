@@ -183,3 +183,42 @@ def test_subprocess_pytest_output_uses_utf8_even_on_windows_locale(tmp_path, mon
 
     monkeypatch.setattr("tools.production_offline_preflight.subprocess.run", fake_run)
     run_offline_production_preflight(root, test_paths=("tests/test_real.py",))
+
+
+def test_mandatory_preflight_covers_all_modules_across_batches(tmp_path, capsys):
+    root = _fixture_repo(tmp_path)
+    paths = []
+    for index in range(25):
+        item = root / "tests" / f"test_batch_{index:02d}.py"
+        item.write_text(
+            f"def test_case_{index:02d}():\n    assert True\n",
+            encoding="utf-8",
+        )
+        paths.append(item.relative_to(root).as_posix())
+    run_offline_production_preflight(
+        root, test_paths=tuple(paths), timeout_seconds=30,
+    )
+    output = capsys.readouterr().out
+    assert "batch_start=1/2 modules=22" in output
+    assert "batch_pass=2/2" in output
+    assert "test_modules=25 result=25 passed, 0 skipped" in output
+
+
+def test_last_batch_failure_never_gets_green_receipt(tmp_path, capsys):
+    root = _fixture_repo(tmp_path)
+    paths = []
+    for index in range(23):
+        item = root / "tests" / f"test_batch_{index:02d}.py"
+        valid = index != 22
+        item.write_text(
+            f"def test_case_{index:02d}():\n    assert {valid}\n",
+            encoding="utf-8",
+        )
+        paths.append(item.relative_to(root).as_posix())
+    with pytest.raises(RuntimeError, match="PRODUCTION_OFFLINE_TESTS_FAILED") as err:
+        run_offline_production_preflight(
+            root, test_paths=tuple(paths), timeout_seconds=30,
+        )
+    assert "batch=2/2" in str(err.value)
+    assert "test_case_22" in str(err.value)
+    assert "batch_pass=1/2" in capsys.readouterr().out

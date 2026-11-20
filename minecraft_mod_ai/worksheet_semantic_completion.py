@@ -1,18 +1,15 @@
-"""Lossless completion of model-transport-saturated worksheet prose.
+"""Source-owned repair of transport-saturated worksheet fields.
 
-A 160-character decoder field is NOT evidence that a gameplay instruction
-ended at 160 characters. Its canonical source field can hold up to 512. If
-a bounded page ends with an unfinished clause near its transport boundary,
-the host restores only an unambiguous suffix that is present byte-for-byte
-in the original user source. A model-generated paraphrase or contradictory
-suffix is never accepted as semantic proof. The host revalidates the canonical
-schema and checkpoint-publishes only the fully assembled record.
+Verbatim source bytes can be restored only unambiguously. Unfinished model
+prose is never continued with more unconstrained prose: it is reauthored as
+one bounded typed assertion and published only through the original atomic
+row/checkpoint boundary. The host cannot prove semantic entailment by text
+length, punctuation, or the presence of JSON alone.
 """
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from copy import deepcopy
-import json
 from typing import Any
 
 from jsonschema import Draft202012Validator
@@ -118,341 +115,29 @@ def _is_closed_reauthored_prose(value: str, canonical_max: int) -> bool:
 
 
 
-def _has_unresolved_reauthored_field(
-    *, section: str, concern: str, field: str,
-    value: str, canonical_field: Mapping[str, Any],
-) -> bool:
-    """Apply the normal authored-page placeholder gate to repaired fields."""
-    from .authored_structured_design import _unresolved_authored_page
-
-    return bool(_unresolved_authored_page(
-        {concern: [{field: value}]},
-        {"properties": {concern: {"items": {
-            "required": [field],
-            "properties": {field: dict(canonical_field)},
-        }}}},
-        section=section,
-    ))
-
-
-def _author_source_anchored_single_row_field(
-    request: Any, *, concern: str, field: str, row_index: int,
-    row_count: int, record: Mapping[str, Any],
-    canonical_field: Mapping[str, Any], original_source: str,
-    all_rows: Sequence[Mapping[str, Any]],
-) -> str | None:
-    """Replace a saturated multirow field with one bounded semantic row unit.
-
-    Multirow JSON often forces each field down to ~160 characters even when
-    canonical storage permits more. Reasking for the *feature* in a 512-char
-    string only repeats the same truncation. Instead, make one independent
-    record/field boundary, with host-frozen sibling identity and one exact
-    canonical field contract. No text from an unfinished sibling is treated
-    as evidence; all four rows remain an atomic host transaction.
-    """
-    if row_count <= 1 or canonical_field.get("type") != "string":
-        return None
-    if any(k in canonical_field for k in ("enum", "const", "pattern")):
-        return None
-    from .fixed_template_generation import generate_fixed_template_value
-    from .model_output_atomicity_contract import (
-        effective_structured_output_token_ceiling,
-    )
-    from .planning_timing_provenance import invented_numeric_timing_fields
-    from .task_template_catalog import load_record_template
-    from .llama_finish_reason_contract import (
-        CONTEXT_PRESSURE, OUTPUT_EXHAUSTED, completion_boundary_error,
-    )
-    from .structured_output import StructuredOutputValidationError
-
-    def stable_context(row: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]:
-        certain: dict[str, Any] = {}
-        uncertain: list[str] = []
-        for name, value in row.items():
-            if name == field:
-                continue
-            # A prior page can already contain a decoder-clipped sibling.
-            # Such text is not a trustworthy row anchor or source evidence.
-            if isinstance(value, str) and (
-                not value.strip()
-                or (len(value) >= 128 and not value.rstrip().endswith(_END_MARKERS))
-            ):
-                uncertain.append(name)
-            else:
-                certain[name] = value
-        return certain, uncertain
-
-    stable, excluded = stable_context(record)
-    if not stable:
-        # Without even one stable sibling there is no row-specific identity;
-        # use the ordinary full-field recovery, never invent an ordinal rule.
-        return None
-    if len(all_rows) != row_count:
-        raise ValueError("WORKSHEET_ATOMIC_ROW_CARDINALITY_DRIFT")
-    signatures = [
-        json.dumps(stable_context(row)[0], sort_keys=True,
-                   ensure_ascii=False, default=str)
-        for row in all_rows
-    ]
-    if len(set(signatures)) != row_count:
-        # An ordinal alone cannot distinguish semantically identical rows.
-        # Reuse the old whole-field author rather than inventing identities.
-        return None
-
-    schema = {
-        "type": "object",
-        "properties": {field: deepcopy(dict(canonical_field))},
-        "required": [field], "additionalProperties": False,
-    }
-    try:
-        ceiling = effective_structured_output_token_ceiling(
-            schema, absolute_ceiling=None,
-        )
-    except ValueError:
-        return None
-    task = load_record_template(
-        f"feature/{request.section}/{concern}"
-    )
-    feature = getattr(request, "feature", None)
-    feature_statement = (
-        feature.get("statement") if isinstance(feature, Mapping) else None
-    )
-    evidence = {
-        "original_user_source": original_source,
-        "feature_statement": (
-            feature_statement if isinstance(feature_statement, str) else None
-        ),
-        "section": request.section,
-        "concern": concern,
-        "field": field,
-        "host_fixed_record_index": row_index,
-        "host_fixed_record_count": row_count,
-        "trusted_sibling_fields": stable,
-        "excluded_unfinished_sibling_fields": excluded,
-        "concern_task": task.get("task", ""),
-        "concern_rules": task.get("rules", ()),
-    }
-    if request.budget is not None:
-        request.budget.consume(
-            f"structured.{request.section}.atomic_row_field_reauthor"
-        )
-    try:
-        answer = generate_fixed_template_value(
-            request.router, "planner", (
-                {"role": "system", "content": (
-                    "Author one complete semantic field for ONLY the specified "
-                    "single existing record, using its trusted sibling values "
-                    "as the fixed record identity. Never narrate all records or "
-                    "the whole feature as the field value. This is an atomic "
-                    "single-row authoring operation, not a continuation of a "
-                    "truncated draft. Other row and field values are immutable. "
-                    "Do not turn a design decision into claimed original-source "
-                    "evidence or invent external API facts. Return only the "
-                    "schema-constrained field object."
-                )},
-                {"role": "user", "content": json.dumps(
-                    evidence, ensure_ascii=False, sort_keys=True, default=str,
-                )},
-            ),
-            response_schema=schema,
-            media_paths=getattr(request, "media_paths", ()),
-            enable_tools=False,
-            description="Author one source-anchored atomic worksheet field.",
-            output_token_ceiling=ceiling,
-        )
-    except StructuredOutputValidationError:
-        return None
-    except Exception as exc:
-        boundary = completion_boundary_error(exc)
-        if boundary is not None and boundary.kind in {
-            CONTEXT_PRESSURE, OUTPUT_EXHAUSTED,
-        }:
-            return None
-        raise
-    if not Draft202012Validator(schema).is_valid(answer):
-        return None
-    candidate = answer[field]
-    cap = canonical_field["maxLength"]
-    if not (_is_closed_reauthored_prose(candidate, cap)
-            and not _has_unresolved_reauthored_field(
-                section=request.section, concern=concern, field=field,
-                value=candidate, canonical_field=canonical_field,
-            )
-            and not invented_numeric_timing_fields(
-                original_source, section=request.section, concern=concern,
-                value={concern: [{**record, field: candidate}]},
-            )):
-        return None
-    return candidate
-
-
 def _reauthor_nonverbatim_field(
     request: Any, *, concern: str, field: str, row_index: int,
     prefix: str, record: Mapping[str, Any], canonical_field: Mapping[str, Any],
     original_source: str, row_count: int = 1,
     all_rows: Sequence[Mapping[str, Any]] = (),
+    transport_bounds: Mapping[str, int] | None = None,
 ) -> str:
-    """Repair a saturated *model paraphrase*, not an original-source quote.
+    """Replace an unfinished model draft with a short, typed semantic atom.
 
-    Only a byte-identical user quotation may be continued mechanically.
-    When a constrained model transport truncated a newly authored semantic
-    sentence, the candidate is invalidated and the whole field is generated
-    again under its canonical schema. Other fields and the host row identity
-    are retained, and the caller publishes only the complete validated batch.
-    This is unverified design authoring, never proof of source entailment.
+    The previous retry strategy produced the same long prose under a 512-char
+    storage cap, then tried another array of free-form clauses. This repeated
+    truncation in unrelated concerns on a real 9B planner. Never re-sample that
+    representation: use the single generic source-scoped proposition protocol
+    instead, for both one-row and multirow concerns.
     """
-    from .fixed_template_generation import generate_fixed_template_value
-    from .model_output_atomicity_contract import (
-        effective_structured_output_token_ceiling,
-    )
-    from .planning_timing_provenance import invented_numeric_timing_fields
-    from .task_template_catalog import load_record_template
-    from .llama_finish_reason_contract import (
-        CONTEXT_PRESSURE, OUTPUT_EXHAUSTED, completion_boundary_error,
-    )
-    from .structured_output import StructuredOutputValidationError
+    del prefix  # An unfinished model draft is not source evidence.
+    from .worksheet_atomic_proposition import generate_atomic_semantic_field
 
-    if not original_source.strip():
-        raise ValueError("WORKSHEET_SEMANTIC_REAUTHOR_ORIGINAL_SOURCE_REQUIRED")
-    if not any(callable(getattr(request.router, name, None)) for name in (
-        "generate_structured_data", "generate_text", "generate_tool_decision"
-    )):
-        raise ValueError("WORKSHEET_SEMANTIC_REAUTHOR_MODEL_UNAVAILABLE")
-
-    schema = {
-        "type": "object",
-        "properties": {"complete_field": deepcopy(dict(canonical_field))},
-        "required": ["complete_field"], "additionalProperties": False,
-    }
-    field_schema = schema["properties"]["complete_field"]
-    if (field_schema.get("type") != "string"
-            or not isinstance(field_schema.get("maxLength"), int)
-            or field_schema["maxLength"] < len(prefix)):
-        raise ValueError("WORKSHEET_SEMANTIC_REAUTHOR_NOT_PROSE")
-    source_anchored = _author_source_anchored_single_row_field(
+    return generate_atomic_semantic_field(
         request, concern=concern, field=field, row_index=row_index,
-        row_count=row_count, record=record, canonical_field=canonical_field,
-        original_source=original_source, all_rows=all_rows,
-    )
-    if source_anchored is not None:
-        return source_anchored
-
-    template = load_record_template(
-        f"feature/{request.section}/{concern}"
-    )
-    evidence = {
-        "original_user_source": original_source,
-        "active_feature": request.prompt,
-        "section": request.section,
-        "concern": concern,
-        "field": field,
-        "row_index": row_index,
-        "concern_task": template.get("task", ""),
-        "concern_rules": template.get("rules", ()),
-        "sibling_fields": {
-            key: value for key, value in record.items() if key != field
-        },
-        "transport_field_length": len(prefix),
-        "reason": "model_transport_field_saturation",
-    }
-    # A bounded two-stage representation repair, not repeated sampling of
-    # the same failed text. First try the canonical field. If that is still
-    # unfinished, request independent complete clauses and assemble only
-    # host-validated sentences. No arbitrary tail can be synthesized.
-    clauses_schema = {
-        "type": "object",
-        "properties": {"clauses": {
-            "type": "array", "minItems": 1, "maxItems": 4,
-            "items": {
-                "type": "string", "minLength": 1,
-                "maxLength": min(len(prefix), field_schema["maxLength"]),
-            },
-        }},
-        "required": ["clauses"], "additionalProperties": False,
-    }
-    for mode, active_schema in (
-        ("complete_field", schema), ("clauses", clauses_schema),
-    ):
-        if request.budget is not None:
-            request.budget.consume(
-                f"structured.{request.section}.semantic_field_reauthor"
-            )
-        evidence["requested_representation"] = mode
-        try:
-            answer = generate_fixed_template_value(
-                request.router, "planner", (
-                    {"role": "system", "content": (
-                        "Reauthor this incomplete semantic field using the "
-                        "original requirement and fixed sibling fields. The "
-                        "truncated draft is not an accepted source quotation. "
-                        "Generate a complete independent replacement, not an "
-                        "appended tail. In clauses mode, return separate complete "
-                        "sentences in order; the host will assemble and validate "
-                        "them. Do not invent user requirements or verified facts. "
-                        "Return only the schema-constrained response."
-                    )},
-                    {"role": "user", "content": json.dumps(
-                        evidence, ensure_ascii=False, sort_keys=True, default=str,
-                    )},
-                ),
-                response_schema=active_schema,
-                media_paths=getattr(request, "media_paths", ()),
-                enable_tools=False,
-                description="Independently reauthor incomplete worksheet prose.",
-                output_token_ceiling=effective_structured_output_token_ceiling(
-                    active_schema, absolute_ceiling=None,
-                ),
-            )
-        except StructuredOutputValidationError:
-            # A failed decoder shape is not an accepted source decision.
-            evidence["previous_repair_rejected"] = "Invalid bounded response"
-            continue
-        except Exception as exc:
-            boundary = completion_boundary_error(exc)
-            if boundary is not None and boundary.kind in {
-                CONTEXT_PRESSURE, OUTPUT_EXHAUSTED,
-            }:
-                evidence["previous_repair_rejected"] = "Transport exhausted"
-                continue
-            raise
-        if not Draft202012Validator(active_schema).is_valid(answer):
-            evidence["previous_repair_rejected"] = "Invalid field schema"
-            continue
-        if mode == "complete_field":
-            candidate = answer["complete_field"]
-        else:
-            parts = [part.strip() for part in answer["clauses"]]
-            if (len(set(parts)) != len(parts)
-                    or any(not part.endswith(_END_MARKERS) for part in parts)):
-                evidence["previous_repair_rejected"] = "Unfinished or duplicated clause"
-                continue
-            candidate = " ".join(parts)
-        # A valid whole-field regeneration may naturally share the
-        # original draft's beginning. It is never a host-spliced suffix.
-        # Length, structural closure and source-dependent validation control
-        # acceptance, not character-level similarity to an old model draft.
-        if (candidate != prefix
-                and _is_closed_reauthored_prose(
-                    candidate, field_schema["maxLength"],
-                )
-                and Draft202012Validator(canonical_field).is_valid(candidate)
-                and not _has_unresolved_reauthored_field(
-                    section=request.section, concern=concern, field=field,
-                    value=candidate, canonical_field=canonical_field,
-                )
-                and not invented_numeric_timing_fields(
-                    original_source, section=request.section,
-                    concern=concern,
-                    value={concern: [{**record, field: candidate}]},
-                )):
-            return candidate
-        evidence["previous_repair_rejected"] = (
-            "Incomplete, duplicate, appended, overlong or unsupported numeric data"
-        )
-    raise ValueError(
-        "WORKSHEET_SEMANTIC_REAUTHOR_UNRESOLVED: "
-        + request.section + "." + concern + "." + field
-        + " reason=" + str(evidence.get("previous_repair_rejected", "unknown"))
+        row_count=row_count, record=record, all_rows=all_rows or (record,),
+        canonical_field=canonical_field, original_source=original_source,
+        transport_bounds=transport_bounds,
     )
 
 
@@ -461,6 +146,7 @@ def _append_source_owned_tail(
     prefix: str, record: Mapping[str, Any], canonical_field: Mapping[str, Any],
     row_count: int = 1,
     all_rows: Sequence[Mapping[str, Any]] = (),
+    transport_bounds: Mapping[str, int] | None = None,
 ) -> str:
     """Restore proven original bytes or reauthor the whole unverified field."""
     from .authored_structured_design import _feature_original_source_text
@@ -494,7 +180,7 @@ def _append_source_owned_tail(
             request, concern=concern, field=field, row_index=row_index,
             prefix=prefix, record=record, canonical_field=canonical_field,
             original_source=source_text, row_count=row_count,
-            all_rows=all_rows,
+            all_rows=all_rows, transport_bounds=transport_bounds,
         )
     Draft202012Validator(canonical_field).validate(joined)
     # A newly authored predicate may be a valid expression without punctuation;
@@ -510,6 +196,7 @@ def complete_saturated_concern_rows(
     results: Sequence[tuple[int, Mapping[str, Any]]],
     *,
     adaptive_transport: bool = False,
+    full_row_authored: bool = False,
 ) -> tuple[list[dict[str, Any]], list[tuple[int, dict[str, Any]]]]:
     """Return full source-owned rows and same-order checkpoint projections.
 
@@ -528,6 +215,8 @@ def complete_saturated_concern_rows(
     if len(by_index) != len(output_results):
         raise ValueError("WORKSHEET_SEMANTIC_COMPLETION_PAGE_INDEX_DUPLICATE")
 
+    page_specs: dict[int, tuple[dict[str, Any], dict[str, Any]]] = {}
+    transport_bounds: dict[str, int] = {}
     for index, projection in pages:
         if index not in by_index:
             raise ValueError("WORKSHEET_SEMANTIC_COMPLETION_PAGE_MISSING")
@@ -549,6 +238,16 @@ def complete_saturated_concern_rows(
             record_counts={concern: len(output_rows)},
             model_transport=False,
         )
+        page_specs[index] = (transport, canonical)
+        tfields = transport["properties"][concern]["items"]["properties"]
+        cfields = canonical["properties"][concern]["items"]["properties"]
+        for name, contract in (cfields if full_row_authored else tfields).items():
+            if (contract.get("type") == "string"
+                    and isinstance(contract.get("maxLength"), int)):
+                transport_bounds[name] = contract["maxLength"]
+
+    for index, projection in pages:
+        transport, canonical = page_specs[index]
         visible = by_index[index].get(concern)
         if not isinstance(visible, list) or len(visible) != len(output_rows):
             raise ValueError("WORKSHEET_SEMANTIC_COMPLETION_ROW_DRIFT")
@@ -560,6 +259,20 @@ def complete_saturated_concern_rows(
                 # A full-row author might already have supplied longer text;
                 # never change it or treat it as an invalid 160-char page.
                 if _needs_completion(prior, tfields[field], cfields[field]):
+                    from .worksheet_field_semantics import semantic_field_kind
+                    role = semantic_field_kind(
+                        request.section, concern, field,
+                    )
+                    if role != "prose":
+                        # An identifier, expression, data field or ABI token
+                        # must never be replaced with descriptive prose.
+                        # Its source-bound literal must be repaired by its
+                        # own typed schema, not a grammar-free text summary.
+                        raise ValueError(
+                            "WORKSHEET_NONPROSE_SATURATION: "
+                            + request.section + "." + concern + "." + field
+                            + " role=" + role
+                        )
                     if visible[row_index].get(field) != prior:
                         raise ValueError(
                             "WORKSHEET_SEMANTIC_COMPLETION_SOURCE_DRIFT")
@@ -568,7 +281,7 @@ def complete_saturated_concern_rows(
                         row_index=row_index, prefix=prior,
                         record=row, canonical_field=cfields[field],
                         row_count=len(output_rows),
-                        all_rows=output_rows,
+                        all_rows=output_rows, transport_bounds=transport_bounds,
                     )
                     row[field] = finished
                     visible[row_index][field] = finished
