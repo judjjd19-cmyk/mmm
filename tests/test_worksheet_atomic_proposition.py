@@ -242,3 +242,12 @@ def test_every_declared_role_maps_to_real_canonical_fields():
                     assert role == "typed"
                 count += 1
     assert count >= 200
+
+
+
+def test_short_copula_relation_is_not_mistaken_for_truncated_prose():
+    schema = atomic_proposition_schema(["original_user_source"])
+    assert render_atomic_proposition(
+        _atom(subject="The validation state", relation="is", object="ready"),
+        schema, {"type": "string", "maxLength": 512},
+    ) == "The validation state is ready."
