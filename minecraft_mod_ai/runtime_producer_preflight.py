@@ -65,7 +65,7 @@ def preflight_source_runtime_producers(
         require_selected_callback_runtime_producers,
         require_runtime_observers,
     )
-    from .host_fabric_callback_abi import callback_parameter_metadata
+    from .first_pass_java_declarations import callback_parameter_metadata
     from .host_source_callback_values import partition_callback_runtime_reads
     from .runtime_source_authority import explicitly_owned_design_data
     from .runtime_source_graph import RuntimeSourceWorkRequired

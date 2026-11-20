@@ -41,12 +41,13 @@ def _call(monkeypatch, behaviors, *, records=(), router=None,
           producer=None, events=None, state=None):
     from minecraft_mod_ai import host_source_callback_values
     from minecraft_mod_ai import source_runtime_values
-    from minecraft_mod_ai import host_fabric_callback_abi
+    from minecraft_mod_ai import first_pass_java_declarations
 
-    events = events or {b["behavior_id"]: _event(b["behavior_id"])
-                        for b in behaviors}
+    if events is None:
+        events = {b["behavior_id"]: _event(b["behavior_id"])
+                  for b in behaviors}
     monkeypatch.setattr(
-        host_fabric_callback_abi, "callback_parameter_metadata",
+        first_pass_java_declarations, "callback_parameter_metadata",
         lambda event: [{"name": "world", "type": "example.World"}],
     )
     monkeypatch.setattr(
