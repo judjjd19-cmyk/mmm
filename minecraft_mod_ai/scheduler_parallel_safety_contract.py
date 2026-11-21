@@ -203,14 +203,22 @@ def claim_orchestrator_ready(
     *,
     stages: Sequence[str] = (),
     lease_seconds: int = 900,
+    candidate_node_ids: Sequence[str] = (),
 ) -> dict[str, Any] | None:
-    """Claim one generation task using the canonical lane-aware admission policy."""
+    """Claim a ready generation task under the canonical lane/lease policy.
+
+    A bounded exact-ID filter is used for one deterministic cold-start feature.
+    It never bypasses dependencies, lease ownership or stage write exclusion.
+    """
 
     from .work_graph import WorkGraphError, WorkState
 
     if lease_seconds < 1:
         raise WorkGraphError("lease_seconds must be positive.")
 
+    if (len(candidate_node_ids) > 64
+            or any(not isinstance(n, str) or not n for n in candidate_node_ids)):
+        raise WorkGraphError("Scheduler candidate IDs must be non-empty strings (up to 64).")
     owner = _orchestrator_owner(ledger)
     resource_expr = _resource_sql("")
     task_resource_expr = _resource_sql("task")
@@ -220,6 +228,12 @@ def claim_orchestrator_ready(
         placeholders = ",".join("?" for _ in stages)
         stage_sql = f" AND task.stage IN ({placeholders})"
         stage_params = tuple(stages)
+    candidate_sql = ""
+    candidate_params: tuple[str, ...] = ()
+    if candidate_node_ids:
+        candidate_params = tuple(dict.fromkeys(candidate_node_ids))
+        placeholders = ",".join("?" for _ in candidate_params)
+        candidate_sql = f" AND task.node_id IN ({placeholders})"
 
     def ready_node_id(connection: Any) -> str | None:
         capacities = {
@@ -269,6 +283,7 @@ def claim_orchestrator_ready(
             *_SERIAL_CPU_STAGES,
             WorkState.RUNNING.value,
             *stage_params,
+            *candidate_params,
             *ordered_lanes,
         )
         rows = connection.execute(
@@ -295,6 +310,7 @@ def claim_orchestrator_ready(
                     )
                   )
                   {stage_sql}
+                  {candidate_sql}
                   AND {task_resource_expr} IN ({lane_placeholders})
             ), ranked AS (
                 SELECT node_id, resource_class,
