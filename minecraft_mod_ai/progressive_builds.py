@@ -176,7 +176,9 @@ class ProgressiveBuildManager:
         self.output_dir = Path(run_root).resolve() / "progressive-builds"
         self.output_dir.mkdir(parents=True, exist_ok=True)
         self.mod_id = mod_id
-        self.persistent_dir = Path(persistent_dir).resolve() if persistent_dir is not None else None
+        self.persistent_dir = (
+            Path(persistent_dir).expanduser() if persistent_dir is not None else None
+        )
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mmm_progressive_gradle")
         self._future: Future[dict] | None = None
         self._last_offered: tuple[str, ...] = ()

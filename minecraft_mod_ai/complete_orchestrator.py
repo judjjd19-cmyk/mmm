@@ -1885,11 +1885,17 @@ class CompleteProductionOrchestrator:
         persistent_output = getattr(self, "_persistent_artifact_root", None)
         persistent_progressive_dir = None
         if persistent_output is not None:
-            output_path = Path(persistent_output).expanduser().resolve()
-            if output_path != self.workspace_root.resolve():
-                persistent_progressive_dir = (
-                    output_path / "runs" / run_root.name / "progressive-builds"
-                )
+            try:
+                output_path = Path(persistent_output).expanduser().resolve()
+                if output_path != self.workspace_root.resolve():
+                    persistent_progressive_dir = (
+                        output_path / "runs" / run_root.name / "progressive-builds"
+                    )
+            except (OSError, ValueError) as exc:
+                # Optional Drive persistence may be disconnected. Continue
+                # producing the local candidate instead of losing all output.
+                print("PROGRESSIVE_PERSIST_UNAVAILABLE: "
+                      f"{type(exc).__name__}: {exc}", flush=True)
         progressive_builds = None
         if not options.source_only and progressive_builds_enabled():
             try:
