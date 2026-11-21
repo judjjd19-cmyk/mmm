@@ -27,7 +27,8 @@ _SOURCE_NATIVE_API_FAMILIES = {
 }
 
 
-def inspected_source_record_apis(record: Mapping, symbols: Mapping) -> list[dict]:
+def inspected_source_record_apis(record: Mapping, symbols: Mapping, *,
+                                 record_ref: str | None = None) -> list[dict]:
     """Expose exact indexed methods for an owned source-record responsibility.
 
     Missing methods are not invented or replaced by random UI APIs. Other
@@ -42,6 +43,16 @@ def inspected_source_record_apis(record: Mapping, symbols: Mapping) -> list[dict
         else "ui" if kind in {"ui", "ui_contract", "screen_contract"}
         else None
     )
+    if (isinstance(record_ref, str)
+            and record_ref.startswith("resources_and_ui.assets[")
+            and family == "registry"):
+        # A worksheet *asset* named "registry" is not evidence of a native
+        # Minecraft Registry<T> registration. It may denote a domain-owned
+        # lookup/table coupled to other UI/data responsibilities. Only the
+        # separate typed registries concern can supply that native ABI hint.
+        # The asset obligation remains mandatory; missing materialization
+        # must be produced upstream, never silently marked complete.
+        return []
     checked = _SOURCE_NATIVE_API_FAMILIES.get(family, {})
     selected = []
     for ref, method in symbols.items():
