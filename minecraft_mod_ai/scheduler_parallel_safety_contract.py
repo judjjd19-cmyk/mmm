@@ -218,6 +218,31 @@ def _isolated_research_sql(alias: str) -> str:
     return f"COALESCE(({expression}), 0)"
 
 
+def _isolated_native_content_sql(alias: str) -> str:
+    """One native extended-content writer with its own module ID.
+
+    generate_extended_content uses project_write_lock for shared catalog,
+    languages and registration commits. Approved module IDs are unique in the
+    WorkGraph. Model-owned ArtifactGraph jobs NEVER enter this exemption.
+    """
+    from .platform_backend_contract import EXTENDED_CONTENT_KINDS
+
+    payload = alias + ".payload_json"
+    member = "$.members[0]"
+    route = "$.production_routes[0]"
+    kinds = ",".join("'" + kind + "'" for kind in sorted(EXTENDED_CONTENT_KINDS))
+    expression = (
+        f"COALESCE(json_array_length(json_extract({payload}, '$.members')), 0) = 1"
+        f" AND COALESCE(json_array_length(json_extract({payload}, '$.production_routes')), 0) = 1"
+        f" AND json_extract({payload}, '{member}.module_id')"
+        f" = json_extract({payload}, '{route}.module_id')"
+        f" AND json_extract({payload}, '{route}.owner') = 'native_host'"
+        f" AND json_extract({payload}, '{route}.stage') = 'content'"
+        f" AND json_extract({payload}, '{member}.kind') IN ({kinds})"
+    )
+    return f"COALESCE(({expression}), 0)"
+
+
 def claim_orchestrator_ready(
     ledger: Any,
     *,
@@ -329,13 +354,27 @@ def claim_orchestrator_ready(
                           AND active.stage = task.stage
                           AND (
                             task.stage != 'generate:content'
-                            OR NOT ({_isolated_research_sql('task')})
-                            OR NOT ({_isolated_research_sql('active')})
-                            OR lower(json_extract(
-                                task.payload_json, '$.members[0].config.artifact.target_path'
-                            )) = lower(json_extract(
-                                active.payload_json, '$.members[0].config.artifact.target_path'
-                            ))
+                            OR NOT (
+                              (
+                                {_isolated_research_sql('task')}
+                                AND {_isolated_research_sql('active')}
+                                AND lower(json_extract(
+                                    task.payload_json, '$.members[0].config.artifact.target_path'
+                                )) != lower(json_extract(
+                                    active.payload_json, '$.members[0].config.artifact.target_path'
+                                ))
+                              )
+                              OR
+                              (
+                                {_isolated_native_content_sql('task')}
+                                AND {_isolated_native_content_sql('active')}
+                                AND lower(json_extract(
+                                    task.payload_json, '$.members[0].module_id'
+                                )) != lower(json_extract(
+                                    active.payload_json, '$.members[0].module_id'
+                                ))
+                              )
+                            )
                           )
                     )
                   )
