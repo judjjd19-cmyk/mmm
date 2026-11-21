@@ -49,7 +49,10 @@ def source_platform_units(encoded, *, side):
             "purpose": (
                 "Implement the exact Java source/runtime integration obligation "
                 "described by this one source-owned worksheet record: "
-                + name + ". This may be a registration, data/resource producer, "
+                + name + ". Record kind: " + str(record.get("kind") or "unspecified")
+                + ". ORIGINAL RECORD PURPOSE: "
+                + str(record.get("purpose") or "")
+                + ". This may be a registration, data/resource producer, "
                 "typed synchronization adapter, or presentation connection. "
                 "Use verified APIs and already materialized owners; produce "
                 "necessary source work rather than fabricating a missing API "

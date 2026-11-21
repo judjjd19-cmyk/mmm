@@ -8,6 +8,7 @@ The project compiler remains the authority for type checking these APIs.
 from __future__ import annotations
 
 import hashlib
+import json
 from pathlib import Path
 
 from .java_region_parser import _parse, _text
@@ -29,6 +30,49 @@ def _members(body):
             yield from child.named_children
         else:
             yield child
+
+
+def _verified_typed_plan_dispatch_ids(raw, java_class):
+    """Derive real action keys from a *materialized* typed-plan switch AST.
+
+    Declared `invoke(String, Map)` alone does not certify any string action.
+    Never manufacture an ID from the method that is trying to call it.
+    """
+    if b"MMM:TYPED_PLAN_OWNER" not in raw:
+        return None
+    if java_class.child_by_field_name("name") is None:
+        return None
+    if _text(raw, java_class.child_by_field_name("name")) != "AuthoredProgram":
+        return None
+    body = java_class.child_by_field_name("body")
+    if body is None:
+        return None
+    methods = [
+        n for n in body.named_children
+        if n.type == "method_declaration"
+        and n.child_by_field_name("name") is not None
+        and _text(raw, n.child_by_field_name("name")) == "invoke"
+    ]
+    if len(methods) != 1:
+        return None
+    result = set()
+    stack = [methods[0].child_by_field_name("body")]
+    while stack:
+        node = stack.pop()
+        if node is None:
+            continue
+        if node.type == "switch_label":
+            for child in node.named_children:
+                if child.type != "string_literal":
+                    continue
+                try:
+                    literal = json.loads(_text(raw, child))
+                except (ValueError, TypeError):
+                    continue
+                if isinstance(literal, str):
+                    result.add(literal)
+        stack.extend(node.named_children)
+    return sorted(result)
 
 
 def java_api_declarations(source: str, *, path: str) -> dict:
@@ -86,11 +130,15 @@ def java_api_declarations(source: str, *, path: str) -> dict:
                 enum_name = member.child_by_field_name("name")
                 if enum_name is not None:
                     members.append(_text(raw, enum_name))
-        declarations.append({
+        record = {
             "owner": owner,
             "declaration": raw[node.start_byte:body.start_byte].decode("utf-8").strip(),
             "members": members,
-        })
+        }
+        verified_actions = _verified_typed_plan_dispatch_ids(raw, node)
+        if verified_actions is not None:
+            record["verified_dispatch_ids"] = verified_actions
+        declarations.append(record)
 
     for child in root.named_children:
         if child.type in _TYPES:

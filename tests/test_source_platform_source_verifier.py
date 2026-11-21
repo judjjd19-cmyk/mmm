@@ -164,3 +164,63 @@ def test_indirect_program_calls_do_not_prove_source_record_ownership(fake_connec
     source = source.replace('Registry.register("x", new Object());', fake_connection)
     with pytest.raises(ValueError, match="SOURCE_PLATFORM_REQUIRED_MEMBER_NO_EFFECT"):
         verify_source_platform_source(source, spec)
+
+
+def test_source_platform_unit_preserves_exact_record_intent_for_implementation():
+    from minecraft_mod_ai.source_platform_member_units import source_platform_units
+
+    record = {
+        "kind": "registry",
+        "purpose": "Provide a stateful seasonal calendar and recipe registry",
+        "production_owner": "gameplay",
+        "source_requirement_id": "arbitrary-requirement",
+    }
+    units = source_platform_units([{
+        "record_ref": "resources_and_ui.assets[2]",
+        "record": record,
+    }], side="COMMON")
+    assert len(units) == 1
+    assert units[0]["source_platform_record"] == record
+    assert "Record kind: registry" in units[0]["purpose"]
+    assert record["purpose"] in units[0]["purpose"]
+
+
+def test_host_api_retrieval_includes_independent_source_record_work(tmp_path, monkeypatch):
+    import json
+    from minecraft_mod_ai.construction_host_source import _build_host_java_prompt
+    from test_construction_host_source import SPEC, _context
+
+    chosen_intents = []
+    monkeypatch.setattr(
+        "minecraft_mod_ai.construction_file_author._evidence",
+        lambda ctx, intent, **kwargs: (
+            chosen_intents.append(intent) or {"target_api": []}
+        ),
+    )
+    record = {
+        "kind": "registry",
+        "purpose": "Provide a stateful seasonal calendar and recipe registry",
+        "production_owner": "gameplay",
+        "source_requirement_id": "arbitrary-requirement",
+    }
+    spec = {
+        **SPEC,
+        "bindings": {
+            **SPEC["bindings"],
+            "request_feature_entrypoint": True,
+            "source_platform_records_json": json.dumps([{
+                "record_ref": "resources_and_ui.assets[2]",
+                "record": record,
+            }]),
+        },
+    }
+    _, _, _, result, _ = _build_host_java_prompt(
+        None, spec, _context(tmp_path), package="example",
+        name="Bridge", owner="example.Bridge",
+        behaviors=[{"behavior_id": "b", "intent": "Do background game update"}],
+        source_context=(),
+    )
+    assert len(chosen_intents) == 1
+    assert "stateful seasonal calendar" in chosen_intents[0]
+    assert "registry" in chosen_intents[0]
+    assert result["inspected_target_api"] == {"target_api": []}
