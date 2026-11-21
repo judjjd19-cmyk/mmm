@@ -15,7 +15,10 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from collections.abc import Mapping, Sequence
 
-from .platform_backend_contract import RESEARCH_SHARD_INTEGRATION_TYPE
+from .platform_backend_contract import (
+    LOCAL_AI_SIDECAR_INTEGRATION_TYPE,
+    RESEARCH_SHARD_INTEGRATION_TYPE,
+)
 
 from .runner import GradleRunner, production_gradle_cache_dir
 
@@ -62,11 +65,14 @@ def _has_accepted_runtime_feature(
             config = member.get("config")
             if not isinstance(config, Mapping):
                 config = {}
-            research_only = (
+            metadata_or_sidecar_only = (
                 member.get("kind") == "integration"
-                and config.get("integration_type") == RESEARCH_SHARD_INTEGRATION_TYPE
+                and config.get("integration_type") in {
+                    RESEARCH_SHARD_INTEGRATION_TYPE,
+                    LOCAL_AI_SIDECAR_INTEGRATION_TYPE,
+                }
             )
-            if not research_only:
+            if not metadata_or_sidecar_only:
                 return True
     return False
 
