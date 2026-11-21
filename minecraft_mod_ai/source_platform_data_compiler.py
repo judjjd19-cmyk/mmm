@@ -140,50 +140,124 @@ def _collect_source_data_pages(
     )
     nodes = []
     used_paths = set()
+    nodes_by_path = {}
     root_kind = root_text = None
+    # The transport schema bounds one page, but does not make the LLM obey
+    # an append-only cursor. Keep the accepted tree immutable and repair a
+    # *single* rejected page with explicit counterexamples, without throwing
+    # away already accepted nodes or blessing an echoed page as progress.
     for page_idx in range(171):
         page_context = {
             "page": page_idx,
             "previous_root_kind": root_kind,
             "accepted_nodes_count": len(nodes),
             "accepted_node_paths": sorted(used_paths),
-            # Paths alone cannot tell the next page whether an already
-            # materialized parent is a map or list. Carry every container's
-            # immutable type and recent scalar decisions into continuation,
-            # without duplicating the entire generated value payload.
             "accepted_containers": [
                 {"path": node["path"], "kind": node["kind"]}
                 for node in nodes if node["kind"] in {"map", "list"}
             ],
             "recent_accepted_nodes": nodes[-16:],
+            "append_only": True,
+            "required_new_node": root_kind in {"map", "list"},
         }
-        page = delegate.generate_structured_data(
-            "coder",
-            [*messages, {"role": "user", "content": json.dumps(
-                page_context, ensure_ascii=False, sort_keys=True)}],
-            data_name=data_name + "_page_" + str(page_idx),
-            parameters=schema,
-        )
-        page = _validate_native_arguments(page, schema)
-        if root_kind is None:
-            root_kind, root_text = page["root_kind"], page["root_text"]
-        elif (page["root_kind"], page["root_text"]) != (root_kind, root_text):
-            raise ValueError("SOURCE_DATA_PAGE_ROOT_DRIFT")
-        fresh = page["nodes"]
-        if root_kind in {"map", "list"}:
-            if not fresh:
-                raise ValueError("SOURCE_DATA_PAGE_EMPTY_PROGRESS")
-            for node in fresh:
-                if node["path"] in used_paths:
-                    raise ValueError("SOURCE_DATA_PAGE_DUPLICATE_PATH")
-                used_paths.add(node["path"])
+        rejected = None
+        for correction in range(3):
+            context = dict(page_context)
+            if rejected is not None:
+                context["rejected_page"] = rejected
+                context["required_action"] = (
+                    "Keep the accepted tree unchanged. Return ONLY NEW RFC-6901 "
+                    "paths not in accepted_node_paths. Do not repeat previous "
+                    "pages, do not rewrite a value at an accepted path, and "
+                    "ensure at least one new node before has_more=false."
+                )
+            request_messages = [
+                *messages,
+                {"role": "user", "content": json.dumps(
+                    context, ensure_ascii=False, sort_keys=True)},
+            ]
+            # Keep the numeric _page_ suffix for existing journal/decoder
+            # adapters; change the preceding identity on repair to avoid
+            # replaying a rejected cached page.
+            name = data_name
+            if correction:
+                name += "_repair_" + str(correction)
+            name += "_page_" + str(page_idx)
+            page = delegate.generate_structured_data(
+                "coder", request_messages, data_name=name,
+                parameters=schema,
+            )
+            page = _validate_native_arguments(page, schema)
+            proposed_root = (page["root_kind"], page["root_text"])
+            if root_kind is not None and proposed_root != (root_kind, root_text):
+                rejected = {
+                    "error": "SOURCE_DATA_PAGE_ROOT_DRIFT",
+                    "expected_root_kind": root_kind,
+                    "expected_root_text": root_text,
+                }
+                continue
+            fresh = []
+            echoed = []
+            conflicting = []
+            seen_in_page = set()
+            for node in page["nodes"]:
+                path = node["path"]
+                if path in seen_in_page:
+                    conflicting.append(path)
+                seen_in_page.add(path)
+                if path not in used_paths:
+                    fresh.append(node)
+                elif nodes_by_path[path] == node:
+                    echoed.append(path)
+                else:
+                    conflicting.append(path)
+            # Repeated path with different contents is never a valid update.
+            # Identical echoed nodes are non-progress context, not new data.
+            if conflicting or (
+                page["root_kind"] in {"map", "list"} and not fresh
+            ):
+                rejected = {
+                    "error": (
+                        "SOURCE_DATA_PAGE_CONFLICTING_PATH" if conflicting
+                        else "SOURCE_DATA_PAGE_NO_NEW_PATH"
+                    ),
+                    "conflicting_paths": sorted(set(conflicting)),
+                    "echoed_paths": sorted(set(echoed)),
+                    "accepted_paths": sorted(used_paths),
+                    "requested_page": page_idx,
+                }
+                continue
+            if page["root_kind"] not in {"map", "list"} and (
+                fresh or page["has_more"]
+            ):
+                rejected = {"error": "SOURCE_DATA_SCALAR_PAGE_INVALID"}
+                continue
+            # Commit only a validated delta. Never add anything from a failed
+            # correction attempt, and never erase an already accepted node.
+            if root_kind is None:
+                root_kind, root_text = proposed_root
             nodes.extend(fresh)
+            for node in fresh:
+                used_paths.add(node["path"])
+                nodes_by_path[node["path"]] = node
             if len(nodes) > 512:
                 raise ValueError("SOURCE_DATA_REQUIRES_DECOMPOSITION")
-        elif fresh or page["has_more"]:
-            raise ValueError("SOURCE_DATA_SCALAR_PAGE_INVALID")
-        if not page["has_more"]:
-            return {"root_kind": root_kind, "root_text": root_text, "nodes": nodes}
+            if not page["has_more"]:
+                response = {
+                    "root_kind": root_kind,
+                    "root_text": root_text,
+                    "nodes": nodes,
+                }
+                # An LLM end-of-page flag is not proof of a valid tree:
+                # validate all parents and list gaps before publication.
+                _source_data_from_nodes(response)
+                return response
+            break
+        else:
+            raise ValueError(
+                "SOURCE_DATA_PAGE_NO_SEMANTIC_PROGRESS: "
+                + str(rejected.get("error") if rejected else "unknown")
+            )
     raise ValueError("SOURCE_DATA_PAGES_REQUIRE_DECOMPOSITION")
 
 

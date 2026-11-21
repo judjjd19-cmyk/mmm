@@ -104,7 +104,7 @@ def candidate_data(source, diagnostic, state):
     return result
 
 
-def load_candidate(pending, state, direct):
+def load_candidate(pending, state, direct, *, source_owned_expected=False):
     if not pending:
         return pending
     if set(pending) - {"source", "diagnostic", "program_json", "engine", "runtime_value_manifest_json", "runtime_value_work_graph_json", "runtime_value_producer_plans_json", "source_platform_data_receipts_json", "runtime_producer_preflight_json", "derived_runtime_source_plans_json"} or not {"source", "diagnostic"} <= set(pending):
@@ -182,6 +182,20 @@ def load_candidate(pending, state, direct):
         # under the new implementation fingerprint rather than accepting
         # an orphaned Java consumer.
         raw_preflight = pending.get("runtime_producer_preflight_json")
+        if raw_graph is None and (
+                source_owned_expected or raw_preflight is not None):
+            # Do not spend a compiler repair on Java that cannot demonstrate
+            # the source work it was supposed to materialize.
+            for key in (
+                "required_runtime_value_producers",
+                "runtime_value_source_work_graph",
+                "runtime_value_producer_plans",
+                "derived_runtime_source_plans",
+                "source_platform_data_receipts",
+                "runtime_producer_preflight",
+            ):
+                state.pop(key, None)
+            return {}
         if raw_graph is not None:
             if not isinstance(raw_preflight, str):
                 # The candidate predates the producer-first protocol. Remove

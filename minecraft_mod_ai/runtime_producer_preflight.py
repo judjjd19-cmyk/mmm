@@ -480,8 +480,6 @@ def verify_producer_preflight(
             or not isinstance(graph.get("consumer_edges"), list)
             or not isinstance(graph.get("input_sha256"), str)):
         raise ValueError("SOURCE_PREFLIGHT_RECEIPT_INVALID")
-    if graph["input_sha256"] != _preflight_input_digest(graph):
-        raise ValueError("SOURCE_PREFLIGHT_SOURCE_IDENTITY_DRIFT")
     expected = {
         (row["producer_task_id"], row["consumer_behavior_id"],
          row["consumer_method"])
@@ -495,6 +493,8 @@ def verify_producer_preflight(
     }
     if expected != actual or len(expected) != len(graph["jobs"]):
         raise ValueError("SOURCE_PREFLIGHT_CONSUMER_EDGE_DRIFT")
+    if graph["input_sha256"] != _preflight_input_digest(graph):
+        raise ValueError("SOURCE_PREFLIGHT_SOURCE_IDENTITY_DRIFT")
     shared_types = {}
     shared_design_values = {}
     shared_origins = {}

@@ -238,3 +238,85 @@ def test_fixed_scalar_decoder_rejects_child_nodes_before_model_completion():
         "root_kind": "string", "root_text": "typed literal",
         "nodes": [],
     }
+
+
+def test_logged_duplicate_page_is_repaired_without_restarting_accepted_data():
+    """Regression: the production model echoed all first-page paths on page 1."""
+    class EchoThenContinue:
+        def __init__(self):
+            self.requests = []
+
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            self.requests.append((data_name, json.loads(messages[-1]["content"])))
+            first = {"root_kind": "map", "root_text": "", "nodes": [
+                {"path": "/seasons", "kind": "list", "text": ""},
+                {"path": "/seasons/0", "kind": "map", "text": ""},
+                {"path": "/seasons/0/name", "kind": "string", "text": "spring"},
+            ], "has_more": True}
+            if data_name.endswith("_page_0"):
+                return first
+            if data_name == "new_data_page_1":
+                return {**first, "has_more": False}
+            if data_name.endswith("_repair_1_page_1"):
+                return {"root_kind": "map", "root_text": "", "nodes": [
+                    {"path": "/seasons/0/crops", "kind": "list", "text": ""},
+                    {"path": "/seasons/0/crops/0", "kind": "string", "text": "wheat"},
+                    {"path": "/seasons/1", "kind": "map", "text": ""},
+                ], "has_more": True}
+            if data_name.endswith("_page_2"):
+                return {"root_kind": "map", "root_text": "", "nodes": [
+                    {"path": "/seasons/1/name", "kind": "string", "text": "summer"},
+                    {"path": "/seasons/1/crops", "kind": "list", "text": ""},
+                    {"path": "/seasons/1/crops/0", "kind": "string", "text": "melon"},
+                ], "has_more": False}
+            raise AssertionError(data_name)
+
+    model = EchoThenContinue()
+    result = _collect_source_data_pages(model, [], "new_data")
+    assert _source_data_from_nodes(result) == {"seasons": [
+        {"name": "spring", "crops": ["wheat"]},
+        {"name": "summer", "crops": ["melon"]},
+    ]}
+    assert [name for name, _ in model.requests] == [
+        "new_data_page_0", "new_data_page_1",
+        "new_data_repair_1_page_1", "new_data_page_2",
+    ]
+    assert model.requests[2][1]["rejected_page"]["error"] == (
+        "SOURCE_DATA_PAGE_NO_NEW_PATH")
+    assert model.requests[2][1]["append_only"] is True
+    assert model.requests[2][1]["accepted_nodes_count"] == 3
+
+
+def test_page_collector_fails_closed_when_repair_never_progresses():
+    class Stuck:
+        calls = 0
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            self.calls += 1
+            return {
+                "root_kind": "map", "root_text": "",
+                "nodes": [{"path": "/value", "kind": "string", "text": "first"}],
+                "has_more": True,
+            }
+    model = Stuck()
+    with pytest.raises(ValueError, match="SOURCE_DATA_PAGE_NO_SEMANTIC_PROGRESS"):
+        _collect_source_data_pages(model, [], "stuck")
+    assert model.calls == 4
+
+
+def test_page_collector_rejects_conflicting_rewrite_and_accepts_fresh_repair():
+    class Conflict:
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            if data_name.endswith("_page_0"):
+                return {"root_kind": "map", "root_text": "",
+                        "nodes": [{"path": "/value", "kind": "string", "text": "original"}],
+                        "has_more": True}
+            if data_name == "immutable_page_1":
+                return {"root_kind": "map", "root_text": "",
+                        "nodes": [{"path": "/value", "kind": "string", "text": "forged"}],
+                        "has_more": False}
+            assert messages[-1]["content"].find("SOURCE_DATA_PAGE_CONFLICTING_PATH") > -1
+            return {"root_kind": "map", "root_text": "",
+                    "nodes": [{"path": "/other", "kind": "integer", "text": "7"}],
+                    "has_more": False}
+    result = _collect_source_data_pages(Conflict(), [], "immutable")
+    assert _source_data_from_nodes(result) == {"value": "original", "other": 7}
