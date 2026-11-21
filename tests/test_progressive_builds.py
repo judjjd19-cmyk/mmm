@@ -317,17 +317,32 @@ class ProgressiveBuildTests(unittest.TestCase):
             (internal / "logs" / "large.log").write_text("test", encoding="utf-8")
             (internal / "work-ledger.sqlite3").write_text("test", encoding="utf-8")
             (project / "gradle.properties").write_text("test", encoding="utf-8")
-            with patch.object(progressive_builds, "GradleRunner", _fake_runner):
+            inspected = []
+            def checking_runner(*args, **kwargs):
+                runner = _fake_runner(*args, **kwargs)
+                original_build = runner.build
+
+                def build(snapshot, *, run_gametest):
+                    self.assertTrue(
+                        (snapshot / ".minecraft_ai" / "platform-lock.json").exists()
+                    )
+                    self.assertFalse((snapshot / ".minecraft_ai" / "logs").exists())
+                    self.assertFalse(
+                        (snapshot / ".minecraft_ai" / "work-ledger.sqlite3").exists()
+                    )
+                    self.assertTrue((snapshot / "gradle.properties").exists())
+                    inspected.append(True)
+                    return original_build(snapshot, run_gametest=run_gametest)
+                runner.build = build
+                return runner
+
+            with patch.object(progressive_builds, "GradleRunner", checking_runner):
                 manager = progressive_builds.ProgressiveBuildManager(
                     project_root=project, run_root=root, mod_id="testmod",
                 )
                 manager.offer(("feature-1",))
-                snapshot = root / "progressive-builds" / "snapshot-0001"
-                self.assertTrue((snapshot / ".minecraft_ai" / "platform-lock.json").exists())
-                self.assertFalse((snapshot / ".minecraft_ai" / "logs").exists())
-                self.assertFalse((snapshot / ".minecraft_ai" / "work-ledger.sqlite3").exists())
-                self.assertTrue((snapshot / "gradle.properties").exists())
                 manager.close()
+            self.assertEqual(inspected, [True])
 
     def test_mode_respects_explicit_off_and_colab_default(self):
         with patch.dict(os.environ, {"MMM_COLAB_SETUP_RECEIPT": "yes"}, clear=True):
