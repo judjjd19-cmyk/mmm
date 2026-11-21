@@ -663,6 +663,9 @@ class CompleteModAISession:
             router_factory=lambda: self.router,
         )
         self.orchestrator._fast_mode = fast_mode
+        # The generator runs on fast local Colab storage, but successful
+        # intermediate JARs must also reach the configured persistent output.
+        self.orchestrator._persistent_artifact_root = self.output_root.expanduser().resolve()
         self.brief = ""
         self.complete_proposal: CompleteProposal | AuthoredPlan | None = None
 
@@ -796,6 +799,9 @@ class CompleteModAISession:
         from .complete_orchestrator import CompleteExecutionOptions
         from .complete_spec import CompleteProposal
 
+        # Preflight can fail before execute() resets the active run scope.
+        # Never download a previous build's JAR as the current run's output.
+        self.orchestrator._active_run_root = None
         _validate_internal_engine_preflight()
 
         if isinstance(candidate, CompleteChatReply):

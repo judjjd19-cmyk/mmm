@@ -139,6 +139,118 @@ class ProgressiveBuildTests(unittest.TestCase):
             self.assertEqual(len(index["candidates"]), 2)
             self.assertEqual(index["latest_verified_build_only_jar"], first_jar)
 
+    def test_single_feature_build_can_be_saved_to_persistent_output(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            project = root / "project"
+            project.mkdir()
+            (project / "OneFeature.java").write_text("one", encoding="utf-8")
+            persist = root / "drive-output" / "runs" / "complete-colab-run" / "progressive-builds"
+            with patch.object(progressive_builds, "GradleRunner", _fake_runner):
+                manager = progressive_builds.ProgressiveBuildManager(
+                    project_root=project, run_root=root, mod_id="testmod",
+                    persistent_dir=persist,
+                )
+                self.assertTrue(manager.offer(("one-feature",)))
+                manager.close()
+            self.assertEqual(len(manager._receipts), 1)
+            receipt = manager._receipts[0]
+            self.assertEqual(receipt["status"], "BUILD_ONLY")
+            self.assertEqual(receipt["persistent_status"], "PASS")
+            persistent_jar = Path(receipt["persistent_jar_path"])
+            self.assertTrue(persistent_jar.is_file())
+            self.assertEqual(progressive_builds._sha256(persistent_jar), receipt["jar_sha256"])
+            latest = json.loads((persist / "latest.json").read_text(encoding="utf-8"))
+            self.assertEqual(latest["jar_path"], str(persistent_jar))
+            self.assertEqual(latest["completed_generation_nodes"], ["one-feature"])
+            self.assertFalse(latest["runtime_verified"])
+
+    def test_final_close_offers_latest_successful_prefix(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            project = root / "project"
+            project.mkdir()
+            (project / "source.java").write_text("feature", encoding="utf-8")
+            with patch.object(progressive_builds, "GradleRunner", _fake_runner):
+                manager = progressive_builds.ProgressiveBuildManager(
+                    project_root=project, run_root=root, mod_id="testmod",
+                )
+                self.assertTrue(manager.offer(("feature-a",)))
+                manager.close(completed_nodes=("feature-a", "feature-b"))
+            self.assertEqual(len(manager._receipts), 2)
+            self.assertTrue(manager.best_jar)
+            self.assertEqual(
+                manager._receipts[-1]["completed_generation_nodes"],
+                ["feature-a", "feature-b"],
+            )
+
+    def test_failed_later_feature_preserves_persistent_jar(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            project = root / "project"
+            project.mkdir()
+            (project / "source.java").write_text("feature", encoding="utf-8")
+            persist = root / "drive" / "progressive-builds"
+            with patch.object(progressive_builds, "GradleRunner", _fake_runner):
+                first = progressive_builds.ProgressiveBuildManager(
+                    project_root=project, run_root=root, mod_id="testmod",
+                    persistent_dir=persist,
+                )
+                self.assertTrue(first.offer(("first",)))
+                first.close()
+            valid_latest = json.loads((persist / "latest.json").read_text(encoding="utf-8"))
+            with patch.object(progressive_builds, "GradleRunner", _failed_runner):
+                next_manager = progressive_builds.ProgressiveBuildManager(
+                    project_root=project, run_root=root, mod_id="testmod",
+                    persistent_dir=persist,
+                )
+                next_manager.close(completed_nodes=("first", "second"))
+            restored_latest = json.loads((persist / "latest.json").read_text(encoding="utf-8"))
+            self.assertEqual(restored_latest, valid_latest)
+            self.assertTrue(Path(restored_latest["jar_path"]).is_file())
+            self.assertEqual(len(next_manager._receipts), 2)
+            self.assertEqual(next_manager._receipts[-1]["status"], "FAILED")
+
+    def test_unavailable_persistent_output_does_not_discard_local_jar(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            project = root / "project"
+            project.mkdir()
+            (project / "source.java").write_text("feature", encoding="utf-8")
+            unavailable = root / "drive-disconnected"
+            unavailable.write_text("not a directory", encoding="utf-8")
+            with patch.object(progressive_builds, "GradleRunner", _fake_runner):
+                manager = progressive_builds.ProgressiveBuildManager(
+                    project_root=project, run_root=root, mod_id="testmod",
+                    persistent_dir=unavailable,
+                )
+                manager.close(completed_nodes=("first",))
+            receipt = manager._receipts[0]
+            self.assertEqual(receipt["status"], "BUILD_ONLY")
+            self.assertEqual(receipt["persistent_status"], "FAILED")
+            self.assertTrue(Path(receipt["jar_path"]).is_file())
+
+    def test_before_future_poll_intermediate_receipt_is_readable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            project = root / "project"
+            project.mkdir()
+            (project / "source.java").write_text("feature", encoding="utf-8")
+            with patch.object(progressive_builds, "GradleRunner", _fake_runner):
+                manager = progressive_builds.ProgressiveBuildManager(
+                    project_root=project, run_root=root, mod_id="testmod",
+                )
+                manager.offer(("feature-a",))
+                result = manager._future.result(timeout=10)
+                self.assertEqual(result["status"], "BUILD_ONLY")
+                self.assertTrue(manager.ready_for_candidate)
+                self.assertEqual(manager.last_offered, ("feature-a",))
+                index = json.loads(
+                    (root / "progressive-builds" / "index.json").read_text(encoding="utf-8")
+                )
+                self.assertEqual(index["latest_verified_build_only_jar"], result["jar_path"])
+                manager.close()
+
     def test_mode_respects_explicit_off_and_colab_default(self):
         with patch.dict(os.environ, {"MMM_COLAB_SETUP_RECEIPT": "yes"}, clear=True):
             self.assertTrue(progressive_builds.progressive_builds_enabled())

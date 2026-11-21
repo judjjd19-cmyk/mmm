@@ -15,6 +15,19 @@ verify_python_source_syntax:
     - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
     - if: '$CI_PIPELINE_SOURCE == "api" || $CI_PIPELINE_SOURCE == "web"'
 
+verify_progressive_feature_artifacts:
+  stage: verify
+  image: python:3.13-slim
+  timeout: 25m
+  before_script:
+    - python -m pip install --disable-pip-version-check -e ".[dev]"
+  script:
+    - python -m compileall -q minecraft_mod_ai tests
+    - python -m pytest --noconftest -q tests/test_progressive_builds.py tests/test_progressive_run_scope.py tests/test_progressive_schema_pages.py tests/test_first_pass_java_source.py tests/test_work_graph_efficiency.py
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "api" || $CI_PIPELINE_SOURCE == "web"'
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+
 verify_downstream_source_integrity:
   stage: verify
   image: python:3.13-slim
