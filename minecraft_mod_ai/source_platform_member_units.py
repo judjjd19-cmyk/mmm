@@ -11,6 +11,61 @@ import json
 from collections.abc import Mapping
 
 
+# A worksheet record's native operation must be grounded in its own
+# *inspected* API category. Broad feature text ("show calendar") can retrieve
+# java.awt.Component.isShowing, which cannot register Minecraft content.
+# These are API owners, not implementations: Java compilation and source proof
+# still decide whether the actual record was fulfilled.
+_SOURCE_NATIVE_API_FAMILIES = {
+    "registry": {
+        "net.minecraft.core.Registry": {"register"},
+        "net.minecraft.core.registries.BuiltInRegistries": {"register"},
+    },
+    "ui": {
+        "net.minecraft.client.gui.screens.MenuScreens": {"register"},
+    },
+}
+
+
+def inspected_source_record_apis(record: Mapping, symbols: Mapping) -> list[dict]:
+    """Expose exact indexed methods for an owned source-record responsibility.
+
+    Missing methods are not invented or replaced by random UI APIs. Other
+    records retain their generic inspected context without fake specificity.
+    """
+    if not isinstance(record, Mapping) or not isinstance(symbols, Mapping):
+        return []
+    import re
+    kind = re.sub(r"[^a-z0-9]+", "_", str(record.get("kind") or "").casefold()).strip("_")
+    family = (
+        "registry" if kind == "registry" or kind.endswith("_registry")
+        else "ui" if kind in {"ui", "ui_contract", "screen_contract"}
+        else None
+    )
+    checked = _SOURCE_NATIVE_API_FAMILIES.get(family, {})
+    selected = []
+    for ref, method in symbols.items():
+        if (not isinstance(ref, str) or not isinstance(method, Mapping)
+                or method.get("kind") != "METHOD"
+                or method.get("name") not in checked.get(method.get("owner"), ())
+                or not bool(method.get("static"))
+                or not int(method.get("access", 0)) & 1
+                or method.get("throws")):
+            continue
+        selected.append({
+            "symbol_id": ref,
+            "kind": "METHOD",
+            "owner": method["owner"],
+            "name": method["name"],
+            "return_type": method.get("return_type"),
+            "parameters": method.get("parameters", []),
+            "static": True,
+            "evidence": "inspected_target_symbol_index",
+        })
+    selected.sort(key=lambda row: row["symbol_id"])
+    return selected[:12]
+
+
 def source_platform_units(encoded, *, side):
     if not encoded:
         return []

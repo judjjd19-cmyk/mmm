@@ -87,6 +87,34 @@ def _checkpoint_replay(path, identity, expected_graph):
     return payload
 
 
+def _verify_producer_resource_owner(job: Mapping[str, Any], plan: Mapping[str, Any]) -> None:
+    """Match the actual source receipt to the approved per-producer owner.
+
+    A checked Java expression or design-value digest says nothing about which
+    original worksheet record authorized it. This is a separate immutable
+    ownership edge, checked during authoring AND compiler candidate replay.
+    """
+    declared = job.get("owned_data_resource_refs") or []
+    if not isinstance(declared, list) or any(
+            not isinstance(ref, str) or not ref for ref in declared):
+        raise ValueError("SOURCE_PREFLIGHT_APPROVED_OWNER_INVALID")
+    provenance = plan.get("provenance")
+    if provenance == "bound_canonical_source_value_unverified":
+        if len(declared) != 1 or plan.get("source_record_ref") != declared[0]:
+            raise ValueError("SOURCE_PREFLIGHT_PRODUCER_OWNER_DRIFT")
+    elif provenance == "host_authored_design_data_unverified":
+        fact = plan.get("design_source_receipt")
+        if (isinstance(fact, Mapping)
+                and fact.get("schema") == "mmm/host-authored-design-data-v1"):
+            if fact.get("source_requirement_id") != job.get("original_requirement_id"):
+                raise ValueError("SOURCE_PREFLIGHT_DESIGN_OWNER_DRIFT")
+            refs = fact.get("owned_source_refs")
+            if (not isinstance(refs, list)
+                    or not set(declared).issubset(set(refs))
+                    or any(not isinstance(ref, str) or not ref for ref in refs)):
+                raise ValueError("SOURCE_PREFLIGHT_PRODUCER_OWNER_DRIFT")
+
+
 def preflight_source_runtime_producers(
     router: Any, *,
     behaviors: Sequence[Mapping[str, Any]],
@@ -247,6 +275,9 @@ def preflight_source_runtime_producers(
         ]),
         "runtime_bindings_sha256": _digest(runtime_bindings),
         "source_records_sha256": _digest(source_records),
+        # Saved inspected getter evidence is only reusable against this exact
+        # symbol catalogue, not just the same feature and callback label.
+        "symbols_sha256": _digest(symbols),
         "verified_state_access_sha256": _digest(verified_state_access),
         "runtime_verified": False,
     }
@@ -259,6 +290,12 @@ def preflight_source_runtime_producers(
     prior_plans = prior.get("plans") or {}
     if not isinstance(prior_plans, Mapping):
         raise ValueError("SOURCE_PREFLIGHT_CHECKPOINT_PLANS_INVALID")
+    # Derived dependencies have their own durable receipt. An interrupted
+    # later producer must not force re-inspection of an already selected clock.
+    prior_clock_plans = prior.get("derived_clock_plans") or {}
+    prior_clock_jobs = (prior.get("graph") or {}).get("derived_clock_jobs") or []
+    if not isinstance(prior_clock_plans, Mapping) or not isinstance(prior_clock_jobs, list):
+        prior_clock_plans, prior_clock_jobs = {}, []
     incremental_state["runtime_producer_preflight"] = deepcopy(graph)
     types_by_source: dict[tuple[str, str], str] = {}
     readonly_values: dict[tuple[str, str], str] = {}
@@ -304,6 +341,7 @@ def preflight_source_runtime_producers(
                 raise ValueError(
                     "SOURCE_PREFLIGHT_MATERIALIZED_EXPRESSION_OR_ABI_REQUIRED"
                 )
+            _verify_producer_resource_owner(job, plan)
             existing_type = types_by_source.setdefault(identity, plan["java_type"])
             if existing_type != plan["java_type"]:
                 raise ValueError(
@@ -380,56 +418,78 @@ def preflight_source_runtime_producers(
             from .runtime_source_scheduler import _inspected_chain_candidates
             from .source_runtime_values import runtime_value_method
             params = callbacks[owner]
-            clock = unique_inspected_runtime_read(
-                "game_time", params, symbols, "long",
-            )
-            if clock is None:
-                options = _inspected_chain_candidates(
+            clock_name = "__mmmSampledClock"
+            saved_clock = prior_clock_plans.get(owner)
+            saved_job = next((
+                item for item in prior_clock_jobs
+                if isinstance(item, Mapping)
+                and item.get("consumer_behavior_id") == owner
+                and item.get("source_name") == clock_name
+                and item.get("depends_on") == [job["producer_task_id"]]
+                and item.get("status") == "expression_authored_unverified"
+                and item.get("runtime_verified") is False
+            ), None)
+            if (isinstance(saved_clock, Mapping) and saved_job is not None
+                    and saved_clock.get("name") == runtime_value_method(owner, clock_name)
+                    and saved_clock.get("source_name") == clock_name
+                    and saved_clock.get("java_type") == "long"
+                    and isinstance(saved_clock.get("expression"), str)
+                    and bool(saved_clock["expression"].strip())
+                    and saved_clock.get("runtime_verified") is False
+                    and saved_job.get("expression_sha256")
+                        == _digest(saved_clock["expression"])):
+                clock_plan = dict(saved_clock)
+                clock_job = dict(saved_job)
+            else:
+                clock = unique_inspected_runtime_read(
                     "game_time", params, symbols, "long",
-                    inspected_planner=inspected_planner,
                 )
-                if len(options) == 1:
-                    clock = options[0]
-            if clock is None:
-                waiting = pending_runtime_source_work(
-                    behavior, "game_time", required_java_type="long",
-                    binding=None, inspected_callback=params,
-                    source_record_refs=[],
-                )
-                clock_job = {
-                    "producer_task_id": waiting["tasks"][1]["id"],
-                    "consumer_behavior_id": owner,
-                    "source_name": "game_time",
-                    "depends_on": [job["producer_task_id"]],
-                    "status": "blocked",
+                if clock is None:
+                    options = _inspected_chain_candidates(
+                        "game_time", params, symbols, "long",
+                        inspected_planner=inspected_planner,
+                    )
+                    if len(options) == 1:
+                        clock = options[0]
+                if clock is None:
+                    waiting = pending_runtime_source_work(
+                        behavior, "game_time", required_java_type="long",
+                        binding=None, inspected_callback=params,
+                        source_record_refs=[],
+                    )
+                    clock_job = {
+                        "producer_task_id": waiting["tasks"][1]["id"],
+                        "consumer_behavior_id": owner,
+                        "source_name": "game_time",
+                        "depends_on": [job["producer_task_id"]],
+                        "status": "blocked",
+                        "runtime_verified": False,
+                    }
+                    graph["derived_clock_jobs"].append(clock_job)
+                    persist()
+                    incremental_state.setdefault("pending_runtime_source_work", {})[
+                        clock_job["producer_task_id"]] = waiting
+                    raise RuntimeSourceWorkRequired({
+                        **waiting, "producer_preflight": deepcopy(graph),
+                    })
+                clock_plan = {
+                    **clock,
+                    "name": runtime_value_method(owner, clock_name),
+                    "source_name": clock_name,
                     "runtime_verified": False,
                 }
-                graph["derived_clock_jobs"].append(clock_job)
-                persist()
-                incremental_state.setdefault("pending_runtime_source_work", {})[
-                    clock_job["producer_task_id"]] = waiting
-                raise RuntimeSourceWorkRequired({
-                    **waiting, "producer_preflight": deepcopy(graph),
-                })
-            clock_name = "__mmmSampledClock"
-            clock_plan = {
-                **clock,
-                "name": runtime_value_method(owner, clock_name),
-                "source_name": clock_name,
-                "runtime_verified": False,
-            }
-            clock_job = {
-                "producer_task_id": "inspected-clock:" + _digest([
-                    owner, clock.get("source_symbol_refs",
-                                     clock.get("source_symbol_ref")),
-                ])[:20],
-                "consumer_behavior_id": owner,
-                "source_name": clock_name,
-                "depends_on": [job["producer_task_id"]],
-                "expression_sha256": _digest(clock_plan["expression"]),
-                "status": "expression_authored_unverified",
-                "runtime_verified": False,
-            }
+                clock_job = {
+                    "producer_task_id": "inspected-clock:" + _digest([
+                        owner, clock.get("source_symbol_refs",
+                                         clock.get("source_symbol_ref")),
+                    ])[:20],
+                    "consumer_behavior_id": owner,
+                    "source_name": clock_name,
+                    "depends_on": [job["producer_task_id"]],
+                    "expression_sha256": _digest(clock_plan["expression"]),
+                    "status": "expression_authored_unverified",
+                    "runtime_verified": False,
+                }
             previous = derived_clock_plans.get(owner)
             if previous is not None and previous != clock_plan:
                 raise ValueError("SOURCE_PREFLIGHT_CLOCK_ABI_CONFLICT")
@@ -512,6 +572,7 @@ def verify_producer_preflight(
                 or job.get("java_type") != plan.get("java_type")
                 or job.get("provenance") != plan.get("provenance")):
             raise ValueError("SOURCE_PREFLIGHT_PRODUCER_PLAN_DRIFT")
+        _verify_producer_resource_owner(job, plan)
         identity = (job["original_requirement_id"], job["source_name"])
         abi = shared_types.setdefault(identity, plan["java_type"])
         if abi != plan["java_type"]:

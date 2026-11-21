@@ -183,7 +183,11 @@ def load_candidate(pending, state, direct, *, source_owned_expected=False):
         # an orphaned Java consumer.
         raw_preflight = pending.get("runtime_producer_preflight_json")
         if raw_graph is None and (
-                source_owned_expected or raw_preflight is not None):
+                source_owned_expected or raw_preflight is not None
+                or bool(manifest)):
+            # A nonempty source producer manifest is itself evidence of a
+            # dependency graph obligation. Do not rely only on an optional
+            # caller flag when replaying an old candidate with no graph.
             # Do not spend a compiler repair on Java that cannot demonstrate
             # the source work it was supposed to materialize.
             for key in (

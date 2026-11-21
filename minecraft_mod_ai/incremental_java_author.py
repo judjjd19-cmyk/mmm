@@ -359,14 +359,44 @@ class IncrementalJavaBuilder:
 
     def ask(self, schema, suffix, extra=None):
         from .model_concurrency import raise_if_model_execution_cancelled
-        raise_if_model_execution_cancelled()
-        self.serial += 1
-        messages = [{"role": "system", "content": _INSTRUCTION},
-                    {"role": "user", "content": json.dumps(self.payload({"requested_page": suffix, **(extra or {})}), ensure_ascii=False, separators=(",", ":"))}]
-        result = self.router.generate_structured_data("coder", messages,
-            data_name=f"incremental_{self.member['id']}_{self.serial}_{suffix}", parameters=schema)
-        Draft202012Validator(schema).validate(result)
-        return result
+        from jsonschema.exceptions import ValidationError
+
+        # A model can emit an out-of-schema terminal request before any
+        # executable work. Never accept it as implementation, but give exactly
+        # one new closed-choice operation request. A second identical invalid
+        # terminal is a structural failure that the outer planner can reroute.
+        for correction in range(2):
+            raise_if_model_execution_cancelled()
+            self.serial += 1
+            messages = [{"role": "system", "content": _INSTRUCTION},
+                        {"role": "user", "content": json.dumps(self.payload({"requested_page": suffix, **(extra or {})}), ensure_ascii=False, separators=(",", ":"))}]
+            result = self.router.generate_structured_data("coder", messages,
+                data_name=f"incremental_{self.member['id']}_{self.serial}_{suffix}", parameters=schema)
+            try:
+                Draft202012Validator(schema).validate(result)
+            except ValidationError as exc:
+                allowed = ((schema.get("properties") or {}).get("op") or {}).get("enum", ())
+                premature = (suffix == "kind" and result == {"op": "complete"}
+                             and "complete" not in allowed)
+                if not premature:
+                    raise
+                self.rejection = {
+                    **self.rejection,
+                    "semantic_diagnostic": (
+                        "COMPLETION_BEFORE_IMPLEMENTATION: A terminal operation "
+                        "is not a gameplay effect; choose a permitted executable "
+                        "operation, or change the producer strategy."
+                    ),
+                }
+                self._record_nonprogress(self.member)
+                if correction:
+                    raise RuntimeError(
+                        "INCREMENTAL_JAVA_NO_SEMANTIC_PROGRESS: repeated "
+                        "terminal before an executable source obligation"
+                    ) from exc
+                continue
+            return result
+        raise AssertionError("unreachable")
 
     def checked(self, schema, suffix, validate, extra=None):
         previous = self.rejection
