@@ -53,6 +53,7 @@ def _compile_candidate(
     snapshot: Path, output_dir: Path, index: int,
     node_ids: tuple[str, ...], mod_id: str,
     previous_receipts: tuple[dict, ...] = (),
+    persistent_dir: Path | None = None,
 ) -> dict:
     receipt: dict = {
         "schema": "mmm/progressive-build-candidate-v1",
@@ -99,6 +100,39 @@ def _compile_candidate(
             "status": "BUILD_ONLY", "jar_path": str(target),
             "jar_sha256": digest, "runtime_verified": False,
         })
+        if persistent_dir is not None:
+            # Colab /content is ephemeral. A verified-by-build-only candidate
+            # must reach the explicitly configured Drive output before this
+            # worker reports completion. Never replace the last good remote
+            # artifact with a failed candidate.
+            persisted: Path | None = None
+            staging: Path | None = None
+            try:
+                destination = Path(persistent_dir).resolve() / "jars"
+                destination.mkdir(parents=True, exist_ok=True)
+                persisted = destination / target.name
+                staging = destination / ("." + target.name + ".tmp")
+                shutil.copyfile(target, staging)
+                if _sha256(staging) != digest:
+                    raise ValueError("PROGRESSIVE_PERSIST_HASH_MISMATCH")
+                os.replace(staging, persisted)
+                _write_json_atomic(Path(persistent_dir).resolve() / "latest.json", {
+                    "schema": "mmm/progressive-persistent-build-v1",
+                    "status": "BUILD_ONLY",
+                    "jar_path": str(persisted),
+                    "jar_sha256": digest,
+                    "index": index,
+                    "completed_generation_nodes": list(node_ids),
+                    "runtime_verified": False,
+                })
+                receipt["persistent_jar_path"] = str(persisted)
+                receipt["persistent_status"] = "PASS"
+            except (OSError, ValueError) as exc:
+                receipt["persistent_status"] = "FAILED"
+                receipt["persistent_error"] = f"{type(exc).__name__}: {exc}"[:1000]
+            finally:
+                if staging is not None and staging.exists():
+                    staging.unlink()
         return receipt
     except Exception as exc:
         receipt["error"] = f"{type(exc).__name__}: {exc}"[:2000]
@@ -131,11 +165,13 @@ class ProgressiveBuildManager:
     is active; independent model tasks may resume after the snapshot is copied.
     """
 
-    def __init__(self, *, project_root: Path, run_root: Path, mod_id: str):
+    def __init__(self, *, project_root: Path, run_root: Path, mod_id: str,
+                 persistent_dir: Path | None = None):
         self.project_root = Path(project_root).resolve()
         self.output_dir = Path(run_root).resolve() / "progressive-builds"
         self.output_dir.mkdir(parents=True, exist_ok=True)
         self.mod_id = mod_id
+        self.persistent_dir = Path(persistent_dir).resolve() if persistent_dir is not None else None
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mmm_progressive_gradle")
         self._future: Future[dict] | None = None
         self._last_offered: tuple[str, ...] = ()
@@ -180,6 +216,14 @@ class ProgressiveBuildManager:
             self._last_offered = ()
 
     @property
+    def last_offered(self) -> tuple[str, ...]:
+        return self._last_offered
+
+    @property
+    def ready_for_candidate(self) -> bool:
+        return self._future is None or self._future.done()
+
+    @property
     def best_jar(self) -> str | None:
         for receipt in reversed(self._receipts):
             if receipt.get("status") == "BUILD_ONLY":
@@ -222,7 +266,7 @@ class ProgressiveBuildManager:
         self._last_offered = nodes
         self._future = self._pool.submit(
             _compile_candidate, snapshot, self.output_dir, self._number, nodes,
-            self.mod_id, tuple(self._receipts),
+            self.mod_id, tuple(self._receipts), self.persistent_dir,
         )
         print("PROGRESSIVE_BUILD_STARTED: " + json.dumps({
             "index": self._number, "completed_generation_nodes": list(nodes),
@@ -230,17 +274,28 @@ class ProgressiveBuildManager:
         }, ensure_ascii=False), flush=True)
         return True
 
-    def close(self) -> None:
+    def close(self, *, completed_nodes: tuple[str, ...] = ()) -> None:
         if self._closed:
             return
-        self._closed = True
         try:
-            self._pool.shutdown(wait=True, cancel_futures=False)
-            self.poll()
+            # A model failure can leave a successful feature without a candidate
+            # because a prior Gradle build was still in flight. At the quiescent
+            # end of generation, await that build, then offer the final accepted
+            # feature prefix once. The model is not invoked during this cleanup.
+            if self._future is not None:
+                self._future.result()
+                self.poll()
+            if completed_nodes:
+                self.offer(completed_nodes)
         finally:
-            print("PROGRESSIVE_BUILD_FINAL: " + json.dumps({
-                "best_jar": self.best_jar,
-                "index_file": str(self.output_dir / "index.json"),
-                "candidate_count": len(self._receipts),
-                "runtime_verified": False,
-            }, ensure_ascii=False), flush=True)
+            self._closed = True
+            self._pool.shutdown(wait=True, cancel_futures=False)
+            try:
+                self.poll()
+            finally:
+                print("PROGRESSIVE_BUILD_FINAL: " + json.dumps({
+                    "best_jar": self.best_jar,
+                    "index_file": str(self.output_dir / "index.json"),
+                    "candidate_count": len(self._receipts),
+                    "runtime_verified": False,
+                }, ensure_ascii=False), flush=True)
