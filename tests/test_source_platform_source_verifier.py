@@ -249,3 +249,24 @@ def test_record_native_apis_are_scoped_to_inspected_target_registry():
     registered = inspected_source_record_apis(records[0], symbols)
     assert [item["symbol_id"] for item in registered] == ["mc#register"]
     assert inspected_source_record_apis(records[1], symbols) == []
+
+
+def test_native_registry_abi_requires_registry_concern_not_asset_label():
+    from minecraft_mod_ai.source_platform_member_units import inspected_source_record_apis
+
+    symbols = {
+        "mc#register": {
+            "kind": "METHOD", "owner": "net.minecraft.core.Registry",
+            "name": "register", "static": True, "access": 9,
+            "return_type": "java.lang.Object", "parameters": [
+                "net.minecraft.core.Registry", "java.lang.String", "java.lang.Object",
+            ],
+        }
+    }
+    record = {"kind": "registry", "purpose": "Independent data catalog and UI binding"}
+    assert inspected_source_record_apis(
+        record, symbols, record_ref="resources_and_ui.assets[2]") == []
+    assert [row["symbol_id"] for row in inspected_source_record_apis(
+        record, symbols, record_ref="resources_and_ui.registries[0]")] == [
+            "mc#register"
+        ]

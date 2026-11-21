@@ -1499,6 +1499,7 @@ def compose_first_pass_java(
             native_apis = inspected_source_record_apis(
                 selected_host_unit["source_platform_record"],
                 symbol_index,
+                record_ref=selected_host_unit["source_platform_record_ref"],
             )
             if native_apis:
                 # Preserve the inspected overload catalogue for admission checks;
@@ -1516,6 +1517,17 @@ def compose_first_pass_java(
                     "native_method_refs": [
                         method["symbol_id"] for method in native_apis],
                     "runtime_verified": False,
+                }
+            elif selected_host_unit["source_platform_record_ref"].startswith(
+                    "resources_and_ui.assets["):
+                # An asset entry has no source-specific native ABI here.
+                # Do not fall back to the original broad feature-word search
+                # (e.g. an unrelated UI or Registry class) and advertise it
+                # as this record's callable producer. Real generated content
+                # declarations are supplied separately and remain available.
+                body_task["inspected_target_api"] = {
+                    "target_api": [], "class_members": [],
+                    "typed_input_producers": [],
                 }
         if host_mode and unit_event:
             # Free-text gameplay retrieval can have no target matches. The

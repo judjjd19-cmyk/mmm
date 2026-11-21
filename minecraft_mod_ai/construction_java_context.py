@@ -218,6 +218,44 @@ def _member_prerequisites(records: Any, names: set[str],
     return projected
 
 
+def _source_producer_prerequisites(records: Any, state_owners: set[str]) -> Any:
+    """Only expose existing source/asset producers to an unbound source job.
+
+    A host-state model and a dynamic dispatch table are *infrastructure*,
+    not evidence that an independent worksheet asset/registry was produced.
+    Do not ask the coder to call them just because their declarations share
+    the same prerequisite inventory. This is a projection only: their real
+    source files remain in the compiler and checkpoint provenance.
+    """
+    if not isinstance(records, list):
+        return records
+    kept = []
+    for record in records:
+        if not isinstance(record, Mapping):
+            kept.append(record)
+            continue
+        declarations = record.get("types")
+        if not isinstance(declarations, list) or not declarations:
+            kept.append(record)
+            continue
+        def runtime_infrastructure(declaration):
+            if not isinstance(declaration, Mapping):
+                return False
+            owner = str(declaration.get("owner") or "")
+            # A state accessor belongs to the canonical behavior transaction,
+            # not an unbound static content producer.
+            if owner in state_owners:
+                return True
+            # The host stamps dynamic dispatch owners with their actual
+            # registered action identities. Those actions are not a registry
+            # of the separate source record being authored here.
+            return isinstance(declaration.get("verified_dispatch_ids"), list)
+        if all(runtime_infrastructure(declaration) for declaration in declarations):
+            continue
+        kept.append(record)
+    return kept
+
+
 def _member_work_order_scope(value: Any, names: set[str]) -> Any:
     """Do not send names of hundreds of unrelated persistent variables."""
     if not isinstance(value, Mapping):
@@ -253,7 +291,7 @@ def scoped_java_member_messages(
             current = parsed
     if current is None:
         return tuple(dict(m) for m in messages)
-    if _uses_direct_view(current):
+    if _uses_direct_view(current) and not frame.get("host_single_source_record"):
         return _direct_view(messages, frame, current)
 
     task = {key: current[key] for key in _CURRENT_MEMBER_FIELDS if key in current}
@@ -276,7 +314,14 @@ def scoped_java_member_messages(
     # Only a behavior-owned member has an explicit state allowlist. A
     # supporting member without one must not silently lose its permitted API.
     bounded_state = isinstance(current.get("assigned_behavior"), Mapping)
+    standalone_source = bool(frame.get("host_single_source_record")) and not bounded_state
     names = _member_state_names(current)
+    if standalone_source:
+        # Only behavior callbacks have a verified state transaction owner.
+        # The broad world/player state inventory previously encouraged
+        # content-source methods to emit initializeState(...) placeholders,
+        # which are neither registry production nor UI/data connections.
+        task.pop("host_state_work_order_scope", None)
     # A behavior may own a source observation even when its canonical state
     # read/write lists are empty. An empty allowlist is NOT proof that the
     # upstream work order's missing-source diagnostics are irrelevant.
@@ -296,8 +341,11 @@ def scoped_java_member_messages(
     state_contracts = frame.get("host_state_access") or ()
     state_owners = {str(row["owner"]) for row in state_contracts
                     if isinstance(row, Mapping) and row.get("owner")}
-    task["host_state_access"] = (_member_state_access(state_contracts, names)
-                                 if bounded_state and names else list(state_contracts))
+    task["host_state_access"] = (
+        [] if standalone_source else
+        _member_state_access(state_contracts, names)
+        if bounded_state and names else list(state_contracts)
+    )
     if inspected:
         # Keep callable evidence rather than project-wide source inventories.
         task["inspected_target_api"] = _relevant_current_api(
@@ -308,6 +356,8 @@ def scoped_java_member_messages(
         # absent from the target classpath inventory. Its actual declarations
         # must coexist with inspected Minecraft/Fabric API evidence.
         task["materialized_prerequisite_api"] = (
+            _source_producer_prerequisites(prerequisite, state_owners)
+            if standalone_source else
             _member_prerequisites(prerequisite, names, state_owners)
             if bounded_state and names else prerequisite)
     repair_api = current.get("api_evidence")
@@ -328,8 +378,12 @@ def scoped_java_member_messages(
                 "class_members": projected["class_members"],
             }
             if "materialized_prerequisite_api" in repair_api:
-                task["api_evidence"]["materialized_prerequisite_api"] = (_member_prerequisites(
-                    repair_api["materialized_prerequisite_api"], names, state_owners)
+                task["api_evidence"]["materialized_prerequisite_api"] = (
+                    _source_producer_prerequisites(
+                        repair_api["materialized_prerequisite_api"], state_owners)
+                    if standalone_source else
+                    _member_prerequisites(
+                        repair_api["materialized_prerequisite_api"], names, state_owners)
                     if bounded_state and names else repair_api["materialized_prerequisite_api"])
         else:
             task["api_evidence"] = {
@@ -338,8 +392,12 @@ def scoped_java_member_messages(
                 ) if key in repair_api
             }
             if "materialized_prerequisite_api" in repair_api:
-                task["api_evidence"]["materialized_prerequisite_api"] = (_member_prerequisites(
-                    repair_api["materialized_prerequisite_api"], names, state_owners)
+                task["api_evidence"]["materialized_prerequisite_api"] = (
+                    _source_producer_prerequisites(
+                        repair_api["materialized_prerequisite_api"], state_owners)
+                    if standalone_source else
+                    _member_prerequisites(
+                        repair_api["materialized_prerequisite_api"], names, state_owners)
                     if bounded_state and names else repair_api["materialized_prerequisite_api"])
     return (
         {"role": "system", "content": (
