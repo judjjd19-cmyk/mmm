@@ -173,6 +173,17 @@ def _unaliased_file_within(raw: str | Path, directory: Path) -> Path:
     return candidate
 
 
+def _jar_matches_mod_id(path: Path, mod_id: str) -> bool:
+    try:
+        with zipfile.ZipFile(path) as archive:
+            if archive.testzip() is not None:
+                return False
+            descriptor = json.loads(archive.read("fabric.mod.json"))
+            return isinstance(descriptor, dict) and descriptor.get("id") == mod_id
+    except (OSError, ValueError, UnicodeError, KeyError, zipfile.BadZipFile):
+        return False
+
+
 def _sha256(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as stream:
@@ -457,7 +468,11 @@ class ProgressiveBuildManager:
                         )
                     except (ValueError, OSError):
                         continue
-                    if _sha256(path) != row.get("jar_sha256"):
+                    if (_sha256(path) != row.get("jar_sha256")
+                            or not _is_sha256_ref(
+                                row.get("build_input_manifest_sha256")
+                            )
+                            or not _jar_matches_mod_id(path, self.mod_id)):
                         continue
                 self._receipts.append(row)
             if self._receipts:
