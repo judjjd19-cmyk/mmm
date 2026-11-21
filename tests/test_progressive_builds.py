@@ -343,6 +343,20 @@ class ProgressiveBuildTests(unittest.TestCase):
             },
         )
         self.assertFalse(_has_accepted_runtime_feature((research,), (research.node_id,)))
+        sidecar = SimpleNamespace(
+            node_id="generate-content-sidecar",
+            payload={
+                "kind": "module-shard",
+                "members": [{
+                    "module_id": "sidecar-1",
+                    "kind": "integration",
+                    "config": {"integration_type": "mmm_local_ai_sidecar"},
+                }],
+            },
+        )
+        self.assertFalse(_has_accepted_runtime_feature(
+            (sidecar,), (sidecar.node_id,),
+        ))
         self.assertFalse(_has_accepted_runtime_feature(
             (research, gameplay), (research.node_id,),
         ))
