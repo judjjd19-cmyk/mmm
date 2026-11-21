@@ -261,8 +261,14 @@ def content_request_catalog(
     for concern in CONTENT_GRAPH_DRIVER_CONCERNS:
         rows = records.get(concern)
         coverage_ref = f"resources_and_ui.{concern}"
-        if not rows or coverage_ref in source_platform_refs:
+        if not rows:
             continue
+        # Source-platform routing proves an owner was ASSIGNED, not that
+        # any asset/data/UI producer was actually materialized. Suppressing
+        # content discovery here left a one-method bridge responsible for
+        # producing every missing piece of a composite source requirement.
+        # Keep independent content discovery for all content-driver concerns;
+        # the normal source/identity receipts own downstream deduplication.
         # A concern's checkpoint identity must not change because an unrelated
         # concern or upstream rendering detail changed.
         canonical_rows = json.dumps(
