@@ -288,6 +288,92 @@ def test_research_cannot_overlap_gameplay_content_shared_registry(
     assert ledger.claim_ready("mmm-orchestrator", stages=("generate:content",)) is None
 
 
+def _native_extended_node(node_id: str, module_id: str, *,
+                          owner: str = "native_host") -> WorkNode:
+    return WorkNode(
+        node_id=node_id,
+        stage="generate:content",
+        input_hash="sha256:" + node_id,
+        dependencies=(),
+        payload={
+            "kind": "module-shard", "generation_stage": "content",
+            "resource_class": "cpu_io",
+            "members": [{"module_id": module_id, "kind": "item", "config": {}}],
+            "production_routes": [{
+                "module_id": module_id, "owner": owner, "stage": "content",
+                "kind": "item",
+            }],
+        },
+        resource_class="cpu_io",
+    )
+
+
+def test_distinct_native_extended_content_modules_admit_in_parallel(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(scheduler_contract, "_capacities", lambda: {
+        "cpu_io": 4, "llm": 1, "image_gpu": 1, "commit": 1,
+    })
+    plan = _plan(
+        _native_extended_node("a", "alpha"),
+        _native_extended_node("b", "beta"),
+    )
+    ledger = DurableWorkLedger(tmp_path / "r.sqlite", proposal_hash=plan.proposal_hash)
+    ledger.sync_plan(plan)
+    a = ledger.claim_ready("mmm-orchestrator", stages=("generate:content",))
+    b = ledger.claim_ready("mmm-orchestrator", stages=("generate:content",))
+    assert a is not None and b is not None
+    assert {a["node_id"], b["node_id"]} == {"a", "b"}
+
+
+def test_duplicate_native_extended_content_module_id_still_serializes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(scheduler_contract, "_capacities", lambda: {
+        "cpu_io": 4, "llm": 1, "image_gpu": 1, "commit": 1,
+    })
+    plan = _plan(
+        _native_extended_node("a", "shared"),
+        _native_extended_node("b", "shared"),
+    )
+    ledger = DurableWorkLedger(tmp_path / "r.sqlite", proposal_hash=plan.proposal_hash)
+    ledger.sync_plan(plan)
+    assert ledger.claim_ready("mmm-orchestrator", stages=("generate:content",)) is not None
+    assert ledger.claim_ready("mmm-orchestrator", stages=("generate:content",)) is None
+
+
+def test_model_owned_content_never_overlaps_native_extended_shared_registry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(scheduler_contract, "_capacities", lambda: {
+        "cpu_io": 4, "llm": 1, "image_gpu": 1, "commit": 1,
+    })
+    plan = _plan(
+        _native_extended_node("a", "alpha"),
+        _native_extended_node("b", "beta", owner="artifact_graph"),
+    )
+    ledger = DurableWorkLedger(tmp_path / "r.sqlite", proposal_hash=plan.proposal_hash)
+    ledger.sync_plan(plan)
+    assert ledger.claim_ready("mmm-orchestrator", stages=("generate:content",)) is not None
+    assert ledger.claim_ready("mmm-orchestrator", stages=("generate:content",)) is None
+
+
+def test_native_content_and_research_do_not_cross_parallel_writer_types(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(scheduler_contract, "_capacities", lambda: {
+        "cpu_io": 4, "llm": 1, "image_gpu": 1, "commit": 1,
+    })
+    plan = _plan(
+        _native_extended_node("a", "alpha"),
+        _research_node("b", ".minecraft_ai/research/research.json"),
+    )
+    ledger = DurableWorkLedger(tmp_path / "r.sqlite", proposal_hash=plan.proposal_hash)
+    ledger.sync_plan(plan)
+    assert ledger.claim_ready("mmm-orchestrator", stages=("generate:content",)) is not None
+    assert ledger.claim_ready("mmm-orchestrator", stages=("generate:content",)) is None
+
+
 def test_anchor_fenced_runtime_keeps_fail_closed_stage_admission() -> None:
     assert scheduler_contract._SERIAL_CPU_STAGES == (
         "generate:content",
