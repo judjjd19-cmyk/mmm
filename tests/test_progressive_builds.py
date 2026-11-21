@@ -23,8 +23,14 @@ def _fake_runner(*_args, **_kwargs):
             with zipfile.ZipFile(candidate, "w") as archive:
                 archive.writestr("fabric.mod.json", json.dumps({"id": "testmod"}))
                 archive.writestr("example/Main.class", b"\\xca\\xfe\\xba\\xbe")
+            from minecraft_mod_ai.build_input_identity import (
+                build_input_manifest_sha256,
+            )
             return SimpleNamespace(to_dict=lambda: {
-                "status": "PASS", "jar_path": str(candidate),
+                "status": "PASS",
+                "jar_path": str(candidate),
+                "build_input_manifest_sha256": build_input_manifest_sha256(project_root),
+                "jar_sha256": "sha256:" + hashlib.sha256(candidate.read_bytes()).hexdigest(),
             })
     return Runner()
 
@@ -94,6 +100,66 @@ class ProgressiveBuildTests(unittest.TestCase):
                 self.assertEqual(resumed.best_jar, result["jar_path"])
                 resumed.close()
                 manager.close()
+
+    def test_fake_gradle_pass_without_input_identity_is_rejected(self):
+        def invalid_runner(*args, **kwargs):
+            real_fake = _fake_runner(*args, **kwargs)
+            original_build = real_fake.build
+            def build(project_root, *, run_gametest):
+                result = original_build(project_root, run_gametest=run_gametest)
+                report = result.to_dict()
+                report.pop("build_input_manifest_sha256")
+                return SimpleNamespace(to_dict=lambda: report)
+            real_fake.build = build
+            return real_fake
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            project = root / "project"
+            project.mkdir()
+            (project / "feature.java").write_text("test", encoding="utf-8")
+            with patch.object(progressive_builds, "GradleRunner", invalid_runner):
+                manager = progressive_builds.ProgressiveBuildManager(
+                    project_root=project, run_root=root, mod_id="testmod",
+                )
+                manager.offer(("feature-a",))
+                manager.close()
+            self.assertIsNone(manager.best_jar)
+            self.assertEqual(manager._receipts[0]["status"], "FAILED")
+            self.assertIn(
+                "PROGRESSIVE_BUILD_INPUT_IDENTITY_MISSING",
+                manager._receipts[0]["error"],
+            )
+
+    def test_build_runner_jar_hash_disagreement_is_rejected(self):
+        def wrong_hash_runner(*args, **kwargs):
+            real_fake = _fake_runner(*args, **kwargs)
+            original_build = real_fake.build
+            def build(project_root, *, run_gametest):
+                result = original_build(project_root, run_gametest=run_gametest)
+                report = result.to_dict()
+                report["jar_sha256"] = "sha256:" + "f" * 64
+                return SimpleNamespace(to_dict=lambda: report)
+            real_fake.build = build
+            return real_fake
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            project = root / "project"
+            project.mkdir()
+            (project / "feature.java").write_text("test", encoding="utf-8")
+            with patch.object(progressive_builds, "GradleRunner", wrong_hash_runner):
+                manager = progressive_builds.ProgressiveBuildManager(
+                    project_root=project, run_root=root, mod_id="testmod",
+                )
+                manager.offer(("feature-a",))
+                manager.close()
+            self.assertIsNone(manager.best_jar)
+            self.assertEqual(manager._receipts[0]["status"], "FAILED")
+            self.assertIn(
+                "PROGRESSIVE_BUILD_JAR_IDENTITY_MISMATCH",
+                manager._receipts[0]["error"],
+            )
 
     def test_failed_build_does_not_become_success(self):
         with tempfile.TemporaryDirectory() as tmp:
