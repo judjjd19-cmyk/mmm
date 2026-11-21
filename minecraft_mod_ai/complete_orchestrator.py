@@ -1877,6 +1877,17 @@ class CompleteProductionOrchestrator:
         generation_nodes = tuple(node for node in work_plan.nodes if node.stage.startswith('generate:'))
         node_by_id = {node.node_id: node for node in generation_nodes}
         generation_stages = tuple(sorted({node.stage for node in generation_nodes}))
+        from .progressive_builds import ProgressiveBuildManager, progressive_builds_enabled
+
+        progressive_builds = (
+            ProgressiveBuildManager(
+                project_root=project_root, run_root=run_root, mod_id=spec.mod_id,
+            )
+            if not options.source_only
+            and progressive_builds_enabled()
+            and len(generation_nodes) > 1
+            else None
+        )
         extended_kinds = EXTENDED_CONTENT_KINDS
         module_receipts: list[dict[str, Any]] = []
         blockbench_receipts: list[dict[str, Any]] = []
@@ -2486,6 +2497,33 @@ class CompleteProductionOrchestrator:
                         # independent work; failed prerequisites remain blocked.
                         generation_errors[node_id] = error_text
 
+                # Build the accepted prefix on an immutable source snapshot.
+                # A wave boundary is quiescent: no generation worker can be
+                # modifying the project while it is copied. The resulting
+                # Gradle job runs independently of the next generation wave.
+                if progressive_builds is not None:
+                    try:
+                        progressive_builds.poll()
+                        if not node_futures and not generation_errors:
+                            states_for_build = {
+                                node.node_id: str(ledger.task(node.node_id)["state"])
+                                for node in generation_nodes
+                            }
+                            if not any(state in {"failed", "cancelled", "input_required"}
+                                       for state in states_for_build.values()):
+                                accepted = tuple(
+                                    node.node_id for node in generation_nodes
+                                    if states_for_build[node.node_id] in {"succeeded", "completed"}
+                                )
+                                if any(node.payload.get("kind") == "module-shard"
+                                       and node.node_id in accepted for node in generation_nodes):
+                                    progressive_builds.offer(accepted)
+                    except Exception as exc:
+                        # Candidate packaging must never interrupt generation
+                        # or convert an unverified JAR into a release claim.
+                        print("PROGRESSIVE_BUILD_UNAVAILABLE: "
+                              f"{type(exc).__name__}: {exc}", flush=True)
+
                 if generation_stages:
                     while True:
                         claimed = ledger.claim_ready(
@@ -2620,6 +2658,12 @@ class CompleteProductionOrchestrator:
             # Do not return while a mutating worker can still touch the workspace.
             for pool in (cpu_pool, llm_pool, image_pool, commit_pool, review_pool):
                 pool.shutdown(wait=True, cancel_futures=True)
+            if progressive_builds is not None:
+                try:
+                    progressive_builds.close()
+                except Exception as exc:
+                    print("PROGRESSIVE_BUILD_FINALIZATION_FAILED: "
+                          f"{type(exc).__name__}: {exc}", flush=True)
             lease_heartbeat_stop.set()
             lease_heartbeat_thread.join(timeout=heartbeat_seconds + 5.0)
         # Reconcile *all* approved client initializers after every generation

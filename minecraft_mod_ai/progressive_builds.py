@@ -1,0 +1,231 @@
+"""Incremental build candidates from stable, completed production waves.
+
+Candidates are NEVER release receipts. A failed/unfinished feature must not replace
+the last compiled JAR. Build work runs on an immutable project snapshot, so later
+generation can continue without racing Gradle against live source mutations.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shutil
+import zipfile
+from concurrent.futures import Future, ThreadPoolExecutor
+from pathlib import Path
+
+from .runner import GradleRunner, production_gradle_cache_dir
+
+
+def progressive_builds_enabled() -> bool:
+    raw = os.environ.get("MMM_PROGRESSIVE_BUILDS", "").strip().lower()
+    if raw:
+        return raw not in {"0", "false", "off", "no"}
+    # Existing production/CI invocations retain their historical build policy.
+    # The user-facing Colab production path gets incremental artifacts by default.
+    return bool(os.environ.get("MMM_COLAB_SETUP_RECEIPT", "").strip())
+
+
+def _ignore_build_outputs(_directory: str, names: list[str]) -> set[str]:
+    return set(names) & {
+        ".git", ".gradle", "build", "run", ".cache", ".mmm",
+        "node_modules", "__pycache__", ".pytest_cache",
+    }
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _write_json_atomic(path: Path, payload: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, indent=2) + "\n"
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(encoded, encoding="utf-8")
+    os.replace(temporary, path)
+
+
+def _compile_candidate(
+    snapshot: Path, output_dir: Path, index: int,
+    node_ids: tuple[str, ...], mod_id: str,
+) -> dict:
+    receipt: dict = {
+        "schema": "mmm/progressive-build-candidate-v1",
+        "status": "FAILED", "build_only": True,
+        "index": index, "completed_generation_nodes": list(node_ids),
+        "runtime_verified": False,
+    }
+    try:
+        build = GradleRunner(
+            production_gradle_cache_dir(),
+            require_clean_build=False,
+        ).build(snapshot, run_gametest=False).to_dict()
+        receipt["gradle_status"] = build.get("status")
+        if build.get("status") != "PASS":
+            receipt["error"] = str(build.get("error") or "Gradle build did not pass")[:2000]
+            return receipt
+        raw = build.get("jar_path")
+        if not isinstance(raw, str) or not raw:
+            raise ValueError("PROGRESSIVE_JAR_MISSING")
+        jar = Path(raw).resolve()
+        try:
+            jar.relative_to(snapshot.resolve())
+        except ValueError as exc:
+            raise ValueError("PROGRESSIVE_JAR_OUTSIDE_SNAPSHOT") from exc
+        if not jar.is_file() or jar.is_symlink():
+            raise ValueError("PROGRESSIVE_JAR_NOT_REGULAR")
+        with zipfile.ZipFile(jar) as archive:
+            invalid = archive.testzip()
+            if invalid:
+                raise ValueError("PROGRESSIVE_JAR_CORRUPT: " + invalid)
+            metadata = json.loads(archive.read("fabric.mod.json"))
+            if metadata.get("id") != mod_id:
+                raise ValueError("PROGRESSIVE_JAR_MOD_ID_MISMATCH")
+        digest = _sha256(jar)
+        target_dir = output_dir / "jars"
+        target_dir.mkdir(parents=True, exist_ok=True)
+        target = target_dir / f"candidate-{index:04d}-{digest[:12]}.jar"
+        staged = target.with_suffix(".jar.tmp")
+        shutil.copyfile(jar, staged)
+        if _sha256(staged) != digest:
+            raise ValueError("PROGRESSIVE_JAR_COPY_HASH_MISMATCH")
+        os.replace(staged, target)
+        receipt.update({
+            "status": "BUILD_ONLY", "jar_path": str(target),
+            "jar_sha256": digest, "runtime_verified": False,
+        })
+        return receipt
+    except Exception as exc:
+        receipt["error"] = f"{type(exc).__name__}: {exc}"[:2000]
+        return receipt
+    finally:
+        # Gradle's logs are kept in the candidate receipt rather than retaining
+        # an entire Gradle build tree for every intermediate attempt.
+        _write_json_atomic(output_dir / f"candidate-{index:04d}.json", receipt)
+        shutil.rmtree(snapshot, ignore_errors=True)
+
+
+class ProgressiveBuildManager:
+    """At most one background Gradle build, offered at quiescent source barriers.
+
+    Generation remains parallel within its existing safe resource lanes.
+    The scheduler calls offer() only when no source-mutating generation worker
+    is active; independent model tasks may resume after the snapshot is copied.
+    """
+
+    def __init__(self, *, project_root: Path, run_root: Path, mod_id: str):
+        self.project_root = Path(project_root).resolve()
+        self.output_dir = Path(run_root).resolve() / "progressive-builds"
+        self.output_dir.mkdir(parents=True, exist_ok=True)
+        self.mod_id = mod_id
+        self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mmm_progressive_gradle")
+        self._future: Future[dict] | None = None
+        self._last_offered: tuple[str, ...] = ()
+        self._number = 0
+        self._receipts: list[dict] = []
+        self._closed = False
+        self._load_previous_results()
+
+    def _load_previous_results(self) -> None:
+        index = self.output_dir / "index.json"
+        if not index.is_file() or index.is_symlink():
+            return
+        try:
+            stored = json.loads(index.read_text(encoding="utf-8"))
+            if stored.get("schema") != "mmm/progressive-build-index-v1":
+                return
+            rows = stored.get("candidates")
+            if not isinstance(rows, list):
+                return
+            for row in rows:
+                if not isinstance(row, dict) or type(row.get("index")) is not int:
+                    continue
+                self._number = max(self._number, row["index"])
+                if row.get("status") == "BUILD_ONLY":
+                    path = Path(str(row.get("jar_path") or "")).resolve()
+                    try:
+                        path.relative_to(self.output_dir)
+                    except ValueError:
+                        continue
+                    if (not path.is_file() or path.is_symlink()
+                            or _sha256(path) != row.get("jar_sha256")):
+                        continue
+                self._receipts.append(row)
+            if self._receipts:
+                last = self._receipts[-1]
+                nodes = last.get("completed_generation_nodes")
+                if isinstance(nodes, list) and all(isinstance(n, str) for n in nodes):
+                    self._last_offered = tuple(sorted(set(nodes)))
+        except (OSError, ValueError, TypeError, UnicodeError):
+            # Untrusted/stale receipts are not accepted as valid JAR evidence.
+            self._receipts = []
+            self._last_offered = ()
+
+    @property
+    def best_jar(self) -> str | None:
+        for receipt in reversed(self._receipts):
+            if receipt.get("status") == "BUILD_ONLY":
+                return str(receipt["jar_path"])
+        return None
+
+    def poll(self) -> None:
+        if self._future is None or not self._future.done():
+            return
+        receipt = self._future.result()
+        self._future = None
+        self._receipts.append(receipt)
+        _write_json_atomic(self.output_dir / "index.json", {
+            "schema": "mmm/progressive-build-index-v1",
+            "latest_verified_build_only_jar": self.best_jar,
+            "candidates": self._receipts,
+        })
+        status = receipt["status"]
+        print("PROGRESSIVE_BUILD_RESULT: " + json.dumps({
+            "status": status, "index": receipt["index"],
+            "jar_path": receipt.get("jar_path"),
+            "error": receipt.get("error"),
+            "runtime_verified": False,
+        }, ensure_ascii=False), flush=True)
+
+    def offer(self, completed_nodes: tuple[str, ...]) -> bool:
+        if self._closed:
+            raise RuntimeError("PROGRESSIVE_BUILD_MANAGER_CLOSED")
+        self.poll()
+        nodes = tuple(sorted(set(completed_nodes)))
+        if not nodes or nodes == self._last_offered or self._future is not None:
+            return False
+        self._number += 1
+        snapshot = self.output_dir / f"snapshot-{self._number:04d}"
+        if snapshot.exists():
+            raise ValueError("PROGRESSIVE_SNAPSHOT_PATH_ALREADY_EXISTS")
+        # The caller guarantees a quiescent source barrier. Never build against
+        # the live project while next-generation work is mutating it.
+        shutil.copytree(self.project_root, snapshot, ignore=_ignore_build_outputs)
+        self._last_offered = nodes
+        self._future = self._pool.submit(
+            _compile_candidate, snapshot, self.output_dir, self._number, nodes, self.mod_id,
+        )
+        print("PROGRESSIVE_BUILD_STARTED: " + json.dumps({
+            "index": self._number, "completed_generation_nodes": list(nodes),
+            "snapshot": str(snapshot),
+        }, ensure_ascii=False), flush=True)
+        return True
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            self._pool.shutdown(wait=True, cancel_futures=False)
+            self.poll()
+        finally:
+            print("PROGRESSIVE_BUILD_FINAL: " + json.dumps({
+                "best_jar": self.best_jar,
+                "index_file": str(self.output_dir / "index.json"),
+                "candidate_count": len(self._receipts),
+                "runtime_verified": False,
+            }, ensure_ascii=False), flush=True)

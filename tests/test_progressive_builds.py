@@ -1,0 +1,126 @@
+"""Progressive build candidates must not replace the last valid JAR."""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from minecraft_mod_ai import progressive_builds
+
+
+def _fake_runner(*_args, **_kwargs):
+    class Runner:
+        def build(self, project_root, *, run_gametest):
+            assert run_gametest is False
+            candidate = project_root / "build" / "libs" / "test.jar"
+            candidate.parent.mkdir(parents=True, exist_ok=True)
+            with zipfile.ZipFile(candidate, "w") as archive:
+                archive.writestr("fabric.mod.json", json.dumps({"id": "testmod"}))
+                archive.writestr("example/Main.class", b"\\xca\\xfe\\xba\\xbe")
+            return SimpleNamespace(to_dict=lambda: {
+                "status": "PASS", "jar_path": str(candidate),
+            })
+    return Runner()
+
+
+def _failed_runner(*_args, **_kwargs):
+    class Runner:
+        def build(self, project_root, *, run_gametest):
+            return SimpleNamespace(to_dict=lambda: {
+                "status": "FAIL", "error": "synthetic compiler error", "jar_path": None,
+            })
+    return Runner()
+
+
+class ProgressiveBuildTests(unittest.TestCase):
+    def test_first_accepted_wave_is_built_and_preserved(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            project = root / "project"
+            project.mkdir()
+            (project / "a.java").write_text("initial", encoding="utf-8")
+            (project / ".gradle").mkdir()
+            (project / ".gradle" / "cache.bin").write_bytes(b"cache")
+            with patch.object(progressive_builds, "GradleRunner", _fake_runner):
+                manager = progressive_builds.ProgressiveBuildManager(
+                    project_root=project, run_root=root, mod_id="testmod",
+                )
+                self.assertTrue(manager.offer(("feature-a",)))
+                self.assertFalse(manager.offer(("feature-a",)))
+                (project / "a.java").write_text("next feature", encoding="utf-8")
+                manager.close()
+            jar = Path(manager.best_jar)
+            self.assertTrue(jar.is_file())
+            with zipfile.ZipFile(jar) as archive:
+                self.assertEqual(json.loads(archive.read("fabric.mod.json"))["id"], "testmod")
+            index = json.loads((root / "progressive-builds" / "index.json").read_text(encoding="utf-8"))
+            receipt = index["candidates"][0]
+            self.assertEqual(receipt["status"], "BUILD_ONLY")
+            self.assertFalse(receipt["runtime_verified"])
+            self.assertEqual(receipt["completed_generation_nodes"], ["feature-a"])
+            self.assertEqual(receipt["jar_sha256"], hashlib.sha256(jar.read_bytes()).hexdigest())
+            self.assertEqual(index["latest_verified_build_only_jar"], str(jar))
+            self.assertFalse((root / "progressive-builds" / "snapshot-0001").exists())
+
+    def test_failed_build_does_not_become_success(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            project = root / "project"
+            project.mkdir()
+            (project / "a.java").write_text("initial", encoding="utf-8")
+            with patch.object(progressive_builds, "GradleRunner", _failed_runner):
+                manager = progressive_builds.ProgressiveBuildManager(
+                    project_root=project, run_root=root, mod_id="testmod",
+                )
+                self.assertTrue(manager.offer(("feature-a",)))
+                manager.close()
+            self.assertIsNone(manager.best_jar)
+            status = json.loads((root / "progressive-builds" / "index.json").read_text(encoding="utf-8"))
+            self.assertIsNone(status["latest_verified_build_only_jar"])
+            self.assertEqual(status["candidates"][0]["status"], "FAILED")
+
+    def test_resume_preserves_previous_good_jar_after_new_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            project = root / "project"
+            project.mkdir()
+            (project / "a.java").write_text("version1", encoding="utf-8")
+            with patch.object(progressive_builds, "GradleRunner", _fake_runner):
+                first = progressive_builds.ProgressiveBuildManager(
+                    project_root=project, run_root=root, mod_id="testmod",
+                )
+                self.assertTrue(first.offer(("feature-a",)))
+                first.close()
+            first_jar = first.best_jar
+            self.assertTrue(Path(first_jar).is_file())
+            with patch.object(progressive_builds, "GradleRunner", _failed_runner):
+                resumed = progressive_builds.ProgressiveBuildManager(
+                    project_root=project, run_root=root, mod_id="testmod",
+                )
+                self.assertEqual(resumed.best_jar, first_jar)
+                self.assertFalse(resumed.offer(("feature-a",)))
+                self.assertTrue(resumed.offer(("feature-a", "feature-b")))
+                resumed.close()
+            self.assertEqual(resumed.best_jar, first_jar)
+            index = json.loads((root / "progressive-builds" / "index.json").read_text(encoding="utf-8"))
+            self.assertEqual(len(index["candidates"]), 2)
+            self.assertEqual(index["latest_verified_build_only_jar"], first_jar)
+
+    def test_mode_respects_explicit_off_and_colab_default(self):
+        with patch.dict(os.environ, {"MMM_COLAB_SETUP_RECEIPT": "yes"}, clear=True):
+            self.assertTrue(progressive_builds.progressive_builds_enabled())
+        with patch.dict(os.environ, {"MMM_COLAB_SETUP_RECEIPT": "yes",
+                                     "MMM_PROGRESSIVE_BUILDS": "off"}, clear=True):
+            self.assertFalse(progressive_builds.progressive_builds_enabled())
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertFalse(progressive_builds.progressive_builds_enabled())
+
+
+if __name__ == "__main__":
+    unittest.main()
