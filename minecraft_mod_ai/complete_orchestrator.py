@@ -446,6 +446,8 @@ class CompleteProductionOrchestrator:
     @execution_feedback_scoped
     @execution_scoped
     def execute(self, proposal: CompleteProposal | dict[str, Any], *, approval_hash: str, run_name: str, options: CompleteExecutionOptions | None=None, existing_input: str | Path | None=None) -> CompletePipelineResult:
+        # A failed new attempt must never expose a JAR from an earlier run.
+        self._active_run_root = None
         options = options or CompleteExecutionOptions()
         options.validate(policy=self.policy)
         # Old Colab notebooks can import the latest GitHub code while keeping
@@ -514,6 +516,7 @@ class CompleteProductionOrchestrator:
             work_plan,
             resume=options.resume,
         )
+        self._active_run_root = run_root
         module_receipts: list[dict[str, Any]] = []
         blockbench_receipts: list[dict[str, Any]] = []
         asset_receipt: dict[str, Any] | None = None

@@ -59,14 +59,15 @@ def should_build(run_mode: str) -> bool:
     return validate_run_mode(run_mode) not in {PLAN_MODE, AUDIT_MODE}
 
 
-def _download_latest_progressive_candidate(output_root: Path) -> None:
-    """Offer the last compiled intermediate mod even when later generation fails."""
-    root = output_root.resolve()
-    indices = sorted(
-        root.rglob("progressive-builds/index.json"),
-        key=lambda path: path.stat().st_mtime if path.is_file() else 0,
-        reverse=True,
-    )
+def _download_latest_progressive_candidate(run_root: Path) -> None:
+    """Download only this production run's accepted intermediate JAR.
+
+    The notebook output directory can differ from the active Colab workspace.
+    Never search other runs: a previous prompt's JAR is not this run's result.
+    """
+    root = Path(run_root).expanduser().resolve()
+    index = root / "progressive-builds" / "index.json"
+    indices = [index] if index.is_file() and not index.is_symlink() else []
     for index in indices:
         try:
             status = json.loads(index.read_text(encoding="utf-8"))
@@ -105,6 +106,7 @@ def download_failure_logs(
     *,
     stage: str,
     extra_paths: tuple[str | Path | None, ...] = (),
+    progressive_run_root: str | Path | None = None,
 ) -> Path | None:
     """Keep full diagnostics off the notebook page and download them on failure."""
     from .root_cause_trace import durable_trace_path
@@ -130,6 +132,13 @@ def download_failure_logs(
                     archive.write(path, arcname="failure/" + path.name)
     except (OSError, zipfile.BadZipFile, ValueError) as exc:
         print("로그 ZIP 저장 실패:", type(exc).__name__, "; 원문 로그 폴더:", trace_dir.resolve(), flush=True)
+        # A corrupt trace or full diagnostics storage must not hide a
+        # previously compiled current-run JAR.
+        if stage == "production" and progressive_run_root is not None:
+            try:
+                _download_latest_progressive_candidate(Path(progressive_run_root))
+            except Exception as candidate_exc:
+                print("중간 JAR 확인 실패:", type(candidate_exc).__name__, flush=True)
         return None
     print("로그 ZIP:", target.resolve(), flush=True)
     try:
@@ -140,9 +149,9 @@ def download_failure_logs(
         pass
     except Exception as exc:
         print("자동 다운로드 실패:", type(exc).__name__, "; 로그 ZIP:", target.resolve(), flush=True)
-    if stage == "production":
+    if stage == "production" and progressive_run_root is not None:
         try:
-            _download_latest_progressive_candidate(Path(output_root))
+            _download_latest_progressive_candidate(Path(progressive_run_root))
         except Exception as exc:
             print("중간 JAR 확인 실패:", type(exc).__name__, flush=True)
     return target
