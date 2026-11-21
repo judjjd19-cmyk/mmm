@@ -1192,6 +1192,12 @@ def _module_shards(
     open_by_key: dict[tuple[str, str, frozenset[int]], int] = {}
 
     def shard_size_for(stage: str) -> int:
+        from .progressive_builds import progressive_builds_enabled
+        if stage in {'content', 'system', 'entity'} and progressive_builds_enabled():
+            # One independent feature per committed shard, so the first
+            # compilable behavior can yield a JAR before the full design ends.
+            # The scheduler still overlaps independent stage/resource lanes.
+            return 1
         if stage == 'content':
             # Deterministic content aggregation is part of ScalePolicy. Runtime
             # environment tuning must not explode one bounded aggregate into one

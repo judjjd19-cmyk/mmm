@@ -59,6 +59,47 @@ def should_build(run_mode: str) -> bool:
     return validate_run_mode(run_mode) not in {PLAN_MODE, AUDIT_MODE}
 
 
+def _download_latest_progressive_candidate(output_root: Path) -> None:
+    """Offer the last compiled intermediate mod even when later generation fails."""
+    root = output_root.resolve()
+    indices = sorted(
+        root.rglob("progressive-builds/index.json"),
+        key=lambda path: path.stat().st_mtime if path.is_file() else 0,
+        reverse=True,
+    )
+    for index in indices:
+        try:
+            status = json.loads(index.read_text(encoding="utf-8"))
+            jar_raw = status.get("latest_verified_build_only_jar")
+            if not isinstance(jar_raw, str) or not jar_raw:
+                continue
+            jar = Path(jar_raw).resolve()
+            jar.relative_to(root)
+            if not jar.is_file() or jar.is_symlink():
+                continue
+            candidate = next(
+                (row for row in reversed(status.get("candidates", ()))
+                 if row.get("status") == "BUILD_ONLY"
+                 and row.get("jar_path") == str(jar)), None,
+            )
+            if not candidate:
+                continue
+            from .progressive_builds import _sha256
+            if _sha256(jar) != candidate.get("jar_sha256"):
+                continue
+        except (OSError, ValueError, TypeError, KeyError):
+            continue
+        print("중간 모드 JAR (Gradle 빌드 확인, 게임 실행 미검증):", jar, flush=True)
+        try:
+            from google.colab import files as colab_files
+            colab_files.download(str(jar))
+        except ImportError:
+            pass
+        except Exception as exc:
+            print("중간 JAR 자동 다운로드 실패:", type(exc).__name__, "; 파일:", jar, flush=True)
+        return
+
+
 def download_failure_logs(
     output_root: str | Path,
     *,
@@ -99,6 +140,11 @@ def download_failure_logs(
         pass
     except Exception as exc:
         print("자동 다운로드 실패:", type(exc).__name__, "; 로그 ZIP:", target.resolve(), flush=True)
+    if stage == "production":
+        try:
+            _download_latest_progressive_candidate(Path(output_root))
+        except Exception as exc:
+            print("중간 JAR 확인 실패:", type(exc).__name__, flush=True)
     return target
 
 

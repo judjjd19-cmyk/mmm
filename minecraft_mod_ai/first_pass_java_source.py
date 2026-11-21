@@ -114,6 +114,50 @@ def _one_structured_action(
     # Arrays are planned once by count and authored one entry at a time. Every
     # page is an independent first-pass request, never a failed-output replay.
     if page_structure and len(properties) > 1:
+        from .progressive_builds import progressive_builds_enabled
+        if progressive_builds_enabled():
+            # A nested Java declaration has multiple tiny scalar attributes.
+            # Calling the 9B coder once per boolean/name/type causes excessive
+            # prompt replay. Fill a few bounded scalar slots per closed page;
+            # keep arrays and nested objects as independently bounded pages.
+            merged: dict[str, Any] = {}
+            scalar_page: dict[str, Any] = {}
+
+            def flush_scalars() -> None:
+                if not scalar_page:
+                    return
+                fields = dict(scalar_page)
+                scalar_page.clear()
+                page = {"type": "object", "properties": fields,
+                        "required": list(fields), "additionalProperties": False}
+                result = _one_structured_action(
+                    router, [*messages, {"role": "user", "content": json.dumps(
+                        {"current_fields": list(fields), "completed_plan_fields": merged},
+                        ensure_ascii=False)}],
+                    name=name + "_scalar_" + "_".join(fields),
+                    schema=page, page_structure=False,
+                )
+                merged.update(result)
+
+            for field, child in properties.items():
+                if (isinstance(child, Mapping)
+                        and (child.get("type") in {"string", "integer", "number", "boolean"}
+                             or "const" in child)):
+                    if len(scalar_page) == 4:
+                        flush_scalars()
+                    scalar_page[field] = child
+                    continue
+                flush_scalars()
+                page = {"type": "object", "properties": {field: child},
+                        "required": [field], "additionalProperties": False}
+                merged.update(_one_structured_action(
+                    router, [*messages, {"role": "user", "content": json.dumps(
+                        {"current_field": field, "completed_plan_fields": merged},
+                        ensure_ascii=False)}],
+                    name=f"{name}_{field}", schema=page,
+                ))
+            flush_scalars()
+            return _validate_native_arguments(merged, schema)
         merged: dict[str, Any] = {}
         for field, child in properties.items():
             page = {"type": "object", "properties": {field: child},
