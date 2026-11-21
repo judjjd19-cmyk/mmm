@@ -155,15 +155,19 @@ def generate_extended_content(
 ) -> dict[str, Any]:
     policy = policy or ScalePolicy.from_environment()
     policy.validate()
-    info = inspect_fabric_project(project_root)
-    if info.mod_id != mod_id or info.package_name != package_name:
-        raise ExtendedContentError("Extended content target does not match fabric.mod.json.")
     selected = tuple(module for module in modules if module.kind in _SUPPORTED)
     if not selected:
         return {"schema_version": "mmm/extended-content-v2", "status": "SKIPPED", "modules": []}
     from .platform_catalog import adapter_from_project
 
-    adapter = adapter_from_project(info.root)
+    # Native content shards can author disjoint module code concurrently.
+    # A short read fence prevents inspecting half-updated shared initializers
+    # while another shard is committing its catalog/entrypoint changes.
+    with project_write_lock(project_root):
+        info = inspect_fabric_project(project_root)
+        if info.mod_id != mod_id or info.package_name != package_name:
+            raise ExtendedContentError("Extended content target does not match fabric.mod.json.")
+        adapter = adapter_from_project(info.root)
     for module in selected:
         validate_extended_module_contract(module, policy=policy)
         missing_backend = missing_production_backend_capabilities(
