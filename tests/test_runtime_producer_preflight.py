@@ -566,3 +566,23 @@ def test_restarted_preflight_reuses_receipted_clock_but_not_unfinished_work(
     }}
     preflight_source_runtime_producers(**altered, incremental_state={})
     assert clock_inspections == [("game_time", "long"), ("game_time", "long")]
+
+
+
+def test_host_member_candidate_with_manifest_but_no_graph_is_discarded():
+    """A missing caller hint cannot admit orphaned source-owned Java."""
+    import json
+    from minecraft_mod_ai.incremental_java_pipeline import load_candidate
+
+    candidate = {
+        "source": "class F {}",
+        "diagnostic": "previous compiler error",
+        "engine": "host_members",
+        "runtime_value_manifest_json": json.dumps({"unowned": ["missing_value"]}),
+    }
+    state = {}
+    assert load_candidate(
+        candidate, state, direct=True, source_owned_expected=False,
+    ) == {}
+    assert "required_runtime_value_producers" not in state
+    assert "runtime_producer_preflight" not in state
