@@ -168,3 +168,30 @@ public class GeneratedOwner {
         source, path="src/main/java/example/GeneratedOwner.java")])
     assert "materialized:example.GeneratedOwner#getTick()" in symbols
     assert "materialized:example.GeneratedOwner#getMissing()" not in symbols
+
+
+def test_materialized_typed_plan_exports_only_real_dispatch_case_ids():
+    code = """package sample;
+    // MMM:TYPED_PLAN_OWNER
+    public final class AuthoredProgram {
+      public static Object invoke(String function, java.util.Map<String,Object> args) {
+        switch (function) {
+          case "season_start": { return 1; }
+          case "cook_recipe": { return 2; }
+          default: throw new IllegalArgumentException("unknown function");
+        }
+      }
+    }
+    """
+    declarations = java_api_declarations(
+        code, path="src/main/java/sample/AuthoredProgram.java",
+    )
+    assert declarations["types"][0]["verified_dispatch_ids"] == [
+        "cook_recipe", "season_start",
+    ]
+    # A similarly named arbitrary class does not obtain certified dispatch IDs.
+    unverified = java_api_declarations(
+        code.replace("// MMM:TYPED_PLAN_OWNER", "// ordinary owner"),
+        path="src/main/java/sample/AuthoredProgram.java",
+    )
+    assert "verified_dispatch_ids" not in unverified["types"][0]

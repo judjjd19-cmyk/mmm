@@ -74,6 +74,25 @@ def _build_host_java_prompt(router, spec: dict, context: dict, *,
     # broad feature title. Without the trigger, the host supplied zero
     # event APIs for "player opens trading" and the coder invented callback
     # parameters unrelated to any registered listener (production-logs 15).
+    # A source-platform worksheet can demand independent registrations,
+    # resource producers and state connections not named in a behavior trigger.
+    # Retrieval must see each original record's meaning, not only the generic
+    # feature name or unrelated callbacks (production-logs 35).
+    bindings = spec.get("bindings") or {}
+    source_records = json.loads(
+        bindings.get("source_platform_records_json") or "[]"
+    ) if bindings.get("source_platform_records_json") else []
+    if not isinstance(source_records, list):
+        raise HostJavaConstructionError("SOURCE_PLATFORM_UNIT_LIST_INVALID")
+    source_intents = []
+    for row in source_records:
+        if not isinstance(row, dict) or not isinstance(row.get("record"), dict):
+            raise HostJavaConstructionError("SOURCE_PLATFORM_UNIT_RECORD_INVALID")
+        record = row["record"]
+        source_intents.extend((
+            str(record.get("kind") or ""),
+            str(record.get("purpose") or ""),
+        ))
     api_intent = " ".join((
         requirement,
         *(str(row.get(field) or "")
@@ -83,6 +102,7 @@ def _build_host_java_prompt(router, spec: dict, context: dict, *,
           for row in behavior_rows
           for field in ("runtime_state_reads", "runtime_state_writes")
           for name in (row.get(field) or ())),
+        *source_intents,
     ))
     prompt = {
         "host_java_authoring": bool(context.get("host_direct_feature_source")),

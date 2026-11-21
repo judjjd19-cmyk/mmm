@@ -86,6 +86,58 @@ def _statement_token_identity(fragment: str) -> tuple:
     return tuple(tokens)
 
 
+def _reject_unverified_source_self_dispatch(fragment: str, frame: Mapping[str, Any]) -> None:
+    """Never treat a generated source helper's name as a runtime action key.
+
+    A dynamic dispatcher existing in a prerequisite class establishes only a
+    Java method ABI.  It does NOT establish that the synthetic Java helper
+    name is registered as a program action. The model used exactly this
+    nonexistent key in production-logs (35) and repeated it as a no-op.
+    """
+    if not frame.get("host_single_source_record"):
+        return
+    from .java_region_parser import _name
+
+    owner_raw, owner_root = _parse(
+        "class MmmSourceOwner { " + frame["prefix"] + frame["suffix"] + " }"
+    )
+    owner = next((n for n in owner_root.named_children
+                  if n.type == "class_declaration"), None)
+    methods = [
+        n for n in owner.child_by_field_name("body").named_children
+        if n.type == "method_declaration"
+    ] if owner is not None else []
+    if len(methods) != 1:
+        raise ValueError("SOURCE_PLATFORM_HOST_METHOD_UNRESOLVED")
+    method_name = _name(methods[0], owner_raw)
+    # Only a literal equal to this generated helper's *own* method identity
+    # is recognized. Dynamic/nonliteral calls are not guessed or rewritten.
+    raw, root = _parse(
+        "class MmmSourceStatement { void f() {\n" + fragment + "\n} }"
+    )
+    pending = [root]
+    while pending:
+        node = pending.pop()
+        if node.type == "method_invocation":
+            args = node.child_by_field_name("arguments")
+            receiver = node.child_by_field_name("object")
+            if receiver is not None and args is not None and args.named_children:
+                first = args.named_children[0]
+                if first.type == "string_literal":
+                    try:
+                        literal = json.loads(_text(raw, first))
+                    except (ValueError, TypeError):
+                        literal = None
+                    if literal == method_name:
+                        raise ValueError(
+                            "SOURCE_PLATFORM_SELF_DISPATCH_UNVERIFIED: "
+                            + str(frame["host_single_source_record"])
+                            + " uses its own generated Java helper name as "
+                              "an unregistered program action"
+                        )
+        pending.extend(node.named_children)
+
+
 def _top_level_terminates_method(fragment: str) -> bool:
     """Stop after an unconditional, top-level return or throw.
 
@@ -244,7 +296,10 @@ def _executable_effect(source: str, *, source_connection: bool = False) -> bool:
 
 
 
-def _validate_verified_prerequisite_calls(source: str, declarations: Sequence[Mapping[str, Any]]) -> None:
+def _validate_verified_prerequisite_calls(
+    source: str, declarations: Sequence[Mapping[str, Any]],
+    *, source_connection: bool = False,
+) -> None:
     """Reject nonexistent calls on materialized prerequisite owner classes.
 
     A generated Java source can be syntactically valid while invoking methods
@@ -257,6 +312,8 @@ def _validate_verified_prerequisite_calls(source: str, declarations: Sequence[Ma
 
     available: dict[str, set[str]] = {}
     ambiguous: set[str] = set()
+    typed_actions: dict[str, set[str]] = {}
+    ambiguous_typed_names: set[str] = set()
     for record in declarations:
         if not isinstance(record, Mapping):
             continue
@@ -283,8 +340,19 @@ def _validate_verified_prerequisite_calls(source: str, declarations: Sequence[Ma
                 ambiguous.add(simple)
             else:
                 available[simple] = available[qualified]
+            registered_ids = owner.get("verified_dispatch_ids")
+            if isinstance(registered_ids, list) and all(
+                    isinstance(item, str) for item in registered_ids):
+                ids = set(registered_ids)
+                typed_actions[qualified] = ids
+                if simple in typed_actions and typed_actions[simple] != ids:
+                    ambiguous_typed_names.add(simple)
+                else:
+                    typed_actions[simple] = ids
     for name in ambiguous:
         available.pop(name, None)
+    for name in ambiguous_typed_names | ambiguous:
+        typed_actions.pop(name, None)
     if not available:
         return
 
@@ -305,6 +373,27 @@ def _validate_verified_prerequisite_calls(source: str, declarations: Sequence[Ma
                             "HOST_PREREQUISITE_METHOD_UNVERIFIED: "
                             + owner_name + "." + member_name
                             + " absent from materialized declarations")
+                    valid_ids = typed_actions.get(owner_name)
+                    if member_name == "invoke" and valid_ids is not None:
+                        args = node.child_by_field_name("arguments")
+                        first = (args.named_children[0]
+                                 if args is not None and args.named_children else None)
+                        if first is None or first.type != "string_literal":
+                            if source_connection:
+                                raise ValueError(
+                                    "HOST_TYPED_PLAN_ACTION_ID_UNVERIFIED: "
+                                    + owner_name + ".invoke requires an exact "
+                                      "source-owned action key")
+                        else:
+                            try:
+                                action_id = json.loads(_text(raw, first))
+                            except (ValueError, TypeError):
+                                action_id = None
+                            if action_id not in valid_ids:
+                                raise ValueError(
+                                    "HOST_TYPED_PLAN_ACTION_UNREGISTERED: "
+                                    + repr(action_id)
+                                    + " absent from the materialized typed-plan dispatch")
         pending.extend(node.named_children)
 
 def author_java_callback_statements(
@@ -413,6 +502,7 @@ def author_java_callback_statements(
                         raise ValueError("JAVA_CALLBACK_EFFECT_REQUIRED")
                     return response
                 statement = parse_one_java_statement(candidate)
+                _reject_unverified_source_self_dispatch(statement, frame)
                 identity = _statement_token_identity(statement)
                 if identity in statement_identities:
                     done = (
@@ -438,7 +528,8 @@ def author_java_callback_statements(
                     validate_behavior_state_provenance(
                         trial, contracts, frame.get("host_behavior_contract"))
                     _validate_verified_prerequisite_calls(
-                        trial, frame.get("host_verified_prerequisite_api", ()))
+                        trial, frame.get("host_verified_prerequisite_api", ()),
+                        source_connection=bool(frame.get("host_single_source_record")))
                 return response
 
             try:
@@ -482,6 +573,7 @@ def author_java_callback_statements(
             deferred_now = False
             try:
                 statement = parse_one_java_statement(candidate)
+                _reject_unverified_source_self_dispatch(statement, frame)
                 statement_identity = _statement_token_identity(statement)
                 if statement_identity in statement_identities:
                     # A single host-owned source record has one connection
@@ -534,6 +626,7 @@ def author_java_callback_statements(
                     )
                     _validate_verified_prerequisite_calls(
                         trial, frame.get("host_verified_prerequisite_api", ()),
+                        source_connection=bool(frame.get("host_single_source_record")),
                     )
             except ValueError as exc:
                 last_error = (f"{type(exc).__name__}: {exc}; "

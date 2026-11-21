@@ -553,3 +553,150 @@ def test_journal_never_publishes_invalid_java_statement_before_semantic_check(tm
 def test_tree_sitter_recovered_error_is_not_a_valid_single_statement(broken):
     with pytest.raises(ValueError, match="syntax error|missing syntax"):
         parse_one_java_statement(broken)
+
+
+def test_production_35_unregistered_self_dispatch_is_rejected_before_journal_acceptance():
+    """Exact failure: a generated private source helper was used as a dispatch key."""
+    frame = {
+        "kind": "method",
+        "prefix": "private void linkSourceRecorda471f1de09978b144fb0() {\n",
+        "suffix": "\n}",
+        "host_single_source_record": "resources_and_ui.assets[2]",
+        "host_verified_prerequisite_api": [{
+            "types": [{
+                "owner": "example.AuthoredProgram",
+                "members": [
+                    "public static Object invoke(String function, java.util.Map<String, Object> args);",
+                ],
+            }],
+        }],
+    }
+    from minecraft_mod_ai.host_java_statement_author import (
+        _reject_unverified_source_self_dispatch,
+    )
+    old = ('AuthoredProgram.invoke("linkSourceRecorda471f1de09978b144fb0",'
+           ' new java.util.HashMap<>());')
+    with pytest.raises(ValueError, match="SOURCE_PLATFORM_SELF_DISPATCH_UNVERIFIED"):
+        _reject_unverified_source_self_dispatch(old, frame)
+    bad = FakeStatementRouter([old, old])
+    with pytest.raises(ValueError, match="SOURCE_PLATFORM_SELF_DISPATCH_UNVERIFIED"):
+        author_java_callback_statements(bad, _messages(),
+            data_name="source_record_repeated", frame=frame, require_effect=True)
+    assert len(bad.calls) == 2
+
+
+def test_source_record_recovers_to_real_registered_call_without_accepting_self_dispatch():
+    frame = {
+        "kind": "method",
+        "prefix": "private void linkSourceRecorda471f1de09978b144fb0() {\n",
+        "suffix": "\n}",
+        "host_single_source_record": "resources_and_ui.assets[2]",
+    }
+    bad = ('AuthoredProgram.invoke("linkSourceRecorda471f1de09978b144fb0",'
+           ' new java.util.HashMap<>());')
+    accepted = 'Registry.register("mod:seed", new Object());'
+    router = FakeStatementRouter([bad, accepted, ""])
+    result = author_java_callback_statements(
+        router, _messages(), data_name="real_record", frame=frame,
+        require_effect=True,
+    )
+    assert result == frame["prefix"] + accepted + frame["suffix"]
+    assert len(router.calls) == 3
+    assert "SELF_DISPATCH_UNVERIFIED" in router.calls[1][1][-1]["content"]
+
+
+def test_typed_plan_dispatch_key_must_be_in_actual_materialized_switch():
+    from minecraft_mod_ai.host_java_statement_author import (
+        _validate_verified_prerequisite_calls,
+    )
+    evidence = [{
+        "types": [{
+            "owner": "example.AuthoredProgram",
+            "members": [
+                "public static Object invoke(String function, java.util.Map<String, Object> args);",
+            ],
+            "verified_dispatch_ids": ["season_start", "cook_recipe"],
+        }],
+    }]
+    with pytest.raises(ValueError, match="HOST_TYPED_PLAN_ACTION_UNREGISTERED"):
+        _validate_verified_prerequisite_calls(
+            'void body() { AuthoredProgram.invoke("invented_action", java.util.Map.of()); }',
+            evidence, source_connection=True,
+        )
+    _validate_verified_prerequisite_calls(
+        'void body() { AuthoredProgram.invoke("season_start", java.util.Map.of()); }',
+        evidence, source_connection=True,
+    )
+    with pytest.raises(ValueError, match="HOST_TYPED_PLAN_ACTION_ID_UNVERIFIED"):
+        _validate_verified_prerequisite_calls(
+            'void body(String unknown) { AuthoredProgram.invoke(unknown, java.util.Map.of()); }',
+            evidence, source_connection=True,
+        )
+
+
+def test_unregistered_action_is_repaired_to_an_actual_external_source_registration():
+    frame = {
+        "kind": "method",
+        "prefix": "private void linkSourceRecorda471f1de09978b144fb0() {\n",
+        "suffix": "\n}",
+        "host_single_source_record": "resources_and_ui.assets[2]",
+        "host_verified_prerequisite_api": [{
+            "types": [{
+                "owner": "example.AuthoredProgram",
+                "members": [
+                    "public static Object invoke(String function, java.util.Map<String, Object> args);",
+                ],
+                "verified_dispatch_ids": ["season_start"],
+            }],
+        }],
+    }
+    invalid = 'AuthoredProgram.invoke("invented_action", java.util.Map.of());'
+    good = 'Registry.register("mod:seed", new Object());'
+    router = FakeStatementRouter([invalid, good, ""])
+    result = author_java_callback_statements(
+        router, _messages(), data_name="replan_to_real_source",
+        frame=frame, require_effect=True,
+    )
+    assert result == frame["prefix"] + good + frame["suffix"]
+    assert "HOST_TYPED_PLAN_ACTION_UNREGISTERED" in router.calls[1][1][-1]["content"]
+
+
+def test_unregistered_typed_dispatch_is_never_journaled_as_source_progress(tmp_path):
+    from minecraft_mod_ai.construction_journal import JournaledConstructionRouter
+    frame = {
+        "kind": "method",
+        "prefix": "private void linkSourceRecord77() {\n",
+        "suffix": "\n}",
+        "host_single_source_record": "resources_and_ui.assets[4]",
+        "host_verified_prerequisite_api": [{
+            "types": [{
+                "owner": "example.AuthoredProgram",
+                "members": [
+                    "public static Object invoke(String function, java.util.Map<String,Object> args);",
+                ],
+                "verified_dispatch_ids": ["real_registered_action"],
+            }],
+        }],
+    }
+    spec = {"language": "java", "target_path": "src/main/java/example/Link.java"}
+    context = {"target": {"minecraft": "26.2"}, "prerequisite_hashes": {}}
+    bogus = 'AuthoredProgram.invoke("unknown_action", java.util.Map.of());'
+    bad_model = FakeStatementRouter([bogus, bogus])
+    with pytest.raises(ValueError, match="HOST_TYPED_PLAN_ACTION_UNREGISTERED"):
+        author_java_callback_statements(
+            JournaledConstructionRouter(bad_model, tmp_path, spec, context),
+            _messages(), data_name="typed_source_journal", frame=frame,
+            require_effect=True,
+        )
+    valid_model = FakeStatementRouter([
+        'Registry.register("mod:sample", new Object());',
+        "",
+    ])
+    result = author_java_callback_statements(
+        JournaledConstructionRouter(valid_model, tmp_path, spec, context),
+        _messages(), data_name="typed_source_journal", frame=frame,
+        require_effect=True,
+    )
+    assert result.count("Registry.register") == 1
+    assert "unknown_action" not in result
+    assert len(valid_model.calls) == 2

@@ -1417,11 +1417,18 @@ def compose_first_pass_java(
             "host_java_authoring": direct_feature,
             "target_path": task["target_path"],
             "class": class_name,
-            "requirement": purpose if (
-                host_mode and owned_behavior_id
-            ) else task["requirement"],
+            "requirement": (
+                str(selected_host_unit["source_platform_record"].get("purpose") or purpose)
+                if selected_host_unit.get("source_platform_record") else
+                purpose if (host_mode and owned_behavior_id)
+                else task["requirement"]
+            ),
             "side": task["side"],
-            "implementation_requirements": task["implementation_requirements"],
+            "implementation_requirements": (
+                str(selected_host_unit["source_platform_record"].get("purpose") or purpose)
+                if selected_host_unit.get("source_platform_record")
+                else task["implementation_requirements"]
+            ),
             "member_role": (
                 "register_callback" if selected_host_unit.get("host_required_behavior")
                 else "test_callback_condition" if selected_host_unit.get("host_condition_behavior")
