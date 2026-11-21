@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import tempfile
 import unittest
 import zipfile
@@ -470,6 +471,60 @@ class ProgressiveBuildTests(unittest.TestCase):
             self.assertIsNone(manager.best_jar)
             self.assertEqual(manager.last_offered, ())
             manager.close()
+
+    def test_lost_local_colab_runtime_restores_drive_jar_without_completing_nodes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            project = root / "project"
+            project.mkdir()
+            (project / "OneFeature.java").write_text("source", encoding="utf-8")
+            drive = root / "drive" / "runs" / "complete-colab-run"
+            with patch.object(progressive_builds, "GradleRunner", _fake_runner):
+                initial = progressive_builds.ProgressiveBuildManager(
+                    project_root=project, run_root=root, mod_id="testmod",
+                    persistent_dir=drive,
+                )
+                self.assertTrue(initial.offer(("feature-a",)))
+                initial.close()
+            original = initial.best_jar
+            self.assertTrue(Path(original).is_file())
+            shutil.rmtree(root / "progressive-builds")
+            reopened = progressive_builds.ProgressiveBuildManager(
+                project_root=project, run_root=root, mod_id="testmod",
+                persistent_dir=drive,
+            )
+            restored = Path(reopened.best_jar)
+            self.assertTrue(restored.is_file())
+            self.assertEqual(restored.read_bytes(), Path(drive / "jars" /
+                            Path(initial._receipts[0]["persistent_jar_path"]).name).read_bytes())
+            self.assertEqual(reopened._receipts[0]["source"], "PERSISTENT_RECOVERY")
+            self.assertFalse(reopened._receipts[0]["runtime_verified"])
+            self.assertEqual(reopened.last_offered, ())
+            reopened.close()
+
+    def test_corrupted_drive_candidate_is_not_restored(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            project = root / "project"
+            project.mkdir()
+            (project / "OneFeature.java").write_text("source", encoding="utf-8")
+            drive = root / "drive" / "runs" / "complete-colab-run"
+            with patch.object(progressive_builds, "GradleRunner", _fake_runner):
+                initial = progressive_builds.ProgressiveBuildManager(
+                    project_root=project, run_root=root, mod_id="testmod",
+                    persistent_dir=drive,
+                )
+                initial.offer(("feature-a",))
+                initial.close()
+            latest = json.loads((drive / "latest.json").read_text(encoding="utf-8"))
+            Path(latest["jar_path"]).write_bytes(b"corrupted")
+            shutil.rmtree(root / "progressive-builds")
+            reopened = progressive_builds.ProgressiveBuildManager(
+                project_root=project, run_root=root, mod_id="testmod",
+                persistent_dir=drive,
+            )
+            self.assertIsNone(reopened.best_jar)
+            reopened.close()
 
     def test_mode_respects_explicit_off_and_colab_default(self):
         with patch.dict(os.environ, {"MMM_COLAB_SETUP_RECEIPT": "yes"}, clear=True):
