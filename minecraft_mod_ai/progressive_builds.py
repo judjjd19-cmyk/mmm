@@ -85,6 +85,15 @@ def progressive_persistent_directory(
             / run_name / "progressive-builds" / digest)
 
 
+def _is_sha256_ref(value: object) -> bool:
+    return (
+        isinstance(value, str)
+        and value.startswith("sha256:")
+        and len(value) == 71
+        and all(c in "0123456789abcdef" for c in value[7:])
+    )
+
+
 def _sha256(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as stream:
@@ -122,6 +131,12 @@ def _compile_candidate(
         if build.get("status") != "PASS":
             receipt["error"] = str(build.get("error") or "Gradle build did not pass")[:2000]
             return receipt
+        source_manifest = build.get("build_input_manifest_sha256")
+        if not _is_sha256_ref(source_manifest):
+            raise ValueError("PROGRESSIVE_BUILD_INPUT_IDENTITY_MISSING")
+        reported_jar_digest = build.get("jar_sha256")
+        if not _is_sha256_ref(reported_jar_digest):
+            raise ValueError("PROGRESSIVE_BUILD_JAR_IDENTITY_MISSING")
         raw = build.get("jar_path")
         if not isinstance(raw, str) or not raw:
             raise ValueError("PROGRESSIVE_JAR_MISSING")
@@ -140,6 +155,8 @@ def _compile_candidate(
             if metadata.get("id") != mod_id:
                 raise ValueError("PROGRESSIVE_JAR_MOD_ID_MISMATCH")
         digest = _sha256(jar)
+        if reported_jar_digest != "sha256:" + digest:
+            raise ValueError("PROGRESSIVE_BUILD_JAR_IDENTITY_MISMATCH")
         target_dir = output_dir / "jars"
         target_dir.mkdir(parents=True, exist_ok=True)
         target = target_dir / f"candidate-{index:04d}-{digest[:12]}.jar"
@@ -150,7 +167,9 @@ def _compile_candidate(
         os.replace(staged, target)
         receipt.update({
             "status": "BUILD_ONLY", "jar_path": str(target),
-            "jar_sha256": digest, "runtime_verified": False,
+            "jar_sha256": digest,
+            "build_input_manifest_sha256": source_manifest,
+            "runtime_verified": False,
         })
         if persistent_dir is not None:
             # Colab /content is ephemeral. A verified-by-build-only candidate
@@ -173,6 +192,7 @@ def _compile_candidate(
                     "status": "BUILD_ONLY",
                     "jar_path": str(persisted),
                     "jar_sha256": digest,
+                    "build_input_manifest_sha256": source_manifest,
                     "index": index,
                     "completed_generation_nodes": list(node_ids),
                     "runtime_verified": False,
