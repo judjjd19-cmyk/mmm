@@ -213,6 +213,81 @@ def test_preferred_claim_does_not_override_same_stage_serialization(
     ) is None
 
 
+def _research_node(node_id: str, target_path: str) -> WorkNode:
+    return WorkNode(
+        node_id=node_id,
+        stage="generate:content",
+        input_hash="sha256:" + node_id,
+        dependencies=(),
+        payload={
+            "kind": "module-shard",
+            "generation_stage": "content",
+            "resource_class": "cpu_io",
+            "members": [{
+                "module_id": node_id,
+                "kind": "integration",
+                "config": {
+                    "integration_type": "mmm_research_shard",
+                    "artifact": {
+                        "write_mode": "exact_json_resource_only",
+                        "generate_java_or_gameplay_feature": False,
+                        "target_path": target_path,
+                    },
+                },
+            }],
+        },
+        resource_class="cpu_io",
+    )
+
+
+def test_disjoint_research_json_writers_admit_in_parallel(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(scheduler_contract, "_capacities", lambda: {
+        "cpu_io": 4, "llm": 1, "image_gpu": 1, "commit": 1,
+    })
+    plan = _plan(
+        _research_node("a", ".minecraft_ai/research/a.json"),
+        _research_node("b", ".minecraft_ai/research/b.json"),
+    )
+    ledger = DurableWorkLedger(tmp_path / "r.sqlite", proposal_hash=plan.proposal_hash)
+    ledger.sync_plan(plan)
+    a = ledger.claim_ready("mmm-orchestrator", stages=("generate:content",), lease_seconds=60)
+    b = ledger.claim_ready("mmm-orchestrator", stages=("generate:content",), lease_seconds=60)
+    assert a is not None and b is not None
+    assert {a["node_id"], b["node_id"]} == {"a", "b"}
+
+
+def test_duplicate_research_target_is_still_serialized(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(scheduler_contract, "_capacities", lambda: {
+        "cpu_io": 4, "llm": 1, "image_gpu": 1, "commit": 1,
+    })
+    target = ".minecraft_ai/research/shared.json"
+    plan = _plan(_research_node("a", target), _research_node("b", target))
+    ledger = DurableWorkLedger(tmp_path / "r.sqlite", proposal_hash=plan.proposal_hash)
+    ledger.sync_plan(plan)
+    assert ledger.claim_ready("mmm-orchestrator", stages=("generate:content",)) is not None
+    assert ledger.claim_ready("mmm-orchestrator", stages=("generate:content",)) is None
+
+
+def test_research_cannot_overlap_gameplay_content_shared_registry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(scheduler_contract, "_capacities", lambda: {
+        "cpu_io": 4, "llm": 1, "image_gpu": 1, "commit": 1,
+    })
+    plan = _plan(
+        _node("a-gameplay", "generate:content", "cpu_io"),
+        _research_node("b-research", ".minecraft_ai/research/b.json"),
+    )
+    ledger = DurableWorkLedger(tmp_path / "r.sqlite", proposal_hash=plan.proposal_hash)
+    ledger.sync_plan(plan)
+    assert ledger.claim_ready("mmm-orchestrator", stages=("generate:content",)) is not None
+    assert ledger.claim_ready("mmm-orchestrator", stages=("generate:content",)) is None
+
+
 def test_anchor_fenced_runtime_keeps_fail_closed_stage_admission() -> None:
     assert scheduler_contract._SERIAL_CPU_STAGES == (
         "generate:content",
