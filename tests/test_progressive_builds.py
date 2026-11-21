@@ -251,6 +251,84 @@ class ProgressiveBuildTests(unittest.TestCase):
                 self.assertEqual(index["latest_verified_build_only_jar"], result["jar_path"])
                 manager.close()
 
+    def test_research_only_is_not_mistaken_for_a_gameplay_feature(self):
+        from minecraft_mod_ai.progressive_builds import _has_accepted_runtime_feature
+        from types import SimpleNamespace
+
+        research = SimpleNamespace(
+            node_id="generate-content-00000000",
+            payload={
+                "kind": "module-shard",
+                "members": [{
+                    "module_id": "research-1",
+                    "kind": "integration",
+                    "config": {"integration_type": "mmm_research_shard"},
+                }],
+            },
+        )
+        gameplay = SimpleNamespace(
+            node_id="generate-content-00000001",
+            payload={
+                "kind": "module-shard",
+                "members": [{
+                    "module_id": "item-1", "kind": "item", "config": {},
+                }],
+            },
+        )
+        self.assertFalse(_has_accepted_runtime_feature((research,), (research.node_id,)))
+        self.assertFalse(_has_accepted_runtime_feature(
+            (research, gameplay), (research.node_id,),
+        ))
+        self.assertTrue(_has_accepted_runtime_feature(
+            (research, gameplay), (research.node_id, gameplay.node_id),
+        ))
+        self.assertFalse(_has_accepted_runtime_feature(
+            (research, gameplay), ("absent-node",),
+        ))
+
+    def test_persistent_paths_are_bound_to_approved_graph_hash(self):
+        from minecraft_mod_ai.progressive_builds import progressive_persistent_directory
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp)
+            first = progressive_persistent_directory(
+                output, "complete-colab-run", "sha256:" + "a" * 64,
+            )
+            second = progressive_persistent_directory(
+                output, "complete-colab-run", "sha256:" + "b" * 64,
+            )
+            self.assertNotEqual(first, second)
+            self.assertEqual(first.parent.name, "progressive-builds")
+            self.assertEqual(first.name, "a" * 64)
+            with self.assertRaises(ValueError):
+                progressive_persistent_directory(output, "complete-colab-run", "bad")
+            with self.assertRaises(ValueError):
+                progressive_persistent_directory(output, "../escaped", "a" * 64)
+
+    def test_snapshot_only_copies_required_platform_lock_metadata(self):
+        from minecraft_mod_ai.progressive_builds import _ignore_build_outputs
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            project = root / "project"
+            project.mkdir()
+            internal = project / ".minecraft_ai"
+            internal.mkdir()
+            (internal / "platform-lock.json").write_text("{}", encoding="utf-8")
+            (internal / "logs").mkdir()
+            (internal / "logs" / "large.log").write_text("test", encoding="utf-8")
+            (internal / "work-ledger.sqlite3").write_text("test", encoding="utf-8")
+            (project / "gradle.properties").write_text("test", encoding="utf-8")
+            with patch.object(progressive_builds, "GradleRunner", _fake_runner):
+                manager = progressive_builds.ProgressiveBuildManager(
+                    project_root=project, run_root=root, mod_id="testmod",
+                )
+                manager.offer(("feature-1",))
+                snapshot = root / "progressive-builds" / "snapshot-0001"
+                self.assertTrue((snapshot / ".minecraft_ai" / "platform-lock.json").exists())
+                self.assertFalse((snapshot / ".minecraft_ai" / "logs").exists())
+                self.assertFalse((snapshot / ".minecraft_ai" / "work-ledger.sqlite3").exists())
+                self.assertTrue((snapshot / "gradle.properties").exists())
+                manager.close()
+
     def test_mode_respects_explicit_off_and_colab_default(self):
         with patch.dict(os.environ, {"MMM_COLAB_SETUP_RECEIPT": "yes"}, clear=True):
             self.assertTrue(progressive_builds.progressive_builds_enabled())
