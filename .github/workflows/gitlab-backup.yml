@@ -1,0 +1,33 @@
+name: GitLab backup and ref verification
+
+on:
+  push:
+    branches: ['**']
+    tags: ['**']
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gitlab-backup-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    name: Push and compare branch/tag object IDs
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      GITLAB_PROJECT_PATH: judjjd19/mmm
+      GITLAB_TOKEN: ${{ secrets.GITLAB_BACKUP_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: true
+      - name: Back up all refs and verify
+        shell: bash
+        run: bash .github/scripts/gitlab-backup.sh
