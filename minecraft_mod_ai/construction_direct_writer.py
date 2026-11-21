@@ -106,6 +106,50 @@ def _save_checkpoint(path, identity, members):
             temp.unlink()
 
 
+def _inspected_registry_registration_apis(index, intent):
+    """Recover actual native registration callables when semantic ranking drifts.
+
+    The source platform can contain a general registry concern with no more
+    specific item/entity/recipe noun. Never let unrelated JDK GUI matches such
+    as java.awt.Component.isShowing occupy that registry's native API budget.
+    Inspect only REAL, accessible symbols in the target's indexed classpath;
+    do not infer a method name or fabricate an owner for a game version.
+    """
+    import re
+    if re.search(r"\bregistr(?:y|ies)\b", str(intent or "").casefold()) is None:
+        return []
+    from .construction_state import symbol_record
+    from .construction_api_admission import api_semantic_admissible
+    matches = []
+    for owner, keys in index.by_owner.items():
+        if not str(owner).startswith(("net.minecraft.", "net.fabricmc.")):
+            continue
+        short = str(owner).rsplit(".", 1)[-1].casefold()
+        if not ("registry" in short or "registries" in short
+                or "registrar" in short):
+            continue
+        for key in keys:
+            row = index.symbols.get(key, {})
+            if row.get("kind") != "METHOD":
+                continue
+            method_name = str(row.get("name") or "").casefold()
+            if not method_name.startswith("register"):
+                continue
+            if not api_semantic_admissible("call", "register " + str(intent), row):
+                continue
+            if not index.accessible(key):
+                continue
+            # Exact inspected method signatures (including overloads) survive
+            # to FileAPIEvidence and javac; only the order is host-owned.
+            generic = short in {"registry", "builtinregistries", "registries"}
+            direct = method_name == "register"
+            score = (0 if generic else 1, 0 if direct else 1,
+                     0 if row.get("static") else 1, str(owner), str(key))
+            matches.append((score, symbol_record(key, row)))
+    matches.sort(key=lambda x: x[0])
+    return [row for _, row in matches[:8]]
+
+
 def _evidence(index, intent, source_pages):
     """Expose only ranked, inspected target symbols and actual installed source."""
     goal = index.prepare(intent, kinds=("METHOD", "CONSTRUCTOR", "FIELD", "CLASS"))
@@ -206,8 +250,27 @@ def _evidence(index, intent, source_pages):
                 break
         if len(target_api) >= 8:
             break
+    # Source-platform registries are not Swing display tasks. If this is a
+    # registry obligation, prefer *actual inspected* registration callables.
+    # Do not pass unrelated JDK method hits to the small model as if they
+    # could register Minecraft content. A missing native API remains missing
+    # producer evidence rather than a fabricated capability.
+    registry_work = re.search(r"\bregistr(?:y|ies)\b", str(intent).casefold()) is not None
+    if registry_work:
+        prioritized = _inspected_registry_registration_apis(index, intent)
+        seen_keys = {row["symbol_id"] for row in prioritized}
+        for candidate in target_api:
+            key = candidate.get("symbol_id")
+            row = index.symbols.get(key, {})
+            if (key in seen_keys or not str(row.get("owner") or "").startswith(
+                    ("net.minecraft.", "net.fabricmc."))):
+                continue
+            prioritized.append(candidate)
+            seen_keys.add(key)
+        target_api = prioritized[:8]
     result = {"target_api": target_api, "source": [],
-              "typed_input_producers": [], "rejected_unrelated_api_count": rejected}
+              "typed_input_producers": [], "rejected_unrelated_api_count": rejected,
+              "native_registry_api_missing": bool(registry_work and not target_api)}
     # A correct registration API is not actionable if the small model must
     # discover every receiver and argument by blind paging. Resolve short,
     # exact-type producer evidence from the *already indexed* target bytecode.

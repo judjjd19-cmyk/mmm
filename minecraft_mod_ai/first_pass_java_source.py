@@ -1389,6 +1389,9 @@ def compose_first_pass_java(
             # Source identity applies equally to immutable configuration and
             # real native registration methods.
             frame["host_single_source_record"] = selected_host_unit["source_platform_record_ref"]
+            frame["host_source_platform_record"] = dict(
+                selected_host_unit["source_platform_record"]
+            )
             if name in source_data_plans:
                 parts["source"] = (frame["prefix"]
                                    + source_data_plans[name]["statement"]

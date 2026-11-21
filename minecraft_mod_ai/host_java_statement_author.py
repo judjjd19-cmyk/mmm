@@ -110,6 +110,29 @@ def _reject_unverified_source_self_dispatch(fragment: str, frame: Mapping[str, A
     if len(methods) != 1:
         raise ValueError("SOURCE_PLATFORM_HOST_METHOD_UNRESOLVED")
     method_name = _name(methods[0], owner_raw)
+    source_record = frame.get("host_source_platform_record") or {}
+    record_kind = str(source_record.get("kind") or "").casefold().replace("-", "_")
+    native_registry_job = (
+        record_kind in {"registry", "registries"}
+        or record_kind.endswith("_registry")
+    )
+    typed_dispatch_owners = set()
+    if native_registry_job:
+        # Generated typed-plan action dispatchers own UI/algorithm functions,
+        # not a separate source-platform registry resource. A *real* registry
+        # connection must be implemented through an inspected native registry
+        # callable or a materialized producer of this record. Calling an
+        # unrelated UI action is not evidence of that connection.
+        for page in frame.get("host_verified_prerequisite_api", ()):
+            for declared in page.get("types", ()) if isinstance(page, Mapping) else ():
+                if not isinstance(declared, Mapping):
+                    continue
+                if not isinstance(declared.get("verified_dispatch_ids"), list):
+                    continue
+                qualified = declared.get("owner")
+                if isinstance(qualified, str) and qualified:
+                    typed_dispatch_owners.add(qualified)
+                    typed_dispatch_owners.add(qualified.rsplit(".", 1)[-1])
     # Only a literal equal to this generated helper's *own* method identity
     # is recognized. Dynamic/nonliteral calls are not guessed or rewritten.
     raw, root = _parse(
@@ -121,6 +144,17 @@ def _reject_unverified_source_self_dispatch(fragment: str, frame: Mapping[str, A
         if node.type == "method_invocation":
             args = node.child_by_field_name("arguments")
             receiver = node.child_by_field_name("object")
+            invoked = node.child_by_field_name("name")
+            if (receiver is not None and invoked is not None
+                    and _text(raw, receiver) in typed_dispatch_owners
+                    and _text(raw, invoked) in {"initialize", "invoke"}):
+                raise ValueError(
+                    "SOURCE_PLATFORM_REGISTRY_ACTION_OWNER_MISMATCH: "
+                    + str(frame["host_single_source_record"])
+                    + " cannot be produced by an unrelated typed-plan action "
+                      "dispatcher; a checked native/source registration owner "
+                      "must implement this record"
+                )
             if receiver is not None and args is not None and args.named_children:
                 first = args.named_children[0]
                 if first.type == "string_literal":
