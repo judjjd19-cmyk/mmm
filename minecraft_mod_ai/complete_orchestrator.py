@@ -1882,13 +1882,20 @@ class CompleteProductionOrchestrator:
         generation_stages = tuple(sorted({node.stage for node in generation_nodes}))
         from .progressive_builds import ProgressiveBuildManager, progressive_builds_enabled
 
+        persistent_output = getattr(self, "_persistent_artifact_root", None)
+        persistent_progressive_dir = None
+        if persistent_output is not None:
+            output_path = Path(persistent_output).expanduser().resolve()
+            if output_path != self.workspace_root.resolve():
+                persistent_progressive_dir = (
+                    output_path / "runs" / run_root.name / "progressive-builds"
+                )
         progressive_builds = (
             ProgressiveBuildManager(
                 project_root=project_root, run_root=run_root, mod_id=spec.mod_id,
+                persistent_dir=persistent_progressive_dir,
             )
-            if not options.source_only
-            and progressive_builds_enabled()
-            and len(generation_nodes) > 1
+            if not options.source_only and progressive_builds_enabled()
             else None
         )
         extended_kinds = EXTENDED_CONTENT_KINDS
@@ -2412,6 +2419,27 @@ class CompleteProductionOrchestrator:
         review_pool = ThreadPoolExecutor(max_workers=max(1, review_workers), thread_name_prefix='blockbench_review')
         node_futures: dict[str, Future[Any]] = {}
         generation_errors: dict[str, str] = {}
+        # Successful features are allowed to create candidate JARs even when an
+        # unrelated generation node fails. A feature batch may be small enough
+        # that only one generation node exists.
+        progressive_pending_nodes: tuple[str, ...] = ()
+
+        def completed_generation_nodes() -> tuple[str, ...]:
+            return tuple(
+                sorted(
+                    node.node_id for node in generation_nodes
+                    if str(ledger.task(node.node_id)["state"]) in {"succeeded", "completed"}
+                )
+            )
+
+        def has_completed_module(node_ids: tuple[str, ...]) -> bool:
+            accepted = set(node_ids)
+            return any(
+                node.node_id in accepted
+                and node.payload.get("kind") == "module-shard"
+                for node in generation_nodes
+            )
+
         # A single failed coder decode must not discard accepted independent
         # work or require a manual Colab restart. Failed tasks can be re-queued
         # once within this invocation; the existing ledger and source
@@ -2500,34 +2528,36 @@ class CompleteProductionOrchestrator:
                         # independent work; failed prerequisites remain blocked.
                         generation_errors[node_id] = error_text
 
-                # Build the accepted prefix on an immutable source snapshot.
-                # A wave boundary is quiescent: no generation worker can be
-                # modifying the project while it is copied. The resulting
-                # Gradle job runs independently of the next generation wave.
+                # When a completed feature is waiting for a JAR, pause only
+                # NEW generation admissions. Already-running independent work
+                # finishes in parallel; then an immutable snapshot is copied,
+                # and new work resumes immediately while Gradle builds it.
+                # Without this drain, a continuously busy producer pool could
+                # postpone every candidate until the entire mod is finished.
+                progressive_drain = False
                 if progressive_builds is not None:
                     try:
                         progressive_builds.poll()
-                        if not node_futures and not generation_errors:
-                            states_for_build = {
-                                node.node_id: str(ledger.task(node.node_id)["state"])
-                                for node in generation_nodes
-                            }
-                            if not any(state in {"failed", "cancelled", "input_required"}
-                                       for state in states_for_build.values()):
-                                accepted = tuple(
-                                    node.node_id for node in generation_nodes
-                                    if states_for_build[node.node_id] in {"succeeded", "completed"}
-                                )
-                                if any(node.payload.get("kind") == "module-shard"
-                                       and node.node_id in accepted for node in generation_nodes):
-                                    progressive_builds.offer(accepted)
+                        if done_ids or not node_futures or progressive_pending_nodes:
+                            accepted = completed_generation_nodes()
+                            progressive_pending_nodes = (
+                                accepted
+                                if (has_completed_module(accepted)
+                                    and accepted != progressive_builds.last_offered)
+                                else ()
+                            )
+                        if progressive_pending_nodes:
+                            if not node_futures:
+                                progressive_builds.offer(progressive_pending_nodes)
+                            elif progressive_builds.ready_for_candidate:
+                                progressive_drain = True
                     except Exception as exc:
-                        # Candidate packaging must never interrupt generation
-                        # or convert an unverified JAR into a release claim.
+                        # Candidate creation is best-effort and never marks an
+                        # uncompiled module as successfully built.
                         print("PROGRESSIVE_BUILD_UNAVAILABLE: "
                               f"{type(exc).__name__}: {exc}", flush=True)
 
-                if generation_stages:
+                if generation_stages and not progressive_drain:
                     while True:
                         claimed = ledger.claim_ready(
                             worker_id='mmm-orchestrator',
@@ -2663,7 +2693,13 @@ class CompleteProductionOrchestrator:
                 pool.shutdown(wait=True, cancel_futures=True)
             if progressive_builds is not None:
                 try:
-                    progressive_builds.close()
+                    # After all writer workers have stopped, the final accepted
+                    # feature prefix can be built once even if another feature
+                    # failed or a prior Gradle build was still running.
+                    accepted = completed_generation_nodes()
+                    progressive_builds.close(
+                        completed_nodes=accepted if has_completed_module(accepted) else (),
+                    )
                 except Exception as exc:
                     print("PROGRESSIVE_BUILD_FINALIZATION_FAILED: "
                           f"{type(exc).__name__}: {exc}", flush=True)
