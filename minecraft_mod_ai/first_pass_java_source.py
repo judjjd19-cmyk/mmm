@@ -1493,6 +1493,26 @@ def compose_first_pass_java(
             from .feature_source_work_graph import member_source_work
             body_task["source_owned_work"] = member_source_work(
                 source_work_graph, owned_behavior_id, member_role=body_task["member_role"])
+        if host_mode and selected_host_unit.get("source_platform_record"):
+            from .source_platform_member_units import inspected_source_record_apis
+            native_apis = inspected_source_record_apis(
+                selected_host_unit["source_platform_record"],
+                symbol_index,
+            )
+            if native_apis:
+                # Replace a broad feature retrieval page for this ONE source
+                # record; it is not evidence of the assigned native producer.
+                body_task["inspected_target_api"] = {
+                    "target_api": native_apis,
+                    "class_members": [],
+                    "typed_input_producers": [],
+                }
+                body_task["source_platform_producer_evidence"] = {
+                    "record_ref": selected_host_unit["source_platform_record_ref"],
+                    "native_method_refs": [
+                        method["symbol_id"] for method in native_apis],
+                    "runtime_verified": False,
+                }
         if host_mode and unit_event:
             # Free-text gameplay retrieval can have no target matches. The
             # selected real callback still provides exact receiver and return

@@ -224,3 +224,28 @@ def test_host_api_retrieval_includes_independent_source_record_work(tmp_path, mo
     assert "stateful seasonal calendar" in chosen_intents[0]
     assert "registry" in chosen_intents[0]
     assert result["inspected_target_api"] == {"target_api": []}
+
+
+
+def test_record_native_apis_are_scoped_to_inspected_target_registry():
+    from minecraft_mod_ai.source_platform_member_units import inspected_source_record_apis
+    symbols = {
+        "awt#isShowing": {
+            "kind": "METHOD", "owner": "java.awt.Component",
+            "name": "isShowing", "static": False, "access": 1},
+        "mc#register": {
+            "kind": "METHOD", "owner": "net.minecraft.core.Registry",
+            "name": "register", "static": True, "access": 9,
+            "return_type": "java.lang.Object", "parameters": []},
+        "mc#unverified": {
+            "kind": "METHOD", "owner": "net.minecraft.core.Registry",
+            "name": "register", "static": True, "access": 2,
+            "return_type": "java.lang.Object", "parameters": []},
+    }
+    records = [
+        {"kind": "registry", "purpose": "Any future content catalog"},
+        {"kind": "ui_contract", "purpose": "Open a screen"},
+    ]
+    registered = inspected_source_record_apis(records[0], symbols)
+    assert [item["symbol_id"] for item in registered] == ["mc#register"]
+    assert inspected_source_record_apis(records[1], symbols) == []
