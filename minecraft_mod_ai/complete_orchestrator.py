@@ -1880,7 +1880,12 @@ class CompleteProductionOrchestrator:
         generation_nodes = tuple(node for node in work_plan.nodes if node.stage.startswith('generate:'))
         node_by_id = {node.node_id: node for node in generation_nodes}
         generation_stages = tuple(sorted({node.stage for node in generation_nodes}))
-        from .progressive_builds import ProgressiveBuildManager, progressive_builds_enabled
+        from .progressive_builds import (
+            ProgressiveBuildManager,
+            _has_accepted_runtime_feature,
+            progressive_builds_enabled,
+            progressive_persistent_directory,
+        )
 
         persistent_output = getattr(self, "_persistent_artifact_root", None)
         persistent_progressive_dir = None
@@ -1888,8 +1893,8 @@ class CompleteProductionOrchestrator:
             try:
                 output_path = Path(persistent_output).expanduser().resolve()
                 if output_path != self.workspace_root.resolve():
-                    persistent_progressive_dir = (
-                        output_path / "runs" / run_root.name / "progressive-builds"
+                    persistent_progressive_dir = progressive_persistent_directory(
+                        output_path, run_root.name, work_plan.graph_hash,
                     )
             except (OSError, ValueError) as exc:
                 # Optional Drive persistence may be disconnected. Continue
@@ -2445,12 +2450,9 @@ class CompleteProductionOrchestrator:
             return tuple(sorted(generation_completed_ids))
 
         def has_completed_module(node_ids: tuple[str, ...]) -> bool:
-            accepted = set(node_ids)
-            return any(
-                node.node_id in accepted
-                and node.payload.get("kind") == "module-shard"
-                for node in generation_nodes
-            )
+            # Research-only ledger modules explicitly generate no Java or
+            # gameplay and must never be counted as the first playable feature.
+            return _has_accepted_runtime_feature(generation_nodes, node_ids)
 
         # A single failed coder decode must not discard accepted independent
         # work or require a manual Colab restart. Failed tasks can be re-queued
