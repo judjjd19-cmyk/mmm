@@ -13,6 +13,9 @@ import shutil
 import zipfile
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
+from collections.abc import Mapping, Sequence
+
+from .platform_backend_contract import RESEARCH_SHARD_INTEGRATION_TYPE
 
 from .runner import GradleRunner, production_gradle_cache_dir
 
@@ -26,11 +29,60 @@ def progressive_builds_enabled() -> bool:
     return bool(os.environ.get("MMM_COLAB_SETUP_RECEIPT", "").strip())
 
 
-def _ignore_build_outputs(_directory: str, names: list[str]) -> set[str]:
+def _ignore_build_outputs(directory: str, names: list[str]) -> set[str]:
+    # Keep the immutable platform lock needed by GradleRunner, but do not
+    # duplicate every JDT/Gradle/checkpoint log in .minecraft_ai per feature.
+    # Compiling a source snapshot produces its OWN .minecraft_ai/logs.
+    if Path(directory).name == ".minecraft_ai":
+        return set(names) - {"platform-lock.json"}
     return set(names) & {
         ".git", ".gradle", "build", "run", ".cache", ".mmm",
         "node_modules", "__pycache__", ".pytest_cache",
     }
+
+
+def _has_accepted_runtime_feature(
+    generation_nodes: Sequence[object],
+    accepted_node_ids: Sequence[str],
+) -> bool:
+    """A research-only ledger write is not an implemented Minecraft feature."""
+    accepted = set(accepted_node_ids)
+    for node in generation_nodes:
+        payload = getattr(node, "payload", None)
+        if not isinstance(payload, Mapping) or payload.get("kind") != "module-shard":
+            continue
+        if getattr(node, "node_id", None) not in accepted:
+            continue
+        members = payload.get("members")
+        if not isinstance(members, (list, tuple)):
+            continue
+        for member in members:
+            if not isinstance(member, Mapping):
+                continue
+            config = member.get("config")
+            if not isinstance(config, Mapping):
+                config = {}
+            research_only = (
+                member.get("kind") == "integration"
+                and config.get("integration_type") == RESEARCH_SHARD_INTEGRATION_TYPE
+            )
+            if not research_only:
+                return True
+    return False
+
+
+def progressive_persistent_directory(
+    output_root: Path, run_name: str, graph_hash: str,
+) -> Path:
+    """Bind Drive artifacts to one approved graph, never merely a run label."""
+    digest = str(graph_hash).removeprefix("sha256:")
+    if len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
+        raise ValueError("PROGRESSIVE_INVALID_GRAPH_HASH")
+    if not run_name or any(c not in "abcdefghijklmnopqrstuvwxyz0123456789_-"
+                          for c in run_name):
+        raise ValueError("PROGRESSIVE_INVALID_RUN_NAME")
+    return (Path(output_root).expanduser().resolve() / "runs"
+            / run_name / "progressive-builds" / digest)
 
 
 def _sha256(path: Path) -> str:
