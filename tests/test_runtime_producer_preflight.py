@@ -477,3 +477,92 @@ def test_clock_dependency_cannot_be_removed_from_accepted_graph(monkeypatch):
     with pytest.raises(ValueError, match="DERIVED_CLOCK_PLAN_DRIFT"):
         verify_producer_preflight(graph, result["plans"],
                                   derived_plans=derived)
+
+
+def test_restarted_preflight_reuses_receipted_clock_but_not_unfinished_work(
+        monkeypatch, tmp_path):
+    """A later missing producer must not repeat the earlier inspected clock."""
+    from minecraft_mod_ai import (
+        first_pass_java_declarations, host_source_callback_values,
+        runtime_source_graph, source_runtime_values,
+    )
+    from minecraft_mod_ai.host_clock_schedule import CLOCK_SCHEDULE_CONTRACT
+    from minecraft_mod_ai.runtime_producer_preflight import (
+        preflight_source_runtime_producers, verify_producer_preflight,
+    )
+
+    monkeypatch.setattr(
+        first_pass_java_declarations, "callback_parameter_metadata",
+        lambda event: [{"name": "world", "type": "example.World"}],
+    )
+    monkeypatch.setattr(
+        host_source_callback_values, "partition_callback_runtime_reads",
+        lambda _planner, _callback, behavior, _params, _bindings:
+            ([], list(behavior["runtime_state_reads"])),
+    )
+    authors = []
+    def author(router, *, behavior, source_name, prior_plan=None, **kwargs):
+        authors.append((behavior["behavior_id"], prior_plan is not None))
+        if prior_plan is not None:
+            return dict(prior_plan)
+        if behavior["behavior_id"] == "beta" and sum(
+                owner == "beta" for owner, _ in authors) == 1:
+            raise RuntimeSourceWorkRequired(pending_runtime_source_work(
+                behavior, source_name, required_java_type=None,
+                binding=None, inspected_callback=[], source_record_refs=[],
+            ))
+        return {
+            "java_type": "java.util.Map",
+            "expression": "java.util.Map.of()",
+            "source_contract": (
+                CLOCK_SCHEDULE_CONTRACT if behavior["behavior_id"] == "alpha"
+                else "ordinary"),
+            "source_work_receipt": {"schema": "test-receipt"},
+            "provenance": "host_authored_design_data_unverified",
+        }
+    monkeypatch.setattr(source_runtime_values, "plan_runtime_value", author)
+    clock_inspections = []
+    def inspect_clock(name, params, symbols, java_type):
+        clock_inspections.append((name, java_type))
+        return {
+            "java_type": "long", "expression": "world.getGameTime()",
+            "source_symbol_ref": "inspected:clock",
+        }
+    monkeypatch.setattr(
+        runtime_source_graph, "unique_inspected_runtime_read", inspect_clock,
+    )
+    behaviors = [_behavior("alpha", "cycle_policy"), _behavior("beta", "later_value")]
+    events = {row["behavior_id"]: _event(row["behavior_id"]) for row in behaviors}
+    path = str(tmp_path / "producer-clock.json")
+    kwargs = dict(
+        router=object(), behaviors=behaviors, selected_events=events,
+        symbols={"example.World#getGameTime": {"kind": "METHOD"}},
+        runtime_bindings={}, source_records=[], verified_state_access=[],
+        inspected_planner=object(), source_work_graph=_graph(behaviors, events),
+        checkpoint_path=path, checkpoint_identity="stable-producer-restart",
+    )
+    with pytest.raises(RuntimeSourceWorkRequired):
+        preflight_source_runtime_producers(**kwargs, incremental_state={})
+    assert clock_inspections == [("game_time", "long")]
+    _, completed = preflight_source_runtime_producers(
+        **kwargs, incremental_state={},
+    )
+    assert clock_inspections == [("game_time", "long")]
+    assert authors == [
+        ("alpha", False), ("beta", False),
+        ("alpha", True), ("beta", False),
+    ]
+    verify_producer_preflight(
+        completed["graph"], completed["plans"],
+        derived_plans={"alpha": {
+            "__mmmSampledClock": completed["derived_clock_plans"]["alpha"],
+        }},
+    )
+
+    # Same checkpoint name is not authority after the inspected symbol
+    # catalogue changes: the clock must be inspected again.
+    altered = {**kwargs, "symbols": {
+        "example.World#getGameTime": {"kind": "METHOD", "signature": "()J"},
+    }}
+    preflight_source_runtime_producers(**altered, incremental_state={})
+    assert clock_inspections == [("game_time", "long"), ("game_time", "long")]
