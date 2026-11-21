@@ -51,6 +51,9 @@ _PRODUCTION_SMOKE_TESTS = (
     "tests/test_host_trigger_runtime_coverage.py",
     "tests/test_source_platform_source_verifier.py",
     "tests/test_source_platform_production.py",
+    # Source-record assignments must materialize independent work; generic
+    # atomic source tests guard loss, duplicate effects and content skipping.
+    "tests/test_source_platform_atomic_work.py",
     "tests/test_callback_state_scope_provenance.py",
     "tests/test_runtime_gameplay_feedback_loop.py",
     "tests/test_colab_main_freshness.py",
