@@ -87,6 +87,34 @@ def _checkpoint_replay(path, identity, expected_graph):
     return payload
 
 
+def _verify_producer_resource_owner(job: Mapping[str, Any], plan: Mapping[str, Any]) -> None:
+    """Match the actual source receipt to the approved per-producer owner.
+
+    A checked Java expression or design-value digest says nothing about which
+    original worksheet record authorized it. This is a separate immutable
+    ownership edge, checked during authoring AND compiler candidate replay.
+    """
+    declared = job.get("owned_data_resource_refs") or []
+    if not isinstance(declared, list) or any(
+            not isinstance(ref, str) or not ref for ref in declared):
+        raise ValueError("SOURCE_PREFLIGHT_APPROVED_OWNER_INVALID")
+    provenance = plan.get("provenance")
+    if provenance == "bound_canonical_source_value_unverified":
+        if len(declared) != 1 or plan.get("source_record_ref") != declared[0]:
+            raise ValueError("SOURCE_PREFLIGHT_PRODUCER_OWNER_DRIFT")
+    elif provenance == "host_authored_design_data_unverified":
+        fact = plan.get("design_source_receipt")
+        if (isinstance(fact, Mapping)
+                and fact.get("schema") == "mmm/host-authored-design-data-v1"):
+            if fact.get("source_requirement_id") != job.get("original_requirement_id"):
+                raise ValueError("SOURCE_PREFLIGHT_DESIGN_OWNER_DRIFT")
+            refs = fact.get("owned_source_refs")
+            if (not isinstance(refs, list)
+                    or not set(declared).issubset(set(refs))
+                    or any(not isinstance(ref, str) or not ref for ref in refs)):
+                raise ValueError("SOURCE_PREFLIGHT_PRODUCER_OWNER_DRIFT")
+
+
 def preflight_source_runtime_producers(
     router: Any, *,
     behaviors: Sequence[Mapping[str, Any]],
@@ -313,6 +341,7 @@ def preflight_source_runtime_producers(
                 raise ValueError(
                     "SOURCE_PREFLIGHT_MATERIALIZED_EXPRESSION_OR_ABI_REQUIRED"
                 )
+            _verify_producer_resource_owner(job, plan)
             existing_type = types_by_source.setdefault(identity, plan["java_type"])
             if existing_type != plan["java_type"]:
                 raise ValueError(
@@ -543,6 +572,7 @@ def verify_producer_preflight(
                 or job.get("java_type") != plan.get("java_type")
                 or job.get("provenance") != plan.get("provenance")):
             raise ValueError("SOURCE_PREFLIGHT_PRODUCER_PLAN_DRIFT")
+        _verify_producer_resource_owner(job, plan)
         identity = (job["original_requirement_id"], job["source_name"])
         abi = shared_types.setdefault(identity, plan["java_type"])
         if abi != plan["java_type"]:

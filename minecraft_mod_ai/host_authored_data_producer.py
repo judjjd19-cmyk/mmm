@@ -248,6 +248,7 @@ def produce_requirement_design_data(
         "source_name": source_name,
         "original_source_quote": quote,
         "source_records_sha256": _sha(candidates),
+        "owned_source_refs": sorted(str(row["record_ref"]) for row in candidates),
         "root_kind": root,
         "source_value": value,
         "source_value_sha256": _sha(value),
@@ -345,6 +346,7 @@ def produce_requirement_cyclic_schedule(
         "source_name": source_name,
         "original_source_quote": quote,
         "source_records_sha256": _sha(candidates),
+        "owned_source_refs": sorted(str(row["record_ref"]) for row in candidates),
         "root_kind": "map",
         "source_value": value,
         "source_value_sha256": _sha(value),
@@ -380,10 +382,12 @@ def verify_design_source_receipt(
     if (fact.get("source_value_origin") != "new_unverified_game_design"
             or fact.get("source_value_sha256") != _sha(fact.get("source_value"))):
         raise ValueError("DESIGN_DATA_SOURCE_DIGEST_MISMATCH")
-    if source_records is not None and fact.get(
-        "source_records_sha256"
-    ) != _sha(_owned_data_records(source_records, source_requirement_id)):
-        raise ValueError("DESIGN_DATA_SOURCE_EVIDENCE_DRIFT")
+    if source_records is not None:
+        owned = _owned_data_records(source_records, source_requirement_id)
+        if (fact.get("source_records_sha256") != _sha(owned)
+                or fact.get("owned_source_refs") != sorted(
+                    str(row["record_ref"]) for row in owned)):
+            raise ValueError("DESIGN_DATA_SOURCE_EVIDENCE_DRIFT")
     root = fact.get("root_kind")
     value = fact["source_value"]
     actual_root = (

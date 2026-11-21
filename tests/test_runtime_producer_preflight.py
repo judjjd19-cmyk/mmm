@@ -586,3 +586,41 @@ def test_host_member_candidate_with_manifest_but_no_graph_is_discarded():
     ) == {}
     assert "required_runtime_value_producers" not in state
     assert "runtime_producer_preflight" not in state
+
+
+def test_materialized_source_ref_cannot_claim_another_owned_resource(monkeypatch):
+    """A valid value/ABI cannot be replayed under an unrelated data owner."""
+    from minecraft_mod_ai import runtime_source_authority
+    from minecraft_mod_ai.runtime_producer_preflight import verify_producer_preflight
+    from copy import deepcopy
+
+    expected = "resources_and_ui.data_resources[2]"
+    wrong = "resources_and_ui.data_resources[3]"
+    record = {
+        "record_ref": expected,
+        "record": {"source_requirement_id": "req-shared",
+                   "kind": "registry", "purpose": "season policy"},
+    }
+    monkeypatch.setattr(
+        runtime_source_authority, "resolve_owned_design_data_resource",
+        lambda *_: record,
+    )
+    def author(_router, *, behavior, source_name, **kwargs):
+        return {
+            "name": __import__(
+                "minecraft_mod_ai.source_runtime_values", fromlist=["runtime_value_method"]
+            ).runtime_value_method(behavior["behavior_id"], source_name),
+            "source_name": source_name,
+            "java_type": "java.util.Map",
+            "expression": "java.util.Map.of()",
+            "provenance": "bound_canonical_source_value_unverified",
+            "source_record_ref": expected,
+        }
+    behavior = _behavior("one", "season_policy")
+    behavior["requirement_id"] = "req-shared"
+    _, result = _call(monkeypatch, [behavior], records=[record], producer=author)
+    verify_producer_preflight(result["graph"], result["plans"])
+    forged_plans = deepcopy(result["plans"])
+    forged_plans["one"]["season_policy"]["source_record_ref"] = wrong
+    with pytest.raises(ValueError, match="SOURCE_PREFLIGHT_PRODUCER_OWNER_DRIFT"):
+        verify_producer_preflight(result["graph"], forged_plans)
