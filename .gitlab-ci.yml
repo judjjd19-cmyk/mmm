@@ -290,3 +290,16 @@ verify_runtime_source_owner_work:
   rules:
     - if: '$CI_PIPELINE_SOURCE == "api" || $CI_PIPELINE_SOURCE == "web"'
 
+
+verify_generic_source_platform_work:
+  stage: verify
+  image: python:3.13-slim
+  timeout: 30m
+  before_script:
+    - apt-get update -qq && apt-get install -y -qq --no-install-recommends default-jdk-headless
+    - python -m pip install --disable-pip-version-check -e ".[dev]"
+  script:
+    - python -m compileall -q minecraft_mod_ai tests tools
+    - python -m pytest --noconftest -o addopts= -q tests/test_source_platform_atomic_work.py tests/test_source_platform_source_verifier.py tests/test_source_platform_production.py tests/test_generic_source_member_escalation.py
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "api" || $CI_PIPELINE_SOURCE == "web"'
