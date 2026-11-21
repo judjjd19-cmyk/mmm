@@ -235,3 +235,128 @@ def test_complete_member_repeated_invalid_body_aborts_without_success():
             require_effect=True, accepted_statements=[],
             diagnostic="no semantic progress")
     assert router.calls == 2
+
+
+@pytest.mark.parametrize("record_ref", [
+    "resources_and_ui.assets[7]",
+    "resources_and_ui.registries[4]",
+    "authority_and_network.synchronization[1]",
+])
+def test_complete_member_transport_unwraps_only_exact_host_signature(record_ref):
+    from minecraft_mod_ai.host_java_member_escalation import (
+        validate_complete_source_member,
+    )
+    frame = _frame(record_ref)
+    effect = 'example.Registry.register(registry, "example:value", value);'
+    for wrapper in (
+        "private void linkSource() {\n" + effect + "\n}",
+        "private void linkSource() {\n" + effect + "\n}\n}",
+    ):
+        valid = validate_complete_source_member(
+            {"implementation": wrapper}, frame, require_effect=True)
+        assert valid["implementation"].strip() == effect
+
+
+@pytest.mark.parametrize("body", [
+    'private void unrelated() { example.Registry.register(registry, "x", value); }',
+    'private static void linkSource() { example.Registry.register(registry, "x", value); }',
+    'private void linkSource(int invented) { example.Registry.register(registry, "x", value); }',
+    'private void linkSource() { example.Registry.register(registry, "x", value); } void sideEffect() {}',
+])
+def test_complete_member_transport_rejects_altered_signature_or_extra_methods(body):
+    from minecraft_mod_ai.host_java_member_escalation import (
+        validate_complete_source_member,
+    )
+    with pytest.raises(ValueError):
+        validate_complete_source_member(
+            {"implementation": body},
+            _frame("resources_and_ui.assets[10]"), require_effect=True)
+
+
+def test_complete_member_unwrapping_never_certifies_ineffective_body():
+    from minecraft_mod_ai.host_java_member_escalation import (
+        validate_complete_source_member,
+    )
+    with pytest.raises(ValueError, match="JAVA_MEMBER_RECOVERY_EFFECT_REQUIRED"):
+        validate_complete_source_member({
+            "implementation": "private void linkSource() { registerBehavior123(); }"
+        }, _frame("resources_and_ui.registries[20]"), require_effect=True)
+
+
+def test_source_member_context_disallows_unrelated_behavior_registrars():
+    import json
+    from minecraft_mod_ai.construction_java_context import (
+        scoped_java_member_messages,
+    )
+    frame = _frame("resources_and_ui.assets[2]")
+    frame["host_source_record_payload"] = {
+        "kind": "registry",
+        "purpose": "Independent source materialization with an already-built owner",
+    }
+    owner = "example.MyFeature"
+    members = [
+        {"owner": owner, "name": "registerBehaviorSomeOther",
+         "signature": "private void registerBehaviorSomeOther()"},
+        {"owner": owner, "name": "linkSource",
+         "signature": "private void linkSource()"},
+        {"owner": owner, "name": "handleBehaviorSomeOther",
+         "signature": "private void handleBehaviorSomeOther()"},
+    ]
+    payload = {
+        "host_signature": "private void linkSource()",
+        "source_platform_record": frame["host_source_record_payload"],
+        "source_platform_record_ref": frame["host_single_source_record"],
+        "current_unit_purpose": "Materialize the record",
+        "response_source_frame": frame,
+        "declared_member_api": members,
+        "inspected_target_api": {"target_api": frame["host_inspected_source_api"]},
+        "materialized_prerequisite_api": [{
+            "path": "example/GeneratedOwner.java",
+            "types": [{"owner": "example.GeneratedOwner",
+                       "members": ["public static void initialize();"]}],
+        }],
+    }
+    messages = scoped_java_member_messages([
+        {"role": "system", "content": "Full project evidence"},
+        {"role": "user", "content": json.dumps(payload)},
+    ], frame)
+    scoped = json.loads(messages[-1]["content"])
+    assert scoped["declared_member_api"] == [members[1]]
+    assert scoped["source_platform_record"] == payload["source_platform_record"]
+    assert scoped["inspected_target_api"]["target_api"] == frame["host_inspected_source_api"]
+    assert scoped["materialized_prerequisite_api"] == payload["materialized_prerequisite_api"]
+
+
+def test_recovery_retains_source_evidence_without_duplicate_api_catalogues():
+    import json
+    from minecraft_mod_ai.host_java_member_escalation import (
+        recover_complete_source_member,
+    )
+    class EvidenceRouter:
+        def __init__(self):
+            self.messages = None
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            self.messages = list(messages)
+            return {"implementation":
+                    'example.Registry.register(registry, "demo:entry", entry);'}
+    frame = _frame("resources_and_ui.assets[7]")
+    frame["host_source_record_payload"] = {"purpose": "Bind a typed record"}
+    payload = {
+        "host_signature": "private void linkSource()",
+        "source_platform_record": frame["host_source_record_payload"],
+        "source_platform_record_ref": frame["host_single_source_record"],
+        "response_source_frame": frame,
+        "inspected_target_api": {"target_api": frame["host_inspected_source_api"]},
+        "materialized_prerequisite_api": [],
+    }
+    router = EvidenceRouter()
+    recover_complete_source_member(
+        router, [{"role": "user", "content": json.dumps(payload)}],
+        data_name="source_reg", frame=frame, require_effect=True,
+        accepted_statements=[], diagnostic="source work still missing")
+    scoped = json.loads(router.messages[1]["content"])
+    tail = json.loads(router.messages[-1]["content"])
+    assert "inspected_target_api" in scoped
+    assert "inspected_native_apis" not in tail
+    assert "verified_prerequisite_apis" not in tail
+    assert tail["source_record_ref"] == frame["host_single_source_record"]

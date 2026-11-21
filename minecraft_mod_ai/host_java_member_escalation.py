@@ -115,9 +115,11 @@ def recover_complete_source_member(
             "immutable_signature": {
                 key: frame.get(key) for key in ("kind", "prefix", "suffix")},
             "source_record_ref": frame.get("host_single_source_record"),
-            "source_record": frame.get("host_source_record_payload"),
-            "inspected_native_apis": frame.get("host_inspected_source_api", ()),
-            "verified_prerequisite_apis": frame.get("host_verified_prerequisite_api", ()),
+            # Original record and inspected/materialized API declarations are
+            # already present in scoped_java_member_messages above. Sending
+            # them a second time doubled the source-member prompt and forced
+            # the 9B coder to attend to unrelated declarations rather than
+            # the exact owned source responsibility.
             # These partial statements did not complete the assigned source
             # work. Echoing them as 'accepted' made the small coder repeat
             # unconnected program actions rather than author the producer.
@@ -197,6 +199,64 @@ def recover_complete_source_member(
     return frame["prefix"] + response["implementation"] + frame["suffix"]
 
 
+def _unwrap_exact_source_member(raw: Any, frame: Mapping[str, Any]) -> Any:
+    """Canonicalize only an AST-identical host signature emitted as a body.
+
+    Some small coders repeat the supplied method declaration even with a
+    body-only response schema. Accept the *interior* only if the one declared
+    Java method has the exact host-owned signature and no sibling declarations
+    or other tokens. A single stray closing brace may also be removed, but
+    only when the resulting AST proves the same exact signature. Never guess
+    or repair the semantics of the implementation itself.
+    """
+    if not isinstance(raw, Mapping) or frame.get("kind") != "method":
+        return raw
+    body = raw.get("implementation")
+    prefix, suffix = frame.get("prefix"), frame.get("suffix")
+    if not (isinstance(body, str) and isinstance(prefix, str)
+            and isinstance(suffix, str)):
+        return raw
+
+    from .java_region_parser import JavaRegionParseError, _parse, _text
+    import re
+
+    def sole_member(source):
+        parsed, tree = _parse("class MmmMemberFrame {\n" + source + "\n}")
+        classes = [node for node in tree.named_children
+                   if node.type == "class_declaration"]
+        if len(classes) != 1:
+            return None
+        content = classes[0].child_by_field_name("body")
+        members = [node for node in content.named_children
+                   if node.type not in {"line_comment", "block_comment"}]
+        if len(members) != 1 or members[0].type != "method_declaration":
+            return None
+        implementation = members[0].child_by_field_name("body")
+        if implementation is None:
+            return None
+        head = parsed[members[0].start_byte:implementation.start_byte].decode("utf-8")
+        return re.sub(r"\s+", "", head), _text(parsed, implementation)[1:-1]
+
+    try:
+        expected = sole_member(prefix + suffix)
+    except JavaRegionParseError:
+        return raw
+    if expected is None:
+        return raw
+    value = body.strip()
+    alternatives = [value]
+    if value.endswith("}"):
+        alternatives.append(value[:-1].rstrip())
+    for candidate in alternatives:
+        try:
+            member = sole_member(candidate)
+        except JavaRegionParseError:
+            continue
+        if member is not None and member[0] == expected[0]:
+            return {**raw, "implementation": member[1]}
+    return raw
+
+
 def validate_complete_source_member(raw: Any, frame: Mapping[str, Any],
                                     require_effect: bool) -> dict[str, str]:
     """Validate a member on BOTH first publication and checkpoint replay."""
@@ -211,6 +271,7 @@ def validate_complete_source_member(raw: Any, frame: Mapping[str, Any],
     )
 
     response = _validate_native_arguments(raw, _MEMBER_SCHEMA)
+    response = _unwrap_exact_source_member(response, frame)
     body = response["implementation"]
     source = frame["prefix"] + body + frame["suffix"]
     validate_generated_java_source(source, frame, frame["prefix"], frame["suffix"])
