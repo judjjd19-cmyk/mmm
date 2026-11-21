@@ -226,9 +226,21 @@ def run_offline_production_preflight(
                     command, cwd=root, capture_output=True, text=True,
                     encoding="utf-8", errors="replace",
                     timeout=timeout_seconds, check=False,
-                    env={**os.environ, "PYTHONUTF8": "1",
-                         "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
-                         "PYTEST_ADDOPTS": ""},
+                    env={
+                        **os.environ,
+                        "PYTHONUTF8": "1",
+                        "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
+                        "PYTEST_ADDOPTS": "",
+                        # Offline pytest must never restore or publish real
+                        # Colab/production model decisions. A shared state
+                        # cache can cause test order to rewrite player scope:
+                        # two tests with identical requests legitimately mock
+                        # opposite model answers. Give each batch a disposable
+                        # sandbox; individual tests also isolate their own
+                        # semantic journals when testing conflicting choices.
+                        "MMM_CONSTRUCTION_BEHAVIOR_CACHE_ROOT": str(
+                            Path(reports_dir) / "behavior-cache" / str(number)),
+                    },
                 )
             except subprocess.TimeoutExpired as exc:
                 raise RuntimeError(

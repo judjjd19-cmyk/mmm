@@ -16,6 +16,22 @@ from minecraft_mod_ai.construction_behavior_state import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _isolate_state_owner_decision_cache(monkeypatch, tmp_path):
+    """Each test owns its semantic decision journal, even inside Colab.
+
+    The offline preflight inherits MMM_COLAB_SETUP_RECEIPT. Without a
+    per-case root, a preceding same_shared_scope test publishes a decision
+    that the next independent_player_scope test replays for identical
+    requirements. Keep real cache/replay behavior *within* a test, but never
+    let another test's model answer determine this one's player ownership.
+    """
+    monkeypatch.setenv(
+        "MMM_CONSTRUCTION_BEHAVIOR_CACHE_ROOT",
+        str(tmp_path / "state-owner-decisions"),
+    )
+
+
 def _variable(name, owner):
     return {"name": name, "owner": owner, "type": "string", "unit": "phase",
             "default": "ready", "domain": "ready|paused"}
@@ -708,3 +724,40 @@ def test_inspected_world_tick_supersedes_unverified_owner_guess(monkeypatch):
         "owner"] == "world"
     assert corrected.request_scope["cross_scope_dataflow_decisions"]["current_phase"][
         "resolution"] == "same_shared_scope"
+
+
+def test_cross_scope_decision_cache_replays_only_within_its_own_test():
+    """A fresh test cache is isolated, but same-input replay still works."""
+    from dataclasses import replace
+    from minecraft_mod_ai.construction_scope_join import (
+        reconcile_cross_scope_state_dependencies,
+    )
+
+    source = _plan([_variable("current_phase", "player"), _variable("world_stock", "world")])
+    scope = copy.deepcopy(source.request_scope)
+    scope["behavior_requirements"][0]["state_reads"] = ["current_phase"]
+    scope["behavior_requirements"][0]["state_writes"] = ["world_stock"]
+    original = replace(source, request_scope=scope)
+
+    class First:
+        calls = 0
+
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            self.calls += 1
+            assert data_name == "resolve_cross_scope_dataflow"
+            return {"resolution": "independent_player_scope"}
+
+    initial = First()
+    first = reconcile_cross_scope_state_dependencies(initial, original)
+    assert initial.calls == 1
+    assert first.structured_sections == original.structured_sections
+    assert first.request_scope["cross_scope_dataflow_decisions"]["current_phase"][
+        "resolution"] == "independent_player_scope"
+
+    class NoSecondInference:
+        def generate_structured_data(self, *args, **kwargs):
+            raise AssertionError("same source ownership must replay its accepted journal")
+
+    replayed = reconcile_cross_scope_state_dependencies(NoSecondInference(), original)
+    assert replayed.structured_sections == first.structured_sections
+    assert replayed.request_scope == first.request_scope

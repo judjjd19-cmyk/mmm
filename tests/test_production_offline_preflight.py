@@ -222,3 +222,39 @@ def test_last_batch_failure_never_gets_green_receipt(tmp_path, capsys):
     assert "batch=3/3" in str(err.value)
     assert "test_case_22" in str(err.value)
     assert "batch_pass=2/3" in capsys.readouterr().out
+
+
+def test_offline_pytest_never_reuses_live_colab_decision_cache(tmp_path, monkeypatch):
+    """Mandatory batches must not read/write production semantic decisions."""
+    root = _fixture_repo(tmp_path)
+    paths = ["tests/test_real.py"]
+    for index in range(8):
+        path = root / "tests" / f"test_cache_isolation_{index}.py"
+        path.write_text(f"def test_case():\n    assert {index} >= 0\n", encoding="utf-8")
+        paths.append(path.relative_to(root).as_posix())
+
+    production_cache = tmp_path / "real-production-checkpoints"
+    monkeypatch.setenv("MMM_CONSTRUCTION_BEHAVIOR_CACHE_ROOT", str(production_cache))
+    monkeypatch.setenv("MMM_COLAB_SETUP_RECEIPT", "pre-existing-runtime")
+    observed = []
+
+    def fake_run(command, **kwargs):
+        isolated = Path(kwargs["env"]["MMM_CONSTRUCTION_BEHAVIOR_CACHE_ROOT"])
+        assert isolated != production_cache
+        assert isolated.is_absolute()
+        observed.append(isolated)
+        Path(command[command.index("--junitxml") + 1]).write_text(
+            '<testsuites><testsuite tests="1"><testcase name="verified"/></testsuite></testsuites>',
+            encoding="utf-8",
+        )
+        return subprocess.CompletedProcess(command, 0, ".", "")
+
+    monkeypatch.setattr("tools.production_offline_preflight.subprocess.run", fake_run)
+    run_offline_production_preflight(
+        root, test_paths=tuple(paths), timeout_seconds=30,
+    )
+    assert len(observed) == 2
+    assert observed[0] != observed[1]
+    assert not production_cache.exists()
+    # The temporary JUnit directory also owns and cleans the test caches.
+    assert all(not cache.exists() for cache in observed)
