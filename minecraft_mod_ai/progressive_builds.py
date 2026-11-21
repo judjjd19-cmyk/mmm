@@ -71,6 +71,61 @@ def _has_accepted_runtime_feature(
     return False
 
 
+def select_first_native_feature(
+    nodes: Sequence[object], task_states: Mapping[str, str],
+) -> str | None:
+    """Select one *ready* native feature for a single early build barrier.
+
+    A native deterministic producer can generate real gameplay without waiting
+    for an unrelated long model authoring call. This is only a cold-start
+    preference: once this one task finishes, the normal parallel scheduler
+    resumes. Never select research notes, sidecars, model-backed ArtifactGraph
+    tasks, or tasks with missing prerequisites.
+    """
+    eligible: list[tuple[int, str]] = []
+    stage_priority = {"content": 0, "system": 1, "host": 2, "entity": 3}
+    for node in nodes:
+        payload = getattr(node, "payload", None)
+        if not isinstance(payload, Mapping) or payload.get("kind") != "module-shard":
+            continue
+        node_id = getattr(node, "node_id", None)
+        if not isinstance(node_id, str) or task_states.get(node_id) != "pending":
+            continue
+        if getattr(node, "resource_class", None) != "cpu_io":
+            continue
+        stage = payload.get("generation_stage")
+        if stage not in stage_priority:
+            continue
+        dependencies = getattr(node, "dependencies", ())
+        if not isinstance(dependencies, (list, tuple)):
+            continue
+        if any(task_states.get(dep) not in {"succeeded", "completed"}
+               for dep in dependencies):
+            continue
+        members = payload.get("members")
+        routes = payload.get("production_routes")
+        if not isinstance(members, list) or not members:
+            continue
+        if not isinstance(routes, list) or len(routes) != len(members):
+            continue
+        member_ids = {
+            m.get("module_id") for m in members
+            if isinstance(m, Mapping)
+            and isinstance(m.get("module_id"), str)
+            and m.get("kind") != "integration"
+        }
+        if len(member_ids) != len(members):
+            continue
+        route_ids = {
+            route.get("module_id") for route in routes
+            if isinstance(route, Mapping) and route.get("owner") == "native_host"
+        }
+        if route_ids != member_ids:
+            continue
+        eligible.append((stage_priority[stage], node_id))
+    return min(eligible)[1] if eligible else None
+
+
 def progressive_persistent_directory(
     output_root: Path, run_name: str, graph_hash: str,
 ) -> Path:
