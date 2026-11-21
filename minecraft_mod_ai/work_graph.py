@@ -1009,11 +1009,34 @@ def run_named_checkpoint(ledger: DurableWorkLedger, checkpoint_id: str, *, stage
         raise
 
 def _content_node_is_cpu_safe(payload: dict[str, Any]) -> bool:
+    """Only reviewed native routes are CPU-only.
+
+    ArtifactGraph may invoke the coder even for a simple item/block owner.
+    Module kind alone cannot grant a GPU-independent scheduler lane.
+    Unknown/incomplete routing evidence is assigned to the guarded LLM lane.
+    """
     members = payload.get('members')
-    if not isinstance(members, list):
-        return True
+    routes = payload.get('production_routes')
+    if not isinstance(members, list) or not members:
+        return False
+    if not isinstance(routes, list) or len(routes) != len(members):
+        return False
+    owner_by_id: dict[str, str] = {}
+    for route in routes:
+        if not isinstance(route, dict):
+            return False
+        module_id = route.get('module_id')
+        owner = route.get('owner')
+        if not isinstance(module_id, str) or not module_id or module_id in owner_by_id:
+            return False
+        if owner not in {'native_host', 'artifact_graph'}:
+            return False
+        owner_by_id[module_id] = owner
     for member in members:
         if not isinstance(member, dict):
+            return False
+        module_id = member.get('module_id')
+        if not isinstance(module_id, str) or owner_by_id.get(module_id) != 'native_host':
             return False
         if str(member.get('kind', '')) != 'integration':
             continue
