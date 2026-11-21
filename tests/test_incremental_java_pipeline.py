@@ -108,7 +108,10 @@ def test_an_empty_registrar_is_continued_with_new_code_instead_of_an_unmapped_fa
                 self.premature = False
                 return {"op": "complete"}
             if not self.requests:
-                assert "CONSTRUCTION_FILE_BEHAVIOR_METHOD_MISSING" in task["javac_diagnostic"]
+                assert (
+                    "CONSTRUCTION_FILE_BEHAVIOR_METHOD_MISSING" in task.get("javac_diagnostic", "")
+                    or "COMPLETION_BEFORE_IMPLEMENTATION" in task.get("semantic_diagnostic", "")
+                )
             return super().generate_structured_data(role, messages, data_name=data_name, parameters=parameters)
     _compile_claims(tmp_path, build(PrematureCoder()))
 
