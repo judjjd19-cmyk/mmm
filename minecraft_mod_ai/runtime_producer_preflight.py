@@ -87,6 +87,50 @@ def _checkpoint_replay(path, identity, expected_graph):
     return payload
 
 
+def _preflight_record_owner(
+    behavior: Mapping[str, Any], name: str, binding: Mapping | None,
+    source_records: Sequence[Mapping],
+) -> Mapping | None:
+    """Classify canonical data with the SAME source evidence as its compiler.
+
+    The normal creative-data resolver requires an original quoted policy to
+    admit newly *authored* design data. Existing approved typed values are
+    different: the compiler can already reuse an exact, checksum-bound value
+    even when the behavior has no quote. The DAG must bind that exact record
+    before the producer runs, rather than discovering the owner after the fact.
+    A native/writable/live value can never acquire static ownership here.
+    """
+    from .construction_behavior_state import _runtime_owned_state_reference
+    from .runtime_source_authority import (
+        original_source_mutates_named_value,
+        resolve_owned_design_data_resource,
+    )
+    from .source_runtime_values import (
+        _preexisting_source_value, requires_live_observer_binding,
+    )
+
+    if (name not in (behavior.get("runtime_state_writes") or ())
+            and not _runtime_owned_state_reference(name)
+            and not requires_live_observer_binding(binding)
+            and not original_source_mutates_named_value(behavior, name)):
+        canonical = _preexisting_source_value(
+            behavior, name, source_records, None, strict_provenance=True,
+        )
+        if canonical is not None:
+            ref = canonical["source_record_ref"]
+            matches = [
+                item for item in source_records
+                if isinstance(item, Mapping) and item.get("record_ref") == ref
+                and isinstance(item.get("record"), Mapping)
+            ]
+            if len(matches) != 1:
+                raise ValueError("SOURCE_PREFLIGHT_CANONICAL_RECORD_OWNER_AMBIGUOUS")
+            return matches[0]
+    return resolve_owned_design_data_resource(
+        behavior, name, binding, source_records,
+    )
+
+
 def _verify_producer_resource_owner(job: Mapping[str, Any], plan: Mapping[str, Any]) -> None:
     """Match the actual source receipt to the approved per-producer owner.
 
@@ -141,7 +185,6 @@ def preflight_source_runtime_producers(
     )
     from .first_pass_java_declarations import callback_parameter_metadata
     from .host_source_callback_values import partition_callback_runtime_reads
-    from .runtime_source_authority import resolve_owned_design_data_resource
     from .runtime_source_graph import RuntimeSourceWorkRequired
     from .source_runtime_values import plan_runtime_value, runtime_value_method
 
@@ -211,7 +254,7 @@ def preflight_source_runtime_producers(
             if binding is not None and not isinstance(binding, Mapping):
                 raise ValueError("SOURCE_PREFLIGHT_RUNTIME_BINDING_INVALID")
             owner = str(behavior.get("requirement_id") or "")
-            owned = resolve_owned_design_data_resource(
+            owned = _preflight_record_owner(
                 behavior, name, binding, source_records,
             )
             source_ref = ([owned["record_ref"]] if owned is not None else [])
