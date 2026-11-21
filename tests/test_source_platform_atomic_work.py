@@ -108,3 +108,26 @@ def test_source_work_budget_is_fail_closed_not_truncated():
     record = {"purpose": ";".join(f"do item-{index}" for index in range(34))}
     with pytest.raises(ValueError, match="SOURCE_PLATFORM_ATOMIC_WORK_BUDGET_EXCEEDED"):
         _atomic_source_spans(record)
+
+
+def test_source_job_assignment_does_not_hide_unmaterialized_content_discovery():
+    """A source bridge is not an asset/data/UI production receipt."""
+    from minecraft_mod_ai.authored_content_contract import content_request_catalog
+
+    row = {"kind": "registry", "purpose": "Produce source-owned data and a view",
+           "source_requirement_id": "req-generic"}
+    sections = {"resources_and_ui": {"specification": {"assets": [row]}}}
+    baseline = content_request_catalog(
+        sections, requested_prompt="Produce a source-owned feature",
+    )
+    routed = content_request_catalog(
+        sections, requested_prompt="Produce a source-owned feature",
+        source_platform_refs=frozenset({"resources_and_ui.assets"}),
+    )
+    normal = [item for item in baseline["requirements"]
+              if item.get("coverage_ref") == "resources_and_ui.assets"]
+    assigned_only = [item for item in routed["requirements"]
+                     if item.get("coverage_ref") == "resources_and_ui.assets"]
+    assert len(normal) == len(assigned_only) == 1
+    assert normal == assigned_only
+    assert assigned_only[0]["source_records"] == [row]
