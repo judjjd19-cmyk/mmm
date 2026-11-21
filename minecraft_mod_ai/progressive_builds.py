@@ -250,6 +250,8 @@ class ProgressiveBuildManager:
         print("PROGRESSIVE_BUILD_RESULT: " + json.dumps({
             "status": status, "index": receipt["index"],
             "jar_path": receipt.get("jar_path"),
+            "persistent_jar_path": receipt.get("persistent_jar_path"),
+            "persistent_status": receipt.get("persistent_status"),
             "error": receipt.get("error"),
             "runtime_verified": False,
         }, ensure_ascii=False), flush=True)
@@ -306,6 +308,10 @@ class ProgressiveBuildManager:
             finally:
                 print("PROGRESSIVE_BUILD_FINAL: " + json.dumps({
                     "best_jar": self.best_jar,
+                    "best_persistent_jar": next((
+                        str(row["persistent_jar_path"]) for row in reversed(self._receipts)
+                        if row.get("persistent_status") == "PASS"
+                    ), None),
                     "index_file": str(self.output_dir / "index.json"),
                     "candidate_count": len(self._receipts),
                     "runtime_verified": False,
