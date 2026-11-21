@@ -77,6 +77,85 @@ def inspected_source_record_apis(record: Mapping, symbols: Mapping, *,
     return selected[:12]
 
 
+def _top_level_clause_boundaries(purpose: str) -> tuple[int, ...]:
+    """Detect written clause/list boundaries without game-specific vocabulary.
+
+    Do not split quoted data, nested arguments, or isolated commas.
+    Source offsets, punctuation and ordering are kept intact.
+    """
+    import re
+
+    depth = 0
+    quote = None
+    escaped = False
+    semicolons = []
+    comma_groups = []
+    clause_commas = []
+    start = 0
+    for pos, char in enumerate(purpose):
+        if quote is not None:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == quote:
+                quote = None
+            continue
+        if char in ('"', "'"):
+            quote = char
+            continue
+        if char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth = max(0, depth - 1)
+        elif depth == 0:
+            if char == ",":
+                clause_commas.append(pos + 1)
+            elif char in ";\n":
+                semicolons.append(pos + 1)
+                comma_groups.append((start, pos + 1, tuple(clause_commas)))
+                clause_commas = []
+                start = pos + 1
+    comma_groups.append((start, len(purpose), tuple(clause_commas)))
+    boundaries = set(semicolons)
+    # List grammar, not domain vocabulary. A lone comma is not proof that
+    # a parameter list should become separate implementation jobs.
+    coordinator = re.compile(
+        r"^\s*(?:and|or|및|그리고|또는)\b", flags=re.IGNORECASE,
+    )
+    for start, end, commas in comma_groups:
+        if len(commas) >= 2 and coordinator.search(purpose[commas[-1]:end]):
+            boundaries.update(commas)
+    return tuple(sorted(pos for pos in boundaries if 0 < pos < len(purpose)))
+
+
+def _atomic_source_spans(record: Mapping) -> tuple[tuple[int, int], ...]:
+    """A lossless partition of one worksheet row into independent work slots."""
+    purpose = str(record.get("purpose") or "")
+    # Already materialized immutable values own one exact checksum-bound slot.
+    if not purpose.strip() or "source_value" in record:
+        return ((0, len(purpose)),)
+    points = (0, *_top_level_clause_boundaries(purpose), len(purpose))
+    spans = []
+    for left, right in zip(points, points[1:]):
+        if purpose[left:right].strip().strip(";,."):
+            spans.append((left, right))
+        elif spans:
+            first, _ = spans[-1]
+            spans[-1] = (first, right)
+    if not spans:
+        return ((0, len(purpose)),)
+    if spans[0][0] != 0:
+        spans[0] = (0, spans[0][1])
+    if spans[-1][1] != len(purpose):
+        spans[-1] = (spans[-1][0], len(purpose))
+    if len(spans) > 32:
+        raise ValueError("SOURCE_PLATFORM_ATOMIC_WORK_BUDGET_EXCEEDED")
+    if "".join(purpose[a:b] for a, b in spans) != purpose:
+        raise ValueError("SOURCE_PLATFORM_ATOMIC_SOURCE_COVERAGE_DRIFT")
+    return tuple(spans)
+
+
 def source_platform_units(encoded, *, side):
     if not encoded:
         return []
@@ -105,29 +184,47 @@ def source_platform_units(encoded, *, side):
             ensure_ascii=False, sort_keys=True, separators=(",", ":"),
             allow_nan=False,
         )
-        method = "linkSourceRecord" + hashlib.sha256(
-            canonical.encode("utf-8")).hexdigest()[:20]
-        units.append({
-            "kind": "method",
-            "name": method,
-            "source_platform_record_ref": name,
-            "source_platform_record": dict(record),
-            "purpose": (
-                "Implement the exact Java source/runtime integration obligation "
-                "described by this one source-owned worksheet record: "
-                + name + ". Record kind: " + str(record.get("kind") or "unspecified")
-                + ". ORIGINAL RECORD PURPOSE: "
-                + str(record.get("purpose") or "")
-                + ". This may be a registration, data/resource producer, "
-                "typed synchronization adapter, or presentation connection. "
-                "Use verified APIs and already materialized owners; produce "
-                "necessary source work rather than fabricating a missing API "
-                "or runtime datum. Never use a log, local-only temporary object, "
-                "unconnected helper, or placeholder as proof. Register required "
-                "callbacks in the feature initializer; execute changing-value "
-                "updates at their actual checked lifecycle boundary."
-            ),
-        })
+        spans = _atomic_source_spans(record)
+        original_purpose = str(record.get("purpose") or "")
+        parent_id = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:20]
+        for ordinal, (start, end) in enumerate(spans):
+            fragment = original_purpose[start:end]
+            responsibility = fragment.strip(" ,;\n")
+            unit_id = hashlib.sha256((
+                canonical + ":" + str(start) + ":" + str(end)
+            ).encode("utf-8")).hexdigest()[:20]
+            method = "linkSourceRecord" + (
+                parent_id if len(spans) == 1 else unit_id
+            )
+            atomic_ref = (
+                name if len(spans) == 1 else name + "#part" + str(ordinal)
+            )
+            units.append({
+                "kind": "method",
+                "name": method,
+                "source_platform_record_ref": name,
+                "source_platform_record": dict(record),
+                "source_platform_atomic": {
+                    "record_ref": name,
+                    "atomic_ref": atomic_ref,
+                    "index": ordinal,
+                    "count": len(spans),
+                    "start": start,
+                    "end": end,
+                    "source_text": fragment,
+                    "responsibility": responsibility,
+                },
+                "purpose": (
+                    "Implement the independent source/runtime obligation "
+                    + atomic_ref + ". Record kind: "
+                    + str(record.get("kind") or "unspecified")
+                    + ". EXACT ORIGINAL UNIT: " + responsibility
+                    + ". Use actual source-owned producers and inspected APIs; "
+                    "a log, detached temporary object or unrelated dispatcher "
+                    "does not fulfill this work. Preserve the original activation "
+                    "and each real output."
+                ),
+            })
     return units
 
 
@@ -215,6 +312,7 @@ def verify_source_platform_source(source, spec):
             invoked[_name(node, raw)] += 1
 
     proof = []
+    admitted_bodies = set()
     for unit in required:
         name = unit["name"]
         member = declarations.get(name, ())
@@ -226,6 +324,22 @@ def verify_source_platform_source(source, spec):
         if method_body is None or not _executable_effect(
                 _text(raw, method_body), source_connection=True):
             raise ValueError("SOURCE_PLATFORM_REQUIRED_MEMBER_NO_EFFECT: " + name)
+        # Different source obligations cannot be proved by identical cloned
+        # effects. Compare syntax-tree leaf tokens (excluding formatting).
+        pending = [method_body]
+        tokens = []
+        while pending:
+            current = pending.pop()
+            if current.children:
+                pending.extend(reversed(current.children))
+            elif current.type not in {"line_comment", "block_comment"}:
+                tokens.append((current.type, _text(raw, current)))
+        body_identity = (unit["source_platform_record_ref"], tuple(tokens))
+        if body_identity in admitted_bodies:
+            raise ValueError(
+                "SOURCE_PLATFORM_ATOMIC_EFFECT_DUPLICATED: "
+                + unit["source_platform_atomic"]["atomic_ref"])
+        admitted_bodies.add(body_identity)
         from .source_platform_data_compiler import _SOURCE_TABLE, _SOURCE_GETTER
         if _SOURCE_TABLE in _text(raw, method_body):
             # A "put" in a random map cannot prove this particular source
@@ -257,8 +371,14 @@ def verify_source_platform_source(source, spec):
                     not in _text(raw, reader[0])):
                 raise ValueError(
                     "SOURCE_PLATFORM_DATA_MATERIALIZATION_UNVERIFIED: " + name)
+        atom = unit["source_platform_atomic"]
         proof.append({
             "record_ref": unit["source_platform_record_ref"],
+            "atomic_ref": atom["atomic_ref"],
+            "source_start": atom["start"],
+            "source_end": atom["end"],
+            "source_sha256": hashlib.sha256(
+                atom["source_text"].encode("utf-8")).hexdigest(),
             "method": name,
             "source_present": True,
             "lifecycle_called": True,

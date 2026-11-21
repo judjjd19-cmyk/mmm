@@ -55,10 +55,20 @@ def test_bound_candidate_projects_all_owned_resource_rows_into_production(
     from minecraft_mod_ai.task_template_catalog import canonical_specification_input
 
     def content_discovery(*_args, request_catalog, **_kwargs):
-        # Work assigned to a source producer doesn't need a second model turn
-        # to invent an entity, while the original feature still gets discovery.
+        # An assigned source glue job is NOT a content materialization receipt.
+        # Keep independently owned asset and UI discovery, with the original
+        # feature also present; a zero-identity result remains permissible.
         requirements = request_catalog["requirements"]
-        assert len(requirements) == 1 and requirements[0]["requirement_id"].startswith("request_")
+        assert len(requirements) == 3
+        assert sum(item["requirement_id"].startswith("request_")
+                   for item in requirements) == 1
+        by_concern = {item["coverage_ref"]: item for item in requirements
+                      if "coverage_ref" in item}
+        assert set(by_concern) == {
+            "resources_and_ui.assets", "resources_and_ui.displayed_state",
+        }
+        assert by_concern["resources_and_ui.assets"]["source_records"][0]["kind"] == "registry"
+        assert by_concern["resources_and_ui.displayed_state"]["source_records"][0]["state"]
         assert set(request_catalog["host_constraints"]) == {"data_resources", "registries"}
         return {"modules": [], "assets": [], "_implementation_facts": []}
 
