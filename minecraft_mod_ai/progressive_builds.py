@@ -94,6 +94,30 @@ def _is_sha256_ref(value: object) -> bool:
     )
 
 
+def _unaliased_file_within(raw: str | Path, directory: Path) -> Path:
+    """Reject symlink hops, including inside the designated artifact directory.
+
+    Calling resolve() before is_symlink() would silently erase evidence of a
+    symlink into the same output tree. Reject path aliases before opening bytes.
+    """
+    root = Path(directory).resolve()
+    lexical = Path(os.path.abspath(os.fspath(raw)))
+    try:
+        relative = lexical.relative_to(root)
+    except ValueError as exc:
+        raise ValueError("PROGRESSIVE_FILE_OUTSIDE_ALLOWED_DIRECTORY") from exc
+    if not relative.parts:
+        raise ValueError("PROGRESSIVE_FILE_NOT_REGULAR")
+    candidate = root
+    for part in relative.parts:
+        candidate = candidate / part
+        if candidate.is_symlink():
+            raise ValueError("PROGRESSIVE_FILE_SYMLINK")
+    if not candidate.is_file():
+        raise ValueError("PROGRESSIVE_FILE_NOT_REGULAR")
+    return candidate
+
+
 def _sha256(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as stream:
@@ -140,13 +164,7 @@ def _compile_candidate(
         raw = build.get("jar_path")
         if not isinstance(raw, str) or not raw:
             raise ValueError("PROGRESSIVE_JAR_MISSING")
-        jar = Path(raw).resolve()
-        try:
-            jar.relative_to(snapshot.resolve())
-        except ValueError as exc:
-            raise ValueError("PROGRESSIVE_JAR_OUTSIDE_SNAPSHOT") from exc
-        if not jar.is_file() or jar.is_symlink():
-            raise ValueError("PROGRESSIVE_JAR_NOT_REGULAR")
+        jar = _unaliased_file_within(raw, snapshot / "build" / "libs")
         with zipfile.ZipFile(jar) as archive:
             invalid = archive.testzip()
             if invalid:
@@ -275,20 +293,24 @@ class ProgressiveBuildManager:
                     continue
                 self._number = max(self._number, row["index"])
                 if row.get("status") == "BUILD_ONLY":
-                    path = Path(str(row.get("jar_path") or "")).resolve()
                     try:
-                        path.relative_to(self.output_dir)
-                    except ValueError:
+                        path = _unaliased_file_within(
+                            str(row.get("jar_path") or ""), self.output_dir / "jars",
+                        )
+                    except (ValueError, OSError):
                         continue
-                    if (not path.is_file() or path.is_symlink()
-                            or _sha256(path) != row.get("jar_sha256")):
+                    if _sha256(path) != row.get("jar_sha256"):
                         continue
                 self._receipts.append(row)
             if self._receipts:
                 last = self._receipts[-1]
                 nodes = last.get("completed_generation_nodes")
-                if isinstance(nodes, list) and all(isinstance(n, str) for n in nodes):
+                if (last.get("status") == "BUILD_ONLY" and isinstance(nodes, list)
+                        and all(isinstance(n, str) for n in nodes)):
                     self._last_offered = tuple(sorted(set(nodes)))
+                # A failed Gradle attempt cannot permanently exhaust the
+                # accepted feature prefix. Permit one retry on an explicit
+                # resume, but never retry it repeatedly inside one execution.
         except (OSError, ValueError, TypeError, UnicodeError):
             # Untrusted/stale receipts are not accepted as valid JAR evidence.
             self._receipts = []
