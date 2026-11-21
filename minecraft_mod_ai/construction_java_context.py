@@ -257,6 +257,22 @@ def scoped_java_member_messages(
         return _direct_view(messages, frame, current)
 
     task = {key: current[key] for key in _CURRENT_MEMBER_FIELDS if key in current}
+    if frame.get("host_single_source_record"):
+        # A standalone source record must produce its OWN materialized
+        # registration/data connection. Sibling behavior registrars are
+        # lifecycle dispatchers, not producers for this worksheet record.
+        # Advertising them as callable declarations taught the small coder to
+        # echo registerBehavior* in place of the missing source operation.
+        # Keep the immutable current member signature and exact producer
+        # evidence; unrelated behavior helpers remain in the host compiler.
+        signature = str(task.get("host_signature") or "")
+        source_members = task.get("declared_member_api")
+        if isinstance(source_members, list):
+            task["declared_member_api"] = [
+                item for item in source_members
+                if isinstance(item, Mapping)
+                and str(item.get("signature") or "") == signature
+            ]
     # Only a behavior-owned member has an explicit state allowlist. A
     # supporting member without one must not silently lose its permitted API.
     bounded_state = isinstance(current.get("assigned_behavior"), Mapping)
