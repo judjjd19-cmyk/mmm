@@ -87,11 +87,17 @@ def recover_complete_source_member(
     valid-but-irrelevant sequence. The same source and ABI validators run
     *before* journaling the new body. Failed recovery is not a receipt.
     """
-    from .java_authoring_prompt import java_body_messages
+    from .construction_java_context import scoped_java_member_messages
     from .construction_journal import JournaledConstructionRouter
+    from .structured_output import StructuredOutputValidationError
 
+    # Recovery is still a host-owned member, even when the original feature
+    # used host_java_authoring=False. java_body_messages returns the ENTIRE
+    # project inventory in that mode. Production logs showed a 64K-character
+    # unrelated declaration payload that overwhelmed the one-record recovery.
+    # Use the same exact one-member projection as the atomic author instead.
     prompt = [
-        *java_body_messages(messages, frame, focus=True),
+        *scoped_java_member_messages(messages, frame),
         {"role": "system", "content": (
             "The atomic statement author could not complete this one method. "
             "Use the alternate COMPLETE-BODY transport, with exactly one JSON "
@@ -112,7 +118,10 @@ def recover_complete_source_member(
             "source_record": frame.get("host_source_record_payload"),
             "inspected_native_apis": frame.get("host_inspected_source_api", ()),
             "verified_prerequisite_apis": frame.get("host_verified_prerequisite_api", ()),
-            "accepted_partial_statements": list(accepted_statements),
+            # These partial statements did not complete the assigned source
+            # work. Echoing them as 'accepted' made the small coder repeat
+            # unconnected program actions rather than author the producer.
+            "incomplete_atomic_statement_count": len(accepted_statements),
             "rejected_atomic_diagnostic": diagnostic,
             "requires_external_effect": require_effect,
         }, ensure_ascii=False, default=str)},
@@ -121,14 +130,70 @@ def recover_complete_source_member(
     def validate(raw):
         return validate_complete_source_member(raw, frame, require_effect)
 
+    def infer(base_router):
+        # A failed whole-member body must not end the entire artifact graph
+        # when the same exact source obligation can be corrected. Corrections
+        # are bounded and evaluated against the original immutable source
+        # record, inspected native ABI and source-state ownership every time.
+        # No intermediate candidate enters the construction journal.
+        rejected = set()
+        correction = None
+        for attempt in range(3):
+            focused = list(prompt)
+            if correction is not None:
+                focused += [
+                    {"role": "system", "content": (
+                        "The previous COMPLETE body failed an independent "
+                        "source/ABI/effect validator. Replace that body with "
+                        "a new implementation for the SAME source record, "
+                        "not a wrapper around the rejected code. An unverified "
+                        "producer or API is still missing source work, not "
+                        "permission to emit a no-op. All prior contracts remain."
+                    )},
+                    {"role": "user", "content": json.dumps(
+                        correction, ensure_ascii=False, sort_keys=True)},
+                ]
+            raw = base_router.generate_structured_data(
+                "coder", focused,
+                data_name=data_name + "_complete_member_recovery_" + str(attempt),
+                parameters=_MEMBER_SCHEMA,
+            )
+            try:
+                value = validate(raw)
+            except (ValueError, StructuredOutputValidationError) as exc:
+                previous = (raw.get("implementation")
+                            if isinstance(raw, Mapping) else None)
+                if not isinstance(previous, str):
+                    previous = ""
+                if previous in rejected:
+                    raise ValueError(
+                        "SOURCE_MEMBER_RECOVERY_NO_PROGRESS: repeated "
+                        "invalid complete body for " +
+                        str(frame.get("host_single_source_record") or data_name)
+                    ) from exc
+                rejected.add(previous)
+                correction = {
+                    "validation_error": str(exc),
+                    "rejected_complete_body": previous[:4000],
+                    "source_record_ref": frame.get("host_single_source_record"),
+                    "attempt": attempt + 1,
+                }
+                if attempt == 2:
+                    raise ValueError(
+                        "SOURCE_MEMBER_PRODUCER_UNRESOLVED: "
+                        + str(frame.get("host_single_source_record") or data_name)
+                        + "; last_validator=" + str(exc)
+                    ) from exc
+                continue
+            return raw, value
+        raise AssertionError("unreachable: bounded member inference")
+
     if isinstance(router, JournaledConstructionRouter):
         response = router.generate_validated_structured_data(
             "coder", prompt, data_name=data_name + "_complete_member_recovery",
-            parameters=_MEMBER_SCHEMA, validate=validate)
+            parameters=_MEMBER_SCHEMA, validate=validate, infer=infer)
     else:
-        response = validate(router.generate_structured_data(
-            "coder", prompt, data_name=data_name + "_complete_member_recovery",
-            parameters=_MEMBER_SCHEMA))
+        _raw, response = infer(router)
     return frame["prefix"] + response["implementation"] + frame["suffix"]
 
 
