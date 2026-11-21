@@ -1885,6 +1885,7 @@ class CompleteProductionOrchestrator:
             _has_accepted_runtime_feature,
             progressive_builds_enabled,
             progressive_persistent_directory,
+            select_first_native_feature,
         )
 
         persistent_output = getattr(self, "_persistent_artifact_root", None)
@@ -2445,6 +2446,8 @@ class CompleteProductionOrchestrator:
         # unrelated generation node fails. A feature batch may be small enough
         # that only one generation node exists.
         progressive_pending_nodes: tuple[str, ...] = ()
+        cold_start_claimed = False
+        cold_start_node_id: str | None = None
 
         def completed_generation_nodes() -> tuple[str, ...]:
             return tuple(sorted(generation_completed_ids))
@@ -2547,6 +2550,8 @@ class CompleteProductionOrchestrator:
                         generation_completed_ids.add(node_id)
                     else:
                         generation_completed_ids.discard(node_id)
+                if cold_start_node_id is not None and cold_start_node_id in done_ids:
+                    cold_start_node_id = None
 
                 # When a completed feature is waiting for a JAR, pause only
                 # NEW generation admissions. Already-running independent work
@@ -2577,7 +2582,53 @@ class CompleteProductionOrchestrator:
                         print("PROGRESSIVE_BUILD_UNAVAILABLE: "
                               f"{type(exc).__name__}: {exc}", flush=True)
 
-                if generation_stages and not progressive_drain:
+                # On a new build-only run, give one independently ready native
+                # feature a short exclusive head start. Without this barrier an
+                # unrelated long LLM job might be in flight when the first
+                # useful feature finishes and delay its stable JAR snapshot.
+                # The scheduler still performs normal dependency/lease/lane
+                # admission; all other work runs concurrently afterwards.
+                if (
+                    progressive_builds is not None
+                    and not cold_start_claimed
+                    and not node_futures
+                    and not has_completed_module(completed_generation_nodes())
+                    and progressive_builds.best_jar is None
+                ):
+                    candidate_ids = {
+                        dep for node in generation_nodes
+                        for dep in node.dependencies
+                    } | {node.node_id for node in generation_nodes}
+                    task_states = {
+                        node_id: str(ledger.task(node_id)["state"])
+                        for node_id in candidate_ids
+                    }
+                    selected_id = select_first_native_feature(
+                        generation_nodes, task_states,
+                    )
+                    if selected_id is not None:
+                        claimed = scheduler_safety.claim_orchestrator_ready(
+                            ledger,
+                            stages=generation_stages,
+                            lease_seconds=lease_seconds,
+                            candidate_node_ids=(selected_id,),
+                        )
+                        if claimed is not None:
+                            if str(claimed["node_id"]) != selected_id:
+                                raise CompleteProductionError(
+                                    "PROGRESSIVE_COLD_START_CLAIM_MISMATCH"
+                                )
+                            node_futures[selected_id] = dispatch_node(
+                                node_by_id[selected_id]
+                            )
+                            cold_start_claimed = True
+                            cold_start_node_id = selected_id
+                            print(
+                                "PROGRESSIVE_FIRST_FEATURE: " + selected_id,
+                                flush=True,
+                            )
+
+                if generation_stages and not progressive_drain and cold_start_node_id is None:
                     while True:
                         claimed = ledger.claim_ready(
                             worker_id='mmm-orchestrator',
