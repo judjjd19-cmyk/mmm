@@ -309,8 +309,10 @@ class ProgressiveBuildManager:
                 print("PROGRESSIVE_BUILD_FINAL: " + json.dumps({
                     "best_jar": self.best_jar,
                     "best_persistent_jar": next((
-                        str(row["persistent_jar_path"]) for row in reversed(self._receipts)
+                        row.get("persistent_jar_path") for row in reversed(self._receipts)
                         if row.get("persistent_status") == "PASS"
+                        and isinstance(row.get("persistent_jar_path"), str)
+                        and row.get("persistent_jar_path")
                     ), None),
                     "index_file": str(self.output_dir / "index.json"),
                     "candidate_count": len(self._receipts),
