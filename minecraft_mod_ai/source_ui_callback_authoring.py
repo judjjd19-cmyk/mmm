@@ -44,8 +44,19 @@ def validated_source_ui_callbacks(bindings, *, default_package):
 
 
 def _independent_occurrence(original, callback):
-    return bool(occurrence_family(original)
-                or (original.get("event_binding") and original["event_binding"] != callback["event_id"]))
+    # A user-described, distinct UI interaction cannot replace a world
+    # trigger merely because the occurrence classifier has no category for
+    # that particular event (for example periodic clock boundaries).
+    original_trigger = str(original.get("trigger") or "").strip()
+    selected_trigger = str(callback.get("trigger") or "").strip()
+    return bool(
+        occurrence_family(original)
+        or (original.get("event_binding")
+            and original["event_binding"] != callback["event_id"])
+        or (original_trigger and selected_trigger
+            and original_trigger != selected_trigger
+            and ui_record_is_distinct(original, callback["source_ui_record"]))
+    )
 
 
 def _independent_state_reads(bindings, callback):

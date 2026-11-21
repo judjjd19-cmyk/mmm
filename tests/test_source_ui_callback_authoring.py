@@ -300,3 +300,29 @@ public class Harness {
  }
 }'''.replace("FIRST", callbacks[0]["action_id"]).replace("SECOND", callbacks[1]["action_id"])
     compile_run(tmp_path, files, "test.Harness")
+
+
+def test_source_owned_runtime_verifier_matches_extra_independent_ui_behavior_set():
+    from minecraft_mod_ai.construction_host_source import (
+        _runtime_value_verification_behaviors,
+    )
+    from minecraft_mod_ai.source_runtime_values import normalize_runtime_value_manifest
+    spec, _, _ = callback_spec()
+    spec["bindings"]["request_feature_entrypoint"] = True
+    original = [{
+        "behavior_id": "world-cycle", "intent": "Update state",
+        "trigger": "World time crosses a seasonal boundary",
+        "effects": "Advance season", "runtime_state_reads": ["season_table"],
+    }]
+    rows = _runtime_value_verification_behaviors(
+        spec, original, package="test",
+    )
+    assert len(rows) == 2
+    assert rows[0] == original[0]
+    assert rows[1]["trigger"] == "Player confirms operation"
+    assert rows[1].get("runtime_state_reads", []) == []
+    manifest = {rows[0]["behavior_id"]: ["season_table"],
+                rows[1]["behavior_id"]: []}
+    assert normalize_runtime_value_manifest(manifest, rows) == manifest
+    with pytest.raises(ValueError, match="MANIFEST_BEHAVIOR_DRIFT"):
+        normalize_runtime_value_manifest(manifest, original)

@@ -330,3 +330,23 @@ def test_source_data_candidate_replay_preserves_exact_host_producer_receipts():
     ])}
     with pytest.raises(ValueError, match="SOURCE_DATA_CANDIDATE_RECEIPT_UNVERIFIED"):
         load_candidate(forged, {}, True)
+
+
+def test_source_owned_candidate_never_replays_without_work_graph_and_preflight():
+    from minecraft_mod_ai.incremental_java_pipeline import (
+        candidate_data, load_candidate,
+    )
+    state = {"engine": "host_members",
+             "required_runtime_value_producers": {"one": []}}
+    pending = candidate_data("class JavaOwner {}", "compile diagnostic", state)
+    restored = {}
+    assert load_candidate(
+        pending, restored, True, source_owned_expected=True,
+    ) == {}
+    assert restored.get("required_runtime_value_producers") is None
+    assert restored.get("engine") == "host_members"
+    altered = dict(pending)
+    altered["runtime_producer_preflight_json"] = "{}"
+    assert load_candidate(
+        altered, {}, True, source_owned_expected=True,
+    ) == {}

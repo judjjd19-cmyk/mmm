@@ -30,6 +30,30 @@ def _repair_runtime_bindings(spec, receipts):
         "runtime_state_bindings_json") or "{}"), receipts)
 
 
+def _runtime_value_verification_behaviors(spec, behaviors, *, package):
+    """Reproduce the member writer's independent UI jobs for every proof path.
+
+    Source-owned callback authoring extends the behavior set before it stamps
+    producer manifests. The compiler, candidate replay and final checkpoint
+    must validate against that SAME deterministic source-owned set, not only
+    the original world behaviors passed to the outer construction method.
+    """
+    rows = [dict(row) for row in behaviors]
+    bindings = spec.get("bindings") or {}
+    if (not bindings.get("request_feature_entrypoint")
+            or not bindings.get("source_ui_callbacks_json")):
+        return rows
+    from .source_ui_callback_authoring import source_owned_ui_work
+
+    _, additional = source_owned_ui_work(
+        bindings, rows, default_package=package,
+    )
+    ids = [row.get("behavior_id") for row in [*rows, *additional]]
+    if len(ids) != len(set(ids)):
+        raise ValueError("SOURCE_RUNTIME_VALUE_UI_BEHAVIOR_ID_COLLISION")
+    return [*rows, *additional]
+
+
 def _build_host_java_prompt(router, spec: dict, context: dict, *,
                             package: str, name: str, owner: str,
                             behaviors, source_context):
@@ -112,6 +136,9 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
     root = Path(context["project_root"]).resolve()
     if not root.is_dir():
         raise HostJavaConstructionError("JAVA_HOST_WORKSPACE_NOT_FOUND")
+    runtime_value_behaviors = _runtime_value_verification_behaviors(
+        spec, behaviors, package=package,
+    )
 
     # A requested feature is new implementation work. Do not ask a capability
     # picker to prove that its state, event or original source method already
@@ -212,7 +239,7 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                         "required_manifest" not in materialized_proof):
                     raise ValueError("SOURCE_RUNTIME_VALUE_CHECKPOINT_PROOF_MISSING")
                 saved_data_proof = verify_materialized_runtime_values(
-                    saved["source"], behaviors,
+                    saved["source"], runtime_value_behaviors,
                     required_manifest=materialized_proof["required_manifest"],
                     required_plans=required_plans,
                     derived_plans=derived_plans)
@@ -337,7 +364,10 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                 # never trusted to own real mutations on resume. Reconstruct
                 # the checked calls and receipt together, not separately.
                 pending = {}
-            pending = load_candidate(pending, incremental_state, direct_feature)
+            pending = load_candidate(
+                pending, incremental_state, direct_feature,
+                source_owned_expected=bool(context.get("host_source_owned")),
+            )
             if pending:
                 # A candidate is work in progress, never a successful receipt.
                 # Recheck it with the real compiler before any repair or return.
@@ -547,7 +577,7 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                                 "derived_runtime_source_plans", {}),
                         )
                     data_proof = verify_materialized_runtime_values(
-                        source, behavior_rows,
+                        source, runtime_value_behaviors,
                         required_manifest=incremental_state.get(
                             "required_runtime_value_producers"),
                         required_plans=data_plans,
