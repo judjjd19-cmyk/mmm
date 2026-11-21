@@ -410,6 +410,67 @@ class ProgressiveBuildTests(unittest.TestCase):
                 manager.close()
             self.assertEqual(inspected, [True])
 
+    def test_resume_failed_prefix_retries_on_new_manager_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            project = root / "project"
+            project.mkdir()
+            (project / "feature.java").write_text("compiled later", encoding="utf-8")
+            with patch.object(progressive_builds, "GradleRunner", _failed_runner):
+                first = progressive_builds.ProgressiveBuildManager(
+                    project_root=project, run_root=root, mod_id="testmod",
+                )
+                self.assertTrue(first.offer(("feature-a",)))
+                first.close()
+                self.assertFalse(first.best_jar)
+            with patch.object(progressive_builds, "GradleRunner", _fake_runner):
+                resumed = progressive_builds.ProgressiveBuildManager(
+                    project_root=project, run_root=root, mod_id="testmod",
+                )
+                self.assertEqual(resumed.last_offered, ())
+                self.assertTrue(resumed.offer(("feature-a",)))
+                self.assertFalse(resumed.offer(("feature-a",)))
+                resumed.close()
+            self.assertEqual(len(resumed._receipts), 2)
+            self.assertEqual(resumed._receipts[0]["status"], "FAILED")
+            self.assertEqual(resumed._receipts[1]["status"], "BUILD_ONLY")
+            self.assertTrue(Path(resumed.best_jar).is_file())
+
+    def test_symlink_alias_of_accepted_jar_is_not_resumed(self):
+        from minecraft_mod_ai.progressive_builds import _unaliased_file_within
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            saved = root / "progressive-builds" / "jars"
+            saved.mkdir(parents=True)
+            actual = saved / "real.jar"
+            actual.write_bytes(b"test")
+            aliased = saved / "alias.jar"
+            try:
+                aliased.symlink_to(actual)
+            except (OSError, NotImplementedError):
+                self.skipTest("Symlink creation unavailable")
+            with self.assertRaisesRegex(ValueError, "PROGRESSIVE_FILE_SYMLINK"):
+                _unaliased_file_within(aliased, saved)
+            (root / "project").mkdir()
+            index = root / "progressive-builds" / "index.json"
+            index.write_text(json.dumps({
+                "schema": "mmm/progressive-build-index-v1",
+                "latest_verified_build_only_jar": str(aliased),
+                "candidates": [{
+                    "index": 1,
+                    "status": "BUILD_ONLY",
+                    "jar_path": str(aliased),
+                    "jar_sha256": hashlib.sha256(actual.read_bytes()).hexdigest(),
+                    "completed_generation_nodes": ["feature-a"],
+                }],
+            }), encoding="utf-8")
+            manager = progressive_builds.ProgressiveBuildManager(
+                project_root=root / "project", run_root=root, mod_id="testmod",
+            )
+            self.assertIsNone(manager.best_jar)
+            self.assertEqual(manager.last_offered, ())
+            manager.close()
+
     def test_mode_respects_explicit_off_and_colab_default(self):
         with patch.dict(os.environ, {"MMM_COLAB_SETUP_RECEIPT": "yes"}, clear=True):
             self.assertTrue(progressive_builds.progressive_builds_enabled())
