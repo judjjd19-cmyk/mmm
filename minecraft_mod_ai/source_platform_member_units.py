@@ -258,14 +258,30 @@ def verify_source_platform_source(source, spec):
     from .host_java_statement_author import _executable_effect
 
     bindings = spec.get("bindings") or {}
+    side = str(spec.get("side") or "").upper()
     if (not isinstance(bindings, Mapping)
-            or str(spec.get("side") or "").upper() != "COMMON"
+            or side not in {"COMMON", "CLIENT"}
             or not bindings.get("request_feature_entrypoint")
             or not bindings.get("source_platform_records_json")):
         return None
     required = source_platform_units(
-        bindings["source_platform_records_json"], side=spec["side"])
+        bindings["source_platform_records_json"], side=side)
     if not required:
+        return None
+    if side == "CLIENT" and any(
+            not (
+                unit["source_platform_record_ref"].startswith(
+                    "resources_and_ui.displayed_state[")
+                or (
+                    unit["source_platform_record_ref"].startswith(
+                        "resources_and_ui.assets[")
+                    and str(unit["source_platform_record"].get("kind") or "")
+                    .casefold().replace("-", "_").replace(" ", "_")
+                    in {"ui", "ui_contract", "screen_contract"}
+                )
+            ) for unit in required):
+        # A common/server data resource does not become a client rendering
+        # producer by rewriting the side of its canonical specification.
         return None
 
     raw, root = _parse(source)
@@ -281,7 +297,8 @@ def verify_source_platform_source(source, spec):
     for node in body.named_children:
         if node.type == "method_declaration":
             declarations[_name(node, raw)].append(node)
-    init = declarations.get("onInitialize", ())
+    init_name = "onInitializeClient" if side == "CLIENT" else "onInitialize"
+    init = declarations.get(init_name, ())
     if len(init) != 1:
         raise ValueError("SOURCE_PLATFORM_LIFECYCLE_REQUIRED")
     init_body = init[0].child_by_field_name("body")
@@ -321,12 +338,55 @@ def verify_source_platform_source(source, spec):
         if invoked[name] != 1:
             raise ValueError("SOURCE_PLATFORM_REQUIRED_MEMBER_NOT_CALLED: " + name)
         method_body = member[0].child_by_field_name("body")
-        if method_body is None or not _executable_effect(
-                _text(raw, method_body), source_connection=True):
+        effect_body = method_body
+        producer_owner = producer_method = None
+        # The new source-graph compiler builds a real typed producer before
+        # linking it from the host lifecycle. The link alone is NOT an effect:
+        # traverse its exact target, require the only unconditional statement
+        # to call the bound producer, and inspect that producer's body.
+        from .source_owned_producers import (
+            source_producer_owner, source_producer_method,
+        )
+        expected_owner = source_producer_owner(
+            unit["source_platform_record_ref"], unit["source_platform_record"])
+        expected_method = source_producer_method(unit["source_platform_atomic"])
+        nested = [
+            node for node in body.named_children
+            if node.type == "class_declaration"
+            and _name(node, raw) == expected_owner
+        ]
+        if nested:
+            if len(nested) != 1:
+                raise ValueError("SOURCE_PLATFORM_PRODUCER_OWNER_DUPLICATED: " + name)
+            link_statements = (method_body.named_children
+                               if method_body is not None else ())
+            if (len(link_statements) != 1
+                    or link_statements[0].type != "expression_statement"):
+                raise ValueError("SOURCE_PLATFORM_PRODUCER_LINK_INVALID: " + name)
+            invocations = [
+                child for child in link_statements[0].named_children
+                if child.type == "method_invocation"
+            ]
+            if len(invocations) != 1 or _text(raw, invocations[0]).replace(
+                    " ", "") != expected_owner + "." + expected_method + "()":
+                raise ValueError("SOURCE_PLATFORM_PRODUCER_LINK_INVALID: " + name)
+            nested_body = nested[0].child_by_field_name("body")
+            producers = [
+                node for node in nested_body.named_children
+                if node.type == "method_declaration"
+                and _name(node, raw) == expected_method
+            ] if nested_body is not None else []
+            if len(producers) != 1 or "static" not in _text(
+                    raw, producers[0]).split("void", 1)[0].split():
+                raise ValueError("SOURCE_PLATFORM_PRODUCER_METHOD_MISSING: " + name)
+            effect_body = producers[0].child_by_field_name("body")
+            producer_owner, producer_method = expected_owner, expected_method
+        if effect_body is None or not _executable_effect(
+                _text(raw, effect_body), source_connection=True):
             raise ValueError("SOURCE_PLATFORM_REQUIRED_MEMBER_NO_EFFECT: " + name)
         # Different source obligations cannot be proved by identical cloned
         # effects. Compare syntax-tree leaf tokens (excluding formatting).
-        pending = [method_body]
+        pending = [effect_body]
         tokens = []
         while pending:
             current = pending.pop()
@@ -383,6 +443,10 @@ def verify_source_platform_source(source, spec):
             "source_present": True,
             "lifecycle_called": True,
             "effect_structurally_present": True,
+            **({"producer_owner": producer_owner,
+                "producer_method": producer_method,
+                "producer_body_checked": True}
+               if producer_owner is not None else {}),
         })
     return {
         "schema_version": "mmm/source-platform-member-proof-v1",

@@ -631,12 +631,20 @@ def test_host_source_data_record_generates_real_java_reader_not_model_statements
     from minecraft_mod_ai.source_platform_member_units import verify_source_platform_source
     from minecraft_mod_ai.java_region_parser import _parse
 
-    data_ref = "resources_and_ui.assets[4]"
+    data_ref = "resources_and_ui.data_resources[4]"
+    payload = {"groups": ["first", "second"],
+               "members": {"first": ["example:thing"]}}
+    import hashlib
     source_row = {
         "kind": "registry",
         "purpose": "Ordered domain groups and value membership",
         "production_owner": "authoritative_registry_data",
         "source_requirement_id": "request_0001",
+        "source_value": payload,
+        "source_value_origin": "materialized_resource",
+        "source_value_sha256": hashlib.sha256(json.dumps(
+            payload, ensure_ascii=False, allow_nan=False,
+            separators=(",", ":")).encode("utf-8")).hexdigest(),
     }
 
     class DataRouter(RecordingJavaRouter):
@@ -708,12 +716,13 @@ def test_host_source_data_record_generates_real_java_reader_not_model_statements
     assert "java.util.Map.ofEntries" in source
     assert verify_source_platform_source(source, spec)["records"][0]["source_present"]
     corrupted = source.replace(
-        'this.__mmmSourceData.put("resources_and_ui.assets[4]"\x2c',
-        'this.__mmmSourceData.put("resources_and_ui.assets[0]"\x2c',
+        'this.__mmmSourceData.put("resources_and_ui.data_resources[4]"\x2c',
+        'this.__mmmSourceData.put("resources_and_ui.data_resources[0]"\x2c',
     )
     with pytest.raises(ValueError, match="SOURCE_PLATFORM_DATA_MATERIALIZATION_UNVERIFIED"):
         verify_source_platform_source(corrupted, spec)
-    assert sum(name.startswith("materialize_source_data_")
-               for name, _ in router.data_calls) >= 2
-    assert sum(name.startswith("select_source_producer_")
-               for name, _ in router.data_calls) == 1
+    # Checksum-backed resources must be host-lowered, never hallucinated by
+    # model selection or source-data creation from a prose-only asset label.
+    assert not any(name.startswith(("materialize_source_data_",
+                                   "select_source_producer_"))
+                   for name, _ in router.data_calls)

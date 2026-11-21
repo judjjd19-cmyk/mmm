@@ -1110,7 +1110,19 @@ def compose_first_pass_java(
     from .source_platform_member_units import required_source_platform_units
     # Source work is mandatory in both direct-source and host-member modes;
     # neither an LLM-chosen plan nor a repaired Java AST can drop these units.
-    units.extend(required_source_platform_units(spec, host_mode=host_mode))
+    source_units = required_source_platform_units(spec, host_mode=host_mode)
+    from .source_owned_producers import (
+        build_source_producer_units, source_producer_operations,
+    )
+    # Build the producer declarations BEFORE the one-line lifecycle links.
+    # Each native/live obligation receives a host-owned type and a separately
+    # compiled operation. No source span can be discharged by a guessed call
+    # to an undeclared sibling. Existing checksum-bound immutable data keeps
+    # its deterministic materialization path.
+    source_support_units = build_source_producer_units(source_units)
+    units.extend(source_support_units)
+    units.extend(source_units)
+    source_producer_methods = source_producer_operations(source_support_units)
     # Plan immutable source producers BEFORE any behavior-body generation.
     # A consumer must see a concrete reader ABI rather than inventing one.
     source_data_plans: dict[str, dict[str, Any]] = {}
@@ -1156,6 +1168,17 @@ def compose_first_pass_java(
                 "current_unit_purpose": unit["purpose"],
                 "previous_declaration_metadata": declarations,
             }
+            if unit.get("host_source_producer"):
+                # A producer type owns ONLY its original record and attached
+                # atomic spans. Do not re-supply the full feature's unrelated
+                # behavior helper catalogue for every scalar metadata page.
+                reference = unit["host_source_producer"]["record_ref"]
+                unit_task["all_units"] = [
+                    entry for entry in units
+                    if entry is unit
+                    or entry.get("source_platform_record_ref") == reference
+                ]
+                unit_task["previous_declaration_metadata"] = []
             behavior_id = _owned_behavior_id(unit)
             selected_behavior = next((
                 dict(item) for item in behaviors
@@ -1164,7 +1187,11 @@ def compose_first_pass_java(
             platform_record = (
                 {"record_ref": unit["source_platform_record_ref"],
                  "record": unit["source_platform_record"]}
-                if unit.get("source_platform_record") else None
+                if unit.get("source_platform_record") else (
+                    {"record_ref": unit["host_source_producer"]["record_ref"],
+                     "record": unit["host_source_producer"]["record"]}
+                    if unit.get("host_source_producer") else None
+                )
             )
             metadata_context = _scope_host_implementation_messages(
                 messages, behavior=selected_behavior, purpose=unit["purpose"],
@@ -1236,6 +1263,18 @@ def compose_first_pass_java(
                      "annotations": []}
         else:
             member_schema = metadata_schema(kind, member_name)
+            if host_mode and unit.get("host_source_producer"):
+                # A source producer is an actual separate Java owner, not a
+                # rebranded no-argument link method. The host fixes identity,
+                # static lifecycle and required source-span methods. The model
+                # may design bounded typed fields/helpers inside the owner.
+                member_schema["properties"]["superclass"] = {
+                    "type": "string", "const": "",
+                }
+                member_schema["properties"]["interfaces"]["maxItems"] = 0
+                member_schema["properties"]["fields"]["maxItems"] = 8
+                member_schema["properties"]["constructors"]["maxItems"] = 0
+                member_schema["properties"]["methods"]["maxItems"] = 8
             if host_mode and unit.get("host_handler_behavior"):
                 # Runtime effect handlers are commands. The host, not the 9B
                 # model, decides their result type. Parameter names/types remain
@@ -1248,6 +1287,9 @@ def compose_first_pass_java(
                 schema=member_schema,
                 page_structure=nested_type,
             ))
+        if host_mode and unit.get("host_source_producer"):
+            from .source_owned_producers import bind_source_producer_declaration
+            parts = bind_source_producer_declaration(unit, parts)
         parts = canonicalize_field_type_metadata(kind, member_name, parts)
         validate_declaration_metadata(kind, member_name, parts, owner=class_name)
         declarations.append((unit, parts))
@@ -1310,6 +1352,78 @@ def compose_first_pass_java(
         host_unit = next((entry for entry in units if entry["name"] == name), {})
         unit_event = next((entry.get("verified_event_callback")
                            for entry in units if entry["name"] == name), None)
+        producer_atom = source_producer_methods.get((owner, name))
+        if host_mode and producer_atom is not None:
+            # Author the REAL source producer within its declared owner. This
+            # is independently syntax/effect/API-validated before the host
+            # emits a lifecycle connection. A missing producer cannot be
+            # concealed by a syntactically valid link to an invented class.
+            from .host_java_statement_author import author_java_callback_statements
+            from .source_platform_member_units import inspected_source_record_apis
+            from .construction_java_context import scoped_java_member_messages
+            frame["host_single_source_record"] = producer_atom["atomic_ref"]
+            frame["host_source_record_payload"] = dict(producer_atom["record"])
+            native_apis = inspected_source_record_apis(
+                producer_atom["record"],
+                (construction_context or {}).get("symbols") or {},
+                record_ref=producer_atom["record_ref"],
+            )
+            if native_apis:
+                frame["host_inspected_source_api"] = native_apis
+            current = {
+                "target_path": task["target_path"],
+                "class": class_name,
+                "requirement": producer_atom["responsibility"],
+                "side": task["side"],
+                "implementation_requirements": producer_atom["responsibility"],
+                "member_role": "source_owned_producer",
+                "source_platform_record": producer_atom["record"],
+                "source_platform_record_ref": producer_atom["atomic_ref"],
+                "source_platform_producer_owner": owner,
+                "host_signature": declaration_header(kind, name, parts),
+                "declared_member_api": signature_index,
+                "response_source_frame": frame,
+                "inspected_target_api": {
+                    "target_api": native_apis, "class_members": [],
+                    "typed_input_producers": [],
+                },
+            }
+            platform_record = {
+                "record_ref": producer_atom["record_ref"],
+                "record": producer_atom["record"],
+            }
+            focused = _scope_host_implementation_messages(
+                messages, behavior=None,
+                purpose=producer_atom["responsibility"],
+                for_body=True, platform_record=platform_record,
+            )
+            prompt = [
+                *focused,
+                {"role": "system", "content": (
+                    "Implement the current source-owned producer method using "
+                    "the already declared class members and verified external "
+                    "APIs. The source link and Java frame are host-owned. "
+                    "Every operation must affect the actual source owner; "
+                    "a local-only value or missing method is not completion."
+                )},
+                {"role": "user", "content": json.dumps(
+                    current, ensure_ascii=False, default=str)},
+            ]
+            parts["source"] = author_java_callback_statements(
+                router, prompt, data_name=action, frame=frame,
+                require_effect=True,
+            )
+            return
+        if host_mode and host_unit.get("host_source_producer_link"):
+            # Source connections are compiled by the host, never guessed by a
+            # 9B model. The corresponding producer body is independently
+            # authored above and traversed by verify_source_platform_source.
+            link = host_unit["host_source_producer_link"]
+            parts["source"] = (
+                frame["prefix"] + link["owner"] + "." + link["method"]
+                + "();" + frame["suffix"]
+            )
+            return
         if host_mode and unit_event and name.startswith("registerBehavior"):
             handler = next(entry["host_behavior_handler"] for entry in units
                            if entry["name"] == name)

@@ -1,0 +1,173 @@
+"""Source-agnostic, host-owned producer graph for standalone worksheet obligations.
+
+A source connection cannot implement an absent producer inside a no-argument
+initializer method. Build an actual owner type before any connection is
+authored, with one owned implementation operation for each original atomic
+source span. Java is still checked independently; this is not gameplay proof.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+from collections import OrderedDict
+from collections.abc import Mapping, Sequence
+
+from .source_platform_data_compiler import source_data_candidate
+
+
+def _canonical_owner_identity(reference: str, record: Mapping) -> str:
+    return json.dumps(
+        {"record_ref": reference, "record": dict(record)},
+        ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+        allow_nan=False,
+    )
+
+
+def source_producer_owner(reference: str, record: Mapping) -> str:
+    """Stable typed owner derived from the original source identity."""
+    digest = hashlib.sha256(
+        _canonical_owner_identity(reference, record).encode("utf-8")
+    ).hexdigest()[:20]
+    return "MmmSourceProducer" + digest
+
+
+def source_producer_method(atomic: Mapping) -> str:
+    """Exactly one producer entrypoint for an exact source-span identity."""
+    reference = atomic.get("atomic_ref")
+    content = atomic.get("source_text")
+    if not isinstance(reference, str) or not reference:
+        raise ValueError("SOURCE_PRODUCER_ATOMIC_REFERENCE_REQUIRED")
+    if not isinstance(content, str):
+        raise ValueError("SOURCE_PRODUCER_ATOMIC_CONTENT_REQUIRED")
+    # Preserve unaffected siblings across source changes, but invalidate
+    # a producer body whenever its exact original clause changes.
+    identity = json.dumps(
+        {"atomic_ref": reference, "source_text": content},
+        ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+    )
+    return "produceSourcePart" + hashlib.sha256(
+        identity.encode("utf-8")
+    ).hexdigest()[:20]
+
+
+def build_source_producer_units(source_units: Sequence[dict]) -> list[dict]:
+    """Bind each non-immutable source obligation to a real nested owner.
+
+    This stage never guesses game features from strings or marks content
+    complete. Immutable materialized data keeps its existing typed lowering.
+    Live/registry/presentation connection methods delegate to a typed owner
+    whose full implementation must be authored, parsed and later compiled.
+    """
+    grouped: OrderedDict[str, list[dict]] = OrderedDict()
+    for unit in source_units:
+        if "source_platform_atomic" not in unit or source_data_candidate(unit):
+            continue
+        reference = unit["source_platform_record_ref"]
+        grouped.setdefault(reference, []).append(unit)
+    result = []
+    occupied = {unit.get("name") for unit in source_units}
+    for reference, original_units in grouped.items():
+        record = original_units[0]["source_platform_record"]
+        owner = source_producer_owner(reference, record)
+        if owner in occupied:
+            raise ValueError("SOURCE_PRODUCER_OWNER_COLLISION: " + owner)
+        occupied.add(owner)
+        atoms = []
+        methods = set()
+        for unit in original_units:
+            if unit["source_platform_record"] != record:
+                raise ValueError("SOURCE_PRODUCER_ORIGINAL_RECORD_DRIFT: " + reference)
+            atomic = unit["source_platform_atomic"]
+            method = source_producer_method(atomic)
+            if method in methods:
+                raise ValueError("SOURCE_PRODUCER_METHOD_COLLISION: " + method)
+            methods.add(method)
+            unit["host_source_producer_link"] = {
+                "owner": owner, "method": method,
+                "atomic_ref": atomic["atomic_ref"],
+            }
+            atoms.append({
+                "method": method,
+                "record_ref": reference,
+                "atomic_ref": atomic["atomic_ref"],
+                "source_text": atomic["source_text"],
+                "responsibility": atomic["responsibility"],
+                "record": dict(record),
+            })
+        result.append({
+            "kind": "class",
+            "name": owner,
+            "purpose": (
+                "Implement the typed, source-owned producer for "
+                + reference + ". Every independent source span has its own "
+                "host-fixed producer method. Declare required fields, helper "
+                "methods and types before the source connection is generated. "
+                "The owner must implement the original requirements with real "
+                "inspected APIs and materialized resources, not placeholder "
+                "state, helper calls, logs or declarations alone."
+            ),
+            "host_source_producer": {
+                "record_ref": reference,
+                "record": dict(record),
+                "atoms": atoms,
+            },
+        })
+    return result
+
+
+def source_producer_fixed_methods(unit: Mapping) -> list[dict]:
+    """Signatures are fixed by the host, not proposed by the small coder."""
+    producer = unit.get("host_source_producer")
+    if not isinstance(producer, Mapping):
+        return []
+    return [{
+        "name": atom["method"],
+        "visibility": "private",
+        "static": True,
+        "return_type": "void",
+        "type_parameters": "",
+        "parameters": [],
+        "throws": [],
+        "annotations": [],
+    } for atom in producer["atoms"]]
+
+
+def bind_source_producer_declaration(unit: Mapping, authored: Mapping) -> dict:
+    """Preserve allowed model-authored helpers and inject mandatory producer ABI."""
+    producer = unit.get("host_source_producer")
+    if not isinstance(producer, Mapping):
+        raise ValueError("SOURCE_PRODUCER_OWNER_METADATA_REQUIRED")
+    parts = dict(authored)
+    parts["visibility"] = "private"
+    parts["static"] = True
+    parts["superclass"] = ""
+    parts["interfaces"] = []
+    methods = parts.get("methods")
+    if not isinstance(methods, list):
+        raise ValueError("SOURCE_PRODUCER_METHOD_METADATA_INVALID")
+    forced = source_producer_fixed_methods(unit)
+    names = [m.get("name") for m in methods]
+    if len(names) != len(set(names)) or any(
+        m["name"] in names for m in forced
+    ):
+        raise ValueError("SOURCE_PRODUCER_RESERVED_METHOD_COLLISION")
+    parts["methods"] = [*methods, *forced]
+    if any(field.get("name") in {m["name"] for m in parts["methods"]}
+           for field in parts.get("fields", ())):
+        raise ValueError("SOURCE_PRODUCER_FIELD_METHOD_COLLISION")
+    return parts
+
+
+def source_producer_operations(units: Sequence[Mapping]) -> dict[tuple[str, str], dict]:
+    """Resolve child method => source span without any untrusted name matching."""
+    result = {}
+    for unit in units:
+        producer = unit.get("host_source_producer")
+        if not isinstance(producer, Mapping):
+            continue
+        for atom in producer["atoms"]:
+            key = (unit["name"], atom["method"])
+            if key in result:
+                raise ValueError("SOURCE_PRODUCER_OPERATION_DUPLICATE")
+            result[key] = atom
+    return result
