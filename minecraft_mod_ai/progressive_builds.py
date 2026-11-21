@@ -132,7 +132,12 @@ def _compile_candidate(
                 receipt["persistent_error"] = f"{type(exc).__name__}: {exc}"[:1000]
             finally:
                 if staging is not None and staging.exists():
-                    staging.unlink()
+                    try:
+                        staging.unlink()
+                    except OSError as cleanup_exc:
+                        receipt["persistent_cleanup_error"] = (
+                            f"{type(cleanup_exc).__name__}: {cleanup_exc}"[:500]
+                        )
         return receipt
     except Exception as exc:
         receipt["error"] = f"{type(exc).__name__}: {exc}"[:2000]
@@ -262,7 +267,13 @@ class ProgressiveBuildManager:
             raise ValueError("PROGRESSIVE_SNAPSHOT_PATH_ALREADY_EXISTS")
         # The caller guarantees a quiescent source barrier. Never build against
         # the live project while next-generation work is mutating it.
-        shutil.copytree(self.project_root, snapshot, ignore=_ignore_build_outputs)
+        # Preserve links as links: never traverse out-of-project locations
+        # while making an intermediate build candidate. Gradle's input
+        # manifest rejects such links rather than silently following them.
+        shutil.copytree(
+            self.project_root, snapshot, ignore=_ignore_build_outputs,
+            symlinks=True,
+        )
         self._last_offered = nodes
         self._future = self._pool.submit(
             _compile_candidate, snapshot, self.output_dir, self._number, nodes,
