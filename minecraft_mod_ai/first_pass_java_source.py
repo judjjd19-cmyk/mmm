@@ -1386,10 +1386,14 @@ def compose_first_pass_java(
             if unit["kind"] == kind and unit["name"] == name
         ), {})
         if selected_host_unit.get("source_platform_record") is not None:
-            # Source identity applies equally to immutable configuration and
-            # real native registration methods.
-            frame["host_single_source_record"] = selected_host_unit["source_platform_record_ref"]
+            # Each atomic responsibility is separately journaled; preserve the
+            # full original record as the immutable host provenance.
+            atom = selected_host_unit.get("source_platform_atomic") or {}
+            frame["host_single_source_record"] = (
+                atom.get("atomic_ref")
+                or selected_host_unit["source_platform_record_ref"])
             frame["host_source_record_payload"] = dict(selected_host_unit["source_platform_record"])
+            frame["host_source_atomic_contract"] = dict(atom)
             if name in source_data_plans:
                 parts["source"] = (frame["prefix"]
                                    + source_data_plans[name]["statement"]
@@ -1414,19 +1418,26 @@ def compose_first_pass_java(
         runtime_inputs = selected_host_unit.get("host_runtime_inputs", ())
         callback_input_types = [row["type"] for row in parts.get("parameters", ())]
         frame["host_runtime_value_inputs"] = runtime_inputs
+        atomic_source = selected_host_unit.get("source_platform_atomic") or {}
+        atomic_responsibility = atomic_source.get("responsibility")
+        scoped_source_record = (
+            {**selected_host_unit["source_platform_record"],
+             "purpose": atomic_responsibility}
+            if atomic_responsibility else selected_host_unit.get("source_platform_record")
+        )
         body_task = {
             "host_java_authoring": direct_feature,
             "target_path": task["target_path"],
             "class": class_name,
             "requirement": (
-                str(selected_host_unit["source_platform_record"].get("purpose") or purpose)
+                str(atomic_responsibility or purpose)
                 if selected_host_unit.get("source_platform_record") else
                 purpose if (host_mode and owned_behavior_id)
                 else task["requirement"]
             ),
             "side": task["side"],
             "implementation_requirements": (
-                str(selected_host_unit["source_platform_record"].get("purpose") or purpose)
+                str(atomic_responsibility or purpose)
                 if selected_host_unit.get("source_platform_record")
                 else task["implementation_requirements"]
             ),
@@ -1446,8 +1457,12 @@ def compose_first_pass_java(
             "current_unit_purpose": purpose,
             "bound_runtime_values": runtime_inputs,
             "assigned_behavior": owned_behavior,
-            "source_platform_record": selected_host_unit.get("source_platform_record"),
-            "source_platform_record_ref": selected_host_unit.get("source_platform_record_ref"),
+            "source_platform_record": scoped_source_record,
+            "source_platform_record_ref": (
+                atomic_source.get("atomic_ref")
+                or selected_host_unit.get("source_platform_record_ref")
+            ),
+            "source_platform_atomic": dict(atomic_source),
             "host_source_data_reader": {
                 "method": "this.mmmSourceRecordData(String recordRef)",
                 "type": "java.lang.Object",
@@ -1556,8 +1571,9 @@ def compose_first_pass_java(
         elif not messages:
             body_task["assigned_behaviors"] = [dict(item) for item in behaviors]
         platform_record = (
-            {"record_ref": selected_host_unit["source_platform_record_ref"],
-             "record": selected_host_unit["source_platform_record"]}
+            {"record_ref": (atomic_source.get("atomic_ref")
+                            or selected_host_unit["source_platform_record_ref"]),
+             "record": scoped_source_record}
             if selected_host_unit.get("source_platform_record") else None
         )
         member_messages = (
