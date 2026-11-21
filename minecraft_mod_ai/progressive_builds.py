@@ -126,6 +126,26 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _best_receipt(rows: Sequence[dict]) -> dict | None:
+    """Only supersede a compiled prefix if it includes every prior best node."""
+    best: dict | None = None
+    for row in rows:
+        if not isinstance(row, dict) or row.get("status") != "BUILD_ONLY":
+            continue
+        nodes = row.get("completed_generation_nodes")
+        if (not isinstance(nodes, list)
+                or not all(isinstance(n, str) for n in nodes)
+                or not isinstance(row.get("jar_path"), str)):
+            continue
+        if best is None:
+            best = row
+            continue
+        earlier = set(best["completed_generation_nodes"])
+        if earlier.issubset(set(nodes)):
+            best = row
+    return best
+
+
 def _write_json_atomic(path: Path, payload: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, indent=2) + "\n"
@@ -189,7 +209,15 @@ def _compile_candidate(
             "build_input_manifest_sha256": source_manifest,
             "runtime_verified": False,
         })
-        if persistent_dir is not None:
+        prior_best = _best_receipt(previous_receipts)
+        prior_best_nodes = (
+            set(prior_best["completed_generation_nodes"])
+            if prior_best is not None else set()
+        )
+        prefix_regression = not prior_best_nodes.issubset(set(node_ids))
+        if prefix_regression:
+            receipt["supersedes_previous_best"] = False
+        if persistent_dir is not None and not prefix_regression:
             # Colab /content is ephemeral. A verified-by-build-only candidate
             # must reach the explicitly configured Drive output before this
             # worker reports completion. Never replace the last good remote
@@ -228,6 +256,8 @@ def _compile_candidate(
                         receipt["persistent_cleanup_error"] = (
                             f"{type(cleanup_exc).__name__}: {cleanup_exc}"[:500]
                         )
+        if prefix_regression:
+            receipt["persistent_status"] = "SKIPPED_REGRESSIVE_PREFIX"
         return receipt
     except Exception as exc:
         receipt["error"] = f"{type(exc).__name__}: {exc}"[:2000]
@@ -239,10 +269,8 @@ def _compile_candidate(
         try:
             _write_json_atomic(output_dir / f"candidate-{index:04d}.json", receipt)
             rows = [*previous_receipts, receipt]
-            latest = next((
-                str(row["jar_path"]) for row in reversed(rows)
-                if row.get("status") == "BUILD_ONLY"
-            ), None)
+            best = _best_receipt(rows)
+            latest = str(best["jar_path"]) if best is not None else None
             _write_json_atomic(output_dir / "index.json", {
                 "schema": "mmm/progressive-build-index-v1",
                 "latest_verified_build_only_jar": latest,
@@ -401,10 +429,8 @@ class ProgressiveBuildManager:
 
     @property
     def best_jar(self) -> str | None:
-        for receipt in reversed(self._receipts):
-            if receipt.get("status") == "BUILD_ONLY":
-                return str(receipt["jar_path"])
-        return None
+        best = _best_receipt(self._receipts)
+        return str(best["jar_path"]) if best is not None else None
 
     def poll(self) -> None:
         if self._future is None or not self._future.done():
