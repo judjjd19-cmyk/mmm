@@ -51,6 +51,8 @@ _PRODUCTION_SMOKE_TESTS = (
     "tests/test_host_trigger_runtime_coverage.py",
     "tests/test_source_platform_source_verifier.py",
     "tests/test_source_platform_production.py",
+    "tests/test_first_pass_java_source.py",
+    "tests/test_source_owned_producer_graph.py",
     # Source-record assignments must materialize independent work; generic
     # atomic source tests guard loss, duplicate effects and content skipping.
     "tests/test_source_platform_atomic_work.py",
