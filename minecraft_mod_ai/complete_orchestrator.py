@@ -2419,18 +2419,20 @@ class CompleteProductionOrchestrator:
         review_pool = ThreadPoolExecutor(max_workers=max(1, review_workers), thread_name_prefix='blockbench_review')
         node_futures: dict[str, Future[Any]] = {}
         generation_errors: dict[str, str] = {}
+        # Read a resume ledger once, then maintain accepted states from actual
+        # worker completions. Re-querying every node on every scheduler tick
+        # turns a large plan into O(nodes * progress_events) SQLite operations.
+        generation_completed_ids: set[str] = {
+            node.node_id for node in generation_nodes
+            if str(ledger.task(node.node_id)["state"]) in {"succeeded", "completed"}
+        }
         # Successful features are allowed to create candidate JARs even when an
         # unrelated generation node fails. A feature batch may be small enough
         # that only one generation node exists.
         progressive_pending_nodes: tuple[str, ...] = ()
 
         def completed_generation_nodes() -> tuple[str, ...]:
-            return tuple(
-                sorted(
-                    node.node_id for node in generation_nodes
-                    if str(ledger.task(node.node_id)["state"]) in {"succeeded", "completed"}
-                )
-            )
+            return tuple(sorted(generation_completed_ids))
 
         def has_completed_module(node_ids: tuple[str, ...]) -> bool:
             accepted = set(node_ids)
@@ -2527,6 +2529,12 @@ class CompleteProductionOrchestrator:
                         # Preserve this node's failure but continue ready,
                         # independent work; failed prerequisites remain blocked.
                         generation_errors[node_id] = error_text
+                for node_id in done_ids:
+                    state = str(ledger.task(node_id)["state"])
+                    if state in {"succeeded", "completed"}:
+                        generation_completed_ids.add(node_id)
+                    else:
+                        generation_completed_ids.discard(node_id)
 
                 # When a completed feature is waiting for a JAR, pause only
                 # NEW generation admissions. Already-running independent work
