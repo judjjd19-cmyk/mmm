@@ -565,6 +565,65 @@ class ProgressiveBuildTests(unittest.TestCase):
             index = json.loads((root / "progressive-builds" / "index.json").read_text(encoding="utf-8"))
             self.assertEqual(index["latest_verified_build_only_jar"], old_best)
 
+    def test_local_resume_rejects_wrong_mod_identity_despite_matching_sha(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            project = root / "project"
+            project.mkdir()
+            output = root / "progressive-builds"
+            jar = output / "jars" / "candidate-0001.jar"
+            jar.parent.mkdir(parents=True)
+            with zipfile.ZipFile(jar, "w") as archive:
+                archive.writestr("fabric.mod.json", '{"id":"othermod"}')
+            (output / "index.json").write_text(json.dumps({
+                "schema": "mmm/progressive-build-index-v1",
+                "latest_verified_build_only_jar": str(jar),
+                "candidates": [{
+                    "schema": "mmm/progressive-build-candidate-v1",
+                    "status": "BUILD_ONLY",
+                    "index": 1,
+                    "jar_path": str(jar),
+                    "jar_sha256": hashlib.sha256(jar.read_bytes()).hexdigest(),
+                    "build_input_manifest_sha256": "sha256:" + "b" * 64,
+                    "completed_generation_nodes": ["native-a"],
+                    "runtime_verified": False,
+                }],
+            }), encoding="utf-8")
+            manager = progressive_builds.ProgressiveBuildManager(
+                project_root=project, run_root=root, mod_id="testmod",
+            )
+            self.assertIsNone(manager.best_jar)
+            manager.close()
+
+    def test_local_resume_requires_original_build_input_identity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            project = root / "project"
+            project.mkdir()
+            output = root / "progressive-builds"
+            jar = output / "jars" / "candidate-0001.jar"
+            jar.parent.mkdir(parents=True)
+            with zipfile.ZipFile(jar, "w") as archive:
+                archive.writestr("fabric.mod.json", '{"id":"testmod"}')
+            (output / "index.json").write_text(json.dumps({
+                "schema": "mmm/progressive-build-index-v1",
+                "latest_verified_build_only_jar": str(jar),
+                "candidates": [{
+                    "schema": "mmm/progressive-build-candidate-v1",
+                    "status": "BUILD_ONLY",
+                    "index": 1,
+                    "jar_path": str(jar),
+                    "jar_sha256": hashlib.sha256(jar.read_bytes()).hexdigest(),
+                    "completed_generation_nodes": ["native-a"],
+                    "runtime_verified": False,
+                }],
+            }), encoding="utf-8")
+            manager = progressive_builds.ProgressiveBuildManager(
+                project_root=project, run_root=root, mod_id="testmod",
+            )
+            self.assertIsNone(manager.best_jar)
+            manager.close()
+
     def test_mode_respects_explicit_off_and_colab_default(self):
         with patch.dict(os.environ, {"MMM_COLAB_SETUP_RECEIPT": "yes"}, clear=True):
             self.assertTrue(progressive_builds.progressive_builds_enabled())
