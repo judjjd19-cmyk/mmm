@@ -320,3 +320,141 @@ def test_page_collector_rejects_conflicting_rewrite_and_accepts_fresh_repair():
                     "has_more": False}
     result = _collect_source_data_pages(Conflict(), [], "immutable")
     assert _source_data_from_nodes(result) == {"value": "original", "other": 7}
+
+
+def test_colab_trace_relative_pointers_recover_without_erasing_accepted_pages():
+    """Production logs (34): 9B omitted leading slash in all three responses."""
+    first = {"root_kind": "map", "root_text": "", "nodes": [
+        {"path": "season_registry", "kind": "map", "text": ""},
+        {"path": "season_registry/seasons", "kind": "list", "text": ""},
+        {"path": "season_registry/seasons/0", "kind": "map", "text": ""},
+    ], "has_more": True}
+    replayed = {**first, "has_more": False}
+    repaired = {"root_kind": "map", "root_text": "", "nodes": [
+        {"path": "season_registry/seasons/0/crops",
+         "kind": "list", "text": ""},
+        {"path": "season_registry/seasons/0/crops/0",
+         "kind": "string", "text": "spring_broccoli"},
+        {"path": "season_registry/seasons/0/crops/1",
+         "kind": "string", "text": "spring_carrot"},
+    ], "has_more": False}
+
+    class Trace:
+        def __init__(self):
+            self.requests = []
+
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            context = json.loads(messages[-1]["content"])
+            self.requests.append((data_name, context))
+            if data_name == "trace_page_0":
+                return first
+            if data_name == "trace_page_1":
+                return replayed
+            if data_name == "trace_repair_1_page_1":
+                return repaired
+            raise AssertionError("Unexpected regeneration: " + data_name)
+
+    model = Trace()
+    result = _collect_source_data_pages(model, [], "trace")
+    assert [name for name, _ in model.requests] == [
+        "trace_page_0", "trace_page_1", "trace_repair_1_page_1",
+    ]
+    assert model.requests[1][1]["accepted_node_paths"] == [
+        "/season_registry", "/season_registry/seasons",
+        "/season_registry/seasons/0",
+    ]
+    assert model.requests[2][1]["rejected_page"]["error"] == (
+        "SOURCE_DATA_PAGE_NO_NEW_PATH")
+    assert all(row["path"].startswith("/") for row in result["nodes"])
+    assert _source_data_from_nodes(result) == {
+        "season_registry": {
+            "seasons": [{"crops": ["spring_broccoli", "spring_carrot"]}]
+        }
+    }
+
+
+@pytest.mark.parametrize("bad", [
+    "registry//item", "registry/bad~2key", "registry/",
+    "/", "registry/" + "a/" * 11 + "leaf", "a" * 48,
+])
+def test_ambiguous_or_invalid_relative_pointer_never_enters_accepted_graph(bad):
+    class Invalid:
+        count = 0
+        def generate_structured_data(self, *args, **kwargs):
+            self.count += 1
+            return {
+                "root_kind": "map", "root_text": "", "has_more": False,
+                "nodes": [{"path": bad, "kind": "string", "text": "data"}],
+            }
+    model = Invalid()
+    with pytest.raises(ValueError, match="SOURCE_DATA_PAGE_NO_SEMANTIC_PROGRESS"):
+        _collect_source_data_pages(model, [], "invalid")
+    assert model.count == 3
+    with pytest.raises(ValueError, match="SOURCE_DATA_POINTER"):
+        _source_data_from_nodes({
+            "root_kind": "map", "root_text": "",
+            "nodes": [{"path": "registry", "kind": "string", "text": "data"}],
+        })
+
+
+def test_relative_absolute_pointer_aliases_cannot_double_own_one_value():
+    class Alias:
+        calls = 0
+        def generate_structured_data(self, *args, **kwargs):
+            self.calls += 1
+            if self.calls == 1:
+                return {
+                    "root_kind": "map", "root_text": "", "has_more": True,
+                    "nodes": [{"path": "/record", "kind": "string", "text": "a"}],
+                }
+            return {
+                "root_kind": "map", "root_text": "", "has_more": False,
+                "nodes": [{"path": "record", "kind": "string", "text": "b"}],
+            }
+    model = Alias()
+    with pytest.raises(ValueError, match="SOURCE_DATA_PAGE_CONFLICTING_PATH"):
+        _collect_source_data_pages(model, [], "alias")
+    assert model.calls == 4
+
+
+def test_valid_relative_escaped_tokens_preserve_exact_rfc6901_key_semantics():
+    class Escaped:
+        def generate_structured_data(self, *args, **kwargs):
+            return {
+                "root_kind": "map", "root_text": "", "has_more": False,
+                "nodes": [
+                    {"path": "a~1b", "kind": "list", "text": ""},
+                    {"path": "a~1b/0", "kind": "string", "text": "ok"},
+                ],
+            }
+    result = _collect_source_data_pages(Escaped(), [], "escaping")
+    assert _source_data_from_nodes(result) == {"a/b": ["ok"]}
+    assert [item["path"] for item in result["nodes"]] == ["/a~1b", "/a~1b/0"]
+
+
+def test_relative_pointer_data_materializes_into_host_compiled_java():
+    from minecraft_mod_ai.source_runtime_values import (
+        _materialize_paged_runtime_configuration,
+    )
+
+    class DataPages:
+        def generate_structured_data(self, *args, **kwargs):
+            return {
+                "root_kind": "map", "root_text": "", "has_more": False,
+                "nodes": [
+                    {"path": "registry", "kind": "map", "text": ""},
+                    {"path": "registry/items", "kind": "list", "text": ""},
+                    {"path": "registry/items/0", "kind": "string", "text": "A"},
+                ],
+            }
+
+    plan = _materialize_paged_runtime_configuration(
+        DataPages(), {"source_requirement_id": "generic-request"},
+        request_id="generic-request", source_name="item_registry",
+        required_java_type=None,
+    )
+    assert plan["java_type"] == "java.util.Map"
+    assert '"A"' in plan["expression"]
+    java = ("class SourceData { java.util.Map get() { return "
+            + plan["expression"] + "; } }")
+    assert not _parse(java)[1].has_error
