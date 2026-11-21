@@ -624,3 +624,90 @@ def test_materialized_source_ref_cannot_claim_another_owned_resource(monkeypatch
     forged_plans["one"]["season_policy"]["source_record_ref"] = wrong
     with pytest.raises(ValueError, match="SOURCE_PREFLIGHT_PRODUCER_OWNER_DRIFT"):
         verify_producer_preflight(result["graph"], forged_plans)
+
+
+def test_exact_accepted_data_owner_is_bound_without_original_quote():
+    """Regression for the real Colab batch-4 failure on two accepted values."""
+    import hashlib
+    import json
+    from minecraft_mod_ai.runtime_producer_preflight import _preflight_record_owner
+    from minecraft_mod_ai.source_runtime_values import _preexisting_source_value
+
+    behavior = {
+        "behavior_id": "b1", "requirement_id": "source-req",
+        "runtime_state_reads": ["threshold_table", "label_catalog"],
+        "runtime_state_writes": [], "effects": "Use both accepted values",
+        # A canonical record need not be re-authored from an absent quote.
+    }
+
+    def record(name, value, index):
+        payload = json.dumps(value, ensure_ascii=False, allow_nan=False,
+                             separators=(",", ":"))
+        return {
+            "record_ref": f"resources_and_ui.data_resources[{index}]",
+            "record": {
+                "source_requirement_id": "source-req",
+                "source_value_name": name,
+                "source_value": value,
+                "source_value_origin": "accepted_design_value",
+                "source_value_sha256": hashlib.sha256(
+                    payload.encode("utf-8")).hexdigest(),
+            },
+        }
+
+    rows = [record("threshold_table", {"limit": 7}, 0),
+            record("label_catalog", ["selected"], 1)]
+    for name, ref in [
+        ("threshold_table", "resources_and_ui.data_resources[0]"),
+        ("label_catalog", "resources_and_ui.data_resources[1]"),
+    ]:
+        owner = _preflight_record_owner(behavior, name, None, rows)
+        assert owner["record_ref"] == ref
+        materialized = _preexisting_source_value(
+            behavior, name, rows, None, strict_provenance=True)
+        assert materialized["source_record_ref"] == ref
+
+    # A mismatched owner or changed bytes cannot be silently remapped.
+    with pytest.raises(ValueError, match="SOURCE_RUNTIME_DATA_OWNER_MISMATCH"):
+        _preflight_record_owner(
+            behavior, "threshold_table", None,
+            [{**rows[0], "record": {
+                **rows[0]["record"], "source_requirement_id": "another-req",
+            }}],
+        )
+    with pytest.raises(ValueError, match="DIGEST_MISMATCH"):
+        _preflight_record_owner(
+            behavior, "threshold_table", None,
+            [{**rows[0], "record": {
+                **rows[0]["record"], "source_value": {"limit": 8},
+            }}],
+        )
+
+
+def test_canonical_preflight_cannot_freeze_live_or_writable_state():
+    from minecraft_mod_ai.runtime_producer_preflight import _preflight_record_owner
+    from minecraft_mod_ai.source_runtime_values import requires_live_observer_binding
+
+    record = {
+        "record_ref": "resources_and_ui.data_resources[0]",
+        "record": {
+            "source_requirement_id": "req-shared",
+            "source_value_name": "energy",
+            "source_value": 30,
+            "source_value_origin": "accepted_design_value",
+        },
+    }
+    binding = {
+        "binding": "world_state", "semantic_status": "inspected_runtime_source",
+        "original_name": "energy", "verified_symbol_ref": "world#getEnergy",
+    }
+    assert requires_live_observer_binding(binding)
+    behavior = {
+        "requirement_id": "req-shared", "source_quote": "",
+        "runtime_state_reads": ["energy"], "runtime_state_writes": [],
+    }
+    assert _preflight_record_owner(behavior, "energy", binding, [record]) is None
+    assert _preflight_record_owner(
+        {**behavior, "runtime_state_writes": ["energy"]},
+        "energy", None, [record],
+    ) is None
