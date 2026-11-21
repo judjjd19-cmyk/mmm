@@ -88,6 +88,27 @@ _SOURCE_DATA_PAGE_SCHEMA = {
 }
 
 
+def _canonical_source_data_page(page: Mapping) -> dict:
+    """Normalize an unambiguous pointer spelling BEFORE cross-page identity.
+
+    A model may omit the initial slash of an RFC 6901 pointer even when
+    constrained to the correct node schema. Prefixing that separator changes
+    only its notation, never a path segment or a typed value. The strict
+    pointer decoder remains the single validity/escaping/depth authority.
+    Direct consumers of _source_data_from_nodes still require proper RFC 6901.
+    """
+    normalized = []
+    for node in page["nodes"]:
+        raw = node["path"]
+        pointer = raw if raw.startswith("/") else "/" + raw
+        _source_pointer(pointer)
+        if len(pointer) > _SOURCE_DATA_NODE_SCHEMA["properties"][
+                "nodes"]["items"]["properties"]["path"]["maxLength"]:
+            raise ValueError("SOURCE_DATA_POINTER_TOO_LONG")
+        normalized.append({**node, "path": pointer})
+    return {**page, "nodes": normalized}
+
+
 def _collect_source_data_pages(
     delegate, messages, data_name, *, fixed_root_kind=None,
 ):
@@ -188,6 +209,18 @@ def _collect_source_data_pages(
                 parameters=schema,
             )
             page = _validate_native_arguments(page, schema)
+            try:
+                page = _canonical_source_data_page(page)
+            except ValueError as exc:
+                # Reject the malformed page before it can enter the immutable
+                # accepted tree; retry only this page with the actual bad paths.
+                rejected = {
+                    "error": str(exc),
+                    "invalid_paths": [node["path"] for node in page["nodes"]],
+                    "accepted_paths": sorted(used_paths),
+                    "requested_page": page_idx,
+                }
+                continue
             proposed_root = (page["root_kind"], page["root_text"])
             if root_kind is not None and proposed_root != (root_kind, root_text):
                 rejected = {
