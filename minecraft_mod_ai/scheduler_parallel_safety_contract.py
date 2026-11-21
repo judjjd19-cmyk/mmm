@@ -198,6 +198,26 @@ def renew_orchestrator_claims(
     return int(cursor.rowcount)
 
 
+def _isolated_research_sql(alias: str) -> str:
+    """A single, target-scoped research JSON write; never a gameplay producer."""
+    payload = alias + ".payload_json"
+    member = "$.members[0]"
+    artifact = member + ".config.artifact"
+    target = f"json_extract({payload}, '{artifact}.target_path')"
+    expression = (
+        f"COALESCE(json_array_length(json_extract({payload}, '$.members')), 0) = 1"
+        f" AND json_extract({payload}, '{member}.kind') = 'integration'"
+        f" AND json_extract({payload}, '{member}.config.integration_type')"
+        " = 'mmm_research_shard'"
+        f" AND json_extract({payload}, '{artifact}.write_mode')"
+        " = 'exact_json_resource_only'"
+        f" AND json_extract({payload}, '{artifact}.generate_java_or_gameplay_feature') = 0"
+        f" AND typeof({target}) = 'text'"
+        f" AND {target} LIKE '.minecraft_ai/research/%'"
+    )
+    return f"COALESCE(({expression}), 0)"
+
+
 def claim_orchestrator_ready(
     ledger: Any,
     *,
@@ -307,6 +327,16 @@ def claim_orchestrator_ready(
                         FROM tasks AS active
                         WHERE active.state = ?
                           AND active.stage = task.stage
+                          AND (
+                            task.stage != 'generate:content'
+                            OR NOT ({_isolated_research_sql('task')})
+                            OR NOT ({_isolated_research_sql('active')})
+                            OR lower(json_extract(
+                                task.payload_json, '$.members[0].config.artifact.target_path'
+                            )) = lower(json_extract(
+                                active.payload_json, '$.members[0].config.artifact.target_path'
+                            ))
+                          )
                     )
                   )
                   {stage_sql}
