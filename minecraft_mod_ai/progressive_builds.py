@@ -131,9 +131,9 @@ def _compile_candidate(
                 receipt["persistent_status"] = "FAILED"
                 receipt["persistent_error"] = f"{type(exc).__name__}: {exc}"[:1000]
             finally:
-                if staging is not None and staging.exists():
+                if staging is not None:
                     try:
-                        staging.unlink()
+                        staging.unlink(missing_ok=True)
                     except OSError as cleanup_exc:
                         receipt["persistent_cleanup_error"] = (
                             f"{type(cleanup_exc).__name__}: {cleanup_exc}"[:500]
