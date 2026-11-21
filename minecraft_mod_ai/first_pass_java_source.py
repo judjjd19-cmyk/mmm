@@ -1389,6 +1389,7 @@ def compose_first_pass_java(
             # Source identity applies equally to immutable configuration and
             # real native registration methods.
             frame["host_single_source_record"] = selected_host_unit["source_platform_record_ref"]
+            frame["host_source_record_payload"] = dict(selected_host_unit["source_platform_record"])
             if name in source_data_plans:
                 parts["source"] = (frame["prefix"]
                                    + source_data_plans[name]["statement"]
@@ -1500,6 +1501,9 @@ def compose_first_pass_java(
                 symbol_index,
             )
             if native_apis:
+                # Preserve the inspected overload catalogue for admission checks;
+                # a method name alone cannot prove that generated arguments fit.
+                frame["host_inspected_source_api"] = native_apis
                 # Replace a broad feature retrieval page for this ONE source
                 # record; it is not evidence of the assigned native producer.
                 body_task["inspected_target_api"] = {

@@ -410,6 +410,15 @@ def author_java_callback_statements(
     fragment receives ONE grammar-guided correction rather than replaying a
     complete invalid method with ever more project source.
     """
+    from .construction_journal import JournaledConstructionRouter
+    if (isinstance(router, JournaledConstructionRouter)
+            and frame.get("host_single_source_record")
+            and callable(getattr(router.router, "generate_java_source", None))):
+        from .host_java_member_escalation import journaled_source_member_transaction
+        return journaled_source_member_transaction(
+            router, messages, data_name=data_name, frame=frame,
+            require_effect=require_effect)
+
     from .construction_java_context import scoped_java_member_messages
 
     scoped = list(scoped_java_member_messages(messages, frame))
@@ -439,6 +448,27 @@ def author_java_callback_statements(
     # Neither the return nor a no-op can satisfy an effect contract.
     deferred_return: str | None = None
     premature_returns = 0
+
+    def recover_invalid_statement(diagnostic: str, cause: Exception) -> str:
+        # Escalate from one-statement output to whole-member authoring ONLY
+        # after the atomic transport exhausts its validated corrections.
+        # The replacement body must still pass source/ABI/effect admission;
+        # unsupported test routers retain the original fail-closed behavior.
+        from .construction_journal import JournaledConstructionRouter
+        recovery_backend = (
+            router.router if isinstance(router, JournaledConstructionRouter)
+            else router
+        )
+        if (frame.get("host_single_source_record")
+                and callable(getattr(recovery_backend, "generate_java_source", None))):
+            from .host_java_member_escalation import recover_complete_source_member
+            return recover_complete_source_member(
+                router, messages, data_name=data_name, frame=frame,
+                require_effect=require_effect, accepted_statements=statements,
+                diagnostic=diagnostic,
+            )
+        raise ValueError("JAVA_CALLBACK_ATOMIC_STATEMENT_INVALID: " + diagnostic) from cause
+
     for index in range(_MAX_MEMBER_STATEMENTS):
         last_error = ""
         for correction in range(2):
@@ -530,6 +560,9 @@ def author_java_callback_statements(
                     _validate_verified_prerequisite_calls(
                         trial, frame.get("host_verified_prerequisite_api", ()),
                         source_connection=bool(frame.get("host_single_source_record")))
+                    from .host_java_member_escalation import validate_inspected_native_calls
+                    validate_inspected_native_calls(
+                        trial, frame.get("host_inspected_source_api", ()))
                 return response
 
             try:
@@ -548,9 +581,7 @@ def author_java_callback_statements(
                 last_error = (f"{type(exc).__name__}: {exc}; "
                               "one block-level Java statement only")
                 if correction:
-                    raise ValueError(
-                        "JAVA_CALLBACK_ATOMIC_STATEMENT_INVALID: " + last_error
-                    ) from exc
+                    return recover_invalid_statement(last_error, exc)
                 continue
             candidate = response["statement"]
             if not candidate.strip():
@@ -628,11 +659,14 @@ def author_java_callback_statements(
                         trial, frame.get("host_verified_prerequisite_api", ()),
                         source_connection=bool(frame.get("host_single_source_record")),
                     )
+                    from .host_java_member_escalation import validate_inspected_native_calls
+                    validate_inspected_native_calls(
+                        trial, frame.get("host_inspected_source_api", ()))
             except ValueError as exc:
                 last_error = (f"{type(exc).__name__}: {exc}; "
                               "one block-level Java statement only")
                 if correction:
-                    raise ValueError("JAVA_CALLBACK_ATOMIC_STATEMENT_INVALID: " + last_error) from exc
+                    return recover_invalid_statement(last_error, exc)
                 continue
             if deferred_now:
                 break
