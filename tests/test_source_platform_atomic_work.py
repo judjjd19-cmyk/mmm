@@ -114,9 +114,16 @@ def test_source_job_assignment_does_not_hide_unmaterialized_content_discovery():
     """A source bridge is not an asset/data/UI production receipt."""
     from minecraft_mod_ai.authored_content_contract import content_request_catalog
 
+    from minecraft_mod_ai.planning_detail_slots import DETAIL_RECORDS
+
     row = {"kind": "registry", "purpose": "Produce source-owned data and a view",
-           "source_requirement_id": "req-generic"}
-    sections = {"resources_and_ui": {"specification": {"assets": [row]}}}
+           "production_owner": "gameplay", "source_requirement_id": "req-generic"}
+    records = {key: [] for key in DETAIL_RECORDS["resources_and_ui"]}
+    records["assets"] = [row]
+    records["inapplicable_concerns"] = []
+    sections = {"resources_and_ui": {
+        "specification": records, "constraint_evidence_refs": [],
+    }}
     baseline = content_request_catalog(
         sections, requested_prompt="Produce a source-owned feature",
     )
