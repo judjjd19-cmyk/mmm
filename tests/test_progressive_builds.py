@@ -526,6 +526,45 @@ class ProgressiveBuildTests(unittest.TestCase):
             self.assertIsNone(reopened.best_jar)
             reopened.close()
 
+    def test_rebuilding_smaller_prefix_does_not_replace_more_complete_drive_jar(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            project = root / "project"
+            project.mkdir()
+            (project / "feature.java").write_text("feature", encoding="utf-8")
+            drive = root / "drive" / "progressive-builds"
+            with patch.object(progressive_builds, "GradleRunner", _fake_runner):
+                first = progressive_builds.ProgressiveBuildManager(
+                    project_root=project, run_root=root, mod_id="testmod",
+                    persistent_dir=drive,
+                )
+                first.offer(("feature-a", "feature-b"))
+                first.close()
+            persisted_best = json.loads((drive / "latest.json").read_text(encoding="utf-8"))
+            shutil.rmtree(root / "progressive-builds")
+            with patch.object(progressive_builds, "GradleRunner", _fake_runner):
+                resumed = progressive_builds.ProgressiveBuildManager(
+                    project_root=project, run_root=root, mod_id="testmod",
+                    persistent_dir=drive,
+                )
+                old_best = resumed.best_jar
+                self.assertEqual(
+                    resumed._receipts[-1]["source"], "PERSISTENT_RECOVERY",
+                )
+                resumed.offer(("feature-a",))
+                resumed.close()
+            self.assertEqual(resumed.best_jar, old_best)
+            self.assertEqual(
+                resumed._receipts[-1]["persistent_status"],
+                "SKIPPED_REGRESSIVE_PREFIX",
+            )
+            self.assertEqual(
+                json.loads((drive / "latest.json").read_text(encoding="utf-8")),
+                persisted_best,
+            )
+            index = json.loads((root / "progressive-builds" / "index.json").read_text(encoding="utf-8"))
+            self.assertEqual(index["latest_verified_build_only_jar"], old_best)
+
     def test_mode_respects_explicit_off_and_colab_default(self):
         with patch.dict(os.environ, {"MMM_COLAB_SETUP_RECEIPT": "yes"}, clear=True):
             self.assertTrue(progressive_builds.progressive_builds_enabled())
