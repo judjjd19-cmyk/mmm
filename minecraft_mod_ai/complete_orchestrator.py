@@ -1890,14 +1890,18 @@ class CompleteProductionOrchestrator:
                 persistent_progressive_dir = (
                     output_path / "runs" / run_root.name / "progressive-builds"
                 )
-        progressive_builds = (
-            ProgressiveBuildManager(
-                project_root=project_root, run_root=run_root, mod_id=spec.mod_id,
-                persistent_dir=persistent_progressive_dir,
-            )
-            if not options.source_only and progressive_builds_enabled()
-            else None
-        )
+        progressive_builds = None
+        if not options.source_only and progressive_builds_enabled():
+            try:
+                progressive_builds = ProgressiveBuildManager(
+                    project_root=project_root, run_root=run_root, mod_id=spec.mod_id,
+                    persistent_dir=persistent_progressive_dir,
+                )
+            except (OSError, ValueError) as exc:
+                # An optional intermediate artifact manager cannot prevent
+                # the original production graph from generating its final JAR.
+                print("PROGRESSIVE_BUILD_UNAVAILABLE: "
+                      f"{type(exc).__name__}: {exc}", flush=True)
         extended_kinds = EXTENDED_CONTENT_KINDS
         module_receipts: list[dict[str, Any]] = []
         blockbench_receipts: list[dict[str, Any]] = []
