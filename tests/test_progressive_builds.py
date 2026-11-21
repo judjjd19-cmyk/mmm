@@ -68,6 +68,33 @@ class ProgressiveBuildTests(unittest.TestCase):
             self.assertEqual(index["latest_verified_build_only_jar"], str(jar))
             self.assertFalse((root / "progressive-builds" / "snapshot-0001").exists())
 
+    def test_worker_persists_index_before_coordinator_poll(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            project = root / "project"
+            project.mkdir()
+            (project / "a.java").write_text("feature", encoding="utf-8")
+            with patch.object(progressive_builds, "GradleRunner", _fake_runner):
+                manager = progressive_builds.ProgressiveBuildManager(
+                    project_root=project, run_root=root, mod_id="testmod",
+                )
+                self.assertTrue(manager.offer(("feature-a",)))
+                result = manager._future.result(timeout=10)
+                self.assertEqual(result["status"], "BUILD_ONLY")
+                index_path = root / "progressive-builds" / "index.json"
+                self.assertTrue(index_path.is_file())
+                raw = json.loads(index_path.read_text(encoding="utf-8"))
+                self.assertEqual(raw["latest_verified_build_only_jar"], result["jar_path"])
+                self.assertEqual(len(raw["candidates"]), 1)
+                # The coordinator has not called poll() yet: restore must
+                # already find the JAR after an unexpected model-side stop.
+                resumed = progressive_builds.ProgressiveBuildManager(
+                    project_root=project, run_root=root, mod_id="testmod",
+                )
+                self.assertEqual(resumed.best_jar, result["jar_path"])
+                resumed.close()
+                manager.close()
+
     def test_failed_build_does_not_become_success(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

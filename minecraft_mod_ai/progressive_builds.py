@@ -52,6 +52,7 @@ def _write_json_atomic(path: Path, payload: dict) -> None:
 def _compile_candidate(
     snapshot: Path, output_dir: Path, index: int,
     node_ids: tuple[str, ...], mod_id: str,
+    previous_receipts: tuple[dict, ...] = (),
 ) -> dict:
     receipt: dict = {
         "schema": "mmm/progressive-build-candidate-v1",
@@ -103,10 +104,23 @@ def _compile_candidate(
         receipt["error"] = f"{type(exc).__name__}: {exc}"[:2000]
         return receipt
     finally:
-        # Gradle's logs are kept in the candidate receipt rather than retaining
-        # an entire Gradle build tree for every intermediate attempt.
-        _write_json_atomic(output_dir / f"candidate-{index:04d}.json", receipt)
-        shutil.rmtree(snapshot, ignore_errors=True)
+        # Persist recovery evidence inside the build worker, before its Future
+        # becomes done. A long subsequent model call or coordinator crash must
+        # not leave a valid JAR invisible until the next scheduler poll.
+        try:
+            _write_json_atomic(output_dir / f"candidate-{index:04d}.json", receipt)
+            rows = [*previous_receipts, receipt]
+            latest = next((
+                str(row["jar_path"]) for row in reversed(rows)
+                if row.get("status") == "BUILD_ONLY"
+            ), None)
+            _write_json_atomic(output_dir / "index.json", {
+                "schema": "mmm/progressive-build-index-v1",
+                "latest_verified_build_only_jar": latest,
+                "candidates": rows,
+            })
+        finally:
+            shutil.rmtree(snapshot, ignore_errors=True)
 
 
 class ProgressiveBuildManager:
@@ -207,7 +221,8 @@ class ProgressiveBuildManager:
         shutil.copytree(self.project_root, snapshot, ignore=_ignore_build_outputs)
         self._last_offered = nodes
         self._future = self._pool.submit(
-            _compile_candidate, snapshot, self.output_dir, self._number, nodes, self.mod_id,
+            _compile_candidate, snapshot, self.output_dir, self._number, nodes,
+            self.mod_id, tuple(self._receipts),
         )
         print("PROGRESSIVE_BUILD_STARTED: " + json.dumps({
             "index": self._number, "completed_generation_nodes": list(nodes),
