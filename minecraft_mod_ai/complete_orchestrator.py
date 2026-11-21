@@ -2714,7 +2714,16 @@ class CompleteProductionOrchestrator:
                     # After all writer workers have stopped, the final accepted
                     # feature prefix can be built once even if another feature
                     # failed or a prior Gradle build was still running.
-                    accepted = completed_generation_nodes()
+                    # A cancellation/failure can enter finally while other
+                    # workers are still finishing. Refresh once AFTER pool
+                    # shutdown so those last successful receipts are included.
+                    accepted = tuple(
+                        sorted(
+                            node.node_id for node in generation_nodes
+                            if str(ledger.task(node.node_id)["state"])
+                            in {"succeeded", "completed"}
+                        )
+                    )
                     progressive_builds.close(
                         completed_nodes=accepted if has_completed_module(accepted) else (),
                     )
