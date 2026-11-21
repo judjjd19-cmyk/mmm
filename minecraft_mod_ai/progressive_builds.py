@@ -272,10 +272,16 @@ class ProgressiveBuildManager:
         # Preserve links as links: never traverse out-of-project locations
         # while making an intermediate build candidate. Gradle's input
         # manifest rejects such links rather than silently following them.
-        shutil.copytree(
-            self.project_root, snapshot, ignore=_ignore_build_outputs,
-            symlinks=True,
-        )
+        try:
+            shutil.copytree(
+                self.project_root, snapshot, ignore=_ignore_build_outputs,
+                symlinks=True,
+            )
+        except BaseException:
+            # A failed copy must not leave an orphan workspace that consumes
+            # Colab disk or obstructs the next candidate numbering.
+            shutil.rmtree(snapshot, ignore_errors=True)
+            raise
         self._last_offered = nodes
         self._future = self._pool.submit(
             _compile_candidate, snapshot, self.output_dir, self._number, nodes,
