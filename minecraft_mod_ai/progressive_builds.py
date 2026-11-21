@@ -276,6 +276,81 @@ class ProgressiveBuildManager:
         self._receipts: list[dict] = []
         self._closed = False
         self._load_previous_results()
+        self._recover_persistent_jar()
+
+    def _recover_persistent_jar(self) -> None:
+        """Restore a hash-verified prior build from this plan's Drive namespace.
+
+        A recovered JAR is build-only evidence from an earlier execution. It
+        does not mark a new generation node complete or certify gameplay.
+        """
+        if self.persistent_dir is None or self.best_jar is not None:
+            return
+        latest = self.persistent_dir / "latest.json"
+        if not latest.is_file() or latest.is_symlink():
+            return
+        try:
+            record = json.loads(latest.read_text(encoding="utf-8"))
+            if (not isinstance(record, dict)
+                    or record.get("schema") != "mmm/progressive-persistent-build-v1"
+                    or record.get("status") != "BUILD_ONLY"
+                    or record.get("runtime_verified") is not False):
+                return
+            digest = record.get("jar_sha256")
+            if (not isinstance(digest, str) or len(digest) != 64
+                    or any(c not in "0123456789abcdef" for c in digest)):
+                return
+            source_manifest = record.get("build_input_manifest_sha256")
+            if not _is_sha256_ref(source_manifest):
+                return
+            nodes = record.get("completed_generation_nodes")
+            if (not isinstance(nodes, list) or not nodes
+                    or not all(isinstance(value, str) and value for value in nodes)):
+                return
+            original = _unaliased_file_within(
+                record.get("jar_path"), self.persistent_dir / "jars",
+            )
+            if _sha256(original) != digest:
+                return
+            with zipfile.ZipFile(original) as archive:
+                if archive.testzip() is not None:
+                    return
+                metadata = json.loads(archive.read("fabric.mod.json"))
+                if not isinstance(metadata, dict) or metadata.get("id") != self.mod_id:
+                    return
+            local = self.output_dir / "jars" / f"recovered-{digest[:12]}.jar"
+            local.parent.mkdir(parents=True, exist_ok=True)
+            staging = local.with_suffix(".jar.tmp")
+            try:
+                shutil.copyfile(original, staging)
+                if _sha256(staging) != digest:
+                    return
+                os.replace(staging, local)
+            finally:
+                staging.unlink(missing_ok=True)
+            self._number += 1
+            receipt = {
+                "schema": "mmm/progressive-build-candidate-v1",
+                "status": "BUILD_ONLY", "build_only": True,
+                "index": self._number,
+                "jar_path": str(local), "jar_sha256": digest,
+                "build_input_manifest_sha256": source_manifest,
+                "completed_generation_nodes": nodes,
+                "persistent_jar_path": str(original),
+                "persistent_status": "PASS",
+                "source": "PERSISTENT_RECOVERY", "runtime_verified": False,
+            }
+            self._receipts.append(receipt)
+            _write_json_atomic(self.output_dir / f"candidate-{self._number:04d}.json", receipt)
+            _write_json_atomic(self.output_dir / "index.json", {
+                "schema": "mmm/progressive-build-index-v1",
+                "latest_verified_build_only_jar": str(local),
+                "candidates": self._receipts,
+            })
+        except (OSError, ValueError, TypeError, KeyError, UnicodeError,
+                zipfile.BadZipFile, json.JSONDecodeError) as exc:
+            print("PROGRESSIVE_PERSIST_RESTORE_UNAVAILABLE: "
+                  f"{type(exc).__name__}: {str(exc)[:300]}", flush=True)
 
     def _load_previous_results(self) -> None:
         index = self.output_dir / "index.json"
