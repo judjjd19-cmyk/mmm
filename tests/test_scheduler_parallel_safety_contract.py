@@ -156,6 +156,63 @@ def test_orchestrator_claim_does_not_overqueue_a_saturated_lane(
     assert third["node_id"] == "b-image"
 
 
+def test_preferred_native_claim_respects_exact_id_and_lane_capacity(
+    tmp_path: Path,
+) -> None:
+    plan = _plan(
+        _node("a-model", "generate:content", "llm"),
+        _node("b-native", "generate:system", "cpu_io"),
+    )
+    ledger = DurableWorkLedger(
+        tmp_path / "run.sqlite", proposal_hash=plan.proposal_hash,
+    )
+    ledger.sync_plan(plan)
+    chosen = scheduler_contract.claim_orchestrator_ready(
+        ledger,
+        stages=("generate:content", "generate:system"),
+        candidate_node_ids=("b-native",),
+        lease_seconds=60,
+    )
+    assert chosen is not None
+    assert chosen["node_id"] == "b-native"
+    assert ledger.task("a-model")["state"] == "pending"
+    assert scheduler_contract.claim_orchestrator_ready(
+        ledger,
+        stages=("generate:content", "generate:system"),
+        candidate_node_ids=("b-native",),
+        lease_seconds=60,
+    ) is None
+    # Normal independent admission remains available after one preferred claim.
+    other = ledger.claim_ready(
+        "mmm-orchestrator",
+        stages=("generate:content", "generate:system"),
+        lease_seconds=60,
+    )
+    assert other is not None and other["node_id"] == "a-model"
+
+
+def test_preferred_claim_does_not_override_same_stage_serialization(
+    tmp_path: Path,
+) -> None:
+    plan = _plan(
+        _node("a", "generate:system", "cpu_io"),
+        _node("b", "generate:system", "cpu_io"),
+    )
+    ledger = DurableWorkLedger(
+        tmp_path / "run.sqlite", proposal_hash=plan.proposal_hash,
+    )
+    ledger.sync_plan(plan)
+    first = scheduler_contract.claim_orchestrator_ready(
+        ledger, stages=("generate:system",),
+        candidate_node_ids=("b",), lease_seconds=60,
+    )
+    assert first is not None and first["node_id"] == "b"
+    assert scheduler_contract.claim_orchestrator_ready(
+        ledger, stages=("generate:system",),
+        candidate_node_ids=("a",), lease_seconds=60,
+    ) is None
+
+
 def test_anchor_fenced_runtime_keeps_fail_closed_stage_admission() -> None:
     assert scheduler_contract._SERIAL_CPU_STAGES == (
         "generate:content",
