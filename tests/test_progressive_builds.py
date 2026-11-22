@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import tempfile
 import unittest
 import zipfile
@@ -23,8 +24,14 @@ def _fake_runner(*_args, **_kwargs):
             with zipfile.ZipFile(candidate, "w") as archive:
                 archive.writestr("fabric.mod.json", json.dumps({"id": "testmod"}))
                 archive.writestr("example/Main.class", b"\\xca\\xfe\\xba\\xbe")
+            from minecraft_mod_ai.build_input_identity import (
+                build_input_manifest_sha256,
+            )
             return SimpleNamespace(to_dict=lambda: {
-                "status": "PASS", "jar_path": str(candidate),
+                "status": "PASS",
+                "jar_path": str(candidate),
+                "build_input_manifest_sha256": build_input_manifest_sha256(project_root),
+                "jar_sha256": "sha256:" + hashlib.sha256(candidate.read_bytes()).hexdigest(),
             })
     return Runner()
 
@@ -94,6 +101,66 @@ class ProgressiveBuildTests(unittest.TestCase):
                 self.assertEqual(resumed.best_jar, result["jar_path"])
                 resumed.close()
                 manager.close()
+
+    def test_fake_gradle_pass_without_input_identity_is_rejected(self):
+        def invalid_runner(*args, **kwargs):
+            real_fake = _fake_runner(*args, **kwargs)
+            original_build = real_fake.build
+            def build(project_root, *, run_gametest):
+                result = original_build(project_root, run_gametest=run_gametest)
+                report = result.to_dict()
+                report.pop("build_input_manifest_sha256")
+                return SimpleNamespace(to_dict=lambda: report)
+            real_fake.build = build
+            return real_fake
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            project = root / "project"
+            project.mkdir()
+            (project / "feature.java").write_text("test", encoding="utf-8")
+            with patch.object(progressive_builds, "GradleRunner", invalid_runner):
+                manager = progressive_builds.ProgressiveBuildManager(
+                    project_root=project, run_root=root, mod_id="testmod",
+                )
+                manager.offer(("feature-a",))
+                manager.close()
+            self.assertIsNone(manager.best_jar)
+            self.assertEqual(manager._receipts[0]["status"], "FAILED")
+            self.assertIn(
+                "PROGRESSIVE_BUILD_INPUT_IDENTITY_MISSING",
+                manager._receipts[0]["error"],
+            )
+
+    def test_build_runner_jar_hash_disagreement_is_rejected(self):
+        def wrong_hash_runner(*args, **kwargs):
+            real_fake = _fake_runner(*args, **kwargs)
+            original_build = real_fake.build
+            def build(project_root, *, run_gametest):
+                result = original_build(project_root, run_gametest=run_gametest)
+                report = result.to_dict()
+                report["jar_sha256"] = "sha256:" + "f" * 64
+                return SimpleNamespace(to_dict=lambda: report)
+            real_fake.build = build
+            return real_fake
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            project = root / "project"
+            project.mkdir()
+            (project / "feature.java").write_text("test", encoding="utf-8")
+            with patch.object(progressive_builds, "GradleRunner", wrong_hash_runner):
+                manager = progressive_builds.ProgressiveBuildManager(
+                    project_root=project, run_root=root, mod_id="testmod",
+                )
+                manager.offer(("feature-a",))
+                manager.close()
+            self.assertIsNone(manager.best_jar)
+            self.assertEqual(manager._receipts[0]["status"], "FAILED")
+            self.assertIn(
+                "PROGRESSIVE_BUILD_JAR_IDENTITY_MISMATCH",
+                manager._receipts[0]["error"],
+            )
 
     def test_failed_build_does_not_become_success(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -250,6 +317,326 @@ class ProgressiveBuildTests(unittest.TestCase):
                 )
                 self.assertEqual(index["latest_verified_build_only_jar"], result["jar_path"])
                 manager.close()
+
+    def test_research_only_is_not_mistaken_for_a_gameplay_feature(self):
+        from minecraft_mod_ai.progressive_builds import _has_accepted_runtime_feature
+        from types import SimpleNamespace
+
+        research = SimpleNamespace(
+            node_id="generate-content-00000000",
+            payload={
+                "kind": "module-shard",
+                "members": [{
+                    "module_id": "research-1",
+                    "kind": "integration",
+                    "config": {"integration_type": "mmm_research_shard"},
+                }],
+            },
+        )
+        gameplay = SimpleNamespace(
+            node_id="generate-content-00000001",
+            payload={
+                "kind": "module-shard",
+                "members": [{
+                    "module_id": "item-1", "kind": "item", "config": {},
+                }],
+            },
+        )
+        self.assertFalse(_has_accepted_runtime_feature((research,), (research.node_id,)))
+        sidecar = SimpleNamespace(
+            node_id="generate-content-sidecar",
+            payload={
+                "kind": "module-shard",
+                "members": [{
+                    "module_id": "sidecar-1",
+                    "kind": "integration",
+                    "config": {"integration_type": "mmm_local_ai_sidecar"},
+                }],
+            },
+        )
+        self.assertFalse(_has_accepted_runtime_feature(
+            (sidecar,), (sidecar.node_id,),
+        ))
+        self.assertFalse(_has_accepted_runtime_feature(
+            (research, gameplay), (research.node_id,),
+        ))
+        self.assertTrue(_has_accepted_runtime_feature(
+            (research, gameplay), (research.node_id, gameplay.node_id),
+        ))
+        self.assertFalse(_has_accepted_runtime_feature(
+            (research, gameplay), ("absent-node",),
+        ))
+
+    def test_persistent_paths_are_bound_to_approved_graph_hash(self):
+        from minecraft_mod_ai.progressive_builds import progressive_persistent_directory
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp)
+            first = progressive_persistent_directory(
+                output, "complete-colab-run", "sha256:" + "a" * 64,
+            )
+            second = progressive_persistent_directory(
+                output, "complete-colab-run", "sha256:" + "b" * 64,
+            )
+            self.assertNotEqual(first, second)
+            self.assertEqual(first.parent.name, "progressive-builds")
+            self.assertEqual(first.name, "a" * 64)
+            with self.assertRaises(ValueError):
+                progressive_persistent_directory(output, "complete-colab-run", "bad")
+            with self.assertRaises(ValueError):
+                progressive_persistent_directory(output, "../escaped", "a" * 64)
+
+    def test_snapshot_only_copies_required_platform_lock_metadata(self):
+        from minecraft_mod_ai.progressive_builds import _ignore_build_outputs
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            project = root / "project"
+            project.mkdir()
+            internal = project / ".minecraft_ai"
+            internal.mkdir()
+            (internal / "platform-lock.json").write_text("{}", encoding="utf-8")
+            (internal / "logs").mkdir()
+            (internal / "logs" / "large.log").write_text("test", encoding="utf-8")
+            (internal / "work-ledger.sqlite3").write_text("test", encoding="utf-8")
+            (project / "gradle.properties").write_text("test", encoding="utf-8")
+            inspected = []
+            def checking_runner(*args, **kwargs):
+                runner = _fake_runner(*args, **kwargs)
+                original_build = runner.build
+
+                def build(snapshot, *, run_gametest):
+                    self.assertTrue(
+                        (snapshot / ".minecraft_ai" / "platform-lock.json").exists()
+                    )
+                    self.assertFalse((snapshot / ".minecraft_ai" / "logs").exists())
+                    self.assertFalse(
+                        (snapshot / ".minecraft_ai" / "work-ledger.sqlite3").exists()
+                    )
+                    self.assertTrue((snapshot / "gradle.properties").exists())
+                    inspected.append(True)
+                    return original_build(snapshot, run_gametest=run_gametest)
+                runner.build = build
+                return runner
+
+            with patch.object(progressive_builds, "GradleRunner", checking_runner):
+                manager = progressive_builds.ProgressiveBuildManager(
+                    project_root=project, run_root=root, mod_id="testmod",
+                )
+                manager.offer(("feature-1",))
+                manager.close()
+            self.assertEqual(inspected, [True])
+
+    def test_resume_failed_prefix_retries_on_new_manager_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            project = root / "project"
+            project.mkdir()
+            (project / "feature.java").write_text("compiled later", encoding="utf-8")
+            with patch.object(progressive_builds, "GradleRunner", _failed_runner):
+                first = progressive_builds.ProgressiveBuildManager(
+                    project_root=project, run_root=root, mod_id="testmod",
+                )
+                self.assertTrue(first.offer(("feature-a",)))
+                first.close()
+                self.assertFalse(first.best_jar)
+            with patch.object(progressive_builds, "GradleRunner", _fake_runner):
+                resumed = progressive_builds.ProgressiveBuildManager(
+                    project_root=project, run_root=root, mod_id="testmod",
+                )
+                self.assertEqual(resumed.last_offered, ())
+                self.assertTrue(resumed.offer(("feature-a",)))
+                self.assertFalse(resumed.offer(("feature-a",)))
+                resumed.close()
+            self.assertEqual(len(resumed._receipts), 2)
+            self.assertEqual(resumed._receipts[0]["status"], "FAILED")
+            self.assertEqual(resumed._receipts[1]["status"], "BUILD_ONLY")
+            self.assertTrue(Path(resumed.best_jar).is_file())
+
+    def test_symlink_alias_of_accepted_jar_is_not_resumed(self):
+        from minecraft_mod_ai.progressive_builds import _unaliased_file_within
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            saved = root / "progressive-builds" / "jars"
+            saved.mkdir(parents=True)
+            actual = saved / "real.jar"
+            actual.write_bytes(b"test")
+            aliased = saved / "alias.jar"
+            try:
+                aliased.symlink_to(actual)
+            except (OSError, NotImplementedError):
+                self.skipTest("Symlink creation unavailable")
+            with self.assertRaisesRegex(ValueError, "PROGRESSIVE_FILE_SYMLINK"):
+                _unaliased_file_within(aliased, saved)
+            (root / "project").mkdir()
+            index = root / "progressive-builds" / "index.json"
+            index.write_text(json.dumps({
+                "schema": "mmm/progressive-build-index-v1",
+                "latest_verified_build_only_jar": str(aliased),
+                "candidates": [{
+                    "index": 1,
+                    "status": "BUILD_ONLY",
+                    "jar_path": str(aliased),
+                    "jar_sha256": hashlib.sha256(actual.read_bytes()).hexdigest(),
+                    "completed_generation_nodes": ["feature-a"],
+                }],
+            }), encoding="utf-8")
+            manager = progressive_builds.ProgressiveBuildManager(
+                project_root=root / "project", run_root=root, mod_id="testmod",
+            )
+            self.assertIsNone(manager.best_jar)
+            self.assertEqual(manager.last_offered, ())
+            manager.close()
+
+    def test_lost_local_colab_runtime_restores_drive_jar_without_completing_nodes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            project = root / "project"
+            project.mkdir()
+            (project / "OneFeature.java").write_text("source", encoding="utf-8")
+            drive = root / "drive" / "runs" / "complete-colab-run"
+            with patch.object(progressive_builds, "GradleRunner", _fake_runner):
+                initial = progressive_builds.ProgressiveBuildManager(
+                    project_root=project, run_root=root, mod_id="testmod",
+                    persistent_dir=drive,
+                )
+                self.assertTrue(initial.offer(("feature-a",)))
+                initial.close()
+            original = initial.best_jar
+            self.assertTrue(Path(original).is_file())
+            shutil.rmtree(root / "progressive-builds")
+            reopened = progressive_builds.ProgressiveBuildManager(
+                project_root=project, run_root=root, mod_id="testmod",
+                persistent_dir=drive,
+            )
+            restored = Path(reopened.best_jar)
+            self.assertTrue(restored.is_file())
+            self.assertEqual(restored.read_bytes(), Path(drive / "jars" /
+                            Path(initial._receipts[0]["persistent_jar_path"]).name).read_bytes())
+            self.assertEqual(reopened._receipts[0]["source"], "PERSISTENT_RECOVERY")
+            self.assertFalse(reopened._receipts[0]["runtime_verified"])
+            self.assertEqual(reopened.last_offered, ())
+            reopened.close()
+
+    def test_corrupted_drive_candidate_is_not_restored(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            project = root / "project"
+            project.mkdir()
+            (project / "OneFeature.java").write_text("source", encoding="utf-8")
+            drive = root / "drive" / "runs" / "complete-colab-run"
+            with patch.object(progressive_builds, "GradleRunner", _fake_runner):
+                initial = progressive_builds.ProgressiveBuildManager(
+                    project_root=project, run_root=root, mod_id="testmod",
+                    persistent_dir=drive,
+                )
+                initial.offer(("feature-a",))
+                initial.close()
+            latest = json.loads((drive / "latest.json").read_text(encoding="utf-8"))
+            Path(latest["jar_path"]).write_bytes(b"corrupted")
+            shutil.rmtree(root / "progressive-builds")
+            reopened = progressive_builds.ProgressiveBuildManager(
+                project_root=project, run_root=root, mod_id="testmod",
+                persistent_dir=drive,
+            )
+            self.assertIsNone(reopened.best_jar)
+            reopened.close()
+
+    def test_rebuilding_smaller_prefix_does_not_replace_more_complete_drive_jar(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            project = root / "project"
+            project.mkdir()
+            (project / "feature.java").write_text("feature", encoding="utf-8")
+            drive = root / "drive" / "progressive-builds"
+            with patch.object(progressive_builds, "GradleRunner", _fake_runner):
+                first = progressive_builds.ProgressiveBuildManager(
+                    project_root=project, run_root=root, mod_id="testmod",
+                    persistent_dir=drive,
+                )
+                first.offer(("feature-a", "feature-b"))
+                first.close()
+            persisted_best = json.loads((drive / "latest.json").read_text(encoding="utf-8"))
+            shutil.rmtree(root / "progressive-builds")
+            with patch.object(progressive_builds, "GradleRunner", _fake_runner):
+                resumed = progressive_builds.ProgressiveBuildManager(
+                    project_root=project, run_root=root, mod_id="testmod",
+                    persistent_dir=drive,
+                )
+                old_best = resumed.best_jar
+                self.assertEqual(
+                    resumed._receipts[-1]["source"], "PERSISTENT_RECOVERY",
+                )
+                resumed.offer(("feature-a",))
+                resumed.close()
+            self.assertEqual(resumed.best_jar, old_best)
+            self.assertEqual(
+                resumed._receipts[-1]["persistent_status"],
+                "SKIPPED_REGRESSIVE_PREFIX",
+            )
+            self.assertEqual(
+                json.loads((drive / "latest.json").read_text(encoding="utf-8")),
+                persisted_best,
+            )
+            index = json.loads((root / "progressive-builds" / "index.json").read_text(encoding="utf-8"))
+            self.assertEqual(index["latest_verified_build_only_jar"], old_best)
+
+    def test_local_resume_rejects_wrong_mod_identity_despite_matching_sha(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            project = root / "project"
+            project.mkdir()
+            output = root / "progressive-builds"
+            jar = output / "jars" / "candidate-0001.jar"
+            jar.parent.mkdir(parents=True)
+            with zipfile.ZipFile(jar, "w") as archive:
+                archive.writestr("fabric.mod.json", '{"id":"othermod"}')
+            (output / "index.json").write_text(json.dumps({
+                "schema": "mmm/progressive-build-index-v1",
+                "latest_verified_build_only_jar": str(jar),
+                "candidates": [{
+                    "schema": "mmm/progressive-build-candidate-v1",
+                    "status": "BUILD_ONLY",
+                    "index": 1,
+                    "jar_path": str(jar),
+                    "jar_sha256": hashlib.sha256(jar.read_bytes()).hexdigest(),
+                    "build_input_manifest_sha256": "sha256:" + "b" * 64,
+                    "completed_generation_nodes": ["native-a"],
+                    "runtime_verified": False,
+                }],
+            }), encoding="utf-8")
+            manager = progressive_builds.ProgressiveBuildManager(
+                project_root=project, run_root=root, mod_id="testmod",
+            )
+            self.assertIsNone(manager.best_jar)
+            manager.close()
+
+    def test_local_resume_requires_original_build_input_identity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            project = root / "project"
+            project.mkdir()
+            output = root / "progressive-builds"
+            jar = output / "jars" / "candidate-0001.jar"
+            jar.parent.mkdir(parents=True)
+            with zipfile.ZipFile(jar, "w") as archive:
+                archive.writestr("fabric.mod.json", '{"id":"testmod"}')
+            (output / "index.json").write_text(json.dumps({
+                "schema": "mmm/progressive-build-index-v1",
+                "latest_verified_build_only_jar": str(jar),
+                "candidates": [{
+                    "schema": "mmm/progressive-build-candidate-v1",
+                    "status": "BUILD_ONLY",
+                    "index": 1,
+                    "jar_path": str(jar),
+                    "jar_sha256": hashlib.sha256(jar.read_bytes()).hexdigest(),
+                    "completed_generation_nodes": ["native-a"],
+                    "runtime_verified": False,
+                }],
+            }), encoding="utf-8")
+            manager = progressive_builds.ProgressiveBuildManager(
+                project_root=project, run_root=root, mod_id="testmod",
+            )
+            self.assertIsNone(manager.best_jar)
+            manager.close()
 
     def test_mode_respects_explicit_off_and_colab_default(self):
         with patch.dict(os.environ, {"MMM_COLAB_SETUP_RECEIPT": "yes"}, clear=True):

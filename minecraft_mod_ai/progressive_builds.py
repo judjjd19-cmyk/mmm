@@ -13,6 +13,12 @@ import shutil
 import zipfile
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
+from collections.abc import Mapping, Sequence
+
+from .platform_backend_contract import (
+    LOCAL_AI_SIDECAR_INTEGRATION_TYPE,
+    RESEARCH_SHARD_INTEGRATION_TYPE,
+)
 
 from .runner import GradleRunner, production_gradle_cache_dir
 
@@ -26,11 +32,162 @@ def progressive_builds_enabled() -> bool:
     return bool(os.environ.get("MMM_COLAB_SETUP_RECEIPT", "").strip())
 
 
-def _ignore_build_outputs(_directory: str, names: list[str]) -> set[str]:
+def _ignore_build_outputs(directory: str, names: list[str]) -> set[str]:
+    # Keep the immutable platform lock needed by GradleRunner, but do not
+    # duplicate every JDT/Gradle/checkpoint log in .minecraft_ai per feature.
+    # Compiling a source snapshot produces its OWN .minecraft_ai/logs.
+    if Path(directory).name == ".minecraft_ai":
+        return set(names) - {"platform-lock.json"}
     return set(names) & {
         ".git", ".gradle", "build", "run", ".cache", ".mmm",
         "node_modules", "__pycache__", ".pytest_cache",
     }
+
+
+def _has_accepted_runtime_feature(
+    generation_nodes: Sequence[object],
+    accepted_node_ids: Sequence[str],
+) -> bool:
+    """A research-only ledger write is not an implemented Minecraft feature."""
+    accepted = set(accepted_node_ids)
+    for node in generation_nodes:
+        payload = getattr(node, "payload", None)
+        if not isinstance(payload, Mapping) or payload.get("kind") != "module-shard":
+            continue
+        if getattr(node, "node_id", None) not in accepted:
+            continue
+        members = payload.get("members")
+        if not isinstance(members, (list, tuple)):
+            continue
+        for member in members:
+            if not isinstance(member, Mapping):
+                continue
+            config = member.get("config")
+            if not isinstance(config, Mapping):
+                config = {}
+            metadata_or_sidecar_only = (
+                member.get("kind") == "integration"
+                and config.get("integration_type") in {
+                    RESEARCH_SHARD_INTEGRATION_TYPE,
+                    LOCAL_AI_SIDECAR_INTEGRATION_TYPE,
+                }
+            )
+            if not metadata_or_sidecar_only:
+                return True
+    return False
+
+
+def select_first_native_feature(
+    nodes: Sequence[object], task_states: Mapping[str, str],
+) -> str | None:
+    """Select one *ready* native feature for a single early build barrier.
+
+    A native deterministic producer can generate real gameplay without waiting
+    for an unrelated long model authoring call. This is only a cold-start
+    preference: once this one task finishes, the normal parallel scheduler
+    resumes. Never select research notes, sidecars, model-backed ArtifactGraph
+    tasks, or tasks with missing prerequisites.
+    """
+    eligible: list[tuple[int, str]] = []
+    stage_priority = {"content": 0, "system": 1, "host": 2, "entity": 3}
+    for node in nodes:
+        payload = getattr(node, "payload", None)
+        if not isinstance(payload, Mapping) or payload.get("kind") != "module-shard":
+            continue
+        node_id = getattr(node, "node_id", None)
+        if not isinstance(node_id, str) or task_states.get(node_id) != "pending":
+            continue
+        if getattr(node, "resource_class", None) != "cpu_io":
+            continue
+        stage = payload.get("generation_stage")
+        if stage not in stage_priority:
+            continue
+        dependencies = getattr(node, "dependencies", ())
+        if not isinstance(dependencies, (list, tuple)):
+            continue
+        if any(task_states.get(dep) not in {"succeeded", "completed"}
+               for dep in dependencies):
+            continue
+        members = payload.get("members")
+        routes = payload.get("production_routes")
+        if not isinstance(members, list) or not members:
+            continue
+        if not isinstance(routes, list) or len(routes) != len(members):
+            continue
+        member_ids = {
+            m.get("module_id") for m in members
+            if isinstance(m, Mapping)
+            and isinstance(m.get("module_id"), str)
+            and m.get("kind") != "integration"
+        }
+        if len(member_ids) != len(members):
+            continue
+        route_ids = {
+            route.get("module_id") for route in routes
+            if isinstance(route, Mapping) and route.get("owner") == "native_host"
+        }
+        if route_ids != member_ids:
+            continue
+        eligible.append((stage_priority[stage], node_id))
+    return min(eligible)[1] if eligible else None
+
+
+def progressive_persistent_directory(
+    output_root: Path, run_name: str, graph_hash: str,
+) -> Path:
+    """Bind Drive artifacts to one approved graph, never merely a run label."""
+    digest = str(graph_hash).removeprefix("sha256:")
+    if len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
+        raise ValueError("PROGRESSIVE_INVALID_GRAPH_HASH")
+    if not run_name or any(c not in "abcdefghijklmnopqrstuvwxyz0123456789_-"
+                          for c in run_name):
+        raise ValueError("PROGRESSIVE_INVALID_RUN_NAME")
+    return (Path(output_root).expanduser().resolve() / "runs"
+            / run_name / "progressive-builds" / digest)
+
+
+def _is_sha256_ref(value: object) -> bool:
+    return (
+        isinstance(value, str)
+        and value.startswith("sha256:")
+        and len(value) == 71
+        and all(c in "0123456789abcdef" for c in value[7:])
+    )
+
+
+def _unaliased_file_within(raw: str | Path, directory: Path) -> Path:
+    """Reject symlink hops, including inside the designated artifact directory.
+
+    Calling resolve() before is_symlink() would silently erase evidence of a
+    symlink into the same output tree. Reject path aliases before opening bytes.
+    """
+    root = Path(directory).resolve()
+    lexical = Path(os.path.abspath(os.fspath(raw)))
+    try:
+        relative = lexical.relative_to(root)
+    except ValueError as exc:
+        raise ValueError("PROGRESSIVE_FILE_OUTSIDE_ALLOWED_DIRECTORY") from exc
+    if not relative.parts:
+        raise ValueError("PROGRESSIVE_FILE_NOT_REGULAR")
+    candidate = root
+    for part in relative.parts:
+        candidate = candidate / part
+        if candidate.is_symlink():
+            raise ValueError("PROGRESSIVE_FILE_SYMLINK")
+    if not candidate.is_file():
+        raise ValueError("PROGRESSIVE_FILE_NOT_REGULAR")
+    return candidate
+
+
+def _jar_matches_mod_id(path: Path, mod_id: str) -> bool:
+    try:
+        with zipfile.ZipFile(path) as archive:
+            if archive.testzip() is not None:
+                return False
+            descriptor = json.loads(archive.read("fabric.mod.json"))
+            return isinstance(descriptor, dict) and descriptor.get("id") == mod_id
+    except (OSError, ValueError, UnicodeError, KeyError, zipfile.BadZipFile):
+        return False
 
 
 def _sha256(path: Path) -> str:
@@ -39,6 +196,26 @@ def _sha256(path: Path) -> str:
         for block in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(block)
     return digest.hexdigest()
+
+
+def _best_receipt(rows: Sequence[dict]) -> dict | None:
+    """Only supersede a compiled prefix if it includes every prior best node."""
+    best: dict | None = None
+    for row in rows:
+        if not isinstance(row, dict) or row.get("status") != "BUILD_ONLY":
+            continue
+        nodes = row.get("completed_generation_nodes")
+        if (not isinstance(nodes, list)
+                or not all(isinstance(n, str) for n in nodes)
+                or not isinstance(row.get("jar_path"), str)):
+            continue
+        if best is None:
+            best = row
+            continue
+        earlier = set(best["completed_generation_nodes"])
+        if earlier.issubset(set(nodes)):
+            best = row
+    return best
 
 
 def _write_json_atomic(path: Path, payload: dict) -> None:
@@ -70,16 +247,16 @@ def _compile_candidate(
         if build.get("status") != "PASS":
             receipt["error"] = str(build.get("error") or "Gradle build did not pass")[:2000]
             return receipt
+        source_manifest = build.get("build_input_manifest_sha256")
+        if not _is_sha256_ref(source_manifest):
+            raise ValueError("PROGRESSIVE_BUILD_INPUT_IDENTITY_MISSING")
+        reported_jar_digest = build.get("jar_sha256")
+        if not _is_sha256_ref(reported_jar_digest):
+            raise ValueError("PROGRESSIVE_BUILD_JAR_IDENTITY_MISSING")
         raw = build.get("jar_path")
         if not isinstance(raw, str) or not raw:
             raise ValueError("PROGRESSIVE_JAR_MISSING")
-        jar = Path(raw).resolve()
-        try:
-            jar.relative_to(snapshot.resolve())
-        except ValueError as exc:
-            raise ValueError("PROGRESSIVE_JAR_OUTSIDE_SNAPSHOT") from exc
-        if not jar.is_file() or jar.is_symlink():
-            raise ValueError("PROGRESSIVE_JAR_NOT_REGULAR")
+        jar = _unaliased_file_within(raw, snapshot / "build" / "libs")
         with zipfile.ZipFile(jar) as archive:
             invalid = archive.testzip()
             if invalid:
@@ -88,6 +265,8 @@ def _compile_candidate(
             if metadata.get("id") != mod_id:
                 raise ValueError("PROGRESSIVE_JAR_MOD_ID_MISMATCH")
         digest = _sha256(jar)
+        if reported_jar_digest != "sha256:" + digest:
+            raise ValueError("PROGRESSIVE_BUILD_JAR_IDENTITY_MISMATCH")
         target_dir = output_dir / "jars"
         target_dir.mkdir(parents=True, exist_ok=True)
         target = target_dir / f"candidate-{index:04d}-{digest[:12]}.jar"
@@ -98,9 +277,19 @@ def _compile_candidate(
         os.replace(staged, target)
         receipt.update({
             "status": "BUILD_ONLY", "jar_path": str(target),
-            "jar_sha256": digest, "runtime_verified": False,
+            "jar_sha256": digest,
+            "build_input_manifest_sha256": source_manifest,
+            "runtime_verified": False,
         })
-        if persistent_dir is not None:
+        prior_best = _best_receipt(previous_receipts)
+        prior_best_nodes = (
+            set(prior_best["completed_generation_nodes"])
+            if prior_best is not None else set()
+        )
+        prefix_regression = not prior_best_nodes.issubset(set(node_ids))
+        if prefix_regression:
+            receipt["supersedes_previous_best"] = False
+        if persistent_dir is not None and not prefix_regression:
             # Colab /content is ephemeral. A verified-by-build-only candidate
             # must reach the explicitly configured Drive output before this
             # worker reports completion. Never replace the last good remote
@@ -121,6 +310,7 @@ def _compile_candidate(
                     "status": "BUILD_ONLY",
                     "jar_path": str(persisted),
                     "jar_sha256": digest,
+                    "build_input_manifest_sha256": source_manifest,
                     "index": index,
                     "completed_generation_nodes": list(node_ids),
                     "runtime_verified": False,
@@ -138,6 +328,8 @@ def _compile_candidate(
                         receipt["persistent_cleanup_error"] = (
                             f"{type(cleanup_exc).__name__}: {cleanup_exc}"[:500]
                         )
+        if prefix_regression:
+            receipt["persistent_status"] = "SKIPPED_REGRESSIVE_PREFIX"
         return receipt
     except Exception as exc:
         receipt["error"] = f"{type(exc).__name__}: {exc}"[:2000]
@@ -149,10 +341,8 @@ def _compile_candidate(
         try:
             _write_json_atomic(output_dir / f"candidate-{index:04d}.json", receipt)
             rows = [*previous_receipts, receipt]
-            latest = next((
-                str(row["jar_path"]) for row in reversed(rows)
-                if row.get("status") == "BUILD_ONLY"
-            ), None)
+            best = _best_receipt(rows)
+            latest = str(best["jar_path"]) if best is not None else None
             _write_json_atomic(output_dir / "index.json", {
                 "schema": "mmm/progressive-build-index-v1",
                 "latest_verified_build_only_jar": latest,
@@ -186,6 +376,81 @@ class ProgressiveBuildManager:
         self._receipts: list[dict] = []
         self._closed = False
         self._load_previous_results()
+        self._recover_persistent_jar()
+
+    def _recover_persistent_jar(self) -> None:
+        """Restore a hash-verified prior build from this plan's Drive namespace.
+
+        A recovered JAR is build-only evidence from an earlier execution. It
+        does not mark a new generation node complete or certify gameplay.
+        """
+        if self.persistent_dir is None or self.best_jar is not None:
+            return
+        latest = self.persistent_dir / "latest.json"
+        if not latest.is_file() or latest.is_symlink():
+            return
+        try:
+            record = json.loads(latest.read_text(encoding="utf-8"))
+            if (not isinstance(record, dict)
+                    or record.get("schema") != "mmm/progressive-persistent-build-v1"
+                    or record.get("status") != "BUILD_ONLY"
+                    or record.get("runtime_verified") is not False):
+                return
+            digest = record.get("jar_sha256")
+            if (not isinstance(digest, str) or len(digest) != 64
+                    or any(c not in "0123456789abcdef" for c in digest)):
+                return
+            source_manifest = record.get("build_input_manifest_sha256")
+            if not _is_sha256_ref(source_manifest):
+                return
+            nodes = record.get("completed_generation_nodes")
+            if (not isinstance(nodes, list) or not nodes
+                    or not all(isinstance(value, str) and value for value in nodes)):
+                return
+            original = _unaliased_file_within(
+                record.get("jar_path"), self.persistent_dir / "jars",
+            )
+            if _sha256(original) != digest:
+                return
+            with zipfile.ZipFile(original) as archive:
+                if archive.testzip() is not None:
+                    return
+                metadata = json.loads(archive.read("fabric.mod.json"))
+                if not isinstance(metadata, dict) or metadata.get("id") != self.mod_id:
+                    return
+            local = self.output_dir / "jars" / f"recovered-{digest[:12]}.jar"
+            local.parent.mkdir(parents=True, exist_ok=True)
+            staging = local.with_suffix(".jar.tmp")
+            try:
+                shutil.copyfile(original, staging)
+                if _sha256(staging) != digest:
+                    return
+                os.replace(staging, local)
+            finally:
+                staging.unlink(missing_ok=True)
+            self._number += 1
+            receipt = {
+                "schema": "mmm/progressive-build-candidate-v1",
+                "status": "BUILD_ONLY", "build_only": True,
+                "index": self._number,
+                "jar_path": str(local), "jar_sha256": digest,
+                "build_input_manifest_sha256": source_manifest,
+                "completed_generation_nodes": nodes,
+                "persistent_jar_path": str(original),
+                "persistent_status": "PASS",
+                "source": "PERSISTENT_RECOVERY", "runtime_verified": False,
+            }
+            self._receipts.append(receipt)
+            _write_json_atomic(self.output_dir / f"candidate-{self._number:04d}.json", receipt)
+            _write_json_atomic(self.output_dir / "index.json", {
+                "schema": "mmm/progressive-build-index-v1",
+                "latest_verified_build_only_jar": str(local),
+                "candidates": self._receipts,
+            })
+        except (OSError, ValueError, TypeError, KeyError, UnicodeError,
+                zipfile.BadZipFile, json.JSONDecodeError) as exc:
+            print("PROGRESSIVE_PERSIST_RESTORE_UNAVAILABLE: "
+                  f"{type(exc).__name__}: {str(exc)[:300]}", flush=True)
 
     def _load_previous_results(self) -> None:
         index = self.output_dir / "index.json"
@@ -203,20 +468,28 @@ class ProgressiveBuildManager:
                     continue
                 self._number = max(self._number, row["index"])
                 if row.get("status") == "BUILD_ONLY":
-                    path = Path(str(row.get("jar_path") or "")).resolve()
                     try:
-                        path.relative_to(self.output_dir)
-                    except ValueError:
+                        path = _unaliased_file_within(
+                            str(row.get("jar_path") or ""), self.output_dir / "jars",
+                        )
+                    except (ValueError, OSError):
                         continue
-                    if (not path.is_file() or path.is_symlink()
-                            or _sha256(path) != row.get("jar_sha256")):
+                    if (_sha256(path) != row.get("jar_sha256")
+                            or not _is_sha256_ref(
+                                row.get("build_input_manifest_sha256")
+                            )
+                            or not _jar_matches_mod_id(path, self.mod_id)):
                         continue
                 self._receipts.append(row)
             if self._receipts:
                 last = self._receipts[-1]
                 nodes = last.get("completed_generation_nodes")
-                if isinstance(nodes, list) and all(isinstance(n, str) for n in nodes):
+                if (last.get("status") == "BUILD_ONLY" and isinstance(nodes, list)
+                        and all(isinstance(n, str) for n in nodes)):
                     self._last_offered = tuple(sorted(set(nodes)))
+                # A failed Gradle attempt cannot permanently exhaust the
+                # accepted feature prefix. Permit one retry on an explicit
+                # resume, but never retry it repeatedly inside one execution.
         except (OSError, ValueError, TypeError, UnicodeError):
             # Untrusted/stale receipts are not accepted as valid JAR evidence.
             self._receipts = []
@@ -232,10 +505,8 @@ class ProgressiveBuildManager:
 
     @property
     def best_jar(self) -> str | None:
-        for receipt in reversed(self._receipts):
-            if receipt.get("status") == "BUILD_ONLY":
-                return str(receipt["jar_path"])
-        return None
+        best = _best_receipt(self._receipts)
+        return str(best["jar_path"]) if best is not None else None
 
     def poll(self) -> None:
         if self._future is None or not self._future.done():

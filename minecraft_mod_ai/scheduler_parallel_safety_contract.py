@@ -198,19 +198,72 @@ def renew_orchestrator_claims(
     return int(cursor.rowcount)
 
 
+def _isolated_research_sql(alias: str) -> str:
+    """A single, target-scoped research JSON write; never a gameplay producer."""
+    payload = alias + ".payload_json"
+    member = "$.members[0]"
+    artifact = member + ".config.artifact"
+    target = f"json_extract({payload}, '{artifact}.target_path')"
+    expression = (
+        f"COALESCE(json_array_length(json_extract({payload}, '$.members')), 0) = 1"
+        f" AND json_extract({payload}, '{member}.kind') = 'integration'"
+        f" AND json_extract({payload}, '{member}.config.integration_type')"
+        " = 'mmm_research_shard'"
+        f" AND json_extract({payload}, '{artifact}.write_mode')"
+        " = 'exact_json_resource_only'"
+        f" AND json_extract({payload}, '{artifact}.generate_java_or_gameplay_feature') = 0"
+        f" AND typeof({target}) = 'text'"
+        f" AND {target} LIKE '.minecraft_ai/research/%'"
+    )
+    return f"COALESCE(({expression}), 0)"
+
+
+def _isolated_native_content_sql(alias: str) -> str:
+    """One native extended-content writer with its own module ID.
+
+    generate_extended_content uses project_write_lock for shared catalog,
+    languages and registration commits. Approved module IDs are unique in the
+    WorkGraph. Model-owned ArtifactGraph jobs NEVER enter this exemption.
+    """
+    from .platform_backend_contract import EXTENDED_CONTENT_KINDS
+
+    payload = alias + ".payload_json"
+    member = "$.members[0]"
+    route = "$.production_routes[0]"
+    kinds = ",".join("'" + kind + "'" for kind in sorted(EXTENDED_CONTENT_KINDS))
+    expression = (
+        f"COALESCE(json_array_length(json_extract({payload}, '$.members')), 0) = 1"
+        f" AND COALESCE(json_array_length(json_extract({payload}, '$.production_routes')), 0) = 1"
+        f" AND json_extract({payload}, '{member}.module_id')"
+        f" = json_extract({payload}, '{route}.module_id')"
+        f" AND json_extract({payload}, '{route}.owner') = 'native_host'"
+        f" AND json_extract({payload}, '{route}.stage') = 'content'"
+        f" AND json_extract({payload}, '{member}.kind') IN ({kinds})"
+    )
+    return f"COALESCE(({expression}), 0)"
+
+
 def claim_orchestrator_ready(
     ledger: Any,
     *,
     stages: Sequence[str] = (),
     lease_seconds: int = 900,
+    candidate_node_ids: Sequence[str] = (),
 ) -> dict[str, Any] | None:
-    """Claim one generation task using the canonical lane-aware admission policy."""
+    """Claim a ready generation task under the canonical lane/lease policy.
+
+    A bounded exact-ID filter is used for one deterministic cold-start feature.
+    It never bypasses dependencies, lease ownership or stage write exclusion.
+    """
 
     from .work_graph import WorkGraphError, WorkState
 
     if lease_seconds < 1:
         raise WorkGraphError("lease_seconds must be positive.")
 
+    if (len(candidate_node_ids) > 64
+            or any(not isinstance(n, str) or not n for n in candidate_node_ids)):
+        raise WorkGraphError("Scheduler candidate IDs must be non-empty strings (up to 64).")
     owner = _orchestrator_owner(ledger)
     resource_expr = _resource_sql("")
     task_resource_expr = _resource_sql("task")
@@ -220,6 +273,12 @@ def claim_orchestrator_ready(
         placeholders = ",".join("?" for _ in stages)
         stage_sql = f" AND task.stage IN ({placeholders})"
         stage_params = tuple(stages)
+    candidate_sql = ""
+    candidate_params: tuple[str, ...] = ()
+    if candidate_node_ids:
+        candidate_params = tuple(dict.fromkeys(candidate_node_ids))
+        placeholders = ",".join("?" for _ in candidate_params)
+        candidate_sql = f" AND task.node_id IN ({placeholders})"
 
     def ready_node_id(connection: Any) -> str | None:
         capacities = {
@@ -269,6 +328,7 @@ def claim_orchestrator_ready(
             *_SERIAL_CPU_STAGES,
             WorkState.RUNNING.value,
             *stage_params,
+            *candidate_params,
             *ordered_lanes,
         )
         rows = connection.execute(
@@ -292,9 +352,34 @@ def claim_orchestrator_ready(
                         FROM tasks AS active
                         WHERE active.state = ?
                           AND active.stage = task.stage
+                          AND (
+                            task.stage != 'generate:content'
+                            OR NOT (
+                              (
+                                {_isolated_research_sql('task')}
+                                AND {_isolated_research_sql('active')}
+                                AND lower(json_extract(
+                                    task.payload_json, '$.members[0].config.artifact.target_path'
+                                )) != lower(json_extract(
+                                    active.payload_json, '$.members[0].config.artifact.target_path'
+                                ))
+                              )
+                              OR
+                              (
+                                {_isolated_native_content_sql('task')}
+                                AND {_isolated_native_content_sql('active')}
+                                AND lower(json_extract(
+                                    task.payload_json, '$.members[0].module_id'
+                                )) != lower(json_extract(
+                                    active.payload_json, '$.members[0].module_id'
+                                ))
+                              )
+                            )
+                          )
                     )
                   )
                   {stage_sql}
+                  {candidate_sql}
                   AND {task_resource_expr} IN ({lane_placeholders})
             ), ranked AS (
                 SELECT node_id, resource_class,

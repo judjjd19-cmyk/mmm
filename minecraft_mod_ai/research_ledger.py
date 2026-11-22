@@ -95,12 +95,17 @@ def write_research_shard(
     if not root.is_dir() or root.is_symlink():
         raise ResearchLedgerError("Research ledger target must be a real project.")
     relative = _safe_target_path(artifact.get("target_path"))
-    target = (root / relative).resolve()
-    try:
-        target.relative_to(root)
-    except ValueError as exc:  # pragma: no cover - guarded by _safe_target_path
-        raise ResearchLedgerError("Research ledger path escapes the project.") from exc
+    # Keep the *lexical* path through the symlink inspection: resolving first
+    # erases an alias and can make two disjoint scheduler targets refer to the
+    # same real file. Research-only parallelism requires exact path ownership.
+    target = root / relative
     _reject_symlink_parents(root, target)
+    if target.is_symlink():
+        raise ResearchLedgerError("Research ledger target may not be a symlink.")
+    try:
+        target.resolve().relative_to(root)
+    except ValueError as exc:
+        raise ResearchLedgerError("Research ledger path escapes the project.") from exc
 
     body = {
         "schema_version": _SCHEMA_VERSION,
@@ -337,6 +342,10 @@ def _safe_target_path(value: Any) -> Path:
         raise ResearchLedgerError("Research ledger target_path is invalid.")
     normalized = value.replace("\\", "/")
     candidate = Path(normalized)
+    if value != candidate.as_posix():
+        raise ResearchLedgerError(
+            "Research ledger target_path must be a canonical POSIX path."
+        )
     if candidate.is_absolute() or ".." in candidate.parts:
         raise ResearchLedgerError("Research ledger target_path escapes its root.")
     try:
@@ -353,8 +362,10 @@ def _safe_target_path(value: Any) -> Path:
 def _reject_symlink_parents(root: Path, target: Path) -> None:
     current = target.parent
     while current != root:
-        if current.exists() and current.is_symlink():
+        if current.is_symlink():
             raise ResearchLedgerError("Research ledger parent may not be a symlink.")
+        if current == current.parent:
+            raise ResearchLedgerError("Research ledger parent escaped project root.")
         current = current.parent
 
 

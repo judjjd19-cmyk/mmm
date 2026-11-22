@@ -74,10 +74,8 @@ def _download_latest_progressive_candidate(run_root: Path) -> None:
             jar_raw = status.get("latest_verified_build_only_jar")
             if not isinstance(jar_raw, str) or not jar_raw:
                 continue
-            jar = Path(jar_raw).resolve()
-            jar.relative_to(root)
-            if not jar.is_file() or jar.is_symlink():
-                continue
+            from .progressive_builds import _unaliased_file_within
+            jar = _unaliased_file_within(jar_raw, index.parent / "jars")
             candidate = next(
                 (row for row in reversed(status.get("candidates", ()))
                  if row.get("status") == "BUILD_ONLY"

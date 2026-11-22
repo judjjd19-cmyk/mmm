@@ -76,3 +76,92 @@ def test_project_write_lock_is_reentrant(tmp_path: Path) -> None:
     with project_write_lock(root):
         with project_write_lock(root):
             assert True
+
+
+def test_concurrent_native_content_merges_both_modules_without_catalog_loss(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    """Force concurrent preparation, then assert serialized shared commits."""
+    import json
+    from types import SimpleNamespace
+
+    import minecraft_mod_ai.extended_content_generator as generator
+    import minecraft_mod_ai.platform_catalog as platforms
+
+    root = tmp_path / "mod"
+    root.mkdir()
+    policy = SimpleNamespace(validate=lambda: None, java_shard_size=4)
+    info = SimpleNamespace(root=root, mod_id="demo", package_name="org.demo")
+    monkeypatch.setattr(generator, "inspect_fabric_project", lambda _: info)
+    monkeypatch.setattr(platforms, "adapter_from_project",
+                        lambda _: SimpleNamespace(minecraft_version="1.21"))
+    monkeypatch.setattr(generator, "validate_extended_module_contract", lambda *a, **k: None)
+    monkeypatch.setattr(generator, "deterministic_backend_capabilities", lambda _: frozenset())
+    monkeypatch.setattr(generator, "missing_production_backend_capabilities", lambda *a, **k: ())
+    monkeypatch.setattr(generator, "_item_resources", lambda *a, **k: {})
+    monkeypatch.setattr(generator, "_shard_java", lambda *a, **k: "class Unit {}")
+    monkeypatch.setattr(generator, "_root_java", lambda *a, **k: "class Root {}")
+    monkeypatch.setattr(generator, "ensure_main_initializer_call", lambda *a, **k: {})
+
+    def write_files(info, files, *, replace_existing):
+        assert replace_existing
+        for relative, contents in files.items():
+            path = info.root / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(contents, encoding="utf-8")
+        return {"status": "PASS"}
+    monkeypatch.setattr(generator, "write_text_files", write_files)
+
+    prepare_barrier = threading.Barrier(2)
+    original_catalog_files = generator._extended_directory_catalog_files
+
+    def concurrent_preparation(*args, **kwargs):
+        result = original_catalog_files(*args, **kwargs)
+        prepare_barrier.wait(timeout=5)
+        return result
+
+    monkeypatch.setattr(generator, "_extended_directory_catalog_files",
+                        concurrent_preparation)
+    results = []
+    failures = []
+
+    def run(module_id):
+        try:
+            module = SimpleNamespace(
+                module_id=module_id,
+                kind="item",
+                config={"display_name_en": module_id.capitalize()},
+                depends_on=(),
+                required_gates=(),
+            )
+            results.append(generator.generate_extended_content(
+                project_root=root, mod_id="demo", package_name="org.demo",
+                modules=(module,), policy=policy,
+            ))
+        except BaseException as exc:
+            failures.append(exc)
+
+    threads = [
+        threading.Thread(target=run, args=("alpha",)),
+        threading.Thread(target=run, args=("beta",)),
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=10)
+
+    assert all(not thread.is_alive() for thread in threads)
+    assert failures == []
+    assert len(results) == 2
+    assert sorted(row["catalog_module_count"] for row in results) == [1, 2]
+    root_catalog = json.loads(
+        (root / ".minecraft_ai/extended-modules.json").read_text(encoding="utf-8")
+    )
+    assert root_catalog["module_count"] == 2
+    record_dir = root / ".minecraft_ai/extended-module-records"
+    assert sorted(p.stem for p in record_dir.glob("*.json")) == ["alpha", "beta"]
+    lang = json.loads(
+        (root / "src/main/resources/assets/demo/lang/en_us.json").read_text(encoding="utf-8")
+    )
+    assert "item.demo.alpha" in lang
+    assert "item.demo.beta" in lang

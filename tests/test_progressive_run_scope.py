@@ -91,6 +91,26 @@ def test_production_diagnostics_download_current_run_even_with_separate_output(t
     assert downloads[1] == str(current.resolve())
 
 
+def test_download_rejects_same_run_symlink_alias(tmp_path):
+    run_root = tmp_path / "complete-colab-run"
+    actual = _candidate(run_root, marker="valid")
+    alias = actual.with_name("candidate-0002.jar")
+    try:
+        alias.symlink_to(actual)
+    except (OSError, NotImplementedError):
+        import pytest
+        pytest.skip("Symlink creation unavailable")
+    index = run_root / "progressive-builds" / "index.json"
+    status = json.loads(index.read_text(encoding="utf-8"))
+    status["latest_verified_build_only_jar"] = str(alias)
+    status["candidates"][0]["jar_path"] = str(alias)
+    index.write_text(json.dumps(status), encoding="utf-8")
+    downloads, installed = _colab_downloads()
+    with installed:
+        _download_latest_progressive_candidate(run_root)
+    assert downloads == []
+
+
 def test_both_colab_notebooks_pass_live_run_root_to_failure_handler():
     root = Path(__file__).resolve().parents[1]
     for name in (
