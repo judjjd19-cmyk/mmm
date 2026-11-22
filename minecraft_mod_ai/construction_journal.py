@@ -131,7 +131,7 @@ class JournaledConstructionRouter:
             _ObservedFailureRouter(router, observed)
             if isinstance(observed, dict) else router
         )
-        self.binding = _sha({
+        base_binding = _sha({
             "runtime_repair_feedback": observed,
             "schema": "mmm/construction-inference-v1",
             "construction_protocol": PROTOCOL_VERSION,
@@ -146,11 +146,54 @@ class JournaledConstructionRouter:
             ),
         })
         root = Path(project_root).resolve()
-        self.path = root / ".mmm" / "construction_inference" / (self.binding + ".json")
+        directory = root / ".mmm" / "construction_inference"
+        self._base_binding = base_binding
+        self._decode_recovery_marker = directory / (base_binding + ".decode-recovery.json")
+        with _journal_file_guard(self._decode_recovery_marker):
+            self._decode_recovery_epoch = self._read_decode_recovery_epoch()
+        # A failed decode can leave a valid but path-dependent transcript
+        # prefix behind. The retry uses a separate, durable journal identity;
+        # no accepted result is edited or silently replayed for a new input.
+        self.binding = (base_binding if self._decode_recovery_epoch == 0
+                        else _sha({"base": base_binding,
+                                   "decode_recovery_epoch": self._decode_recovery_epoch}))
+        self.path = directory / (self.binding + ".json")
         self.position = 0
         with _LOCK:
             with _journal_file_guard(self.path):
                 self.rows = self._disk_rows()
+
+    def _read_decode_recovery_epoch(self):
+        marker = self._decode_recovery_marker
+        if not marker.is_file():
+            return 0
+        data = json.loads(marker.read_text(encoding="utf-8"))
+        if (not isinstance(data, dict)
+                or data.get("base_binding") != self._base_binding
+                or type(data.get("epoch")) is not int or data["epoch"] < 1):
+            raise ValueError("CONSTRUCTION_DECODE_RECOVERY_MARKER_INVALID")
+        return data["epoch"]
+
+    def _record_decode_failure(self, exc):
+        # Only a model transport's witnessed repetition loop can fork the
+        # durable transcript. A changed source prompt without such evidence
+        # is still CONSTRUCTION_INFERENCE_REPLAY_DRIFT, never auto-accepted.
+        from .model_adapters.llama_cpp_adapter import _is_degenerate_decode_error
+        if not _is_degenerate_decode_error(exc):
+            return
+        marker = self._decode_recovery_marker
+        with _journal_file_guard(marker):
+            current = self._read_decode_recovery_epoch()
+            if current != self._decode_recovery_epoch:
+                return
+            data = {"base_binding": self._base_binding, "epoch": current + 1}
+            tmp = marker.with_name("." + marker.name + "." + uuid4().hex + ".tmp")
+            try:
+                tmp.write_text(_json(data), encoding="utf-8")
+                with model_execution_publication():
+                    tmp.replace(marker)
+            finally:
+                tmp.unlink(missing_ok=True)
 
     def _disk_rows(self):
         if not self.path.exists():
@@ -229,12 +272,16 @@ class JournaledConstructionRouter:
             if index != len(self.rows):
                 raise ValueError("CONSTRUCTION_INFERENCE_GAP")
         # Do not hold the journal lock while running the model.
-        if infer is None:
-            result = self.router.generate_structured_data(
-                role, messages, data_name=data_name, parameters=parameters, **kwargs)
-            accepted = checked(result)
-        else:
-            result, accepted = infer(self.router)
+        try:
+            if infer is None:
+                result = self.router.generate_structured_data(
+                    role, messages, data_name=data_name, parameters=parameters, **kwargs)
+                accepted = checked(result)
+            else:
+                result, accepted = infer(self.router)
+        except Exception as exc:
+            self._record_decode_failure(exc)
+            raise
         serialized = _json(result)
         with _LOCK:
             if len(self.rows) != index:
@@ -292,8 +339,12 @@ class JournaledConstructionRouter:
                 return validated
             if index != len(self.rows):
                 raise ValueError("CONSTRUCTION_INFERENCE_GAP")
-        source = self.router.generate_java_source(role, messages,
-            data_name=data_name, source_frame=source_frame, **kwargs)
+        try:
+            source = self.router.generate_java_source(role, messages,
+                data_name=data_name, source_frame=source_frame, **kwargs)
+        except Exception as exc:
+            self._record_decode_failure(exc)
+            raise
         if not isinstance(source, str):
             raise ValueError("CONSTRUCTION_INFERENCE_SOURCE_REQUIRED")
         from .construction_source_repair import validate_generated_java_source
