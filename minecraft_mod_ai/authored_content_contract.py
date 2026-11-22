@@ -319,7 +319,7 @@ def data_resource_source_json(row: Mapping[str, Any]) -> str:
 
 def _verified_owned_recipe_collection(
     nodes: list[Mapping[str, Any]], *,
-    owner: str, mod_id: str,
+    owner: str, source_clause: str, mod_id: str,
     modules: Mapping[str, Mapping], facts: Mapping[tuple, Mapping],
     relations: list[Mapping], used_subjects: set[str],
 ) -> set[str]:
@@ -387,7 +387,7 @@ def _verified_owned_recipe_collection(
         if (not isinstance(fact, Mapping) or not isinstance(module, Mapping)
                 or module.get("kind") != "recipe"
                 or fact.get("parent_requirement") != owner
-                or fact.get("source_clause") not in node.get("source_clauses", ())
+                or fact.get("source_clause") != source_clause
                 or owner not in module.get("config", {}).get("requirement_refs", ())):
             return set()
         try:
@@ -506,7 +506,7 @@ def materialized_data_resource_indices(
                 if len(grouped) != len(candidates[index, digest]):
                     continue
                 completed = _verified_owned_recipe_collection(
-                    grouped, owner=source_id,
+                    grouped, owner=source_id, source_clause=source_clause,
                     mod_id=str(design.get("_mod_id") or ""),
                     modules=modules, facts=facts,
                     relations=list(design.get("_content_relations") or ()),
