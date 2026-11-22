@@ -138,9 +138,21 @@ def test_host_injects_required_producer_methods_without_accepting_duplicate_mode
     assert result["interfaces"] == []
     assert len(result["methods"]) == len(units)
     assert all(m["static"] and m["return_type"] == "void" for m in result["methods"])
-    clash = {**authored, "methods": [dict(result["methods"][0])]}
-    with pytest.raises(ValueError,match="SOURCE_PRODUCER_RESERVED_METHOD_COLLISION"):
+    # The identical mandatory ABI declaration is canonicalized, not
+    # needlessly regenerated. An incompatible declaration must still fail.
+    duplicated = {**authored, "methods": [dict(result["methods"][0])]}
+    normalized = bind_source_producer_declaration(support, duplicated)
+    assert normalized["methods"] == result["methods"]
+    incompatible = dict(result["methods"][0], static=False)
+    clash = {**authored, "methods": [incompatible]}
+    with pytest.raises(ValueError, match="SOURCE_PRODUCER_RESERVED_METHOD_COLLISION"):
         bind_source_producer_declaration(support, clash)
+    duplicate_helpers = {**authored, "methods": [
+        {"name": "helper", "return_type": "void"},
+        {"name": "helper", "return_type": "void"},
+    ]}
+    with pytest.raises(ValueError, match="SOURCE_PRODUCER_RESERVED_METHOD_COLLISION"):
+        bind_source_producer_declaration(support, duplicate_helpers)
 
 
 def test_materialized_immutable_data_does_not_invent_a_source_producer_type():

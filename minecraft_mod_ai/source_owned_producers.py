@@ -146,12 +146,27 @@ def bind_source_producer_declaration(unit: Mapping, authored: Mapping) -> dict:
     if not isinstance(methods, list):
         raise ValueError("SOURCE_PRODUCER_METHOD_METADATA_INVALID")
     forced = source_producer_fixed_methods(unit)
-    names = [m.get("name") for m in methods]
-    if len(names) != len(set(names)) or any(
-        m["name"] in names for m in forced
-    ):
-        raise ValueError("SOURCE_PRODUCER_RESERVED_METHOD_COLLISION")
-    parts["methods"] = [*methods, *forced]
+    forced_by_name = {method["name"]: method for method in forced}
+    # An author may enumerate a host-mandatory ABI declaration. The exact
+    # same signature is one obligation, not two Java methods; conflicting
+    # declarations and duplicate helper names remain prohibited.
+    helpers = []
+    names = set()
+    for method in methods:
+        if not isinstance(method, Mapping):
+            raise ValueError("SOURCE_PRODUCER_METHOD_METADATA_INVALID")
+        name = method.get("name")
+        if not isinstance(name, str) or name in names:
+            raise ValueError("SOURCE_PRODUCER_RESERVED_METHOD_COLLISION")
+        names.add(name)
+        required = forced_by_name.get(name)
+        if required is None:
+            helpers.append(method)
+            continue
+        if (set(method) != set(required)
+                or any(method[field] != required[field] for field in required)):
+            raise ValueError("SOURCE_PRODUCER_RESERVED_METHOD_COLLISION")
+    parts["methods"] = [*helpers, *forced]
     if any(field.get("name") in {m["name"] for m in parts["methods"]}
            for field in parts.get("fields", ())):
         raise ValueError("SOURCE_PRODUCER_FIELD_METHOD_COLLISION")
