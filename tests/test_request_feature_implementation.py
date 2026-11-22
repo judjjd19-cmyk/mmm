@@ -374,3 +374,77 @@ def test_feature_java_author_receives_original_source_steps_and_real_ui_abi():
     )
     assert pages["source_execution_records_json"] == records
     assert contract["binding_pages"][0]["unit_count"] == 5
+
+
+def test_passive_item_cannot_discharge_executable_request_feature(monkeypatch):
+    """Original candidate JAR had many items but no growth/cooking runtime."""
+    from minecraft_mod_ai import content_design_graph as graph
+
+    def records(_router, identifier, *, context, **kwargs):
+        if identifier == "design/content_entity":
+            return {"records": [
+                {"entity_id": "new_item", "kind": "item",
+                 "role": "Registered item"}
+            ]}
+        if identifier == "design/content_property":
+            return {"records": [
+                {"property": "display_name", "value": "New Item"},
+                {"property": "main_color", "value": "#88AA66"},
+                {"property": "shape", "value": "flat"},
+            ]}
+        return {"records": []}
+
+    monkeypatch.setattr(graph, "run_record_template", records)
+    request = {
+        "requirement_id": "request_gameplay",
+        "requirement": "Implement the owned world interaction",
+        "design_context": {
+            "source_section": "request_scope",
+            "source_concern": "features",
+            "source_feature": {"implementation_role": "gameplay"},
+        },
+    }
+    design = graph.compile_content_graph(
+        "Implement a world interaction", object(),
+        request_catalog={"requirements": [request], "host_constraints": {}},
+        mod_id="example",
+    )
+    assert [row.kind for row in design["modules"]] == ["item"]
+    assert [row["requirement_id"] for row in design["_residual_request_features"]] == [
+        "request_gameplay",
+    ]
+
+
+def test_content_only_request_can_still_be_owned_by_registered_content(monkeypatch):
+    from minecraft_mod_ai import content_design_graph as graph
+
+    def records(_router, identifier, *, context, **kwargs):
+        if identifier == "design/content_entity":
+            return {"records": [{
+                "entity_id": "new_item", "kind": "item", "role": "Registered item",
+            }]}
+        if identifier == "design/content_property":
+            return {"records": [
+                {"property": "display_name", "value": "New Item"},
+                {"property": "main_color", "value": "#88AA66"},
+                {"property": "shape", "value": "flat"},
+            ]}
+        return {"records": []}
+
+    monkeypatch.setattr(graph, "run_record_template", records)
+    request = {
+        "requirement_id": "request_visual",
+        "requirement": "Register a new visual item",
+        "design_context": {
+            "source_section": "request_scope",
+            "source_concern": "features",
+            "source_feature": {"implementation_role": "content"},
+        },
+    }
+    design = graph.compile_content_graph(
+        "Register a new item", object(),
+        request_catalog={"requirements": [request], "host_constraints": {}},
+        mod_id="example",
+    )
+    assert [row.kind for row in design["modules"]] == ["item"]
+    assert design["_residual_request_features"] == []
