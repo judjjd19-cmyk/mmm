@@ -1795,10 +1795,12 @@ def compose_first_pass_java(
             )
             if selected_host_unit.get("host_condition_behavior") and frame.get("host_clock_time_binding"):
                 bound_cycle_time_by_behavior[owned_behavior_id] = frame["host_clock_time_binding"]
-        elif host_mode and kind == "field":
-            # A field needs one typed expression, not a free-form Java member
-            # body. Its signature and semicolon remain owned by the host.
-            # Do not retry malformed package/class output with another prompt.
+        elif host_mode and not direct_feature and kind == "field":
+            # Host-planned fields use a typed single-value compiler. Direct
+            # feature authoring instead has its own grammar-bound Java member
+            # compiler: it supports complete Java initializers (including
+            # lambdas/anonymous classes), and a structured-data decision here
+            # would break that producer ABI rather than add source validation.
             from .host_field_initializer import author_host_field_initializer
             parts["source"] = author_host_field_initializer(
                 router, data_name=action, frame=frame,
