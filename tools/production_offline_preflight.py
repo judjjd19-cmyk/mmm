@@ -81,6 +81,7 @@ _PRODUCTION_SMOKE_TESTS = (
     # A registry can own multiple recipes; every produced recipe must be
     # attached to real item IDs and compile to the target version's resource.
     # A request-scope feature may not erase its concrete entrypoint/step DAG.
+    "tests/test_request_feature_implementation.py",
     "tests/test_authored_content_discovery_order.py",
     "tests/test_authored_gameplay_gui_floor.py",
     "tests/test_optional_resource_definition_contract.py",
