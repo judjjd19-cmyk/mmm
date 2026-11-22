@@ -1792,7 +1792,20 @@ def compile_content_graph(
         by_slot.setdefault(decision["slot_id"], []).append(decision["value"])
     request_requirements = [deepcopy(req) for req in requirements
                             if req.get("design_context", {}).get("source_section") == "request_scope"]
+    # A content identity is not runtime implementation evidence. The old
+    # residual list removed gameplay features as soon as one ordinary Item
+    # was registered, even when growing/harvesting/cooking had no executable
+    # event producer, callback or state effect. An interaction fact likewise
+    # proves a scheduled producer, not successful runtime execution. Retain
+    # every gameplay request for feature-integration and runtime acceptance;
+    # non-gameplay content requests keep their original entity-coverage rule.
     content_bound_refs = {ref for node in entities.values() for ref in node["requirement_refs"]}
+    residual_request_features = [
+        req for req in request_requirements
+        if (req["design_context"].get("source_feature") or {}).get(
+            "implementation_role") == "gameplay"
+        or req["requirement_id"] not in content_bound_refs
+    ]
     return {
         "title": prompt,
         "pitch": prompt,
@@ -1816,8 +1829,7 @@ def compile_content_graph(
         "_content_domains": sorted({m.kind for m in modules}),
         "_content_entities": list(entities.values()),
         **({"_request_requirements": request_requirements,
-            "_residual_request_features": [req for req in request_requirements
-                                           if req["requirement_id"] not in content_bound_refs]}
+            "_residual_request_features": residual_request_features}
            if request_requirements else {}),
         **({"_content_requirements": content_requirements} if content_requirements else {}),
         "_content_relations": relations,
