@@ -186,7 +186,7 @@ def _typed_resource_definition_kind(
     ]
     choices = ["none"]
     if any(node["kind"] == "item" for node in target_rows):
-        choices.extend(("crafting_recipe", "smelting_recipe"))
+        choices.extend(("crafting_recipe", "smelting_recipe", "recipe_collection"))
     if target_rows:
         choices.append("registry_tag")
     if len(choices) == 1:
@@ -227,11 +227,14 @@ def _typed_resource_definition_kind(
                     "content": (
                         "Classify one existing data-resource worksheet record "
                         "against the original user-authored requirement. Choose "
-                        "a concrete crafting/smelting recipe or registry tag "
-                        "ONLY if the source specifies ONE such actual resource, "
-                        "not a catalog, code registry, UI, feature family, or "
-                        "collection of unspecified recipes. Otherwise choose "
-                        "none. Never invent ingredients, output items, counts "
+                        "one crafting/smelting recipe or registry tag ONLY "
+                        "when the source specifies exactly one such artifact. "
+                        "Select recipe_collection ONLY when the original "
+                        "resource describes MULTIPLE executable recipes "
+                        "with actual item targets. Generic catalogs, UIs or "
+                        "feature families are none. Never collapse a recipe "
+                        "collection into one recipe; never invent item IDs "
+
                         "or a new requirement."
                     ),
                 },
@@ -294,7 +297,7 @@ def _materialize_authored_resource_definitions(
             row, requirements, entities,
             router=router, progress=progress, checkpoint=checkpoint,
         )
-        if kind is None:
+        if kind == "recipe_collection":
             source_id = row.get("source_requirement_id")
             if (not isinstance(source_id, str)
                     or source_id not in requirements or router is None):
@@ -312,7 +315,7 @@ def _materialize_authored_resource_definitions(
                 entities[entity_id] = recipe
                 created.append(entity_id)
             continue
-        if not _resource_definition_has_targets(kind, entities):
+        if kind is None or not _resource_definition_has_targets(kind, entities):
             continue
         source_id = row.get("source_requirement_id")
         if source_id and source_id not in requirements:

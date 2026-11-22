@@ -271,6 +271,7 @@ def test_ambiguous_resource_kind_uses_exact_original_requirement_and_typed_selec
         schema = kwargs["response_schema"]
         assert set(schema["properties"]["kind"]["enum"]) == {
             "none", "crafting_recipe", "smelting_recipe", "registry_tag",
+            "recipe_collection",
         }
         source = __import__("json").loads(messages[1]["content"])
         assert source["original_requirement_id"] == "req-one"
@@ -445,6 +446,8 @@ def test_source_owned_recipe_collection_materializes_each_valid_input_and_output
 
     calls = []
     def author(_router, role, messages, **kwargs):
+        if "kind" in kwargs["response_schema"]["properties"]:
+            return {"kind": "recipe_collection"}
         calls.append(kwargs["response_schema"])
         return {"role": "recipe_collection", "recipes": [{
             "recipe_id": "baked_apple_recipe",
@@ -494,6 +497,8 @@ def test_source_recipe_collection_fails_closed_on_unowned_item(monkeypatch):
     from minecraft_mod_ai import fixed_template_generation
 
     def wrong(_router, role, messages, **kwargs):
+        if "kind" in kwargs["response_schema"]["properties"]:
+            return {"kind": "recipe_collection"}
         return {"role": "recipe_collection", "recipes": [{
             "recipe_id": "invalid_item_recipe", "kind": "smelting_recipe",
             "ingredients": ["unregistered_item"], "result": "baked_apple",
@@ -516,6 +521,8 @@ def test_source_recipe_collection_enters_actual_resource_lowering(monkeypatch):
     from minecraft_mod_ai import content_design_graph, fixed_template_generation
 
     def choose(_router, role, messages, **kwargs):
+        if "kind" in kwargs["response_schema"]["properties"]:
+            return {"kind": "recipe_collection"}
         return {"role": "recipe_collection", "recipes": [{
             "recipe_id": "baked_apple_recipe", "kind": "smelting_recipe",
             "ingredients": ["raw_apple"], "result": "baked_apple",
