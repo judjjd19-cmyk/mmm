@@ -446,3 +446,89 @@ def test_duplicate_data_resource_requests_cannot_share_one_resource_fact():
     assert "resources_and_ui.data_resources" not in content_owned_refs(
         structured, data,
     )
+
+
+def test_request_scope_preserves_gameplay_steps_and_entry_points_as_independent_work():
+    """A coarse feature is not a substitute for its executable action graph."""
+    algorithm = {name: [] for name in DETAIL_RECORDS["algorithm"]}
+    algorithm["inapplicable_concerns"] = []
+    algorithm["steps"] = [
+        {"operation": "place_plant", "source_requirement_id": "farming",
+         "input": "seed and plot", "output": "placed crop", "next_step": "grow"},
+        {"operation": "grow", "source_requirement_id": "farming",
+         "input": "placed crop", "output": "harvestable block", "next_step": "harvest"},
+        {"operation": "harvest", "source_requirement_id": "farming",
+         "input": "ripe crop", "output": "inventory crop", "next_step": "cook"},
+    ]
+    algorithm["atomic_mutations"] = [
+        {"mutations": "Deduct ingredient and deliver meal",
+         "commit": "Give the meal", "rollback": "Restore ingredient",
+         "source_requirement_id": "cooking"},
+        {"mutations": "Change an unrelated vault balance",
+         "commit": "Commit new balance", "rollback": "Restore vault balance"},
+    ]
+    integration = {name: [] for name in DETAIL_RECORDS["integration"]}
+    integration["inapplicable_concerns"] = []
+    integration["entry_points"] = [
+        {"boundary": "server_gameplay", "owner": "world",
+         "trigger": "crop_tick", "source_requirement_id": "farming"},
+        {"boundary": "server_gameplay", "owner": "player",
+         "trigger": "cooking_action", "source_requirement_id": "cooking"},
+    ]
+    sections = {
+        "algorithm": {"specification": algorithm, "constraint_evidence_refs": []},
+        "integration": {"specification": integration, "constraint_evidence_refs": []},
+    }
+    scope = {"requirements": [
+        {"requirement_id": "farming", "statement": "Grow and harvest crops",
+         "implementation_role": "gameplay"},
+        {"requirement_id": "cooking", "statement": "Cook harvested crops",
+         "implementation_role": "gameplay"},
+    ]}
+    catalog = content_request_catalog(
+        sections, requested_prompt="Implement a playable agricultural world",
+        request_scope=scope,
+    )
+    rows = catalog["requirements"]
+    # Request scope stays first, preserving the original independent obligations.
+    assert [row["requirement_id"] for row in rows[:2]] == ["farming", "cooking"]
+    work = [
+        (row["design_context"].get("source_section"),
+         row["design_context"].get("source_concern"),
+         row["design_context"].get("source_index"))
+        for row in rows[2:]
+    ]
+    assert work == [
+        ("integration", "entry_points", 0),
+        ("integration", "entry_points", 1),
+        ("algorithm", "steps", 0),
+        ("algorithm", "steps", 1),
+        ("algorithm", "steps", 2),
+        ("algorithm", "atomic_mutations", 1),
+    ]
+    # Source-runtime owns the cooking transaction; it must not be duplicated
+    # by the content graph, unlike independent integration and step owners.
+    assert not any(
+        row["design_context"].get("source_section") == "algorithm"
+        and row["design_context"].get("source_concern") == "atomic_mutations"
+        and row["design_context"].get("source_index") == 0
+        for row in rows
+    )
+    assert all(row["design_context"]["gameplay_record"] for row in rows[2:])
+
+
+def test_actionable_work_survives_request_scope_without_atomic_mutations():
+    algorithm = {name: [] for name in DETAIL_RECORDS["algorithm"]}
+    algorithm["inapplicable_concerns"] = []
+    algorithm["steps"] = [{"operation": "open_the_gate", "input": "interaction", "output": "open", "next_step": "enter"}]
+    sections = {"algorithm": {"specification": algorithm, "constraint_evidence_refs": []}}
+    rows = content_request_catalog(
+        sections, requested_prompt="Make a playable door",
+        request_scope={"requirements": [
+            {"requirement_id": "doors", "statement": "Open a gate",
+             "implementation_role": "gameplay"},
+        ]},
+    )["requirements"]
+    assert len(rows) == 2
+    assert rows[0]["requirement_id"] == "doors"
+    assert rows[1]["design_context"]["source_concern"] == "steps"

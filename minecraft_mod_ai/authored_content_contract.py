@@ -233,11 +233,18 @@ def content_request_catalog(
     )
     if request_scope and request_scope.get("requirements"):
         owned = runtime_owned_atomic_discovery(gameplay_requirements, request_scope)
-        transactions = [row for row in gameplay_requirements
-                        if row["requirement_id"] not in owned
-                        and row["design_context"].get("source_section") == "algorithm"
-                        and row["design_context"].get("source_concern") == "atomic_mutations"]
-        gameplay_requirements = [{
+        # An original feature names the desired outcome; its authored
+        # integration entry points and ordered algorithm steps independently
+        # specify the executable owners/actions needed to reach that outcome.
+        # Replacing this graph with the coarse request list discarded every
+        # step when request_scope was present (e.g. crop growth and harvesting),
+        # then content discovery produced only passive items. Only an atomic
+        # mutation already owned by a source-runtime transaction is omitted.
+        unresolved_gameplay = [
+            row for row in gameplay_requirements
+            if row["requirement_id"] not in owned
+        ]
+        request_features = [{
             "requirement_id": row["requirement_id"], "statement": row["statement"],
             "source_span": deepcopy(row.get("source_span", {})),
             "design_context": {
@@ -250,7 +257,8 @@ def content_request_catalog(
                 },
                 "scope_policy": "Implement this original feature; supporting worksheet rows cannot narrow it.",
             },
-        } for row in request_scope["requirements"]] + transactions
+        } for row in request_scope["requirements"]]
+        gameplay_requirements = [*request_features, *unresolved_gameplay]
     # The completed structured_sections remain the canonical authority for
     # every prerequisite and resource constraint. Content discovery must receive
     # only its owned concern: the prior implementation embedded the entire
