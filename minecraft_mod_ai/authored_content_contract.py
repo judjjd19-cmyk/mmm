@@ -370,6 +370,17 @@ def _verified_owned_recipe_collection(
                     or key[2] == entity_id
                     or key not in relation_index or key in keys):
                 return set()
+            # A syntactically complete recipe pointing at a deleted or
+            # unregistered ingredient cannot count as implemented gameplay.
+            # Source-owned collection choices are restricted to real item
+            # entities; their producer module AND ITEM_EXISTS fact must remain.
+            item_module = modules.get(key[2])
+            item_fact = facts.get((key[2], "ITEM_EXISTS"))
+            if (not isinstance(item_module, Mapping)
+                    or item_module.get("kind") != "item"
+                    or not isinstance(item_fact, Mapping)
+                    or item_fact.get("fact_type") != "ITEM_EXISTS"):
+                return set()
             keys.append(key)
             if key[0] == "consumes":
                 inputs.append(key[2])
