@@ -140,7 +140,7 @@ def test_item_vertical_slice_end_to_end(tmp_path: Path, synthetic_platform_lock)
         main_class=main_class,
         expected_stack_limit=16,
     )
-    assert v1["status"] == "PASS"
+    assert v1["status"] == "ASSET_PENDING"
     checks = v1["details"]["checks"]
     assert checks["resource_key_declared"] is True
     assert checks["item_registered"] is True

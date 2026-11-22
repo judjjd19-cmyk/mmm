@@ -140,7 +140,9 @@ def validate_item_vertical_slice(
     details["unresolved_asset_obligations"] = unresolved_obligations
 
     return {
-        "status": "PASS",
+        # A registered item with a dangling custom texture is not a fully
+        # validated item slice. Preserve the exact unresolved producer path.
+        "status": "ASSET_PENDING" if unresolved_obligations else "PASS",
         "item": item_name,
         "mod_id": mod_id,
         "details": details,
@@ -269,7 +271,7 @@ def validate_block_vertical_slice(
     details["unresolved_asset_obligations"] = unresolved_obligations
 
     return {
-        "status": "PASS",
+        "status": "ASSET_PENDING" if unresolved_obligations else "PASS",
         "block": block_name,
         "mod_id": mod_id,
         "details": details,
