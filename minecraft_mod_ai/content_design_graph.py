@@ -150,10 +150,118 @@ def _resource_definition_has_targets(kind: str, entities: Mapping[str, Mapping])
     return False
 
 
+def _typed_resource_definition_kind(
+    row: Mapping[str, object],
+    requirements: Mapping[str, str],
+    entities: Mapping[str, Mapping[str, object]],
+    *,
+    router: object | None,
+    progress: Mapping[str, object] | None,
+    checkpoint,
+) -> str | None:
+    """Classify an ambiguous data row using its original, exact owner.
+
+    One registry/catalog row is NOT automatically a recipe, a recipe collection
+    or an item tag. Only an expressly described *individual* artifact may
+    receive a typed recipe/tag producer, and the host still has to author and
+    validate its concrete item relationships. The model cannot invent targets
+    or promote a prose registry into produced resources on kind/name heuristics.
+    """
+    kind = resource_definition_kind_for_data_resource(
+        str(row.get("kind") or ""),
+    )
+    if kind is not None:
+        return kind
+    source_id = row.get("source_requirement_id")
+    if not isinstance(source_id, str) or source_id not in requirements:
+        return None
+    target_rows = [
+        {
+            "entity_id": entity_id,
+            "kind": node["kind"],
+            "role": str(node.get("role") or "")[:128],
+        }
+        for entity_id, node in sorted(entities.items())
+        if node.get("kind") in {"item", "block", "entity"}
+    ]
+    choices = ["none"]
+    if any(node["kind"] == "item" for node in target_rows):
+        choices.extend(("crafting_recipe", "smelting_recipe"))
+    if target_rows:
+        choices.append("registry_tag")
+    if len(choices) == 1:
+        return None
+    source = {
+        "original_requirement_id": source_id,
+        "original_requirement": requirements[source_id],
+        "canonical_data_record": dict(row),
+        "existing_concrete_targets": target_rows,
+    }
+    binding = "resource-kind-typed-v1:" + sha256(
+        json.dumps(
+            {"source": source, "choices": choices},
+            sort_keys=True, ensure_ascii=False, default=str,
+        ).encode("utf-8")
+    ).hexdigest()
+    saved = (progress or {}).get(binding)
+    if saved is not None:
+        answer = saved
+    else:
+        if router is None or not callable(getattr(router, "generate_text", None)):
+            return None
+        from .fixed_template_generation import generate_fixed_template_value
+
+        schema = {
+            "type": "object",
+            "properties": {
+                "kind": {"type": "string", "enum": choices},
+            },
+            "required": ["kind"],
+            "additionalProperties": False,
+        }
+        answer = generate_fixed_template_value(
+            router, "planner",
+            (
+                {
+                    "role": "system",
+                    "content": (
+                        "Classify one existing data-resource worksheet record "
+                        "against the original user-authored requirement. Choose "
+                        "a concrete crafting/smelting recipe or registry tag "
+                        "ONLY if the source specifies ONE such actual resource, "
+                        "not a catalog, code registry, UI, feature family, or "
+                        "collection of unspecified recipes. Otherwise choose "
+                        "none. Never invent ingredients, output items, counts "
+                        "or a new requirement."
+                    ),
+                },
+                {"role": "user", "content": json.dumps(
+                    source, ensure_ascii=False, sort_keys=True,
+                )},
+            ),
+            response_schema=schema,
+            enable_tools=False,
+            description="Classify a source-bound resource producer or leave unbound",
+        )
+        if checkpoint is not None:
+            checkpoint(binding, dict(answer))
+    if (not isinstance(answer, Mapping)
+            or set(answer) != {"kind"}
+            or answer["kind"] not in choices):
+        raise SlotFillError(
+            f"CONTENT_RESOURCE_KIND_NOT_SOURCE_BOUND: {source_id}"
+        )
+    return None if answer["kind"] == "none" else str(answer["kind"])
+
+
 def _materialize_authored_resource_definitions(
     entities: dict[str, dict],
     host_constraints: Mapping[str, object],
     owned_requirements: list[dict],
+    *,
+    router: object | None = None,
+    progress: Mapping[str, object] | None = None,
+    checkpoint=None,
 ) -> tuple[str, ...]:
     """Derive resource-definition nodes only after primary content exists.
 
@@ -182,7 +290,10 @@ def _materialize_authored_resource_definitions(
     for index, row in enumerate(rows):
         if not isinstance(row, Mapping):
             continue
-        kind = resource_definition_kind_for_data_resource(row.get("kind", ""))
+        kind = _typed_resource_definition_kind(
+            row, requirements, entities,
+            router=router, progress=progress, checkpoint=checkpoint,
+        )
         if kind is None or not _resource_definition_has_targets(kind, entities):
             continue
         source_id = row.get("source_requirement_id")
@@ -793,6 +904,9 @@ def compile_content_graph(
         entities,
         host_constraints,
         owned,
+        router=router,
+        progress=progress,
+        checkpoint=save,
     )
     data_resource_rows = host_constraints.get("data_resources", ())
     resource_sources = {
