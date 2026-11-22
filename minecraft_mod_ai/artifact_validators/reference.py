@@ -106,10 +106,15 @@ def validate_item_vertical_slice(
     try:
         model_data = json.loads(model_file.read_text(encoding="utf-8"))
         layer0 = model_data.get("textures", {}).get("layer0")
+        # New content reuses a version-stable Minecraft-owned image rather
+        # than scheduling texture generation. Existing source mods may retain
+        # their explicitly authored mod-owned PNG, but MUST actually provide it.
         expected_texture = f"{mod_id}:item/{item_name}"
-        if layer0 != expected_texture:
+        builtin_texture = "minecraft:item/iron_ingot"
+        if layer0 not in {expected_texture, builtin_texture}:
             raise ReferenceValidationError(
-                f"REF_MODEL_TEXTURE_MISMATCH: Model layer0 is {layer0!r}, expected {expected_texture!r}"
+                f"REF_MODEL_TEXTURE_MISMATCH: Model layer0 is {layer0!r}, "
+                f"expected existing {builtin_texture!r} or {expected_texture!r}"
             )
         checks["item_model_matched"] = True
     except json.JSONDecodeError as exc:
@@ -128,9 +133,9 @@ def validate_item_vertical_slice(
     except json.JSONDecodeError as exc:
         raise ReferenceValidationError(f"REF_INVALID_JSON: Lang JSON is invalid: {exc}") from exc
 
-    # 7. Check Texture asset or record obligation
+    # 7. A built-in reference needs no mod-owned PNG producer.
     texture_file = root / "src" / "main" / "resources" / "assets" / mod_id / "textures" / "item" / f"{item_name}.png"
-    if texture_file.is_file():
+    if layer0 == builtin_texture or texture_file.is_file():
         checks["texture_asset_present"] = True
     else:
         checks["texture_asset_present"] = False
@@ -233,9 +238,11 @@ def validate_block_vertical_slice(
         model_data = json.loads(model_file.read_text(encoding="utf-8"))
         all_texture = model_data.get("textures", {}).get("all")
         expected_texture = f"{mod_id}:block/{block_name}"
-        if all_texture != expected_texture:
+        builtin_texture = "minecraft:block/stone"
+        if all_texture not in {expected_texture, builtin_texture}:
             raise ReferenceValidationError(
-                f"REF_MODEL_TEXTURE_MISMATCH: Block model all texture is {all_texture!r}, expected {expected_texture!r}"
+                f"REF_MODEL_TEXTURE_MISMATCH: Block model all texture is {all_texture!r}, "
+                f"expected existing {builtin_texture!r} or {expected_texture!r}"
             )
         checks["block_model_matched"] = True
     except json.JSONDecodeError as exc:
@@ -254,9 +261,9 @@ def validate_block_vertical_slice(
     except json.JSONDecodeError as exc:
         raise ReferenceValidationError(f"REF_INVALID_JSON: Lang JSON is invalid: {exc}") from exc
 
-    # 7. Check Texture asset or record obligation
+    # 7. Reused vanilla block appearance is not a missing custom asset.
     texture_file = root / "src" / "main" / "resources" / "assets" / mod_id / "textures" / "block" / f"{block_name}.png"
-    if texture_file.is_file():
+    if all_texture == builtin_texture or texture_file.is_file():
         checks["texture_asset_present"] = True
     else:
         checks["texture_asset_present"] = False
