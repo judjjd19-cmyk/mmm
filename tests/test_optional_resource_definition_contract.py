@@ -573,5 +573,13 @@ def test_source_recipe_collection_enters_actual_resource_lowering(monkeypatch):
         mod for mod in graph["modules"] if mod.kind == "recipe"
     ]
     assert len(recipes) == 1
-    assert recipes[0].config["ingredient"] == "raw_apple"
-    assert recipes[0].config["result_id"] == "baked_apple"
+    assert recipes[0].config["json"]["ingredient"] == "food:raw_apple"
+    assert recipes[0].config["json"]["result"] == {
+        "id": "food:baked_apple", "count": 1,
+    }
+    validate_extended_module_contract(recipes[0])
+    from minecraft_mod_ai.extended_content_generator import _data_only_resource
+    rendered = _data_only_resource("food", recipes[0].module_id,
+                                   "recipe", recipes[0].config)
+    assert len(rendered) == 1
+    assert next(iter(rendered)).startswith("src/main/resources/data/food/recipe/")

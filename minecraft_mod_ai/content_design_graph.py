@@ -122,6 +122,34 @@ def _native_resource_module_config(
         "implementation_obligations": list(node["implementation_obligations"]),
         "reason": node["role"],
     }
+    if fact_type in {FactType.CRAFTING_RECIPE, FactType.SMELTING_RECIPE}:
+        # The canonical fact graph renders the same checked recipe through
+        # an artifact job. The module's data-only native route MUST also carry
+        # the complete, version-current resource JSON; an empty recipe config
+        # silently dropped the result at its second execution boundary.
+        result_id = normalized_inputs["result_id"]
+        if fact_type == FactType.SMELTING_RECIPE:
+            config["json"] = {
+                "type": "minecraft:" + normalized_inputs["cooking_type"],
+                "ingredient": normalized_inputs["ingredient"],
+                "result": {"id": result_id, "count": 1},
+                "experience": normalized_inputs["experience"],
+                "cookingtime": normalized_inputs["cookingtime"],
+            }
+        else:
+            mode = normalized_inputs["kind"]
+            payload = {"type": "minecraft:crafting_" + mode}
+            if mode == "shapeless":
+                payload["ingredients"] = list(normalized_inputs["ingredients"])
+            elif mode == "shaped":
+                payload["pattern"] = list(normalized_inputs["pattern"])
+                payload["key"] = dict(normalized_inputs["key"])
+            else:
+                raise SlotFillError("CONTENT_RECIPE_NATIVE_MODE_INVALID")
+            payload["result"] = {
+                "id": result_id, "count": int(normalized_inputs["count"]),
+            }
+            config["json"] = payload
     if fact_type == FactType.REGISTRY_TAG:
         registry = {
             "item": "items",
