@@ -739,3 +739,45 @@ def test_multi_recipe_collection_claims_coverage_only_when_every_artifact_is_pre
         if fact["subject"] != "baked_apple"
     ]
     assert content_owned_refs(sections, broken) == set()
+
+
+def test_item_only_design_cannot_waive_source_owned_recipe_or_registry_resources():
+    """Original failure: twenty passive items and zero executable recipes."""
+    from minecraft_mod_ai.authored_content_contract import content_owned_refs
+    from minecraft_mod_ai.planning_detail_slots import DETAIL_RECORDS
+
+    row = {
+        "kind": "registry", "purpose": "source-owned resource definitions",
+        "owner": "world", "source_requirement_id": "feature",
+    }
+    specification = {key: [] for key in DETAIL_RECORDS["resources_and_ui"]}
+    specification["inapplicable_concerns"] = []
+    specification["data_resources"] = [row]
+    sections = {
+        "resources_and_ui": {
+            "specification": specification, "constraint_evidence_refs": [],
+        },
+    }
+    design = {
+        "_mod_id": "realmod",
+        "_content_entities": [
+            {"entity_id": "output_item", "kind": "item",
+             "requirement_refs": ["resource_work"]},
+        ],
+        "_implementation_facts": [
+            {"subject": "output_item", "fact_type": "ITEM_EXISTS"},
+        ],
+        "modules": [
+            {"module_id": "output_item", "kind": "item",
+             "config": {"requirement_refs": ["resource_work"]}},
+        ],
+        "_content_requirements": [{
+            "coverage_ref": "resources_and_ui.data_resources",
+            "requirement_id": "resource_work",
+            "source_records": [row],
+        }],
+        "_content_relations": [],
+    }
+    # No receipt for an actual data resource, regardless of how many passive
+    # item modules happen to carry its requirement ID.
+    assert content_owned_refs(sections, design) == set()
