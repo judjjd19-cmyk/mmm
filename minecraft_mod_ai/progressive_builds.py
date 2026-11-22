@@ -50,6 +50,31 @@ def _has_accepted_runtime_feature(
 ) -> bool:
     """A research-only ledger write is not an implemented Minecraft feature."""
     accepted = set(accepted_node_ids)
+    # A registered item is a dependency for a feature, not proof of its
+    # behavior. The approved graph may contain explicit source-owned gameplay
+    # integration jobs (e.g. seasonal agriculture, cooking, calendar). Do not
+    # offer a misleading early JAR while all those implementations are still
+    # pending. A successful feature wave must include an accepted implementation
+    # node, not merely the registry inputs it depends on.
+    authored_feature_nodes = []
+    for node in generation_nodes:
+        payload = getattr(node, "payload", None)
+        if not isinstance(payload, Mapping) or payload.get("kind") != "module-shard":
+            continue
+        if any(
+            isinstance(member, Mapping)
+            and member.get("kind") == "integration"
+            and isinstance(member.get("config"), Mapping)
+            and member["config"].get("integration_type") == "artifact_graph_owned"
+            for member in (payload.get("members") or ())
+        ):
+            authored_feature_nodes.append(node)
+    if authored_feature_nodes:
+        return any(
+            getattr(node, "node_id", None) in accepted
+            and all(dep in accepted for dep in getattr(node, "dependencies", ()))
+            for node in authored_feature_nodes
+        )
     # A typed host may contain real executable IR, but it is NOT a complete
     # requested feature when the approved graph still has separate gameplay
     # producers. A host-only JAR would otherwise be offered before any content
