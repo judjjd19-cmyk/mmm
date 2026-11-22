@@ -50,11 +50,36 @@ def _has_accepted_runtime_feature(
 ) -> bool:
     """A research-only ledger write is not an implemented Minecraft feature."""
     accepted = set(accepted_node_ids)
+    # A typed host may contain real executable IR, but it is NOT a complete
+    # requested feature when the approved graph still has separate gameplay
+    # producers. A host-only JAR would otherwise be offered before any content
+    # or source-owned behavior actually exists. Host-only approved graphs may
+    # still yield their own build-only artifact.
+    standalone_host = not any(
+        isinstance(getattr(node, "payload", None), Mapping)
+        and node.payload.get("kind") == "module-shard"
+        and node.payload.get("generation_stage") in {"content", "system", "entity"}
+        and any(
+            isinstance(member, Mapping)
+            and not (
+                member.get("kind") == "integration"
+                and isinstance(member.get("config"), Mapping)
+                and member["config"].get("integration_type") in {
+                    RESEARCH_SHARD_INTEGRATION_TYPE,
+                    LOCAL_AI_SIDECAR_INTEGRATION_TYPE,
+                }
+            )
+            for member in (node.payload.get("members") or ())
+        )
+        for node in generation_nodes
+    )
     for node in generation_nodes:
         payload = getattr(node, "payload", None)
         if not isinstance(payload, Mapping) or payload.get("kind") != "module-shard":
             continue
         if getattr(node, "node_id", None) not in accepted:
+            continue
+        if payload.get("generation_stage") == "host" and not standalone_host:
             continue
         members = payload.get("members")
         if not isinstance(members, (list, tuple)):
