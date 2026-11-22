@@ -25,12 +25,25 @@ _REVIEWED = {
     ),
 }
 
+# SHA-256 of the actual YAML bytes registered by ImplementationRegistry.
+# Distinct from the parsed-template fingerprints in _REVIEWED.
+_IMPLEMENTATION_HASHES = {
+    "minecraft/resource/item/model_generated": (
+        "sha256:be3a61616d9e90e347b27822974b5931075610781bd1741d97aa2276c72761d7",
+        "sha256:cdb35b8166690ae52101235c75485d32f12707c66458c770ebf250a23e2587b7",
+    ),
+    "minecraft/resource/block/model_cube_all": (
+        "sha256:2fe331d152fa373377155cf061d71034b0726bd6cc983c8723b3f8cc3f642ea9",
+        "sha256:3a84c55550cb7a89a31892f9fc024851aac79643b83e179c10aa2c35ba6a92e9",
+    ),
+}
+
 
 def migrate_published_vanilla_visual_authority(
     catalog: dict, *, published_catalog_sha256: str,
 ) -> dict:
     from .host_generator_catalog_migration import _PUBLISHED_CATALOG_SHA256
-    from .task_template_catalog import load_template
+    from .task_template_catalog import RUNTIME_TEMPLATE_ROOT, load_template
 
     # Do not accept a stale model file simply because its path looks familiar.
     # The new canonical templates are pinned to these reviewed exact bytes.
@@ -41,6 +54,13 @@ def migrate_published_vanilla_visual_authority(
         if actual != new:
             raise ValueError(
                 "VANILLA_VISUAL_TEMPLATE_REVISION_UNREVIEWED: " + template_id
+            )
+        live_implementation = "sha256:" + sha256(
+            (RUNTIME_TEMPLATE_ROOT / (template_id + ".yaml")).read_bytes()
+        ).hexdigest()
+        if live_implementation != _IMPLEMENTATION_HASHES[template_id][1]:
+            raise ValueError(
+                "VANILLA_VISUAL_IMPLEMENTATION_REVISION_UNREVIEWED: " + template_id
             )
     if published_catalog_sha256 != _PUBLISHED_CATALOG_SHA256:
         return catalog
@@ -94,6 +114,16 @@ def migrate_published_vanilla_visual_authority(
             elif recorded != new:
                 raise ValueError(
                     "VANILLA_VISUAL_TEMPLATE_HASH_UNRECOGNIZED: " + version
+                )
+            old_impl_hash, new_impl_hash = _IMPLEMENTATION_HASHES[template_id]
+            recorded_impl_hash = impl.get("implementation_sha256")
+            if recorded_impl_hash == old_impl_hash:
+                impl["implementation_sha256"] = new_impl_hash
+                changed = True
+            elif recorded_impl_hash != new_impl_hash:
+                raise ValueError(
+                    "VANILLA_VISUAL_IMPLEMENTATION_HASH_UNRECOGNIZED: "
+                    + version + "/" + leaf
                 )
         previous = bundle["context_id"]
         if changed:

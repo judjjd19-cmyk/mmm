@@ -129,3 +129,27 @@ def test_published_host_context_contains_no_executable_texture_leaves():
         or name.startswith("minecraft/texture/")
         for name in bindings
     )
+
+
+def test_published_vanilla_visual_migration_rejects_unknown_implementation_hash():
+    """Template and leaf implementation fingerprints must migrate together."""
+    from minecraft_mod_ai.host_version_catalog import load_host_catalog
+    from minecraft_mod_ai.host_generator_catalog_migration import _PUBLISHED_CATALOG_SHA256
+    from minecraft_mod_ai.host_vanilla_visual_catalog_migration import (
+        migrate_published_vanilla_visual_authority,
+    )
+    from minecraft_mod_ai.resolved_version_context import VersionRequest
+
+    resolver, bundles = load_host_catalog()
+    assert len(bundles) == 43
+    catalog = {
+        "schema_version": "mmm/host-version-catalog-v1",
+        "auto_context_id": resolver.resolve(VersionRequest()).context_id,
+        "bundles": [bundle.to_dict() for bundle in bundles],
+    }
+    leaf = catalog["bundles"][0]["host_facts"]["leaf_bindings"]["minecraft/item/model"]
+    leaf["implementation"]["implementation_sha256"] = "sha256:" + "0" * 64
+    with pytest.raises(ValueError, match="VANILLA_VISUAL_IMPLEMENTATION_HASH_UNRECOGNIZED"):
+        migrate_published_vanilla_visual_authority(
+            catalog, published_catalog_sha256=_PUBLISHED_CATALOG_SHA256,
+        )
