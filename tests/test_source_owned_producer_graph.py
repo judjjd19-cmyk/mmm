@@ -143,10 +143,12 @@ def test_host_injects_required_producer_methods_without_accepting_duplicate_mode
     duplicated = {**authored, "methods": [dict(result["methods"][0])]}
     normalized = bind_source_producer_declaration(support, duplicated)
     assert normalized["methods"] == result["methods"]
+    # The model never owns a reserved ABI, so an incompatible declaration
+    # cannot veto or change the required producer method. Its metadata is
+    # dropped and the verified host signature is injected exactly once.
     incompatible = dict(result["methods"][0], static=False)
-    clash = {**authored, "methods": [incompatible]}
-    with pytest.raises(ValueError, match="SOURCE_PRODUCER_RESERVED_METHOD_COLLISION"):
-        bind_source_producer_declaration(support, clash)
+    clash = {**authored, "methods": [incompatible, incompatible]}
+    assert bind_source_producer_declaration(support, clash)["methods"] == result["methods"]
     duplicate_helpers = {**authored, "methods": [
         {"name": "helper", "return_type": "void"},
         {"name": "helper", "return_type": "void"},
