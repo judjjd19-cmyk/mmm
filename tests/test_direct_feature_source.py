@@ -118,7 +118,10 @@ def _run_java(tmp_path, source):
         [java, "-m", "jdk.compiler/com.sun.tools.javac.Main", "-d", str(classes), *files],
         capture_output=True, text=True, timeout=30)
     assert compiled.returncode == 0, compiled.stdout + compiled.stderr
-    run = subprocess.run([java, "-cp", str(classes), "example.Harness"],
+    # JVM unified logging can prepend cgroup/container warnings to stdout
+    # before main() on Colab. Disable only that VM diagnostic category, not
+    # gameplay stdout: unexpected application output must still fail below.
+    run = subprocess.run([java, "-Xlog:os+container=off", "-cp", str(classes), "example.Harness"],
                          capture_output=True, text=True, timeout=30)
     assert run.returncode == 0, run.stdout + run.stderr
     assert run.stdout == "claims=2"
