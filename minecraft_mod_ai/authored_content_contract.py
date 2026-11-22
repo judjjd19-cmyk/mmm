@@ -317,6 +317,141 @@ def data_resource_source_json(row: Mapping[str, Any]) -> str:
     )
 
 
+def _verified_owned_recipe_collection(
+    nodes: list[Mapping[str, Any]], *,
+    owner: str, mod_id: str,
+    modules: Mapping[str, Mapping], facts: Mapping[tuple, Mapping],
+    relations: list[Mapping], used_subjects: set[str],
+) -> set[str]:
+    """Prove the ENTIRE immutable, source-owned recipe group materialized.
+
+    A source row with a recipe registry is not implemented by merely adding
+    one recipe. Every source-authorized member must retain its original edges,
+    actual recipe fact, materialized module and matching emitted JSON.
+    """
+    from .content_design_contract import CONTENT_KIND_TO_FACT_TYPE
+    from .implementation_fact import ImplementationFact
+    from .resource_fact_inputs import resource_inputs
+
+    if not nodes or not owner or not mod_id or len(nodes) > 24:
+        return set()
+    identities = [node.get("entity_id") for node in nodes]
+    if (any(not isinstance(name, str) or not name for name in identities)
+            or len(set(identities)) != len(identities)
+            or set(identities) & used_subjects):
+        return set()
+    members = sorted(identities)
+    manifest = []
+    relation_index = {
+        (item.get("relation_type"), item.get("source_id"), item.get("target_id"))
+        for item in relations if isinstance(item, Mapping)
+    }
+    for node in sorted(nodes, key=lambda node: node["entity_id"]):
+        entity_id = node["entity_id"]
+        kind = node.get("kind")
+        if (kind not in {"crafting_recipe", "smelting_recipe"}
+                or node.get("requirement_refs") != [owner]
+                or node.get("source_recipe_collection_member_ids") != members):
+            return set()
+        links = node.get("recipe_collection_links")
+        if not isinstance(links, list):
+            return set()
+        keys = []
+        inputs = []
+        outputs = []
+        for link in links:
+            if not isinstance(link, Mapping):
+                return set()
+            key = (link.get("relation_type"), link.get("source_id"),
+                   link.get("target_id"))
+            if (key[1] != entity_id
+                    or key[0] not in {"consumes", "produces"}
+                    or not isinstance(key[2], str)
+                    or key[2] == entity_id
+                    or key not in relation_index or key in keys):
+                return set()
+            keys.append(key)
+            if key[0] == "consumes":
+                inputs.append(key[2])
+            else:
+                outputs.append(key[2])
+        if len(outputs) != 1 or not inputs:
+            return set()
+        actual_edges = {
+            key for key in relation_index if key[1] == entity_id
+        }
+        if actual_edges != set(keys):
+            return set()
+        fact = facts.get((entity_id, CONTENT_KIND_TO_FACT_TYPE[kind].value))
+        module = modules.get(entity_id)
+        if (not isinstance(fact, Mapping) or not isinstance(module, Mapping)
+                or module.get("kind") != "recipe"
+                or fact.get("parent_requirement") != owner
+                or fact.get("source_clause") not in node.get("source_clauses", ())
+                or owner not in module.get("config", {}).get("requirement_refs", ())):
+            return set()
+        try:
+            _, normalized = resource_inputs(
+                ImplementationFact.from_dict(dict(fact)), mod_id)
+        except (ValueError, TypeError, KeyError):
+            return set()
+        qualified_inputs = [
+            value if ":" in value else mod_id + ":" + value
+            for value in inputs
+        ]
+        qualified_outputs = [
+            value if ":" in value else mod_id + ":" + value
+            for value in outputs
+        ]
+        declared_inputs = (
+            [normalized["ingredient"]] if kind == "smelting_recipe" else
+            normalized.get("ingredients", []) if normalized.get("kind") == "shapeless"
+            else list(normalized.get("key", {}).values())
+        )
+        if (set(qualified_inputs) != set(declared_inputs)
+                or qualified_outputs != [normalized["result_id"]]):
+            return set()
+        config = module.get("config", {})
+        emitted = config.get("json") if isinstance(config, Mapping) else None
+        if not isinstance(emitted, Mapping):
+            return set()
+        if kind == "smelting_recipe":
+            expected = {
+                "type": "minecraft:" + normalized["cooking_type"],
+                "ingredient": normalized["ingredient"],
+                "result": {"id": normalized["result_id"], "count": 1},
+                "experience": normalized["experience"],
+                "cookingtime": normalized["cookingtime"],
+            }
+        else:
+            mode = normalized["kind"]
+            expected = {"type": "minecraft:crafting_" + mode}
+            if mode == "shapeless":
+                expected["ingredients"] = normalized["ingredients"]
+            else:
+                expected["pattern"] = normalized["pattern"]
+                expected["key"] = normalized["key"]
+            expected["result"] = {
+                "id": normalized["result_id"], "count": normalized["count"],
+            }
+        if dict(emitted) != expected:
+            return set()
+        manifest.append({
+            "entity_id": entity_id, "kind": kind,
+            "links": list(links),
+        })
+    receipt = hashlib.sha256(json.dumps(
+        manifest, sort_keys=True, ensure_ascii=False,
+        separators=(",", ":"),
+    ).encode("utf-8")).hexdigest()
+    if any(
+        node.get("source_recipe_collection_receipt_sha256") != receipt
+        for node in nodes
+    ):
+        return set()
+    return set(members)
+
+
 def materialized_data_resource_indices(
     source_rows: list[dict[str, Any]],
     design: Mapping[str, Any],
@@ -359,6 +494,28 @@ def materialized_data_resource_indices(
         source_clause = data_resource_source_json(row)
         digest = hashlib.sha256(source_clause.encode("utf-8")).hexdigest()
         if kind is None and isinstance(source_id, str) and source_id:
+            grouped = [
+                node for node in candidates[index, digest]
+                if "source_recipe_collection_member_ids" in node
+            ]
+            if grouped:
+                # One resource row can authorize MULTIPLE concrete recipes.
+                # The entire group, not any one recipe, must survive lowering.
+                # A single-recipe sibling or a missing group member is a
+                # partial implementation, not full worksheet coverage.
+                if len(grouped) != len(candidates[index, digest]):
+                    continue
+                completed = _verified_owned_recipe_collection(
+                    grouped, owner=source_id,
+                    mod_id=str(design.get("_mod_id") or ""),
+                    modules=modules, facts=facts,
+                    relations=list(design.get("_content_relations") or ()),
+                    used_subjects=used_subjects,
+                )
+                if completed:
+                    used_subjects.update(completed)
+                    proven.add(index)
+                continue
             # The original model's 'registry' descriptor did not identify
             # a specific producer. Accept a later *source-bound typed*
             # selection only if the exact unchanged source row has ONE

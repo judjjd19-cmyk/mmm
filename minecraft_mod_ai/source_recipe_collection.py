@@ -157,6 +157,22 @@ def materialize_recipe_collection(
                  "source_id": entity_id, "target_id": output},
             ],
         })
+    # Every member carries the entire declared group identity. Later coverage
+    # requires *all* checked recipe facts and modules; deleting a single member
+    # cannot turn an incomplete collection into one accepted recipe.
+    member_ids = sorted(node["entity_id"] for node in result)
+    manifest = [
+        {"entity_id": node["entity_id"], "kind": node["kind"],
+         "links": node["recipe_collection_links"]}
+        for node in sorted(result, key=lambda node: node["entity_id"])
+    ]
+    receipt = sha256(json.dumps(
+        manifest, sort_keys=True, ensure_ascii=False,
+        separators=(",", ":"),
+    ).encode("utf-8")).hexdigest()
+    for node in result:
+        node["source_recipe_collection_member_ids"] = list(member_ids)
+        node["source_recipe_collection_receipt_sha256"] = receipt
     if (progress or {}).get(identity) is None:
         payload = {"role": role, "recipes": [
             dict(recipe) for recipe in recipes
