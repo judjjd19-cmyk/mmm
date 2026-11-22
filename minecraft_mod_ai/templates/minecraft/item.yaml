@@ -10,7 +10,6 @@ steps:
 - minecraft/item/use
 - minecraft/item/inventory
 - minecraft/item/model
-- minecraft/item/texture
 - minecraft/item/language
 - minecraft/item/datagen
 - minecraft/item/integration

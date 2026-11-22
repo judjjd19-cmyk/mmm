@@ -20,7 +20,7 @@ render:
   body:
     parent: "minecraft:block/cube_all"
     textures:
-      all: "{{mod_id}}:block/{{registry_path}}"
+      all: "minecraft:block/stone"
 validators:
   - json_parse
 fixture:
@@ -29,7 +29,7 @@ fixture:
     registry_path: lunite_ore
   expected_contains:
     - "minecraft:block/cube_all"
-    - "space:block/lunite_ore"
+    - "minecraft:block/stone"
 dependency_types:
   '{{subject}}.block_registry_id':
     kind: REGISTRY_ID
