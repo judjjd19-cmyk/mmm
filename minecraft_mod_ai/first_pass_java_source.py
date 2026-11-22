@@ -1795,6 +1795,20 @@ def compose_first_pass_java(
             )
             if selected_host_unit.get("host_condition_behavior") and frame.get("host_clock_time_binding"):
                 bound_cycle_time_by_behavior[owned_behavior_id] = frame["host_clock_time_binding"]
+        elif host_mode and kind == "field":
+            # A field needs one typed expression, not a free-form Java member
+            # body. Its signature and semicolon remain owned by the host.
+            # Do not retry malformed package/class output with another prompt.
+            from .host_field_initializer import author_host_field_initializer
+            parts["source"] = author_host_field_initializer(
+                router, data_name=action, frame=frame,
+                field_name=name, field_type=parts["type"],
+                obligation=purpose, owner=owner,
+                declared_members=[
+                    member for member in signature_index
+                    if member.get("owner") == owner
+                ],
+            )
         else:
             parts["source"] = router.generate_java_source("coder", java_body_messages(body_messages, frame),
                 data_name=action, source_frame=frame)
