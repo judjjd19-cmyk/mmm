@@ -689,3 +689,37 @@ class ProgressiveBuildTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+    def test_registered_items_do_not_count_as_gameplay_when_feature_implementation_pending(self):
+        from types import SimpleNamespace
+        from minecraft_mod_ai.progressive_builds import _has_accepted_runtime_feature
+
+        def node(node_id, stage, kind, *, integration_type=None, dependencies=()):
+            config = {"integration_type": integration_type} if integration_type else {}
+            return SimpleNamespace(
+                node_id=node_id,
+                dependencies=dependencies,
+                payload={
+                    "kind": "module-shard", "generation_stage": stage,
+                    "members": [{"module_id": node_id, "kind": kind, "config": config}],
+                },
+            )
+
+        item = node("generated-item", "content", "item")
+        host = node("generated-host", "host", "typed_host")
+        gameplay = node(
+            "generated-seasonal-feature", "content", "integration",
+            integration_type="artifact_graph_owned",
+            dependencies=("generated-item", "generated-host"),
+        )
+        graph = (item, host, gameplay)
+        assert not _has_accepted_runtime_feature(graph, ("generated-item",))
+        assert not _has_accepted_runtime_feature(graph, ("generated-item", "generated-host"))
+        # Even a forged completed behavior cannot bypass its required inputs.
+        assert not _has_accepted_runtime_feature(graph, ("generated-seasonal-feature",))
+        assert _has_accepted_runtime_feature(
+            graph, ("generated-item", "generated-host", "generated-seasonal-feature"),
+        )
+        # Item-only feature plans retain the previous build-only contract.
+        assert _has_accepted_runtime_feature((item,), ("generated-item",))
