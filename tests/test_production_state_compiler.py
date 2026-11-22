@@ -765,3 +765,116 @@ public class ShipScopeProbe {
         capture_output=True, text=True, timeout=40,
     )
     assert execute.returncode == 0, execute.stderr
+
+
+def test_collection_state_declarations_are_structured_not_string_defaults():
+    from minecraft_mod_ai.structured_state_runtime import (
+        StateSymbolTable, state_concern_schema, mutations_schema,
+    )
+    section = _state_section(variables=[
+        {"name": "farmable", "owner": "server", "type": "list",
+         "unit": "crop_ids", "default": "[]", "domain": "crop roster"},
+        {"name": "season_index", "owner": "server", "type": "map",
+         "unit": "season_to_crop", "default": "{}", "domain": "season registry"},
+    ])
+    assert normalize_structured_state_section(section)["specification"] == section["specification"]
+    schema = state_concern_schema("variables")["properties"]["type"]
+    assert {"list", "map"} <= set(schema["enum"])
+    owners = StateSymbolTable(section["specification"]["variables"])
+    updates = mutations_schema(owners)["items"]["oneOf"]
+    assert all(
+        choice["properties"]["operator"]["enum"] == ["="]
+        for choice in updates
+    )
+    source = render_production_state_java(section, package_name="proof")
+    assert "java.util.List.of()" in source and "java.util.Map.of()" in source
+
+
+def test_cycle_state_cannot_concatenate_itself_or_an_enum_value():
+    section = _state_section(
+        variables=[
+            {"name": "season", "owner": "server", "type": "string",
+             "unit": "season", "default": "spring",
+             "domain": "spring|summer|autumn|winter"},
+        ],
+        updates=[{"trigger": "tick", "mutation": [
+            {"target": "season", "operator": "+=",
+             "value": {"kind": "state_ref", "name": "season"}}
+        ]}],
+    )
+    with pytest.raises(ValueError, match="STRUCTURED_STATE_STRING_TRANSITION_INVALID"):
+        normalize_structured_state_section(section)
+    section["specification"]["updates"][0]["mutation"] = [{
+        "target": "season", "operator": "=",
+        "value": {"kind": "literal", "value": "summer"},
+    }]
+    normalize_structured_state_section(section)
+
+
+def test_collection_state_is_type_checked_and_immutable_in_real_java(tmp_path):
+    javac, java = shutil.which("javac"), shutil.which("java")
+    if not javac or not java:
+        pytest.skip("JDK required")
+    section = _state_section(variables=[
+        {"name": "roster", "owner": "server", "type": "list",
+         "unit": "crop_ids", "default": "[]", "domain": "crop roster"},
+        {"name": "registry", "owner": "server", "type": "map",
+         "unit": "season_to_crop", "default": "{}", "domain": "season registry"},
+    ])
+    source = tmp_path / "AuthoredStateModel.java"
+    source.write_text(render_production_state_java(section, package_name="proof"),
+                      encoding="utf-8")
+    probe = tmp_path / "CollectionStateProbe.java"
+    probe.write_text(r'''package proof;
+public class CollectionStateProbe {
+    static void check(boolean yes) { if (!yes) throw new AssertionError(); }
+    @SuppressWarnings("unchecked")
+    public static void main(String[] args) {
+        check(((java.util.List<?>) AuthoredStateModel.getState("roster")).isEmpty());
+        check(((java.util.Map<?, ?>) AuthoredStateModel.getState("registry")).isEmpty());
+        var crops = new java.util.ArrayList<String>(java.util.List.of("wheat", "carrot"));
+        var table = new java.util.LinkedHashMap<String,Object>();
+        table.put("spring", crops);
+        AuthoredStateModel.setState("registry", table);
+        AuthoredStateModel.setState("roster", crops);
+        crops.add("pumpkin");
+        table.put("summer", java.util.List.of("corn"));
+        var stored = (java.util.Map<String,Object>)
+                AuthoredStateModel.getState("registry");
+        var roster = (java.util.List<String>)
+                AuthoredStateModel.getState("roster");
+        check(roster.equals(java.util.List.of("wheat", "carrot")));
+        check(((java.util.List<?>) stored.get("spring")).size() == 2);
+        check(!stored.containsKey("summer"));
+        try { stored.put("hack", "value"); throw new AssertionError(); }
+        catch (UnsupportedOperationException ok) {}
+        try { ((java.util.List<String>) stored.get("spring")).add("hack");
+              throw new AssertionError(); }
+        catch (UnsupportedOperationException ok) {}
+        try { AuthoredStateModel.setState("roster", "spring");
+              throw new AssertionError(); }
+        catch (IllegalArgumentException ok) {}
+        try { AuthoredStateModel.importState("registry", java.util.Map.of(1, "bad"));
+              throw new AssertionError(); }
+        catch (IllegalArgumentException ok) {}
+        check(stored.equals(AuthoredStateModel.exportState("registry")));
+        AuthoredStateModel.setState("registry", java.util.Map.of());
+        AuthoredStateModel.importState("registry", stored);
+        check(stored.equals(AuthoredStateModel.getState("registry")));
+        var cyclic = new java.util.ArrayList<Object>();
+        cyclic.add(cyclic);
+        try { AuthoredStateModel.setState("roster", cyclic);
+              throw new AssertionError(); }
+        catch (IllegalArgumentException ok) {}
+    }
+}''', encoding="utf-8")
+    compiled = subprocess.run(
+        [javac, "-d", str(tmp_path), str(source), str(probe)],
+        text=True, capture_output=True, timeout=40,
+    )
+    assert compiled.returncode == 0, compiled.stderr
+    executed = subprocess.run(
+        [java, "-cp", str(tmp_path), "proof.CollectionStateProbe"],
+        text=True, capture_output=True, timeout=40,
+    )
+    assert executed.returncode == 0, executed.stdout + executed.stderr
