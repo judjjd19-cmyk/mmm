@@ -345,3 +345,25 @@ def test_parallel_shared_initializer_patches_are_serialized(tmp_path: Path):
     assert source.count("ModItems.initialize();") == 1
     assert source.count("ModBlocks.initialize();") == 1
     assert all(receipt.status == "SUCCESS" for receipt in receipts)
+
+
+def test_parallel_language_resource_merges_cannot_lose_entries(tmp_path: Path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    target = tmp_path / "src/main/resources/assets/example/lang/en_us.json"
+    updates = [
+        {f"item.example.item_{index}": f"Item {index}"}
+        for index in range(40)
+    ]
+    with ThreadPoolExecutor(max_workers=8) as workers:
+        results = list(workers.map(
+            lambda row: materialize_json_merge(
+                target, row, base_dir=tmp_path,
+            ),
+            updates,
+        ))
+    actual = json.loads(target.read_text(encoding="utf-8"))
+    assert len(actual) == len(updates)
+    assert all(actual.get(key) == value
+               for row in updates for key, value in row.items())
+    assert all(receipt.status == "SUCCESS" for receipt in results)
