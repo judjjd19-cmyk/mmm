@@ -271,6 +271,7 @@ def test_ambiguous_resource_kind_uses_exact_original_requirement_and_typed_selec
         schema = kwargs["response_schema"]
         assert set(schema["properties"]["kind"]["enum"]) == {
             "none", "crafting_recipe", "smelting_recipe", "registry_tag",
+            "recipe_collection",
         }
         source = __import__("json").loads(messages[1]["content"])
         assert source["original_requirement_id"] == "req-one"
@@ -437,3 +438,148 @@ def test_typed_ambiguous_resource_reaches_coverage_only_with_proven_facts(
         if row["fact_type"] != "REGISTRY_TAG"
     ]
     assert content_owned_refs(sections, without_fact) == set()
+
+
+def test_source_owned_recipe_collection_materializes_each_valid_input_and_output(monkeypatch):
+    from types import SimpleNamespace
+    from minecraft_mod_ai import fixed_template_generation
+
+    calls = []
+    def author(_router, role, messages, **kwargs):
+        if "kind" in kwargs["response_schema"]["properties"]:
+            return {"kind": "recipe_collection"}
+        calls.append(kwargs["response_schema"])
+        return {"role": "recipe_collection", "recipes": [{
+            "recipe_id": "baked_apple_recipe",
+            "kind": "smelting_recipe",
+            "ingredients": ["raw_apple"],
+            "result": "baked_apple",
+        }]}
+    monkeypatch.setattr(fixed_template_generation, "generate_fixed_template_value", author)
+    original = {"raw_apple": _primary("item", "raw_apple"),
+                "baked_apple": _primary("item", "baked_apple")}
+    row = {"kind": "registry", "purpose": "A source-owned group of recipes",
+           "owner": "kitchen", "source_requirement_id": "cooking-feature"}
+    owned = [{"requirement_id": "cooking-feature",
+              "requirement": "Cook fruit into the corresponding meals."}]
+    progress = {}
+    def checkpoint(identity, value):
+        progress[identity] = value
+    created = _materialize_authored_resource_definitions(
+        original, {"data_resources": [row]}, owned,
+        router=SimpleNamespace(generate_text=lambda *a, **kw: None),
+        progress=progress, checkpoint=checkpoint,
+    )
+    assert len(created) == 1 and len(calls) == 1
+    recipe = original[created[0]]
+    assert recipe["kind"] == "smelting_recipe"
+    assert recipe["source_resource_record_index"] == 0
+    assert recipe["recipe_collection_links"] == [
+        {"relation_type": "consumes", "source_id": created[0],
+         "target_id": "raw_apple"},
+        {"relation_type": "produces", "source_id": created[0],
+         "target_id": "baked_apple"},
+    ]
+    # An accepted, source-identity-bound recipe is replayed, never guessed.
+    second = {"raw_apple": _primary("item", "raw_apple"),
+              "baked_apple": _primary("item", "baked_apple")}
+    again = _materialize_authored_resource_definitions(
+        second, {"data_resources": [row]}, owned,
+        router=SimpleNamespace(generate_text=lambda *a, **kw: None),
+        progress=progress, checkpoint=checkpoint,
+    )
+    assert again == created and len(calls) == 1
+
+
+def test_source_recipe_collection_fails_closed_on_unowned_item(monkeypatch):
+    from types import SimpleNamespace
+    import pytest
+    from minecraft_mod_ai import fixed_template_generation
+
+    def wrong(_router, role, messages, **kwargs):
+        if "kind" in kwargs["response_schema"]["properties"]:
+            return {"kind": "recipe_collection"}
+        return {"role": "recipe_collection", "recipes": [{
+            "recipe_id": "invalid_item_recipe", "kind": "smelting_recipe",
+            "ingredients": ["unregistered_item"], "result": "baked_apple",
+        }]}
+    monkeypatch.setattr(fixed_template_generation, "generate_fixed_template_value", wrong)
+    with pytest.raises(ValueError, match="SOURCE_RECIPE_COLLECTION_OWNERSHIP_INVALID"):
+        _materialize_authored_resource_definitions(
+            {"baked_apple": _primary("item", "baked_apple")},
+            {"data_resources": [{
+                "kind": "registry", "purpose": "Recipes",
+                "source_requirement_id": "cooking-feature",
+            }]},
+            [{"requirement_id": "cooking-feature", "requirement": "Cook fruit"}],
+            router=SimpleNamespace(generate_text=lambda *a, **kw: None),
+        )
+
+
+def test_source_recipe_collection_enters_actual_resource_lowering(monkeypatch):
+    from types import SimpleNamespace
+    from minecraft_mod_ai import content_design_graph, fixed_template_generation
+
+    def choose(_router, role, messages, **kwargs):
+        if "kind" in kwargs["response_schema"]["properties"]:
+            return {"kind": "recipe_collection"}
+        return {"role": "recipe_collection", "recipes": [{
+            "recipe_id": "baked_apple_recipe", "kind": "smelting_recipe",
+            "ingredients": ["raw_apple"], "result": "baked_apple",
+        }]}
+    monkeypatch.setattr(fixed_template_generation, "generate_fixed_template_value", choose)
+
+    def records(_router, identifier, *, context, **kwargs):
+        if identifier == "design/content_entity":
+            return {"records": [
+                {"entity_id": "raw_apple", "kind": "item", "role": "raw apple"},
+                {"entity_id": "baked_apple", "kind": "item", "role": "baked apple"},
+            ]}
+        if identifier == "design/content_relation":
+            return {"records": []}
+        if identifier == "design/decision":
+            return {"records": []}
+        if identifier == "design/content_property":
+            kind = context["entity"]["kind"]
+            if kind == "item":
+                props = {
+                    "display_name": context["entity"]["entity_id"],
+                    "main_color": "#AA8800", "shape": "food",
+                }
+            elif kind == "smelting_recipe":
+                props = {"cooking_type": "smelting",
+                         "experience": "0.1", "cookingtime": "200"}
+            else:
+                raise AssertionError(kind)
+            return {"records": [
+                {"property": key, "value": value}
+                for key, value in props.items()
+            ]}
+        raise AssertionError(identifier)
+    monkeypatch.setattr(content_design_graph, "run_record_template", records)
+    prompt = "Cook fruit into baked meals."
+    graph = content_design_graph.compile_content_graph(
+        prompt, SimpleNamespace(generate_text=lambda *a, **kw: None),
+        request_catalog={
+            "requirements": [{"requirement_id": "cooking-feature",
+                              "statement": prompt}],
+            "host_constraints": {"data_resources": [{
+                "kind": "registry", "purpose": "Collection of cooking recipes",
+                "owner": "kitchen", "source_requirement_id": "cooking-feature",
+            }]},
+        }, mod_id="food",
+    )
+    recipes = [
+        mod for mod in graph["modules"] if mod.kind == "recipe"
+    ]
+    assert len(recipes) == 1
+    assert recipes[0].config["json"]["ingredient"] == "food:raw_apple"
+    assert recipes[0].config["json"]["result"] == {
+        "id": "food:baked_apple", "count": 1,
+    }
+    validate_extended_module_contract(recipes[0])
+    from minecraft_mod_ai.extended_content_generator import _data_only_resource
+    rendered = _data_only_resource("food", recipes[0].module_id,
+                                   "recipe", recipes[0].config)
+    assert len(rendered) == 1
+    assert next(iter(rendered)).startswith("src/main/resources/data/food/recipe/")

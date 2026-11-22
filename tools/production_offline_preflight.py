@@ -78,6 +78,10 @@ _PRODUCTION_SMOKE_TESTS = (
     "tests/test_complete_final_validation_contract.py",
     # Retired texture producers and their obsolete caches must stay unreachable.
     "tests/test_ai_texture_generation_retirement.py",
+    # A registry can own multiple recipes; every produced recipe must be
+    # attached to real item IDs and compile to the target version's resource.
+    "tests/test_optional_resource_definition_contract.py",
+    "tests/test_resource_leaf_pipeline.py",
     # Real failed Colab production: bounded Java decoder loops and durable
     # inference replay must pass before the first model construction step.
     "tests/test_java_json_decode_loop_recovery.py",

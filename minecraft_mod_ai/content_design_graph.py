@@ -122,6 +122,34 @@ def _native_resource_module_config(
         "implementation_obligations": list(node["implementation_obligations"]),
         "reason": node["role"],
     }
+    if fact_type in {FactType.CRAFTING_RECIPE, FactType.SMELTING_RECIPE}:
+        # The canonical fact graph renders the same checked recipe through
+        # an artifact job. The module's data-only native route MUST also carry
+        # the complete, version-current resource JSON; an empty recipe config
+        # silently dropped the result at its second execution boundary.
+        result_id = normalized_inputs["result_id"]
+        if fact_type == FactType.SMELTING_RECIPE:
+            config["json"] = {
+                "type": "minecraft:" + normalized_inputs["cooking_type"],
+                "ingredient": normalized_inputs["ingredient"],
+                "result": {"id": result_id, "count": 1},
+                "experience": normalized_inputs["experience"],
+                "cookingtime": normalized_inputs["cookingtime"],
+            }
+        else:
+            mode = normalized_inputs["kind"]
+            payload = {"type": "minecraft:crafting_" + mode}
+            if mode == "shapeless":
+                payload["ingredients"] = list(normalized_inputs["ingredients"])
+            elif mode == "shaped":
+                payload["pattern"] = list(normalized_inputs["pattern"])
+                payload["key"] = dict(normalized_inputs["key"])
+            else:
+                raise SlotFillError("CONTENT_RECIPE_NATIVE_MODE_INVALID")
+            payload["result"] = {
+                "id": result_id, "count": int(normalized_inputs["count"]),
+            }
+            config["json"] = payload
     if fact_type == FactType.REGISTRY_TAG:
         registry = {
             "item": "items",
@@ -186,7 +214,7 @@ def _typed_resource_definition_kind(
     ]
     choices = ["none"]
     if any(node["kind"] == "item" for node in target_rows):
-        choices.extend(("crafting_recipe", "smelting_recipe"))
+        choices.extend(("crafting_recipe", "smelting_recipe", "recipe_collection"))
     if target_rows:
         choices.append("registry_tag")
     if len(choices) == 1:
@@ -227,11 +255,14 @@ def _typed_resource_definition_kind(
                     "content": (
                         "Classify one existing data-resource worksheet record "
                         "against the original user-authored requirement. Choose "
-                        "a concrete crafting/smelting recipe or registry tag "
-                        "ONLY if the source specifies ONE such actual resource, "
-                        "not a catalog, code registry, UI, feature family, or "
-                        "collection of unspecified recipes. Otherwise choose "
-                        "none. Never invent ingredients, output items, counts "
+                        "one crafting/smelting recipe or registry tag ONLY "
+                        "when the source specifies exactly one such artifact. "
+                        "Select recipe_collection ONLY when the original "
+                        "resource describes MULTIPLE executable recipes "
+                        "with actual item targets. Generic catalogs, UIs or "
+                        "feature families are none. Never collapse a recipe "
+                        "collection into one recipe; never invent item IDs "
+
                         "or a new requirement."
                     ),
                 },
@@ -294,6 +325,24 @@ def _materialize_authored_resource_definitions(
             row, requirements, entities,
             router=router, progress=progress, checkpoint=checkpoint,
         )
+        if kind == "recipe_collection":
+            source_id = row.get("source_requirement_id")
+            if (not isinstance(source_id, str)
+                    or source_id not in requirements or router is None):
+                continue
+            from .source_recipe_collection import materialize_recipe_collection
+
+            for recipe in materialize_recipe_collection(
+                    row, requirements[source_id], entities,
+                    source_record_index=index, router=router,
+                    progress=progress, checkpoint=checkpoint):
+                entity_id = recipe["entity_id"]
+                if entity_id in entities:
+                    raise SlotFillError(
+                        "CONTENT_RECIPE_COLLECTION_ID_COLLISION: " + entity_id)
+                entities[entity_id] = recipe
+                created.append(entity_id)
+            continue
         if kind is None or not _resource_definition_has_targets(kind, entities):
             continue
         source_id = row.get("source_requirement_id")
@@ -928,7 +977,12 @@ def compile_content_graph(
         shared = context.get("design_context")
         if shared is not None and shared not in shared_contexts:
             shared_contexts.append(shared)
-    for edge in records("design/content_relation", {
+    prescribed_recipe_edges = {
+        (edge["relation_type"], edge["source_id"], edge["target_id"]): edge
+        for node in entities.values()
+        for edge in node.get("recipe_collection_links", ())
+    }
+    modeled_relations = records("design/content_relation", {
         "requirement": prompt,
         "requirements": [
             {
@@ -960,7 +1014,15 @@ def compile_content_graph(
             }
             for node in entities.values()
         ],
-    }):
+        "source_owned_recipe_relations": list(prescribed_recipe_edges.values()),
+    })
+    for edge in [*modeled_relations, *prescribed_recipe_edges.values()]:
+        relation_key = (
+            edge["relation_type"], edge["source_id"], edge["target_id"])
+        if relation_key in relation_keys and relation_key in prescribed_recipe_edges:
+            # The model may repeat a mandatory source edge, but cannot
+            # replace it or add a different output to a single recipe.
+            continue
         if edge["source_id"] not in entities or edge["target_id"] not in entities:
             raise SlotFillError(f"CONTENT_RELATION_DANGLING: {edge}")
         key = (edge["relation_type"], edge["source_id"], edge["target_id"])

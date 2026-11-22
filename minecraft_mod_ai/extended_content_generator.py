@@ -1197,7 +1197,10 @@ def _item_resources(mod_id: str, module_id: str, kind: str, config: dict[str, An
 
 def _data_only_resource(mod_id: str, module_id: str, kind: str, config: dict[str, Any]) -> dict[str, str]:
     if kind == "recipe":
-        path = f"src/main/resources/data/{mod_id}/recipes/{module_id}.json"
+        # Minecraft 1.21.2+ target host templates use the singular recipe/
+        # resource directory. The former recipes/ folder builds a JAR but
+        # Minecraft never discovers the recipe.
+        path = f"src/main/resources/data/{mod_id}/recipe/{module_id}.json"
         payload = config["json"]
     elif kind == "advancement":
         path = f"src/main/resources/data/{mod_id}/advancements/{module_id}.json"
