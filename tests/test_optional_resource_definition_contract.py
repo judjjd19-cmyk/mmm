@@ -570,7 +570,7 @@ def test_source_recipe_collection_enters_actual_resource_lowering(monkeypatch):
         }, mod_id="food",
     )
     recipes = [
-        mod for mod in graph.modules if mod.kind == "recipe"
+        mod for mod in graph["modules"] if mod.kind == "recipe"
     ]
     assert len(recipes) == 1
     assert recipes[0].config["ingredient"] == "raw_apple"
