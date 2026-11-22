@@ -479,3 +479,17 @@ def test_repetition_guard_detects_the_reported_long_java_pattern():
             guard.observe("data: " + contract.json.dumps({
                 "choices": [{"delta": {"content": source[offset:offset + 11]}}],
             }))
+
+
+def test_escaped_newline_only_decode_is_detected_before_4096_characters():
+    import json
+    from minecraft_mod_ai.llama_completion_liveness_contract import (
+        _RepeatedOutputWatchdog, LlamaDegenerateOutputError,
+    )
+    watchdog = _RepeatedOutputWatchdog()
+    line = "data: " + json.dumps({
+        "choices": [{"delta": {"content": r"\\n"}}]
+    })
+    with pytest.raises(LlamaDegenerateOutputError, match="whitespace-only"):
+        for _ in range(300):
+            watchdog.observe(line)

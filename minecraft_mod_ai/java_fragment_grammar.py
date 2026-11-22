@@ -159,6 +159,14 @@ def constrain_java_implementation(payload, request):
         return False
     payload.pop("response_format", None)
     payload.pop("json_schema", None)
+    if metadata.get("mmm_decode_repetition_recovery") is True:
+        # The first native member GBNF decode stalled on escaped whitespace.
+        # Retry once with JSON-object transport; the unchanged host Java
+        # parser, frame and compiler remain the acceptance authority.
+        payload["response_format"] = {"type": "json_object"}
+        payload.pop("grammar", None)
+        payload["chat_template_kwargs"] = {"enable_thinking": False}
+        return True
     payload["grammar"] = native_java_implementation_grammar(frame["kind"], "empty_value" in frame)
     payload["chat_template_kwargs"] = {"enable_thinking": False}
     return True
