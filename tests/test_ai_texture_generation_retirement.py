@@ -153,3 +153,19 @@ def test_published_vanilla_visual_migration_rejects_unknown_implementation_hash(
         migrate_published_vanilla_visual_authority(
             catalog, published_catalog_sha256=_PUBLISHED_CATALOG_SHA256,
         )
+
+
+def test_retired_texture_caches_and_bundle_finalizers_cannot_return():
+    """Do not resurrect removed generators just to satisfy historical tests."""
+    import importlib.util
+    import inspect
+    from minecraft_mod_ai.complete_orchestrator import CompleteProductionOrchestrator
+
+    assert importlib.util.find_spec(
+        "minecraft_mod_ai.asset_resume_efficiency_contract"
+    ) is None
+    assert not hasattr(CompleteProductionOrchestrator, "_cached_asset_shard")
+    assert not hasattr(CompleteProductionOrchestrator, "_finalize_resource_pack_bundle")
+    source = inspect.getsource(CompleteProductionOrchestrator._execute_generation_work)
+    assert "image_pool" not in source
+    assert "AI_TEXTURE_GENERATION_REMOVED" in source

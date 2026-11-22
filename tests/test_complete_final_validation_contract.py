@@ -986,41 +986,18 @@ def test_generation_executor_quiesces_mutating_workers_before_return() -> None:
     assert "time.monotonic() + lease_seconds" in source
     assert "shutdown(wait=False" not in source
     assert source.count("shutdown(wait=True, cancel_futures=True)") == 1
-    assert "for pool in (cpu_pool, llm_pool, image_pool, commit_pool, review_pool):" in source
+    assert "for pool in (cpu_pool, llm_pool, commit_pool, review_pool):" in source
+    # The old image worker is retired, but all remaining writers must quiesce.
+    assert "image_pool" not in source
 
 
-def test_asset_shard_cache_validates_asset_and_document_digests(tmp_path) -> None:
-    texture = tmp_path / "texture.png"
-    document = tmp_path / "model.json"
-    from PIL import Image
+def test_retired_texture_asset_shard_cannot_be_scheduled_or_resumed() -> None:
+    source = inspect.getsource(CompleteProductionOrchestrator._execute_generation_work)
 
-    generated = Image.new("RGBA", (16, 16), (2, 3, 4, 255))
-    generated.putpixel((8, 8), (20, 30, 40, 255))
-    generated.save(texture)
-    document.write_text("{}", encoding="utf-8")
-    receipt = {
-        "status": "TEXTURE_PRODUCTION_PASS",
-        "assets": [
-            {
-                "target": str(texture),
-                "target_path": "src/main/resources/assets/test/textures/block/texture.png",
-                "sha256": file_sha256(texture),
-            }
-        ],
-        "documents": [
-            {
-                "resolved_path": str(document),
-                "sha256": file_sha256(document),
-            }
-        ],
-        "resource_graph_validation": {"status": "PASS"},
-        "resource_contract_validation": {"status": "PASS"},
-    }
-
-    assert CompleteProductionOrchestrator._cached_asset_shard(receipt)
-
-    document.write_text('{"changed": true}', encoding="utf-8")
-    assert not CompleteProductionOrchestrator._cached_asset_shard(receipt)
+    assert not hasattr(CompleteProductionOrchestrator, "_cached_asset_shard")
+    assert "elif kind == 'asset-shard':" not in source
+    assert "AI_TEXTURE_GENERATION_REMOVED" in source
+    assert "image work cannot be scheduled" in source
 
 
 def test_unsupported_required_gate_fails_before_generation() -> None:
@@ -1056,38 +1033,12 @@ def test_supported_required_gate_contract_is_accepted() -> None:
 
 
 
-def test_resource_pack_bundle_is_finalized_deterministically(tmp_path) -> None:
-    run_root = tmp_path / "run"
-    pack_root = run_root / "resource-pack"
-    (pack_root / "assets/demo/textures").mkdir(parents=True)
-    (pack_root / "pack.mcmeta").write_text('{"pack":{"pack_format":1}}\n', encoding="utf-8")
-    (pack_root / "assets/demo/textures/item.txt").write_text("payload", encoding="utf-8")
-    shard = {
-        "container_validation": {
-            "standalone_resource_pack": {
-                "status": "PASS",
-                "root": str(pack_root),
-            }
-        }
-    }
+def test_removed_generated_resource_pack_has_no_finalizer() -> None:
+    source = inspect.getsource(CompleteProductionOrchestrator._execute_generation_work)
 
-    first = CompleteProductionOrchestrator._finalize_resource_pack_bundle(
-        [shard],
-        run_root=run_root,
-    )
-    second = CompleteProductionOrchestrator._finalize_resource_pack_bundle(
-        [shard],
-        run_root=run_root,
-    )
-
-    assert first is not None and second is not None
-    assert first["sha256"] == second["sha256"]
-    assert first["file_count"] == 2
-    with zipfile.ZipFile(first["path"]) as archive:
-        assert archive.namelist() == [
-            "assets/demo/textures/item.txt",
-            "pack.mcmeta",
-        ]
+    assert not hasattr(CompleteProductionOrchestrator, "_finalize_resource_pack_bundle")
+    assert "generated-resource-pack-final.zip" not in source
+    assert "'asset_receipt': None" in source
 
 
 def test_downloadable_bundle_keeps_verified_additional_resource_pack(tmp_path) -> None:
