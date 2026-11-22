@@ -34,7 +34,6 @@ from .complete_preflight_contract import (
 )
 from .complete_orchestrator_services import (
     blockbench_review,
-    generate_assets,
     package_source_only,
     run_playtest,
     runtime_profile,
@@ -1940,7 +1939,6 @@ class CompleteProductionOrchestrator:
             resolved = tuple(sorted(affected))
             downstream_cache[module_id] = resolved
             return resolved
-        asset_lookup = {item.asset_id: item for item in approved.assets}
         artifact_jobs_by_owner: dict[str, list[ArtifactJob]] = {}
         artifact_producers: dict[str, ArtifactJob] = {}
         for job in artifact_jobs:
@@ -2007,7 +2005,6 @@ class CompleteProductionOrchestrator:
         blockbench_receipts: list[dict[str, Any]] = []
         unresolved: list[str] = []
 
-        asset_shards: list[dict[str, Any]] = []
         review_futures: list[tuple[str, Future[dict[str, Any]], float]] = []
         review_futures_lock = threading.Lock()
         runtime_init_lock = threading.RLock()
@@ -2020,32 +2017,7 @@ class CompleteProductionOrchestrator:
                         router = self.router_factory()
             return router
         if approved.assets:
-            from .resource_asset_production import (
-                AssetProductionError,
-                validate_asset_generation_plan,
-            )
-            try:
-                asset_plan_preflight = validate_asset_generation_plan(
-                    get_router(),
-                    approved,
-                )
-            except AssetProductionError as exc:
-                raise CompleteProductionError(
-                    "Asset generation contract failed before dispatch: "
-                    f"{exc}"
-                ) from exc
-            expected_asset_plan_sha256 = {
-                str(node.payload.get('asset_plan_sha256') or '')
-                for node in generation_nodes
-                if str(node.payload.get('kind') or '') == 'asset-shard'
-            }
-            if expected_asset_plan_sha256 != {
-                str(asset_plan_preflight.get('asset_plan_sha256') or '')
-            }:
-                raise CompleteProductionError(
-                    "Asset work graph is not bound to the validated canonical "
-                    "asset plan."
-                )
+            raise CompleteProductionError("AI_TEXTURE_GENERATION_REMOVED")
 
         shared_project_index = execution_project_index(ProjectIndex, project_root, policy=self.policy)
         def module_node_action(
@@ -2441,79 +2413,11 @@ class CompleteProductionOrchestrator:
                                 review_futures.append((module.module_id, review_future, review_deadline))
                         elif options.run_blockbench:
                             unresolved.append(f'blockbench:{module.module_id}:not-run-in-source-only-mode')
-            elif kind == 'asset-shard':
-                raw_members = node.payload.get('members', [])
-                ids = [str(item.get('asset_id')) for item in raw_members if isinstance(item, dict)]
-                if (
-                    not isinstance(raw_members, list)
-                    or not ids
-                    or len(ids) != len(raw_members)
-                    or len(set(ids)) != len(ids)
-                    or any(item not in asset_lookup for item in ids)
-                ):
-                    raise CompleteProductionError(
-                        f'Work node {node.node_id} has invalid assets.'
-                    )
-                shard_assets = tuple(asset_lookup[item] for item in ids)
-                expected_assets = [asdict(asset) for asset in shard_assets]
-                if raw_members != expected_assets:
-                    raise CompleteProductionError(
-                        f'Work node {node.node_id} asset payload drifted from '
-                        'the approved proposal.'
-                    )
-                from .resource_asset_plan import (
-                    ResourceAssetPlanError,
-                    asset_plan_sha256,
-                    require_asset_plan,
-                )
-                try:
-                    canonical_asset_plan, _ = require_asset_plan(
-                        approved.game_design,
-                        shard_assets,
-                    )
-                except ResourceAssetPlanError as exc:
-                    raise CompleteProductionError(
-                        f'Work node {node.node_id} lost canonical asset-plan authority: {exc}'
-                    ) from exc
-                expected_plan_sha256 = str(
-                    node.payload.get('asset_plan_sha256') or ''
-                )
-                observed_plan_sha256 = asset_plan_sha256(canonical_asset_plan)
-                if (
-                    not expected_plan_sha256
-                    or expected_plan_sha256 != observed_plan_sha256
-                ):
-                    raise CompleteProductionError(
-                        f'Work node {node.node_id} asset-plan identity drift: '
-                        f'expected={expected_plan_sha256!r}, '
-                        f'observed={observed_plan_sha256!r}'
-                    )
-                shard_proposal = replace(
-                    approved,
-                    assets=shard_assets,
-                    approval_hash='',
-                )
-                asset_shards.append(self._run_work_node(
-                    ledger,
-                    node,
-                    action=lambda proposal=shard_proposal: self._bind_receipt_output_hashes(
-                        self._generate_assets(
-                            get_router(),
-                            proposal,
-                            project_root,
-                            run_root,
-                        ),
-                        project_root=project_root,
-                    ),
-                    validate_cached=self._cached_asset_shard,
-                    shared_index=shared_project_index,
-                ))
             else:
                 raise CompleteProductionError(f'Unsupported work node payload kind: {kind}')
         capacities = scheduler_safety._capacities()
         cpu_pool = ThreadPoolExecutor(max_workers=max(1, int(capacities['cpu_io'])), thread_name_prefix='cpu_io')
         llm_pool = ThreadPoolExecutor(max_workers=max(1, int(capacities['llm'])), thread_name_prefix='llm')
-        image_pool = ThreadPoolExecutor(max_workers=max(1, int(capacities['image_gpu'])), thread_name_prefix='image_gpu')
         commit_pool = ThreadPoolExecutor(max_workers=max(1, int(capacities['commit'])), thread_name_prefix='commit')
         review_workers_raw = os.environ.get('MMM_BLOCKBENCH_REVIEW_WORKERS', '').strip()
         try:
@@ -2562,7 +2466,9 @@ class CompleteProductionOrchestrator:
             if resource_class == 'llm':
                 return llm_pool.submit(*args)
             if resource_class == 'image_gpu':
-                return image_pool.submit(*args)
+                raise CompleteProductionError(
+                    "AI_TEXTURE_GENERATION_REMOVED: image work cannot be scheduled"
+                )
             if resource_class == 'commit':
                 return commit_pool.submit(*args)
             return cpu_pool.submit(*args)
@@ -2870,7 +2776,7 @@ class CompleteProductionOrchestrator:
             for _, future, _ in review_futures:
                 future.cancel()
             # Do not return while a mutating worker can still touch the workspace.
-            for pool in (cpu_pool, llm_pool, image_pool, commit_pool, review_pool):
+            for pool in (cpu_pool, llm_pool, commit_pool, review_pool):
                 pool.shutdown(wait=True, cancel_futures=True)
             if progressive_builds is not None:
                 try:
@@ -2949,93 +2855,13 @@ class CompleteProductionOrchestrator:
                 "touched_paths": ["src/main/resources/fabric.mod.json"],
             })
         module_receipts.sort(key=_generation_receipt_sort_key)
-        asset_shards.sort(key=_generation_receipt_sort_key)
         unresolved.sort()
-        resource_pack_bundle = self._finalize_resource_pack_bundle(
-            asset_shards,
-            run_root=run_root,
-        )
-        asset_receipt = (
-            {
-                'schema_version': 'mmm/complete-assets-sharded-v1',
-                'status': 'GENERATED',
-                'shard_count': len(asset_shards),
-                'asset_count': sum(len(item.get('assets', [])) for item in asset_shards),
-                'shards': asset_shards,
-                'resource_pack_bundle': resource_pack_bundle,
-            }
-            if asset_shards
-            else None
-        )
-        return {'module_receipts': module_receipts, 'blockbench_receipts': blockbench_receipts, 'asset_receipt': asset_receipt, 'unresolved': unresolved, 'router': router}
-
-    @staticmethod
-    def _finalize_resource_pack_bundle(
-        asset_shards: Iterable[dict[str, Any]],
-        *,
-        run_root: Path,
-    ) -> dict[str, Any] | None:
-        roots: set[Path] = set()
-        for shard in asset_shards:
-            validation = shard.get('container_validation')
-            if not isinstance(validation, dict):
-                continue
-            pack = validation.get('standalone_resource_pack')
-            if not isinstance(pack, dict) or pack.get('status') != 'PASS':
-                continue
-            raw = pack.get('root')
-            if isinstance(raw, str) and raw:
-                roots.add(Path(raw).expanduser().resolve())
-        if not roots:
-            return None
-        if len(roots) != 1:
-            raise CompleteProductionError(
-                'Asset shards disagree on the standalone resource-pack root.'
-            )
-        root = next(iter(roots))
-        allowed_root = run_root.expanduser().resolve()
-        try:
-            root.relative_to(allowed_root)
-        except ValueError as exc:
-            raise CompleteProductionError(
-                'Standalone resource-pack root escaped the run workspace.'
-            ) from exc
-        if not root.is_dir() or root.is_symlink():
-            raise CompleteProductionError(
-                'Standalone resource-pack root is missing or unsafe.'
-            )
-
-        target = allowed_root / 'resource-packs' / 'generated-resource-pack-final.zip'
-        target.parent.mkdir(parents=True, exist_ok=True)
-        if target.exists():
-            if target.is_symlink() or not target.is_file():
-                raise CompleteProductionError(
-                    'Standalone resource-pack bundle target is unsafe.'
-                )
-            target.unlink()
-
-        files = [
-            path
-            for path in sorted(root.rglob('*'))
-            if path.is_file() and not path.is_symlink()
-        ]
-        if not files:
-            raise CompleteProductionError(
-                'Standalone resource-pack root contains no files.'
-            )
-        with zipfile.ZipFile(target, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
-            for path in files:
-                relative = path.relative_to(root).as_posix()
-                info = zipfile.ZipInfo(relative, date_time=(1980, 1, 1, 0, 0, 0))
-                info.compress_type = zipfile.ZIP_DEFLATED
-                info.external_attr = (0o644 & 0xFFFF) << 16
-                with path.open('rb') as source, archive.open(info, 'w') as sink:
-                    shutil.copyfileobj(source, sink, length=1024 * 1024)
         return {
-            'status': 'PASS',
-            'path': str(target),
-            'sha256': file_sha256(target),
-            'file_count': len(files),
+            'module_receipts': module_receipts,
+            'blockbench_receipts': blockbench_receipts,
+            'asset_receipt': None,
+            'unresolved': unresolved,
+            'router': router,
         }
 
     @staticmethod
@@ -3832,58 +3658,6 @@ class CompleteProductionOrchestrator:
         }
 
     @staticmethod
-    def _cached_asset_shard(receipt: Any) -> bool:
-        if (
-            not isinstance(receipt, dict)
-            or receipt.get('status') != 'TEXTURE_PRODUCTION_PASS'
-        ):
-            return False
-        for collection, path_key in (
-            (receipt.get('assets'), 'target'),
-            (receipt.get('documents'), 'resolved_path'),
-        ):
-            if not isinstance(collection, list):
-                return False
-            for item in collection:
-                if not isinstance(item, dict):
-                    return False
-                raw = item.get(path_key)
-                expected = item.get('sha256')
-                if not isinstance(raw, str) or not isinstance(expected, str):
-                    return False
-                path = Path(raw).expanduser()
-                if (
-                    not path.is_file()
-                    or path.is_symlink()
-                    or file_sha256(path) != expected
-                ):
-                    return False
-        # Historical receipts may have been marked PASS before the pixel
-        # diversity gate existed. Resume must recheck actual image bytes,
-        # not only the old hash and structural validation receipt.
-        from .resource_image_pipeline import assert_generated_gameplay_diversity
-        try:
-            from PIL import Image
-
-            for asset in receipt['assets']:
-                target_path = asset.get('target_path')
-                if not isinstance(target_path, str):
-                    return False
-                with Image.open(asset['target']) as generated:
-                    generated.load()
-                    assert_generated_gameplay_diversity(generated, target_path)
-        except (OSError, ValueError, ImportError, KeyError, TypeError):
-            return False
-        graph = receipt.get('resource_graph_validation')
-        contract = receipt.get('resource_contract_validation')
-        return (
-            isinstance(graph, dict)
-            and graph.get('status') == 'PASS'
-            and isinstance(contract, dict)
-            and contract.get('status') == 'PASS'
-        )
-
-    @staticmethod
     def _blockbench_geometry_sha256(receipt: Any) -> str:
         if not isinstance(receipt, dict):
             raise CompleteProductionError('Entity receipt is invalid for Blockbench review.')
@@ -4317,17 +4091,6 @@ class CompleteProductionOrchestrator:
             ):
                 return True
         return False
-
-    def _generate_assets(self, router: ModelRouter, proposal: CompleteProposal, project_root: Path, run_root: Path) -> dict[str, Any]:
-        # Asset shards share one standalone resource-pack root. Validate each shard
-        # in place, then compress exactly once after all shards have committed.
-        return generate_assets(
-            router,
-            proposal,
-            project_root,
-            run_root,
-            package_resource_pack=False,
-        )
 
     @staticmethod
     def _blockbench_review(gecko_receipt: dict[str, Any], run_root: Path) -> dict[str, Any]:

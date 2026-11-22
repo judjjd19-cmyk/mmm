@@ -544,10 +544,6 @@ class CompleteGameDesignPlanner:
             proposal = compile_authored_design(
                 self.router, plan, existing_input_sha256=existing_input_sha256,
             )
-            if proposal.assets:
-                from .resource_asset_production import attach_generation_plan
-
-                proposal = attach_generation_plan(self.router, proposal)
             return proposal
 
 __all__ = ["CompleteGameDesignPlanner"]

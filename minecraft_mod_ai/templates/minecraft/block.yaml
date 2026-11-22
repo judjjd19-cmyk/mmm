@@ -10,7 +10,6 @@ steps:
 - minecraft/block/shape
 - minecraft/block/drops
 - minecraft/block/model
-- minecraft/block/texture
 - minecraft/block/datagen
 - minecraft/block/integration
 - minecraft/block/validation

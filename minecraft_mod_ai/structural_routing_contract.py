@@ -15,7 +15,7 @@ CANONICAL_ARTIFACT_KINDS = (
     "item", "block", "block_entity", "entity", "mob", "attribute", "effect", "component",
     "inventory", "menu", "screen", "hud", "command", "event", "keybind", "network_payload",
     "saved_data", "recipe", "loot", "tag", "advancement", "worldgen", "structure", "biome",
-    "dimension", "particle", "sound", "model", "texture", "animation", "language", "datagen",
+    "dimension", "particle", "sound", "model", "animation", "language", "datagen",
 )
 _ARTIFACT_ORDER = {kind: index for index, kind in enumerate(CANONICAL_ARTIFACT_KINDS)}
 _ARTIFACT_SET = frozenset(CANONICAL_ARTIFACT_KINDS)
@@ -28,7 +28,7 @@ FLAG_TO_ARTIFACT = {
     "persistent_state": "saved_data", "networking": "network_payload", "inventory": "inventory",
     "menu": "menu", "screen": "screen", "hud": "hud", "recipe": "recipe", "loot": "loot",
     "worldgen": "worldgen", "structure": "structure", "biome": "biome", "dimension": "dimension",
-    "particle": "particle", "sound": "sound", "model": "model", "texture": "texture",
+    "particle": "particle", "sound": "sound", "model": "model",
     "animation": "animation", "language": "language", "datagen": "datagen",
 }
 
@@ -51,7 +51,6 @@ class StructuralArtifactRequirements:
     particle: bool = False
     sound: bool = False
     model: bool = False
-    texture: bool = False
     animation: bool = False
     language: bool = False
     datagen: bool = False

@@ -131,7 +131,7 @@ def test_item_vertical_slice_end_to_end(tmp_path: Path, synthetic_platform_lock)
         for prod in job.produces:
             port_registry.register(prod, rendered)
 
-    # 5. Verify the entire vertical slice before texture
+    # 5. Vanilla-backed item passes without any generated texture
     v1 = validate_item_vertical_slice(
         tmp_path,
         mod_id=mod_id,
@@ -140,7 +140,7 @@ def test_item_vertical_slice_end_to_end(tmp_path: Path, synthetic_platform_lock)
         main_class=main_class,
         expected_stack_limit=16,
     )
-    assert v1["status"] == "ASSET_PENDING"
+    assert v1["status"] == "PASS"
     checks = v1["details"]["checks"]
     assert checks["resource_key_declared"] is True
     assert checks["item_registered"] is True
@@ -149,8 +149,8 @@ def test_item_vertical_slice_end_to_end(tmp_path: Path, synthetic_platform_lock)
     assert checks["client_item_model_matched"] is True
     assert checks["item_model_matched"] is True
     assert checks["lang_entry_present"] is True
-    assert checks["texture_asset_present"] is False
-    assert v1["details"]["unresolved_asset_obligations"] == ["space:textures/item/raw_lunite.png"]
+    assert checks["texture_asset_present"] is True
+    assert v1["details"]["unresolved_asset_obligations"] == []
 
     # Check generated file contents
     items_java = (tmp_path / "src" / "main" / "java" / pkg_path / "registry" / "ModItems.java").read_text(encoding="utf-8")
@@ -164,7 +164,22 @@ def test_item_vertical_slice_end_to_end(tmp_path: Path, synthetic_platform_lock)
     )
     assert client_item_json["model"]["model"] == "space:item/raw_lunite"
 
-    # 6. Supply texture asset and re-verify
+    # 6. Existing custom image references must still fail closed if missing.
+    model_path = (
+        tmp_path / "src/main/resources/assets" / mod_id
+        / "models/item/raw_lunite.json"
+    )
+    model_data = json.loads(model_path.read_text(encoding="utf-8"))
+    assert model_data["textures"]["layer0"] == "minecraft:item/iron_ingot"
+    model_data["textures"]["layer0"] = f"{mod_id}:item/raw_lunite"
+    model_path.write_text(json.dumps(model_data), encoding="utf-8")
+    missing = validate_item_vertical_slice(
+        tmp_path, mod_id=mod_id, item_name="raw_lunite",
+        package_name=pkg, main_class=main_class, expected_stack_limit=16,
+    )
+    assert missing["status"] == "ASSET_PENDING"
+
+    # Add a pre-existing custom image; this is not generation.
     texture_path = tmp_path / "src" / "main" / "resources" / "assets" / mod_id / "textures" / "item" / "raw_lunite.png"
     materialize_binary_asset(texture_path, b"\x89PNG\r\n\x1a\nfake_texture_bytes")
 

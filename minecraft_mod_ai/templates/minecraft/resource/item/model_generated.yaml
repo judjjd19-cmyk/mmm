@@ -20,7 +20,7 @@ render:
   body:
     parent: "minecraft:item/generated"
     textures:
-      layer0: "{{mod_id}}:item/{{registry_path}}"
+      layer0: "minecraft:item/iron_ingot"
 validators:
   - json_parse
 fixture:
@@ -29,7 +29,7 @@ fixture:
     registry_path: raw_lunite
   expected_contains:
     - "minecraft:item/generated"
-    - "space:item/raw_lunite"
+    - "minecraft:item/iron_ingot"
 dependency_types:
   '{{subject}}.registry_id':
     kind: REGISTRY_ID

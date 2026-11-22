@@ -259,40 +259,6 @@ class MMMToolService:
             'execute_complete_project.'
         )
 
-    def generate_assets(self, assets: dict[str, str], output_dir: str='assets-generated', seed: int=0) -> dict[str, Any]:
-        if not isinstance(assets, dict) or not assets:
-            raise SpecValidationError('assets must be a non-empty id-to-prompt object.')
-        if type(seed) is not int:
-            raise SpecValidationError('seed must be a JSON integer.')
-        try:
-            encoded = json.dumps(assets, ensure_ascii=False, allow_nan=False, sort_keys=True).encode('utf-8')
-        except (TypeError, ValueError) as exc:
-            raise SpecValidationError('assets must contain JSON string prompts.') from exc
-        if len(encoded) > self.policy.max_patch_bytes:
-            raise SpecValidationError('Asset request exceeds MMM_MAX_PATCH_BYTES host resource policy.')
-        normalized: list[tuple[str, str]] = []
-        for asset_id, prompt in assets.items():
-            if not isinstance(asset_id, str) or not _SAFE_ID.fullmatch(asset_id):
-                raise SpecValidationError(f'Invalid asset id: {asset_id!r}')
-            if not isinstance(prompt, str) or not prompt.strip():
-                raise SpecValidationError(f'Asset prompt is empty: {asset_id}')
-            if len(prompt.encode('utf-8')) > self.policy.max_single_file_bytes:
-                raise SpecValidationError(f'Asset prompt exceeds host resource policy: {asset_id}')
-            normalized.append((asset_id, prompt.strip()))
-        target = self._new_child(output_dir)
-        concepts = target / 'concepts'
-        textures = target / 'textures'
-        concepts.mkdir(parents=True, exist_ok=True)
-        textures.mkdir(parents=True, exist_ok=True)
-        router = self.router_factory()
-        generated: list[dict[str, str]] = []
-        for index, (asset_id, prompt) in enumerate(sorted(normalized)):
-            concept = router.generate_image('image_generator', prompt='Minecraft Java resource-pack source art, centered object, clean silhouette, no text, no watermark, square composition. ' + prompt, output_path=concepts / f'{asset_id}.png', width=512, height=512, seed=seed + index)
-            texture = textures / f'{asset_id}.png'
-            _minecraft_texture(concept, texture)
-            generated.append({'asset_id': asset_id, 'concept_png': str(concept), 'texture_png': str(texture), 'concept_sha256': _sha256(concept), 'texture_sha256': _sha256(texture)})
-        return {'schema_version': 'mmm/asset-result-v2', 'output_dir': str(target), 'generated': generated, 'asset_count': len(generated), 'warning': 'Generated textures require VisualCritic review before release.'}
-
     def run_static_validation(self, project_root: str, proposal: dict[str, Any], approval_hash: str) -> dict[str, Any]:
         approved = self._approved(proposal, approval_hash)
         root = self._existing_dir(project_root)
@@ -672,17 +638,6 @@ def _extract_json(text: str) -> dict[str, Any]:
         if isinstance(value, dict):
             return value
     raise SpecValidationError('Model output did not contain a JSON object.')
-
-def _minecraft_texture(source: Path, target: Path) -> None:
-    from PIL import Image
-    with Image.open(source) as image:
-        image = image.convert('RGBA')
-        side = min(image.width, image.height)
-        left = (image.width - side) // 2
-        top = (image.height - side) // 2
-        image = image.crop((left, top, left + side, top + side))
-        image = image.resize((16, 16), Image.Resampling.LANCZOS)
-        image.save(target, format='PNG', optimize=False)
 
 def _sha256(path: Path) -> str:
     digest = hashlib.sha256()

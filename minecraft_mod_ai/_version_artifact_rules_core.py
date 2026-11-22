@@ -1032,20 +1032,6 @@ def build_version_facts(
                     leaf, minecraft_version, executor_type="canonical_contract_validator", validator_profile="json_schema", hashes=hashes
                 ),
             }
-        elif leaf == "minecraft/texture/requirement":
-            leaf_bindings[leaf] = {
-                "state": "admitted",
-                "implementation": make_implementation(
-                    leaf, minecraft_version, executor_type="canonical_contract_validator", validator_profile="semantic_contract", hashes=hashes
-                ),
-            }
-        elif leaf == "minecraft/texture/validation":
-            leaf_bindings[leaf] = {
-                "state": "admitted",
-                "implementation": make_implementation(
-                    leaf, minecraft_version, executor_type="canonical_contract_validator", validator_profile="json_schema", hashes=hashes
-                ),
-            }
         elif leaf == "minecraft/animation/requirement":
             leaf_bindings[leaf] = {
                 "state": "admitted",

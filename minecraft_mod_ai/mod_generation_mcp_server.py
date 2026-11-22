@@ -45,7 +45,6 @@ def discover_mod_generation_capabilities() -> dict[str, Any]:
             "inspect_existing_mod",
             "search_code_rag",
             "generate_fabric_project",
-            "generate_assets",
             "generate_geckolib_entity",
             "generate_system_plugin",
             "apply_source_patch",
@@ -114,16 +113,6 @@ def generate_fabric_project(
 ) -> dict[str, Any]:
     """Generate the approved target mod project without a map artifact."""
     return _core().generate_fabric_project(proposal, approval_hash, run_name)
-
-
-@mcp.tool()
-def generate_assets(
-    assets: dict[str, str],
-    output_dir: str = "assets-generated",
-    seed: int = 0,
-) -> dict[str, Any]:
-    """Generate requested mod textures and concept assets."""
-    return _core().generate_assets(assets, output_dir, seed)
 
 
 @mcp.tool()

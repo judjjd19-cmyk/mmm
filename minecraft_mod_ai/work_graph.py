@@ -162,61 +162,10 @@ def build_production_work_plan(proposal: CompleteProposal, *, policy: ScalePolic
             module_node[module.module_id] = node_id
             for anchor in _exclusive_anchor_keys(module):
                 exclusive_anchor_node[anchor] = node_id
-    selected_assets = tuple(
-        asset for asset in proposal.assets
-        if not str(getattr(asset, 'owner_module_id', '') or '')
-        or str(getattr(asset, 'owner_module_id', '') or '') in selected_ids
-    )
-    asset_plan_digest = ""
+    # The image/texture production feature has no scheduled nodes.
+    # Reject stale saved asset proposals rather than silently dropping work.
     if proposal.assets:
-        from .resource_asset_plan import (
-            ResourceAssetPlanError,
-            asset_plan_sha256,
-            require_asset_plan,
-        )
-        try:
-            canonical_asset_plan, _ = require_asset_plan(
-                proposal.game_design,
-                proposal.assets,
-                exact=True,
-            )
-        except ResourceAssetPlanError as exc:
-            raise WorkGraphError(
-                "ASSET_PLAN_AUTHORITY_REQUIRED: production work graph cannot "
-                f"schedule assets without the canonical approved plan: {exc}"
-            ) from exc
-        asset_plan_digest = asset_plan_sha256(canonical_asset_plan)
-
-    asset_shard_size = max(1, policy.java_shard_size)
-    if (os.environ.get("MMM_ASSET_SINGLE_SHARD", "").strip().lower() in {"1", "true", "yes"}
-            or bool(os.environ.get("MMM_COLAB_SETUP_RECEIPT", "").strip())):
-        # On memory-constrained Colab, all image assets must share one FLUX
-        # residency. Their module dependencies are still declared explicitly,
-        # but the scheduler cannot interleave repeated multi-GB reloads.
-        asset_shard_size = max(asset_shard_size, len(selected_assets))
-    for index, assets in enumerate(_chunks(selected_assets, asset_shard_size)):
-        node_id = f'generate-assets-{index:08d}'
-        dependencies = {'prepare-project'}
-        for asset in assets:
-            owner = str(getattr(asset, 'owner_module_id', '') or '')
-            if owner:
-                if owner not in module_node:
-                    raise WorkGraphError(
-                        f'Asset {asset.asset_id} references module {owner!r} without a generation node.'
-                    )
-                dependencies.add(module_node[owner])
-        nodes.append(_node(
-            node_id,
-            'generate:assets',
-            tuple(sorted(dependencies)),
-            {
-                'kind': 'asset-shard',
-                'asset_plan_sha256': asset_plan_digest,
-                'production_implementation': source_fingerprint('assets'),
-                'members': [asdict(asset) for asset in assets],
-            },
-        ))
-        generated_nodes.append(node_id)
+        raise WorkGraphError("AI_TEXTURE_GENERATION_REMOVED")
 
     validation_dependencies = tuple(generated_nodes or ['prepare-project'])
     nodes.extend([_node('validate-source', 'validate:source', validation_dependencies, {'kind': 'validation', 'acceptance_tests': list(proposal.acceptance_tests)}), _node('build-project', 'build', ('validate-source',), {'kind': 'gradle-build'}), _node('validate-source-final', 'validate:source-final', ('build-project',), {'kind': 'final-source-validation'}), _node('validate-jar', 'validate:jar', ('validate-source-final',), {'kind': 'jar-validation'}), _node('runtime-playtest', 'validate:runtime', ('validate-jar',), {'kind': 'runtime-playtest', 'external_runtime_required': proposal.external_runtime_required})])
@@ -1054,8 +1003,6 @@ def _node(node_id: str, stage: str, dependencies: Iterable[str], payload: dict[s
     gen_stage = str(payload.get('generation_stage', ''))
     if 'resource_class' in payload:
         res_class = payload['resource_class']
-    elif kind == 'asset-shard':
-        res_class = 'image_gpu'
     elif kind == 'module-shard' and gen_stage in {'content', 'system', 'entity'}:
         res_class = 'llm' if gen_stage == 'content' and not _content_node_is_cpu_safe(payload) else 'cpu_io'
     elif kind == 'module-shard' and gen_stage == 'host':

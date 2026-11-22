@@ -169,7 +169,7 @@ def test_block_vertical_slice_end_to_end(tmp_path: Path, synthetic_platform_lock
         package_name=pkg,
         main_class=main_class,
     )
-    assert v_item["status"] == "ASSET_PENDING"
+    assert v_item["status"] == "PASS"
 
     v_block = validate_block_vertical_slice(
         tmp_path,
@@ -179,7 +179,7 @@ def test_block_vertical_slice_end_to_end(tmp_path: Path, synthetic_platform_lock
         main_class=main_class,
         expected_drop_item="raw_lunite",
     )
-    assert v_block["status"] == "ASSET_PENDING"
+    assert v_block["status"] == "PASS"
     checks = v_block["details"]["checks"]
     assert checks["resource_key_declared"] is True
     assert checks["block_registered"] is True
@@ -188,10 +188,8 @@ def test_block_vertical_slice_end_to_end(tmp_path: Path, synthetic_platform_lock
     assert checks["block_model_matched"] is True
     assert checks["lang_entry_present"] is True
     assert checks["loot_drop_matched"] is True
-    assert checks["texture_asset_present"] is False
-    assert v_block["details"]["unresolved_asset_obligations"] == [
-        "space:textures/block/lunite_ore.png"
-    ]
+    assert checks["texture_asset_present"] is True
+    assert v_block["details"]["unresolved_asset_obligations"] == []
 
     blocks_java = (
         tmp_path
@@ -253,6 +251,22 @@ def test_block_vertical_slice_end_to_end(tmp_path: Path, synthetic_platform_lock
         / "block"
         / "lunite_ore.png"
     )
+    # Vanilla-backed block has no new PNG task. Switch an imported/custom
+    # model to its own namespace to prove missing images still block approval.
+    model_path = (
+        tmp_path / "src/main/resources/assets" / mod_id
+        / "models/block/lunite_ore.json"
+    )
+    model_data = json.loads(model_path.read_text(encoding="utf-8"))
+    assert model_data["textures"]["all"] == "minecraft:block/stone"
+    model_data["textures"]["all"] = f"{mod_id}:block/lunite_ore"
+    model_path.write_text(json.dumps(model_data), encoding="utf-8")
+    pending = validate_block_vertical_slice(
+        tmp_path, mod_id=mod_id, block_name="lunite_ore",
+        package_name=pkg, main_class=main_class,
+        expected_drop_item="raw_lunite",
+    )
+    assert pending["status"] == "ASSET_PENDING"
     materialize_binary_asset(texture_path, b"\x89PNG\r\n\x1a\nblock_texture_bytes")
 
     v_block2 = validate_block_vertical_slice(
