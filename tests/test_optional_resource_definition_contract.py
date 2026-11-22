@@ -725,3 +725,17 @@ def test_multi_recipe_collection_claims_coverage_only_when_every_artifact_is_pre
     )
     selected["source_recipe_collection_member_ids"] = [removed]
     assert content_owned_refs(sections, broken) == set()
+
+    broken = deepcopy(graph)
+    broken["modules"] = [
+        module for module in broken["modules"]
+        if module["module_id"] != "raw_apple"
+    ]
+    assert content_owned_refs(sections, broken) == set()
+
+    broken = deepcopy(graph)
+    broken["_implementation_facts"] = [
+        fact for fact in broken["_implementation_facts"]
+        if fact["subject"] != "baked_apple"
+    ]
+    assert content_owned_refs(sections, broken) == set()
