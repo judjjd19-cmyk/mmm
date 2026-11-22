@@ -120,41 +120,68 @@ def materialize_java_patch(
     keep_anchor: bool = True,
 ) -> MaterializeReceipt:
     """Patch Java source at exact anchor coordinate."""
+    from .project_write_lock import project_path_write_locks
+
+    # The anchor is a shared registry/initializer write. Several independent
+    # ArtifactJobs may target it, so the read-check-patch-publish transaction
+    # must be fenced, not merely the final atomic os.replace().
     p = _resolve_path(target_path, base_dir)
-    if not p.is_file():
-        raise MaterializeError(f"PATCH_TARGET_NOT_FOUND: Target file {p} does not exist for anchor {anchor!r}")
-
-    original_bytes = p.read_bytes()
-    before_sha = _sha256(original_bytes)
-    original_text = original_bytes.decode("utf-8")
-
-    anchor_count = original_text.count(anchor)
-    if anchor_count == 0:
-        raise MaterializeError(f"ANCHOR_NOT_FOUND: Anchor {anchor!r} not found in {p}")
-    if anchor_count > 1:
-        raise MaterializeError(
-            f"ANCHOR_AMBIGUOUS: Anchor {anchor!r} found {anchor_count} times in {p}; ambiguous patch location"
+    lexical = p.absolute()
+    lock_root = Path(base_dir).resolve() if base_dir is not None else lexical.parent
+    relative = lexical.relative_to(lock_root).as_posix()
+    with project_path_write_locks(lock_root, (relative,)):
+        if not p.is_file():
+            raise MaterializeError(
+                f"PATCH_TARGET_NOT_FOUND: Target file {p} does not exist for anchor {anchor!r}"
+            )
+        original_bytes = p.read_bytes()
+        before_sha = _sha256(original_bytes)
+        original_text = original_bytes.decode("utf-8")
+        anchor_count = original_text.count(anchor)
+        if anchor_count == 0:
+            raise MaterializeError(
+                f"ANCHOR_NOT_FOUND: Anchor {anchor!r} not found in {p}"
+            )
+        if anchor_count > 1:
+            raise MaterializeError(
+                f"ANCHOR_AMBIGUOUS: Anchor {anchor!r} found {anchor_count} times in {p}"
+            )
+        fragment = patch.strip()
+        if keep_anchor and fragment:
+            # Every identical item/registry integration step emits one
+            # initializer statement immediately before this persistent anchor.
+            # Repeating the same source fragment is not a new operation.
+            prefix = original_text[:original_text.index(anchor)].rstrip()
+            if prefix.endswith(fragment):
+                start = len(prefix) - len(fragment)
+                if start == 0 or prefix[start - 1] in "\r\n":
+                    return MaterializeReceipt(
+                        target_path=str(p), operation="java_patch",
+                        before_sha256=before_sha, after_sha256=before_sha,
+                        status="SUCCESS",
+                        details={
+                            "anchor": anchor, "keep_anchor": True,
+                            "already_present": True,
+                        },
+                    )
+        replacement = (
+            f"{fragment}\n    {anchor}" if keep_anchor else fragment
         )
-
-    if keep_anchor:
-        # Check indentation of the anchor line
-        replacement = f"{patch.strip()}\n    {anchor}"
-    else:
-        replacement = patch.strip()
-
-    updated_text = original_text.replace(anchor, replacement, 1)
-    updated_bytes = updated_text.encode("utf-8")
-    _publish_bytes(p, updated_bytes)
-    after_sha = _sha256(updated_bytes)
-
-    return MaterializeReceipt(
-        target_path=str(p),
-        operation="java_patch",
-        before_sha256=before_sha,
-        after_sha256=after_sha,
-        status="SUCCESS",
-        details={"anchor": anchor, "keep_anchor": keep_anchor},
-    )
+        updated_bytes = original_text.replace(
+            anchor, replacement, 1
+        ).encode("utf-8")
+        _publish_bytes(p, updated_bytes)
+        return MaterializeReceipt(
+            target_path=str(p),
+            operation="java_patch",
+            before_sha256=before_sha,
+            after_sha256=_sha256(updated_bytes),
+            status="SUCCESS",
+            details={
+                "anchor": anchor, "keep_anchor": keep_anchor,
+                "already_present": False,
+            },
+        )
 
 
 def _deep_merge_dicts(base: dict[str, Any], updates: Mapping[str, Any]) -> dict[str, Any]:
