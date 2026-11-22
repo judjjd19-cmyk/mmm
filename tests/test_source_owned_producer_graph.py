@@ -240,6 +240,13 @@ def test_first_pass_emits_checked_producer_owner_before_lifecycle_links(tmp_path
     assert all(row["producer_owner"] == owner for row in receipt["records"])
     assert all(row["producer_body_checked"] for row in receipt["records"])
     assert any("_statement_1_try_0" in action for action in router.actions)
+    # Host-declared source producer methods must never be sent back to the
+    # 9B model as a second declaration/count task. Their bodies are still
+    # authored and verified independently.
+    assert not any(
+        "submit_java_declaration_" in action and "_methods_" in action
+        for action in router.actions
+    )
 
     # The AST proof is not enough: the resulting owner and links must compile
     # together against an independently supplied runtime interface. No game-
