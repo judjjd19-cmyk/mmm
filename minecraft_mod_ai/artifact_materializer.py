@@ -148,22 +148,33 @@ def materialize_java_patch(
             )
         fragment = patch.strip()
         if keep_anchor and fragment:
-            # Every identical item/registry integration step emits one
-            # initializer statement immediately before this persistent anchor.
-            # Repeating the same source fragment is not a new operation.
-            prefix = original_text[:original_text.index(anchor)].rstrip()
-            if prefix.endswith(fragment):
-                start = len(prefix) - len(fragment)
-                if start == 0 or prefix[start - 1] in "\r\n":
-                    return MaterializeReceipt(
-                        target_path=str(p), operation="java_patch",
-                        before_sha256=before_sha, after_sha256=before_sha,
-                        status="SUCCESS",
-                        details={
-                            "anchor": anchor, "keep_anchor": True,
-                            "already_present": True,
-                        },
-                    )
+            # The same registry initializer can be requested by many items,
+            # interleaved with unrelated block/registry patches. Match exact
+            # source lines within the enclosing anchor scope, never a text
+            # substring or a statement in a different Java member.
+            prefix = original_text[:original_text.index(anchor)]
+            scope_start = max(prefix.rfind("{"), prefix.rfind("}"))
+            scope = prefix[scope_start + 1:]
+            source_lines = [
+                line.strip() for line in scope.splitlines() if line.strip()
+            ]
+            fragment_lines = [
+                line.strip() for line in fragment.splitlines() if line.strip()
+            ]
+            repeated = any(
+                source_lines[index:index + len(fragment_lines)] == fragment_lines
+                for index in range(len(source_lines) - len(fragment_lines) + 1)
+            )
+            if fragment_lines and repeated:
+                return MaterializeReceipt(
+                    target_path=str(p), operation="java_patch",
+                    before_sha256=before_sha, after_sha256=before_sha,
+                    status="SUCCESS",
+                    details={
+                        "anchor": anchor, "keep_anchor": True,
+                        "already_present": True,
+                    },
+                )
         replacement = (
             f"{fragment}\n    {anchor}" if keep_anchor else fragment
         )
