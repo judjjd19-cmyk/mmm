@@ -43,9 +43,23 @@ def _owned_source_execution_records(plan, requirement_id):
 
     records = []
     for section, concerns in (
-        ("algorithm", ("steps",)),
-        ("integration", ("entry_points",)),
-        ("resources_and_ui", ("interactions",)),
+        # Preserve the concrete producer contracts as independent work, not
+        # only the prose synopsis of a request. Host-owned atomic mutations
+        # and state transitions are handed off separately in owned_runtime_*
+        # and shared_state_contract_json, so they are not duplicated here.
+        ("algorithm", (
+            "steps", "branches", "iterations", "randomness",
+            "formulae", "edge_cases", "cost_bounds",
+        )),
+        ("integration", (
+            "entry_points", "responsibilities", "module_interfaces",
+            "initialization_order", "missing_hooks", "side_placement",
+            "target_bindings",
+        )),
+        ("resources_and_ui", (
+            "registries", "data_resources", "interactions",
+            "displayed_state", "missing_resources",
+        )),
     ):
         section_rows = active_concern_records(plan.structured_sections, section)
         for concern in concerns:
@@ -64,6 +78,7 @@ def _owned_source_execution_records(plan, requirement_id):
                     "record_ref": f"{section}.{concern}[{index}]",
                     "source_requirement_id": requirement_id,
                     "source_sha256": sha256(source_json.encode("utf-8")).hexdigest(),
+                    "implementation_status": "source_owned_unverified",
                     "record": value,
                 })
     return records
