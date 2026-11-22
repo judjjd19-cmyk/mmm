@@ -1031,12 +1031,22 @@ def execution_feedback_scoped(current_execute: Any) -> Any:
                     exc=exc,
                 )
                 raise
+            # Delivering a compilable partial mod is not a successful
+            # end-to-end pipeline. Preserve this distinction in root-cause
+            # traces so analytics and later resumes never confuse a checkpoint
+            # with a verified release.
+            incomplete_build = getattr(result, "status", None) == "PARTIAL_BUILD_ONLY"
             emit_root_cause(
                 "pipeline_boundary_result",
                 stage="runtime",
                 operation="complete_production",
                 gate="end_to_end_execution",
-                result="PASS",
+                result="PARTIAL" if incomplete_build else "PASS",
+                reason=(
+                    "Independent features were compiled; approved generation "
+                    "remains incomplete and runtime verification was not performed."
+                    if incomplete_build else ""
+                ),
                 details={"result": result},
             )
             return result

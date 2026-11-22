@@ -533,6 +533,80 @@ class CompleteProductionOrchestrator:
         self._succeed_work_node(ledger, 'prepare-project', {'schema_version': 'mmm/work-node-receipt-v1', 'status': 'SUCCEEDED', 'project_root': str(project_root)})
         generation = self._execute_generation_work(approved=approved, ordered=ordered, work_plan=work_plan, ledger=ledger, project_root=project_root, run_root=run_root, options=options, router=router)
         mark_post_generation()
+        # A failed feature is not a successful mod. However, failures in
+        # independent feature nodes must not throw away a real, compiled
+        # earlier JAR or force a complete restart of the approved plan.
+        # Only a candidate from this exact run with valid Gradle source/JAR
+        # evidence and the approved Fabric mod ID may be returned.
+        if generation.get('partial_failure_report') is not None:
+            from .partial_artifact_contract import verified_partial_artifact
+
+            failure = generation['partial_failure_report']
+            candidate = (
+                verified_partial_artifact(run_root, mod_id=spec.mod_id)
+                if not options.source_only else None
+            )
+            if candidate is None:
+                raise CompleteProductionError(
+                    'GENERATION_PARTIAL_NO_VALID_COMPILED_JAR: '
+                    'independent features were preserved, but no matching '
+                    'compiled build-only candidate exists for this run. '
+                    'See failure report: '
+                    + str(generation.get('partial_failure_path') or '')
+                )
+            incomplete = tuple(sorted(set([
+                *unresolved,
+                *generation['unresolved'],
+                'source:incomplete',
+                'runtime:not-verified',
+                'release:not-ready',
+            ])))
+            self._persist_work_evidence(project_root, ledger, work_plan)
+            return CompletePipelineResult(
+                schema_version='mmm/complete-pipeline-result-v3',
+                status='PARTIAL_BUILD_ONLY',
+                project_root=str(project_root),
+                release_zip=None,
+                jar_path=str(candidate['jar_path']),
+                complete_proposal_hash=approved.calculate_hash(),
+                source_validation={
+                    'status': 'NOT_RUN',
+                    'reason': 'approved generation graph is incomplete',
+                    'failure_report': generation.get('partial_failure_path'),
+                },
+                build_report={
+                    'schema_version': 'mmm/partial-build-evidence-v1',
+                    'status': 'BUILD_ONLY',
+                    'jar_sha256': 'sha256:' + candidate['jar_sha256'],
+                    'build_input_manifest_sha256':
+                        candidate['build_input_manifest_sha256'],
+                    'completed_generation_nodes':
+                        list(candidate['completed_generation_nodes']),
+                    'failed_generation_nodes':
+                        list(failure['failed_nodes']),
+                    'blocked_generation_nodes':
+                        list(failure['blocked_dependents']),
+                    'runtime_verified': False,
+                    'gameplay_verified': False,
+                },
+                jar_validation=None,
+                module_receipts=tuple([
+                    *module_receipts, *generation['module_receipts'],
+                ]),
+                asset_receipt=generation['asset_receipt'],
+                blockbench_receipts=tuple(
+                    generation['blockbench_receipts'],
+                ),
+                runtime_receipt=None,
+                playtest_receipt=None,
+                visual_receipt=None,
+                distribution_receipt=None,
+                unresolved_gates=incomplete,
+                release_ready=False,
+                work_graph_hash=work_plan.graph_hash,
+                work_ledger_path=str(ledger.path),
+                run_resumed=run_resumed,
+            )
         module_receipts.extend(generation['module_receipts'])
         blockbench_receipts.extend(generation['blockbench_receipts'])
         unresolved.extend(generation['unresolved'])
@@ -1880,6 +1954,20 @@ class CompleteProductionOrchestrator:
         generation_nodes = tuple(node for node in work_plan.nodes if node.stage.startswith('generate:'))
         node_by_id = {node.node_id: node for node in generation_nodes}
         generation_stages = tuple(sorted({node.stage for node in generation_nodes}))
+        # On an explicitly resumed run, retry only previously stopped feature
+        # tasks. Never repeat successful nodes or replan the user's prompt.
+        # Failures later in the same invocation are handled once and reported;
+        # this is not an unbounded synonym/prompt retry mechanism.
+        from .incremental_resume import requeue_stopped_generation
+        requeued_nodes = requeue_stopped_generation(
+            ledger, generation_nodes, resume=options.resume,
+        )
+        if requeued_nodes:
+            print(
+                "PROGRESSIVE_RESUME_FAILED_FEATURES: "
+                + json.dumps(list(requeued_nodes), ensure_ascii=False),
+                flush=True,
+            )
         from .progressive_builds import (
             ProgressiveBuildManager,
             _has_accepted_runtime_feature,
@@ -2694,14 +2782,36 @@ class CompleteProductionOrchestrator:
                         json.dumps(failure_report, ensure_ascii=False, indent=2, sort_keys=True) + '\n',
                         encoding='utf-8',
                     )
-                    raise CompleteProductionError(
-                        'Pipeline generation failed; completed independent work was preserved. '
-                        'Failed nodes: ' + ', '.join(sorted(failed_ids)) +
-                        '; blocked dependents: ' + ', '.join(sorted(blocked_ids)) +
-                        '; causes:\n' + '\n'.join(
-                            f'[{node_id}] {failure_errors[node_id]}'
-                            for node_id in sorted(failed_ids)
-                        ) + '\nFailure report: ' + str(report_path))
+                    # The approved graph remains incomplete, but independently
+                    # completed features and their compiled partial JAR must be
+                    # deliverable. The caller checks the *real* Gradle receipt
+                    # and refuses to expose an unverified or absent candidate.
+                    # This is not a completed release or a successful GameTest.
+                    print(
+                        "PRODUCTION_PARTIAL_GENERATION: "
+                        + json.dumps({
+                            "failed_nodes": failure_report["failed_nodes"],
+                            "blocked_dependents": failure_report["blocked_dependents"],
+                            "independent_completed": failure_report["independent_completed"],
+                            "failure_report": str(report_path),
+                        }, ensure_ascii=False, sort_keys=True),
+                        flush=True,
+                    )
+                    return {
+                        'partial_failure_report': failure_report,
+                        'partial_failure_path': str(report_path),
+                        'module_receipts': sorted(
+                            module_receipts, key=_generation_receipt_sort_key,
+                        ),
+                        'blockbench_receipts': blockbench_receipts,
+                        'asset_receipt': None,
+                        'unresolved': [
+                            *unresolved,
+                            *(f'generation:failed:{node_id}' for node_id in sorted(failed_ids)),
+                            *(f'generation:blocked:{node_id}' for node_id in sorted(blocked_ids)),
+                        ],
+                        'router': router,
+                    }
                 if all(state in {'succeeded', 'completed'} for state in states.values()):
                     break
                 running = [task for task in task_rows.values() if str(task['state']) == 'running']
@@ -4262,4 +4372,3 @@ def _gametest_attestation_status(
         if CompleteProductionOrchestrator._gametest_receipt_passed(build_report, spec)
         else 'NO_EVIDENCE'
     )
-
