@@ -176,20 +176,17 @@ def test_asset_prompt_fragment_consumes_resolved_authorities() -> None:
         assert identifier not in validation
 
 
-def test_resume_cache_binds_only_to_canonical_asset_producer() -> None:
-    from minecraft_mod_ai import asset_resume_efficiency_contract
+def test_retired_image_resume_cache_is_not_part_of_production() -> None:
+    import importlib.util
     from minecraft_mod_ai import (
         complete_orchestrator_services,
         resource_asset_production,
     )
 
-    asset_resume_efficiency_contract.install(resource_asset_production)
-
-    assert getattr(
-        resource_asset_production.generate_assets,
-        "_mmm_resumable_image_sources",
-        False,
-    )
+    assert importlib.util.find_spec(
+        "minecraft_mod_ai.asset_resume_efficiency_contract"
+    ) is None
+    assert not hasattr(resource_asset_production, "generate_assets")
     assert not hasattr(
         complete_orchestrator_services,
         "_generate_single_asset_source",
