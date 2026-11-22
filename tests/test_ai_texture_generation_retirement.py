@@ -41,21 +41,28 @@ def test_image_plan_never_initializes_router_or_flux():
 
 
 def test_direct_asset_generation_function_was_deleted():
-    from minecraft_mod_ai import mcp_tools, mcp_server, mod_generation_mcp_server
-    from minecraft_mod_ai import resource_asset_production
+    from minecraft_mod_ai import mcp_tools, resource_asset_production
     from minecraft_mod_ai.structural_routing_contract import (
         CANONICAL_ARTIFACT_KINDS, FLAG_TO_ARTIFACT,
     )
+    import ast
 
     assert not hasattr(resource_asset_production, "generate_assets")
     assert not hasattr(mcp_tools, "_minecraft_texture")
     assert not hasattr(mcp_tools.MMMToolService, "generate_assets")
-    assert not hasattr(mcp_server, "generate_assets")
-    assert not hasattr(mod_generation_mcp_server, "generate_assets")
-    assert "generate_assets" not in mcp_server._TOOL_STAGES
-    assert "generate_assets" not in (
-        mod_generation_mcp_server.discover_mod_generation_capabilities()["tools"]
-    )
+    # The MCP servers depend on a separately installed transport library.
+    # AST inspection proves their endpoints are absent without installing or
+    # invoking a server (which could accidentally expose removed tools).
+    root = Path(mcp_tools.__file__).resolve().parent
+    for file in ("mcp_server.py", "mod_generation_mcp_server.py"):
+        source = (root / file).read_text(encoding="utf-8")
+        symbols = {
+            item.name for item in ast.walk(ast.parse(source))
+            if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))
+        }
+        assert "generate_assets" not in symbols
+        assert '"generate_assets"' not in source
+        assert "'generate_assets'" not in source
     assert "texture" not in CANONICAL_ARTIFACT_KINDS
     assert "texture" not in FLAG_TO_ARTIFACT
 
