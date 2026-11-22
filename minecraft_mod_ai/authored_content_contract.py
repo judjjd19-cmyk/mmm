@@ -527,7 +527,17 @@ def materialized_data_resource_indices(
                 )
                 if completed:
                     used_subjects.update(completed)
-                    proven.add(index)
+                    # A single worksheet registry may separately require a
+                    # crop roster, recipe definitions and live UI state. A
+                    # generated set of recipes proves ONLY those recipe files,
+                    # not the entire composite source obligation. Promote to
+                    # concern-wide coverage only when the ORIGINAL resource
+                    # explicitly declares one dedicated recipe collection.
+                    # Generic 'registry' rows stay assigned to independent
+                    # runtime/platform source production.
+                    source_kind = " ".join(str(row.get("kind") or "").casefold().replace("_", " ").split())
+                    if source_kind in {"recipe collection", "recipes", "recipe set"}:
+                        proven.add(index)
                 continue
             # The original model's 'registry' descriptor did not identify
             # a specific producer. Accept a later *source-bound typed*
