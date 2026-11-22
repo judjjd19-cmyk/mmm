@@ -488,7 +488,7 @@ def test_escaped_newline_only_decode_is_detected_before_4096_characters():
     )
     watchdog = _RepeatedOutputWatchdog()
     line = "data: " + json.dumps({
-        "choices": [{"delta": {"content": r"\\n"}}]
+        "choices": [{"delta": {"content": r"\n"}}]
     })
     with pytest.raises(LlamaDegenerateOutputError, match="whitespace-only"):
         for _ in range(300):
