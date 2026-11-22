@@ -113,3 +113,19 @@ def test_no_custom_texture_leaf_and_no_generated_model_png_reference():
     assert item["render"]["body"]["textures"]["layer0"] == "minecraft:item/iron_ingot"
     block = load_template("minecraft/resource/block/model_cube_all")
     assert block["render"]["body"]["textures"]["all"] == "minecraft:block/stone"
+
+
+def test_published_host_context_contains_no_executable_texture_leaves():
+    from minecraft_mod_ai.host_version_catalog import host_target
+
+    target = host_target("26.2")
+    bindings = target.version_context.facts["leaf_bindings"]
+    retired = (
+        "minecraft/item/texture", "minecraft/block/texture",
+        "minecraft/texture/",
+    )
+    assert not any(
+        name in {"minecraft/item/texture", "minecraft/block/texture"}
+        or name.startswith("minecraft/texture/")
+        for name in bindings
+    )
