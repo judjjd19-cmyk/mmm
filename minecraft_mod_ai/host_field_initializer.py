@@ -29,6 +29,8 @@ _FIELD_VALUE = {
 def compile_host_field_value(response: Mapping[str, Any],
                              frame: Mapping[str, Any]) -> str:
     """Lower one validated value; never accept a package or second member."""
+    if not isinstance(response, Mapping) or set(response) != {"initializer"}:
+        raise ValueError("HOST_FIELD_VALUE_ENVELOPE_INVALID")
     value = _validate_native_arguments(response, _FIELD_VALUE)["initializer"]
     if not value.strip():
         source = frame.get("empty_value")
