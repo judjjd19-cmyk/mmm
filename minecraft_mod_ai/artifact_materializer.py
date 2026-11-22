@@ -219,37 +219,46 @@ def materialize_json_merge(
     base_dir: Path | None = None,
 ) -> MaterializeReceipt:
     """Merge JSON fragment into existing JSON resource or create a new one."""
+    from .project_write_lock import project_path_write_locks
+
+    # JSON language/registry files are shared across independently scheduled
+    # modules. Their full read-merge-replace transaction must be serialized.
     p = _resolve_path(target_path, base_dir)
-    before_sha: str | None = None
-    existing_data: dict[str, Any] = {}
+    lexical = p.absolute()
+    lock_root = Path(base_dir).resolve() if base_dir is not None else lexical.parent
+    relative = lexical.relative_to(lock_root).as_posix()
+    with project_path_write_locks(lock_root, (relative,)):
+        p = _resolve_path(target_path, base_dir)
+        before_sha: str | None = None
+        existing_data: dict[str, Any] = {}
 
-    if p.is_file():
-        raw_bytes = p.read_bytes()
-        before_sha = _sha256(raw_bytes)
-        if raw_bytes.strip():
-            try:
-                parsed = json.loads(raw_bytes.decode("utf-8"))
-            except Exception as exc:
-                raise MaterializeError(f"JSON_CORRUPTED: Failed to parse existing JSON {p}: {exc}") from exc
-            if not isinstance(parsed, dict):
-                raise MaterializeError(f"JSON_CORRUPTED: Existing JSON {p} root is not an object: {type(parsed)}")
-            existing_data = parsed
+        if p.is_file():
+            raw_bytes = p.read_bytes()
+            before_sha = _sha256(raw_bytes)
+            if raw_bytes.strip():
+                try:
+                    parsed = json.loads(raw_bytes.decode("utf-8"))
+                except Exception as exc:
+                    raise MaterializeError(f"JSON_CORRUPTED: Failed to parse existing JSON {p}: {exc}") from exc
+                if not isinstance(parsed, dict):
+                    raise MaterializeError(f"JSON_CORRUPTED: Existing JSON {p} root is not an object: {type(parsed)}")
+                existing_data = parsed
 
-    merged = _deep_merge_dicts(existing_data, fragment)
-    formatted = json.dumps(merged, indent=2, ensure_ascii=False) + "\n"
-    updated_bytes = formatted.encode("utf-8")
+        merged = _deep_merge_dicts(existing_data, fragment)
+        formatted = json.dumps(merged, indent=2, ensure_ascii=False) + "\n"
+        updated_bytes = formatted.encode("utf-8")
 
-    _publish_bytes(p, updated_bytes)
-    after_sha = _sha256(updated_bytes)
+        _publish_bytes(p, updated_bytes)
+        after_sha = _sha256(updated_bytes)
 
-    return MaterializeReceipt(
-        target_path=str(p),
-        operation="json_merge",
-        before_sha256=before_sha,
-        after_sha256=after_sha,
-        status="SUCCESS",
-        details={"keys_count": len(merged)},
-    )
+        return MaterializeReceipt(
+            target_path=str(p),
+            operation="json_merge",
+            before_sha256=before_sha,
+            after_sha256=after_sha,
+            status="SUCCESS",
+            details={"keys_count": len(merged)},
+        )
 
 
 def materialize_binary_asset(
