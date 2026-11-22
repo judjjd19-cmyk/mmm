@@ -16,7 +16,7 @@ from typing import Any
 
 
 _STATE_IDENTIFIER_PATTERN = r"^[A-Za-z_][A-Za-z0-9_]*$"
-_STATE_SCALAR_TYPES = ("boolean", "int", "long", "double", "string")
+_STATE_SCALAR_TYPES = ("boolean", "int", "long", "double", "string", "list", "map")
 # Only these ownership scopes can be materialized from host-verified callback
 # input types. A UI name, Java class, team or entity ID is *not* by itself
 # an instance identity for a state write. Canonical stored designs may retain
@@ -689,6 +689,20 @@ def validate_mutation_ir(
                 f"value family {target_kind!r}"
             )
         val = item.get("value")
+        # A finite string enum represents a state identity, not an appendable
+        # log. Self-concatenation also cannot advance any string-valued state.
+        # The old planner emitted season += season and the host silently
+        # compiled it into spring + spring instead of a valid transition.
+        if target_kind == "string" and normalized_op == "+=" and (
+            target_values or (
+                isinstance(val, Mapping)
+                and val.get("kind") == "state_ref"
+                and val.get("name") == target
+            )
+        ):
+            raise ValueError(
+                "STRUCTURED_STATE_STRING_TRANSITION_INVALID: " + target
+            )
         if val is not None:
             validate_state_expr_ir(val, symbols=declared)
             value_domain = _finite_state_expression(val, symbol_table) if symbol_table else ()
@@ -804,6 +818,8 @@ def _state_variable_value_kind(record: Mapping[str, Any] | None) -> str:
         return "number"
     if type_name == "string":
         return "string"
+    if type_name in {"list", "map"}:
+        return type_name
     return "unknown"
 
 
@@ -1037,7 +1053,7 @@ def mutations_schema(allowed_state_symbols: Any = None) -> dict[str, Any]:
             operators = (
                 ["=", "+=", "-=", "*=", "/="]
                 if target_kind == "number"
-                else ["=", "+="]
+                else (["="] if finite_state_values(record) else ["=", "+="])
                 if target_kind == "string"
                 else ["="]
             )
@@ -1664,6 +1680,10 @@ def _default_value(record: Mapping[str, str]) -> str:
         return f"Double.valueOf({_java_string(value)})"
     if type_name == "string":
         return _java_string(value)
+    if type_name == "list" and value in {"[]", "empty_list", "empty_set"}:
+        return "java.util.List.of()"
+    if type_name == "map" and value in {"{}", "empty_map"}:
+        return "java.util.Map.of()"
     raise ValueError(
         f"STRUCTURED_STATE_DEFAULT_TYPE_UNSUPPORTED: {type_name!r}"
     )
@@ -1848,6 +1868,69 @@ private static java.math.BigDecimal $mmmDecimal(Object value) {
             + value.getClass().getName());
 }
 
+// Persisted collection values must be detached from caller-owned objects.
+// Otherwise a caller can mutate the state after setState, bypass invariants
+// and corrupt the transaction rollback snapshot without another state write.
+private static Object $mmmFreezeCollection(
+        Object value, java.util.IdentityHashMap<Object, Boolean> ancestors,
+        int depth
+) {
+    if (depth > 48) {
+        throw new IllegalArgumentException(
+                "STRUCTURED_STATE_COLLECTION_DEPTH_EXCEEDED");
+    }
+    if (value instanceof String || value instanceof Boolean
+            || value instanceof java.math.BigInteger
+            || value instanceof java.math.BigDecimal) {
+        return value;
+    }
+    if (value instanceof Number number) {
+        if (!Double.isFinite(number.doubleValue())) {
+            throw new IllegalArgumentException(
+                    "STRUCTURED_STATE_COLLECTION_NUMBER_NONFINITE");
+        }
+        return value;
+    }
+    if (!(value instanceof java.util.Map<?, ?>)
+            && !(value instanceof java.util.List<?>)) {
+        throw new IllegalArgumentException(
+                "STRUCTURED_STATE_COLLECTION_VALUE_UNSUPPORTED");
+    }
+    if (ancestors.put(value, Boolean.TRUE) != null) {
+        throw new IllegalArgumentException(
+                "STRUCTURED_STATE_COLLECTION_CYCLE");
+    }
+    try {
+        if (value instanceof java.util.Map<?, ?> entries) {
+            var copy = new java.util.LinkedHashMap<String, Object>();
+            for (var entry : entries.entrySet()) {
+                if (!(entry.getKey() instanceof String key)) {
+                    throw new IllegalArgumentException(
+                            "STRUCTURED_STATE_COLLECTION_KEY_NOT_STRING");
+                }
+                Object member = entry.getValue();
+                if (member == null) {
+                    throw new IllegalArgumentException(
+                            "STRUCTURED_STATE_COLLECTION_NULL_VALUE");
+                }
+                copy.put(key, $mmmFreezeCollection(member, ancestors, depth + 1));
+            }
+            return java.util.Collections.unmodifiableMap(copy);
+        }
+        var copy = new java.util.ArrayList<Object>();
+        for (Object member : (java.util.List<?>) value) {
+            if (member == null) {
+                throw new IllegalArgumentException(
+                        "STRUCTURED_STATE_COLLECTION_NULL_VALUE");
+            }
+            copy.add($mmmFreezeCollection(member, ancestors, depth + 1));
+        }
+        return java.util.List.copyOf(copy);
+    } finally {
+        ancestors.remove(value);
+    }
+}
+
 private static Object $mmmTypedValue(String name, Object value) {
     String declared = $mmmDeclaredTypes.get(name);
     if (declared == null) {
@@ -1895,6 +1978,22 @@ private static Object $mmmTypedValue(String name, Object value) {
                         "STRUCTURED_STATE_TYPE_MISMATCH: " + name + " expects string");
             }
             yield value;
+        }
+        case "list" -> {
+            if (!(value instanceof java.util.List<?>)) {
+                throw new IllegalArgumentException(
+                        "STRUCTURED_STATE_TYPE_MISMATCH: " + name + " expects list");
+            }
+            yield $mmmFreezeCollection(
+                    value, new java.util.IdentityHashMap<>(), 0);
+        }
+        case "map" -> {
+            if (!(value instanceof java.util.Map<?, ?>)) {
+                throw new IllegalArgumentException(
+                        "STRUCTURED_STATE_TYPE_MISMATCH: " + name + " expects map");
+            }
+            yield $mmmFreezeCollection(
+                    value, new java.util.IdentityHashMap<>(), 0);
         }
         default -> throw new IllegalArgumentException(
                 "STRUCTURED_STATE_TYPE_UNSUPPORTED: " + declared);
