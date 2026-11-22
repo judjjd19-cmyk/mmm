@@ -461,13 +461,17 @@ def test_request_scope_preserves_gameplay_steps_and_entry_points_as_independent_
     ]
     algorithm["atomic_mutations"] = [
         {"mutations": "Deduct ingredient and deliver meal",
+         "commit": "Give the meal", "rollback": "Restore ingredient",
          "source_requirement_id": "cooking"},
-        {"mutations": "Change an unrelated vault balance"},
+        {"mutations": "Change an unrelated vault balance",
+         "commit": "Commit new balance", "rollback": "Restore vault balance"},
     ]
     integration = {name: [] for name in DETAIL_RECORDS["integration"]}
     integration["entry_points"] = [
-        {"name": "on_crop_tick", "source_requirement_id": "farming"},
-        {"name": "on_cook_interaction", "source_requirement_id": "cooking"},
+        {"boundary": "server_gameplay", "owner": "world",
+         "trigger": "crop_tick", "source_requirement_id": "farming"},
+        {"boundary": "server_gameplay", "owner": "player",
+         "trigger": "cooking_action", "source_requirement_id": "cooking"},
     ]
     sections = {
         "algorithm": {"specification": algorithm, "constraint_evidence_refs": []},
