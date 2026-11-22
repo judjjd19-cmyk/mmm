@@ -367,3 +367,28 @@ def test_parallel_language_resource_merges_cannot_lose_entries(tmp_path: Path):
     assert all(actual.get(key) == value
                for row in updates for key, value in row.items())
     assert all(receipt.status == "SUCCESS" for receipt in results)
+
+
+def test_parallel_json_array_merges_do_not_drop_independent_records(tmp_path: Path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    relative = "src/main/resources/data/example/tags/items/all.json"
+    def publish(number: int):
+        job = ArtifactJob(
+            job_id=f"record-{number}",
+            template_id="test/array",
+            owner_module=f"owner-{number}",
+            target_path=relative,
+            operation="JSON_ARRAY_MERGE",
+        )
+        return materialize_job_output(
+            job, [{"id": f"example:item_{number}"}], base_dir=tmp_path,
+        )
+    with ThreadPoolExecutor(max_workers=10) as workers:
+        results = list(workers.map(publish, range(40)))
+    content = json.loads((tmp_path / relative).read_text(encoding="utf-8"))
+    assert len(content) == 40
+    assert {row["id"] for row in content} == {
+        f"example:item_{index}" for index in range(40)
+    }
+    assert all(row.status == "SUCCESS" for row in results)
