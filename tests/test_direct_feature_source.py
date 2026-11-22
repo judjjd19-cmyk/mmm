@@ -99,13 +99,15 @@ def _run_java(tmp_path, source):
             "public static void register(java.util.function.Consumer<String> value) {listener=value;}"
             "public static void fire(String value) {listener.accept(value);}}"),
         "example/Harness.java": (
-            "package example; public class Harness {public static void main(String[] args) {"
+            "package example; public class Harness {public static void main(String[] args) throws Exception {"
+            "try(java.io.PrintStream gameplay = new java.io.PrintStream(args[0], "
+            "java.nio.charset.StandardCharsets.UTF_8)) {System.setOut(gameplay);"
             "Feature feature=new Feature(); feature.onInitialize();"
             "GameEvents.fire(\"alpha\"); GameEvents.fire(\"alpha\"); GameEvents.fire(\"\");"
             "if(feature.claimCount()!=1) throw new AssertionError(\"first claim\");"
             "GameEvents.fire(\"beta\");"
             "if(feature.claimCount()!=2) throw new AssertionError(\"second claim\");"
-            "System.out.print(\"claims=2\");}}"),
+            "System.out.print(\"claims=2\");}}}"),
     }
     files = []
     for name, content in sources.items():
@@ -118,10 +120,15 @@ def _run_java(tmp_path, source):
         [java, "-m", "jdk.compiler/com.sun.tools.javac.Main", "-d", str(classes), *files],
         capture_output=True, text=True, timeout=30)
     assert compiled.returncode == 0, compiled.stdout + compiled.stderr
-    run = subprocess.run([java, "-cp", str(classes), "example.Harness"],
+    # Capture ONLY application stdout after main starts. Some Colab JVMs
+    # print cgroup/startup diagnostics on process stdout before main(), which
+    # is not the application's output. Never strip/filter gameplay output.
+    gameplay_stdout = tmp_path / "gameplay-stdout.txt"
+    run = subprocess.run([java, "-cp", str(classes), "example.Harness",
+                          str(gameplay_stdout)],
                          capture_output=True, text=True, timeout=30)
     assert run.returncode == 0, run.stdout + run.stderr
-    assert run.stdout == "claims=2"
+    assert gameplay_stdout.read_text(encoding="utf-8") == "claims=2"
 
 
 @pytest.mark.parametrize("trigger", [
