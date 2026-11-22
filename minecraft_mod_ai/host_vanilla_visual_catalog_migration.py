@@ -55,6 +55,28 @@ def migrate_published_vanilla_visual_authority(
         rules = facts["artifact_rules"]
         bindings = facts["leaf_bindings"]
         changed = False
+        # Retire the historical texture responsibility leaves from the
+        # resolved HOST authority. Their old catalog rows were model-generator
+        # candidates, not approved pixel assets; they must not be discoverable
+        # in an active target after the feature has been removed.
+        retired = {
+            "minecraft/item/texture",
+            "minecraft/block/texture",
+            "minecraft/texture/dimensions",
+            "minecraft/texture/encoding",
+            "minecraft/texture/frames",
+            "minecraft/texture/generation",
+            "minecraft/texture/integration",
+            "minecraft/texture/palette",
+            "minecraft/texture/requirement",
+            "minecraft/texture/resource_path",
+            "minecraft/texture/transparency",
+            "minecraft/texture/validation",
+        }
+        for leaf in retired:
+            if leaf in bindings:
+                del bindings[leaf]
+                changed = True
         for template_id, (leaf, old, new) in _REVIEWED.items():
             rule = rules.get(template_id)
             binding = bindings.get(leaf)
