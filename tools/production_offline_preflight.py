@@ -71,6 +71,8 @@ _PRODUCTION_SMOKE_TESTS = (
     "tests/test_execution_feedback_replan_contract.py",
     "tests/test_production_checkpoint_fingerprint.py",
     "tests/test_complete_final_validation_contract.py",
+    # Retired texture producers and their obsolete caches must stay unreachable.
+    "tests/test_ai_texture_generation_retirement.py",
     "tests/test_playtest_acceptance_binding.py",
     "tests/test_production_ci_e2e_gate.py",
     "tests/test_feature_source_work_graph.py",
