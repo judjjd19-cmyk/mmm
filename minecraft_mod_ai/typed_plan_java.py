@@ -30,7 +30,7 @@ def _string_expr(value: str) -> str:
 def _java_type(kind: str) -> str:
     if kind in _JAVA_TYPES:
         return _JAVA_TYPES[kind]
-    if kind.startswith("list<"):
+    if kind == "list" or kind.startswith("list<"):
         return "java.util.List<?>"
     if kind == "map":
         return "java.util.Map<String, Object>"
@@ -79,6 +79,10 @@ def _state_read(kind: str, expression: str) -> str:
         return f"((String) {expression})"
     if kind == "object":
         return expression
+    if kind == "list":
+        return f"((java.util.List<?>) {expression})"
+    if kind == "map":
+        return f"((java.util.Map<String, Object>) {expression})"
     raise ValueError(f"cannot read state as {kind!r}")
 
 
