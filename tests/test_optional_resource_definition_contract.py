@@ -598,7 +598,7 @@ def test_multi_recipe_collection_claims_coverage_only_when_every_artifact_is_pre
 
     prompt = "Bake fruit into the two named cooked dishes."
     row = {
-        "kind": "registry", "purpose": "Individual cooking recipes for both dishes",
+        "kind": "recipe collection", "purpose": "Individual cooking recipes for both dishes",
         "owner": "kitchen", "source_requirement_id": "cooking-feature",
     }
     spec = {key: [] for key in DETAIL_RECORDS["resources_and_ui"]}
@@ -677,6 +677,25 @@ def test_multi_recipe_collection_claims_coverage_only_when_every_artifact_is_pre
     assert len({
         node["source_recipe_collection_receipt_sha256"] for node in recipes
     }) == 1
+
+    # A mixed registry is NOT entirely implemented by one recipe collection:
+    # other source-owned roster, world or UI data can still be missing.
+    mixed_sections = deepcopy(sections)
+    mixed_sections["resources_and_ui"]["specification"]["data_resources"][0][
+        "kind"] = "registry"
+    mixed_plan = content_request_catalog(
+        mixed_sections, requested_prompt=prompt, request_scope=scope,
+    )
+    mixed_graph = _serialize_content_design(content_design_graph.compile_content_graph(
+        prompt,
+        SimpleNamespace(generate_text=lambda *a, **kw: None),
+        request_catalog=mixed_plan, mod_id="food",
+    ))
+    assert len([
+        node for node in mixed_graph["_content_entities"]
+        if node["kind"] == "smelting_recipe"
+    ]) == 2
+    assert content_owned_refs(mixed_sections, mixed_graph) == set()
 
     broken = deepcopy(graph)
     removed = recipes[0]["entity_id"]
