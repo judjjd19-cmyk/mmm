@@ -120,41 +120,79 @@ def materialize_java_patch(
     keep_anchor: bool = True,
 ) -> MaterializeReceipt:
     """Patch Java source at exact anchor coordinate."""
+    from .project_write_lock import project_path_write_locks
+
+    # The anchor is a shared registry/initializer write. Several independent
+    # ArtifactJobs may target it, so the read-check-patch-publish transaction
+    # must be fenced, not merely the final atomic os.replace().
     p = _resolve_path(target_path, base_dir)
-    if not p.is_file():
-        raise MaterializeError(f"PATCH_TARGET_NOT_FOUND: Target file {p} does not exist for anchor {anchor!r}")
-
-    original_bytes = p.read_bytes()
-    before_sha = _sha256(original_bytes)
-    original_text = original_bytes.decode("utf-8")
-
-    anchor_count = original_text.count(anchor)
-    if anchor_count == 0:
-        raise MaterializeError(f"ANCHOR_NOT_FOUND: Anchor {anchor!r} not found in {p}")
-    if anchor_count > 1:
-        raise MaterializeError(
-            f"ANCHOR_AMBIGUOUS: Anchor {anchor!r} found {anchor_count} times in {p}; ambiguous patch location"
+    lexical = p.absolute()
+    lock_root = Path(base_dir).resolve() if base_dir is not None else lexical.parent
+    relative = lexical.relative_to(lock_root).as_posix()
+    with project_path_write_locks(lock_root, (relative,)):
+        if not p.is_file():
+            raise MaterializeError(
+                f"PATCH_TARGET_NOT_FOUND: Target file {p} does not exist for anchor {anchor!r}"
+            )
+        original_bytes = p.read_bytes()
+        before_sha = _sha256(original_bytes)
+        original_text = original_bytes.decode("utf-8")
+        anchor_count = original_text.count(anchor)
+        if anchor_count == 0:
+            raise MaterializeError(
+                f"ANCHOR_NOT_FOUND: Anchor {anchor!r} not found in {p}"
+            )
+        if anchor_count > 1:
+            raise MaterializeError(
+                f"ANCHOR_AMBIGUOUS: Anchor {anchor!r} found {anchor_count} times in {p}"
+            )
+        fragment = patch.strip()
+        if keep_anchor and fragment:
+            # The same registry initializer can be requested by many items,
+            # interleaved with unrelated block/registry patches. Match exact
+            # source lines within the enclosing anchor scope, never a text
+            # substring or a statement in a different Java member.
+            prefix = original_text[:original_text.index(anchor)]
+            scope_start = max(prefix.rfind("{"), prefix.rfind("}"))
+            scope = prefix[scope_start + 1:]
+            source_lines = [
+                line.strip() for line in scope.splitlines() if line.strip()
+            ]
+            fragment_lines = [
+                line.strip() for line in fragment.splitlines() if line.strip()
+            ]
+            repeated = any(
+                source_lines[index:index + len(fragment_lines)] == fragment_lines
+                for index in range(len(source_lines) - len(fragment_lines) + 1)
+            )
+            if fragment_lines and repeated:
+                return MaterializeReceipt(
+                    target_path=str(p), operation="java_patch",
+                    before_sha256=before_sha, after_sha256=before_sha,
+                    status="SUCCESS",
+                    details={
+                        "anchor": anchor, "keep_anchor": True,
+                        "already_present": True,
+                    },
+                )
+        replacement = (
+            f"{fragment}\n    {anchor}" if keep_anchor else fragment
         )
-
-    if keep_anchor:
-        # Check indentation of the anchor line
-        replacement = f"{patch.strip()}\n    {anchor}"
-    else:
-        replacement = patch.strip()
-
-    updated_text = original_text.replace(anchor, replacement, 1)
-    updated_bytes = updated_text.encode("utf-8")
-    _publish_bytes(p, updated_bytes)
-    after_sha = _sha256(updated_bytes)
-
-    return MaterializeReceipt(
-        target_path=str(p),
-        operation="java_patch",
-        before_sha256=before_sha,
-        after_sha256=after_sha,
-        status="SUCCESS",
-        details={"anchor": anchor, "keep_anchor": keep_anchor},
-    )
+        updated_bytes = original_text.replace(
+            anchor, replacement, 1
+        ).encode("utf-8")
+        _publish_bytes(p, updated_bytes)
+        return MaterializeReceipt(
+            target_path=str(p),
+            operation="java_patch",
+            before_sha256=before_sha,
+            after_sha256=_sha256(updated_bytes),
+            status="SUCCESS",
+            details={
+                "anchor": anchor, "keep_anchor": keep_anchor,
+                "already_present": False,
+            },
+        )
 
 
 def _deep_merge_dicts(base: dict[str, Any], updates: Mapping[str, Any]) -> dict[str, Any]:
@@ -181,37 +219,46 @@ def materialize_json_merge(
     base_dir: Path | None = None,
 ) -> MaterializeReceipt:
     """Merge JSON fragment into existing JSON resource or create a new one."""
+    from .project_write_lock import project_path_write_locks
+
+    # JSON language/registry files are shared across independently scheduled
+    # modules. Their full read-merge-replace transaction must be serialized.
     p = _resolve_path(target_path, base_dir)
-    before_sha: str | None = None
-    existing_data: dict[str, Any] = {}
+    lexical = p.absolute()
+    lock_root = Path(base_dir).resolve() if base_dir is not None else lexical.parent
+    relative = lexical.relative_to(lock_root).as_posix()
+    with project_path_write_locks(lock_root, (relative,)):
+        p = _resolve_path(target_path, base_dir)
+        before_sha: str | None = None
+        existing_data: dict[str, Any] = {}
 
-    if p.is_file():
-        raw_bytes = p.read_bytes()
-        before_sha = _sha256(raw_bytes)
-        if raw_bytes.strip():
-            try:
-                parsed = json.loads(raw_bytes.decode("utf-8"))
-            except Exception as exc:
-                raise MaterializeError(f"JSON_CORRUPTED: Failed to parse existing JSON {p}: {exc}") from exc
-            if not isinstance(parsed, dict):
-                raise MaterializeError(f"JSON_CORRUPTED: Existing JSON {p} root is not an object: {type(parsed)}")
-            existing_data = parsed
+        if p.is_file():
+            raw_bytes = p.read_bytes()
+            before_sha = _sha256(raw_bytes)
+            if raw_bytes.strip():
+                try:
+                    parsed = json.loads(raw_bytes.decode("utf-8"))
+                except Exception as exc:
+                    raise MaterializeError(f"JSON_CORRUPTED: Failed to parse existing JSON {p}: {exc}") from exc
+                if not isinstance(parsed, dict):
+                    raise MaterializeError(f"JSON_CORRUPTED: Existing JSON {p} root is not an object: {type(parsed)}")
+                existing_data = parsed
 
-    merged = _deep_merge_dicts(existing_data, fragment)
-    formatted = json.dumps(merged, indent=2, ensure_ascii=False) + "\n"
-    updated_bytes = formatted.encode("utf-8")
+        merged = _deep_merge_dicts(existing_data, fragment)
+        formatted = json.dumps(merged, indent=2, ensure_ascii=False) + "\n"
+        updated_bytes = formatted.encode("utf-8")
 
-    _publish_bytes(p, updated_bytes)
-    after_sha = _sha256(updated_bytes)
+        _publish_bytes(p, updated_bytes)
+        after_sha = _sha256(updated_bytes)
 
-    return MaterializeReceipt(
-        target_path=str(p),
-        operation="json_merge",
-        before_sha256=before_sha,
-        after_sha256=after_sha,
-        status="SUCCESS",
-        details={"keys_count": len(merged)},
-    )
+        return MaterializeReceipt(
+            target_path=str(p),
+            operation="json_merge",
+            before_sha256=before_sha,
+            after_sha256=after_sha,
+            status="SUCCESS",
+            details={"keys_count": len(merged)},
+        )
 
 
 def materialize_binary_asset(
@@ -271,15 +318,28 @@ def materialize_job_output(
             raise MaterializeError("REPLACE_REQUIRES_BEFORE_HASH")
         return materialize_whole_file(target_file, rendered_content, base_dir=base_dir, expected_sha256=job.expected_sha256)
     if operation == "JSON_ARRAY_MERGE":
-        incoming = json.loads(rendered_content) if isinstance(rendered_content, str) else rendered_content
-        current = json.loads(p.read_text(encoding="utf-8")) if p.is_file() else []
-        if not isinstance(incoming, list) or not isinstance(current, list):
-            raise MaterializeError("JSON_ARRAY_REQUIRED")
-        merged = list(current)
-        for value in incoming:
-            if value not in merged:
-                merged.append(value)
-        return materialize_whole_file(p, json.dumps(merged, ensure_ascii=False)+"\n", base_dir=base_dir)
+        from .project_write_lock import project_path_write_locks
+
+        target = p.absolute()
+        lock_root = Path(base_dir).resolve() if base_dir is not None else target.parent
+        with project_path_write_locks(
+            lock_root, (target.relative_to(lock_root).as_posix(),),
+        ):
+            incoming = (
+                json.loads(rendered_content)
+                if isinstance(rendered_content, str) else rendered_content
+            )
+            current = json.loads(p.read_text(encoding="utf-8")) if p.is_file() else []
+            if not isinstance(incoming, list) or not isinstance(current, list):
+                raise MaterializeError("JSON_ARRAY_REQUIRED")
+            merged = list(current)
+            for value in incoming:
+                if value not in merged:
+                    merged.append(value)
+            return materialize_whole_file(
+                p, json.dumps(merged, ensure_ascii=False) + "\n",
+                base_dir=base_dir,
+            )
     if operation in {"CREATE_FILE", "BINARY_WRITE"} and p.is_file():
         incoming = rendered_content if isinstance(rendered_content, bytes) else (
             json.dumps(rendered_content, indent=2, ensure_ascii=False)+"\n"

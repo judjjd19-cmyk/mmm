@@ -298,3 +298,97 @@ def test_rendered_template_cannot_redirect_output_when_job_operation_unspecified
         )
     assert not (tmp_path / "unapproved.txt").exists()
     assert not (tmp_path / "original.txt").exists()
+
+
+def test_repeated_item_integration_initializer_is_exactly_once(tmp_path: Path):
+    source = tmp_path / "src/main/java/example/Mod.java"
+    source.parent.mkdir(parents=True)
+    source.write_text(
+        "class Mod {\n    void onInitialize() {\n"
+        "        /* MMM:init */\n    }\n}\n",
+        encoding="utf-8",
+    )
+    receipts = [
+        materialize_java_patch(
+            source, "/* MMM:init */", "ModItems.initialize();",
+            base_dir=tmp_path,
+        )
+        for _ in range(20)
+    ]
+    result = source.read_text(encoding="utf-8")
+    assert result.count("ModItems.initialize();") == 1
+    assert receipts[0].details["already_present"] is False
+    assert all(row.details["already_present"] is True for row in receipts[1:])
+    assert all(row.status == "SUCCESS" for row in receipts)
+
+
+def test_parallel_shared_initializer_patches_are_serialized(tmp_path: Path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    target = tmp_path / "src/main/java/example/Mod.java"
+    target.parent.mkdir(parents=True)
+    target.write_text("class Mod {\n    /* MMM:init */\n}\n", encoding="utf-8")
+    steps = [
+        "ModItems.initialize();",
+        "ModBlocks.initialize();",
+        "ModItems.initialize();",
+        "ModBlocks.initialize();",
+    ]
+    with ThreadPoolExecutor(max_workers=4) as workers:
+        receipts = list(workers.map(
+            lambda step: materialize_java_patch(
+                target, "/* MMM:init */", step, base_dir=tmp_path,
+            ),
+            steps,
+        ))
+    source = target.read_text(encoding="utf-8")
+    assert source.count("ModItems.initialize();") == 1
+    assert source.count("ModBlocks.initialize();") == 1
+    assert all(receipt.status == "SUCCESS" for receipt in receipts)
+
+
+def test_parallel_language_resource_merges_cannot_lose_entries(tmp_path: Path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    target = tmp_path / "src/main/resources/assets/example/lang/en_us.json"
+    updates = [
+        {f"item.example.item_{index}": f"Item {index}"}
+        for index in range(40)
+    ]
+    with ThreadPoolExecutor(max_workers=8) as workers:
+        results = list(workers.map(
+            lambda row: materialize_json_merge(
+                target, row, base_dir=tmp_path,
+            ),
+            updates,
+        ))
+    actual = json.loads(target.read_text(encoding="utf-8"))
+    assert len(actual) == len(updates)
+    assert all(actual.get(key) == value
+               for row in updates for key, value in row.items())
+    assert all(receipt.status == "SUCCESS" for receipt in results)
+
+
+def test_parallel_json_array_merges_do_not_drop_independent_records(tmp_path: Path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    relative = "src/main/resources/data/example/tags/items/all.json"
+    def publish(number: int):
+        job = ArtifactJob(
+            job_id=f"record-{number}",
+            template_id="test/array",
+            owner_module=f"owner-{number}",
+            target_path=relative,
+            operation="JSON_ARRAY_MERGE",
+        )
+        return materialize_job_output(
+            job, [{"id": f"example:item_{number}"}], base_dir=tmp_path,
+        )
+    with ThreadPoolExecutor(max_workers=10) as workers:
+        results = list(workers.map(publish, range(40)))
+    content = json.loads((tmp_path / relative).read_text(encoding="utf-8"))
+    assert len(content) == 40
+    assert {row["id"] for row in content} == {
+        f"example:item_{index}" for index in range(40)
+    }
+    assert all(row.status == "SUCCESS" for row in results)

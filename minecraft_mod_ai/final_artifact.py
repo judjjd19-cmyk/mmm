@@ -249,6 +249,17 @@ def verify_final_mod_artifact(
             f"target={minecraft_version!r}, metadata={declared_minecraft!r}."
         )
 
+    if loader == "fabric":
+        from .compiled_resource_integrity import missing_compiled_resource_references
+
+        unresolved = missing_compiled_resource_references(jar, mod_id=mod_id)
+        if unresolved:
+            raise FinalArtifactError(
+                "FINAL_JAR_MISSING_OWNED_RESOURCES: "
+                + ", ".join(unresolved[:20])
+                + (f" (+{len(unresolved) - 20} more)" if len(unresolved) > 20 else "")
+            )
+
     receipt = FinalModArtifactReceipt(
         status="PASS",
         artifact=jar.relative_to(root).as_posix(),

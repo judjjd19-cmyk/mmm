@@ -169,7 +169,7 @@ def test_block_vertical_slice_end_to_end(tmp_path: Path, synthetic_platform_lock
         package_name=pkg,
         main_class=main_class,
     )
-    assert v_item["status"] == "PASS"
+    assert v_item["status"] == "ASSET_PENDING"
 
     v_block = validate_block_vertical_slice(
         tmp_path,
@@ -179,7 +179,7 @@ def test_block_vertical_slice_end_to_end(tmp_path: Path, synthetic_platform_lock
         main_class=main_class,
         expected_drop_item="raw_lunite",
     )
-    assert v_block["status"] == "PASS"
+    assert v_block["status"] == "ASSET_PENDING"
     checks = v_block["details"]["checks"]
     assert checks["resource_key_declared"] is True
     assert checks["block_registered"] is True

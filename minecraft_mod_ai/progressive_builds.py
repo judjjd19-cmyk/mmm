@@ -289,6 +289,17 @@ def _compile_candidate(
             metadata = json.loads(archive.read("fabric.mod.json"))
             if metadata.get("id") != mod_id:
                 raise ValueError("PROGRESSIVE_JAR_MOD_ID_MISMATCH")
+        from .compiled_resource_integrity import missing_compiled_resource_references
+        missing_resources = missing_compiled_resource_references(
+            jar, mod_id=mod_id,
+        )
+        # BUILD_ONLY certifies the Gradle compiler output, not that a client
+        # can render every item or that dynamic gameplay passed. Surface
+        # concrete missing assets in the durable candidate receipt.
+        receipt["resource_integrity"] = (
+            "PENDING" if missing_resources else "PASS"
+        )
+        receipt["unresolved_resource_paths"] = list(missing_resources)
         digest = _sha256(jar)
         if reported_jar_digest != "sha256:" + digest:
             raise ValueError("PROGRESSIVE_BUILD_JAR_IDENTITY_MISMATCH")
