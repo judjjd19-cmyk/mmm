@@ -15,10 +15,8 @@ from .fixed_template_generation import generate_fixed_template_value
 from .mineflayer_bridge import MineflayerBridge
 from .model_response_templates import response_schema
 from .model_router import ModelRouter
-from .resource_asset_production import generate_assets
 from .task_template_catalog import load_template
 
-generate_assets._mmm_adaptive_image_gpu_session = True  # type: ignore[attr-defined]
 
 
 def _blockbench_tool_payload(call: dict[str, Any], operation: str) -> dict[str, Any]:

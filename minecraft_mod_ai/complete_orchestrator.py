@@ -34,7 +34,6 @@ from .complete_preflight_contract import (
 )
 from .complete_orchestrator_services import (
     blockbench_review,
-    generate_assets,
     package_source_only,
     run_playtest,
     runtime_profile,
@@ -2441,73 +2440,6 @@ class CompleteProductionOrchestrator:
                                 review_futures.append((module.module_id, review_future, review_deadline))
                         elif options.run_blockbench:
                             unresolved.append(f'blockbench:{module.module_id}:not-run-in-source-only-mode')
-            elif kind == 'asset-shard':
-                raw_members = node.payload.get('members', [])
-                ids = [str(item.get('asset_id')) for item in raw_members if isinstance(item, dict)]
-                if (
-                    not isinstance(raw_members, list)
-                    or not ids
-                    or len(ids) != len(raw_members)
-                    or len(set(ids)) != len(ids)
-                    or any(item not in asset_lookup for item in ids)
-                ):
-                    raise CompleteProductionError(
-                        f'Work node {node.node_id} has invalid assets.'
-                    )
-                shard_assets = tuple(asset_lookup[item] for item in ids)
-                expected_assets = [asdict(asset) for asset in shard_assets]
-                if raw_members != expected_assets:
-                    raise CompleteProductionError(
-                        f'Work node {node.node_id} asset payload drifted from '
-                        'the approved proposal.'
-                    )
-                from .resource_asset_plan import (
-                    ResourceAssetPlanError,
-                    asset_plan_sha256,
-                    require_asset_plan,
-                )
-                try:
-                    canonical_asset_plan, _ = require_asset_plan(
-                        approved.game_design,
-                        shard_assets,
-                    )
-                except ResourceAssetPlanError as exc:
-                    raise CompleteProductionError(
-                        f'Work node {node.node_id} lost canonical asset-plan authority: {exc}'
-                    ) from exc
-                expected_plan_sha256 = str(
-                    node.payload.get('asset_plan_sha256') or ''
-                )
-                observed_plan_sha256 = asset_plan_sha256(canonical_asset_plan)
-                if (
-                    not expected_plan_sha256
-                    or expected_plan_sha256 != observed_plan_sha256
-                ):
-                    raise CompleteProductionError(
-                        f'Work node {node.node_id} asset-plan identity drift: '
-                        f'expected={expected_plan_sha256!r}, '
-                        f'observed={observed_plan_sha256!r}'
-                    )
-                shard_proposal = replace(
-                    approved,
-                    assets=shard_assets,
-                    approval_hash='',
-                )
-                asset_shards.append(self._run_work_node(
-                    ledger,
-                    node,
-                    action=lambda proposal=shard_proposal: self._bind_receipt_output_hashes(
-                        self._generate_assets(
-                            get_router(),
-                            proposal,
-                            project_root,
-                            run_root,
-                        ),
-                        project_root=project_root,
-                    ),
-                    validate_cached=self._cached_asset_shard,
-                    shared_index=shared_project_index,
-                ))
             else:
                 raise CompleteProductionError(f'Unsupported work node payload kind: {kind}')
         capacities = scheduler_safety._capacities()
@@ -3832,58 +3764,6 @@ class CompleteProductionOrchestrator:
         }
 
     @staticmethod
-    def _cached_asset_shard(receipt: Any) -> bool:
-        if (
-            not isinstance(receipt, dict)
-            or receipt.get('status') != 'TEXTURE_PRODUCTION_PASS'
-        ):
-            return False
-        for collection, path_key in (
-            (receipt.get('assets'), 'target'),
-            (receipt.get('documents'), 'resolved_path'),
-        ):
-            if not isinstance(collection, list):
-                return False
-            for item in collection:
-                if not isinstance(item, dict):
-                    return False
-                raw = item.get(path_key)
-                expected = item.get('sha256')
-                if not isinstance(raw, str) or not isinstance(expected, str):
-                    return False
-                path = Path(raw).expanduser()
-                if (
-                    not path.is_file()
-                    or path.is_symlink()
-                    or file_sha256(path) != expected
-                ):
-                    return False
-        # Historical receipts may have been marked PASS before the pixel
-        # diversity gate existed. Resume must recheck actual image bytes,
-        # not only the old hash and structural validation receipt.
-        from .resource_image_pipeline import assert_generated_gameplay_diversity
-        try:
-            from PIL import Image
-
-            for asset in receipt['assets']:
-                target_path = asset.get('target_path')
-                if not isinstance(target_path, str):
-                    return False
-                with Image.open(asset['target']) as generated:
-                    generated.load()
-                    assert_generated_gameplay_diversity(generated, target_path)
-        except (OSError, ValueError, ImportError, KeyError, TypeError):
-            return False
-        graph = receipt.get('resource_graph_validation')
-        contract = receipt.get('resource_contract_validation')
-        return (
-            isinstance(graph, dict)
-            and graph.get('status') == 'PASS'
-            and isinstance(contract, dict)
-            and contract.get('status') == 'PASS'
-        )
-
-    @staticmethod
     def _blockbench_geometry_sha256(receipt: Any) -> str:
         if not isinstance(receipt, dict):
             raise CompleteProductionError('Entity receipt is invalid for Blockbench review.')
@@ -4317,17 +4197,6 @@ class CompleteProductionOrchestrator:
             ):
                 return True
         return False
-
-    def _generate_assets(self, router: ModelRouter, proposal: CompleteProposal, project_root: Path, run_root: Path) -> dict[str, Any]:
-        # Asset shards share one standalone resource-pack root. Validate each shard
-        # in place, then compress exactly once after all shards have committed.
-        return generate_assets(
-            router,
-            proposal,
-            project_root,
-            run_root,
-            package_resource_pack=False,
-        )
 
     @staticmethod
     def _blockbench_review(gecko_receipt: dict[str, Any], run_root: Path) -> dict[str, Any]:
