@@ -384,11 +384,13 @@ def _verified_owned_recipe_collection(
             return set()
         fact = facts.get((entity_id, CONTENT_KIND_TO_FACT_TYPE[kind].value))
         module = modules.get(entity_id)
+        config = module.get("config") if isinstance(module, Mapping) else None
         if (not isinstance(fact, Mapping) or not isinstance(module, Mapping)
+                or not isinstance(config, Mapping)
                 or module.get("kind") != "recipe"
                 or fact.get("parent_requirement") != owner
                 or fact.get("source_clause") != source_clause
-                or owner not in module.get("config", {}).get("requirement_refs", ())):
+                or owner not in config.get("requirement_refs", ())):
             return set()
         try:
             _, normalized = resource_inputs(
