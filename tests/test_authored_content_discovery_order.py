@@ -451,6 +451,7 @@ def test_duplicate_data_resource_requests_cannot_share_one_resource_fact():
 def test_request_scope_preserves_gameplay_steps_and_entry_points_as_independent_work():
     """A coarse feature is not a substitute for its executable action graph."""
     algorithm = {name: [] for name in DETAIL_RECORDS["algorithm"]}
+    algorithm["inapplicable_concerns"] = []
     algorithm["steps"] = [
         {"operation": "place_plant", "source_requirement_id": "farming",
          "input": "seed and plot", "output": "placed crop", "next_step": "grow"},
@@ -467,6 +468,7 @@ def test_request_scope_preserves_gameplay_steps_and_entry_points_as_independent_
          "commit": "Commit new balance", "rollback": "Restore vault balance"},
     ]
     integration = {name: [] for name in DETAIL_RECORDS["integration"]}
+    integration["inapplicable_concerns"] = []
     integration["entry_points"] = [
         {"boundary": "server_gameplay", "owner": "world",
          "trigger": "crop_tick", "source_requirement_id": "farming"},
@@ -517,6 +519,7 @@ def test_request_scope_preserves_gameplay_steps_and_entry_points_as_independent_
 
 def test_actionable_work_survives_request_scope_without_atomic_mutations():
     algorithm = {name: [] for name in DETAIL_RECORDS["algorithm"]}
+    algorithm["inapplicable_concerns"] = []
     algorithm["steps"] = [{"operation": "open_the_gate", "input": "interaction", "output": "open", "next_step": "enter"}]
     sections = {"algorithm": {"specification": algorithm, "constraint_evidence_refs": []}}
     rows = content_request_catalog(
