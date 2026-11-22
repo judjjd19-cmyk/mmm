@@ -8,9 +8,7 @@ import pytest
 from minecraft_mod_ai.capability_plugins import buildable_plugin_ids
 from minecraft_mod_ai.complete_spec import AssetRequest, SpecValidationError
 from minecraft_mod_ai.extended_content_generator import _block_resources, _item_resources
-from minecraft_mod_ai.resource_asset_production import (
-    attach_generation_plan, generate_assets,
-)
+from minecraft_mod_ai.resource_asset_production import attach_generation_plan
 from minecraft_mod_ai.visual_generation_policy import (
     AI_TEXTURE_GENERATION_ENABLED,
     STANDALONE_RESOURCE_PACK_GENERATION_ENABLED,
@@ -42,10 +40,24 @@ def test_image_plan_never_initializes_router_or_flux():
         attach_generation_plan(None, proposal)
 
 
-def test_direct_asset_generation_is_disabled_before_backend_setup(tmp_path):
-    proposal = SimpleNamespace(assets=[object()])
-    with pytest.raises(ValueError, match="AI_TEXTURE_GENERATION_REMOVED"):
-        generate_assets(None, proposal, tmp_path, tmp_path)
+def test_direct_asset_generation_function_was_deleted():
+    from minecraft_mod_ai import mcp_tools, mcp_server, mod_generation_mcp_server
+    from minecraft_mod_ai import resource_asset_production
+    from minecraft_mod_ai.structural_routing_contract import (
+        CANONICAL_ARTIFACT_KINDS, FLAG_TO_ARTIFACT,
+    )
+
+    assert not hasattr(resource_asset_production, "generate_assets")
+    assert not hasattr(mcp_tools, "_minecraft_texture")
+    assert not hasattr(mcp_tools.MMMCore, "generate_assets")
+    assert not hasattr(mcp_server, "generate_assets")
+    assert not hasattr(mod_generation_mcp_server, "generate_assets")
+    assert "generate_assets" not in mcp_server._TOOL_STAGES
+    assert "generate_assets" not in (
+        mod_generation_mcp_server.discover_mod_generation_capabilities()["tools"]
+    )
+    assert "texture" not in CANONICAL_ARTIFACT_KINDS
+    assert "texture" not in FLAG_TO_ARTIFACT
 
 
 def test_extended_content_model_json_uses_vanilla_texture_fallbacks():
@@ -76,3 +88,21 @@ def test_default_proposal_constructor_never_derives_image_requests():
     source = inspect.getsource(complete_proposal_from_parts)
     assert "derive_module_asset_specs(" not in source
     assert "reject_generated_assets(assets)" in source
+
+
+def test_no_custom_texture_leaf_and_no_generated_model_png_reference():
+    from minecraft_mod_ai.task_template_catalog import load_template
+    from minecraft_mod_ai.minecraft_template_steps import responsibility_ids_for_artifact
+    from minecraft_mod_ai.structural_routing_contract import validate_artifact_kinds
+
+    assert all(
+        "texture" not in leaf
+        for kind in ("item", "block")
+        for leaf in responsibility_ids_for_artifact(kind)
+    )
+    with pytest.raises(ValueError, match="unknown canonical artifact"):
+        validate_artifact_kinds(("texture",))
+    item = load_template("minecraft/resource/item/model_generated")
+    assert item["render"]["body"]["textures"]["layer0"] == "minecraft:item/iron_ingot"
+    block = load_template("minecraft/resource/block/model_cube_all")
+    assert block["render"]["body"]["textures"]["all"] == "minecraft:block/stone"
