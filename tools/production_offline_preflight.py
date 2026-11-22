@@ -20,6 +20,10 @@ _PRODUCTION_SMOKE_TESTS = (
     "tests/test_shared_target_retained_materialization.py",
     "tests/test_canonical_generator_scope_preflight.py",
     "tests/test_source_runtime_values.py",
+    # Real typed collections and finite transitions are executable state
+    # contracts, not arbitrary string placeholders. Validate the Java owner.
+    "tests/test_production_state_compiler.py",
+    "tests/test_host_typed_state_access.py",
     "tests/test_runtime_source_scheduler.py",
     "tests/test_host_authored_data_producer.py",
     "tests/test_generation_output_budget_structural.py",
