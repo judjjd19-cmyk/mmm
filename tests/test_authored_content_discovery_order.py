@@ -517,7 +517,7 @@ def test_request_scope_preserves_gameplay_steps_and_entry_points_as_independent_
 
 def test_actionable_work_survives_request_scope_without_atomic_mutations():
     algorithm = {name: [] for name in DETAIL_RECORDS["algorithm"]}
-    algorithm["steps"] = [{"operation": "open_the_gate"}]
+    algorithm["steps"] = [{"operation": "open_the_gate", "input": "interaction", "output": "open", "next_step": "enter"}]
     sections = {"algorithm": {"specification": algorithm, "constraint_evidence_refs": []}}
     rows = content_request_catalog(
         sections, requested_prompt="Make a playable door",
