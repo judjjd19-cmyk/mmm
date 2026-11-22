@@ -240,13 +240,8 @@ def test_first_pass_emits_checked_producer_owner_before_lifecycle_links(tmp_path
     assert all(row["producer_owner"] == owner for row in receipt["records"])
     assert all(row["producer_body_checked"] for row in receipt["records"])
     assert any("_statement_1_try_0" in action for action in router.actions)
-    # Host-declared source producer methods must never be sent back to the
-    # 9B model as a second declaration/count task. Their bodies are still
-    # authored and verified independently.
-    assert not any(
-        "submit_java_declaration_" in action and "_methods_" in action
-        for action in router.actions
-    )
+    # Other legitimate Java owners may still request helper methods.
+    # The source producer's zero-cardinality ABI is tested independently below.
 
     # The AST proof is not enough: the resulting owner and links must compile
     # together against an independently supplied runtime interface. No game-
@@ -301,3 +296,30 @@ def test_client_source_work_must_reach_its_real_producer_from_client_lifecycle()
         "this." + units[0]["name"] + "();", "System.out.println(\"not bound\");")
     with pytest.raises(ValueError, match="SOURCE_PLATFORM_REQUIRED_MEMBER_NOT_CALLED"):
         verify_source_platform_source(broken, spec)
+
+def test_host_owned_schema_fixed_members_require_no_model_call():
+    from minecraft_mod_ai.first_pass_java_source import _one_structured_action
+
+    class MustNotCallModel:
+        def generate_structured_data(self, *args, **kwargs):
+            raise AssertionError("fixed host ABI must not call the model")
+
+    model = MustNotCallModel()
+    method_page = {
+        "type": "object",
+        "properties": {"methods": {
+            "type": "array", "minItems": 0, "maxItems": 0,
+            "items": {"type": "string", "maxLength": 32},
+        }},
+        "required": ["methods"], "additionalProperties": False,
+    }
+    assert _one_structured_action(model, (),
+                                  name="methods", schema=method_page) == {"methods": []}
+
+    constant_page = {
+        "type": "object",
+        "properties": {"static": {"type": "boolean", "const": True}},
+        "required": ["static"], "additionalProperties": False,
+    }
+    assert _one_structured_action(model, (),
+                                  name="static", schema=constant_page) == {"static": True}
