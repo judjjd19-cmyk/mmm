@@ -337,6 +337,11 @@ def _materialize_authored_resource_definitions(
                 "host_derived_resource_definition": True,
                 "source_resource_record_index": index,
                 "source_resource_record_sha256": source_record_sha256,
+                **({
+                    "typed_resource_selection_v1": kind,
+                } if resource_definition_kind_for_data_resource(
+                    row.get("kind", ""),
+                ) is None else {}),
             }
             created.append(entity_id)
             continue
