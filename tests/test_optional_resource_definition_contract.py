@@ -583,3 +583,145 @@ def test_source_recipe_collection_enters_actual_resource_lowering(monkeypatch):
                                    "recipe", recipes[0].config)
     assert len(rendered) == 1
     assert next(iter(rendered)).startswith("src/main/resources/data/food/recipe/")
+
+
+def test_multi_recipe_collection_claims_coverage_only_when_every_artifact_is_present(monkeypatch):
+    """The owner is an entire collection, never an arbitrary single recipe."""
+    from copy import deepcopy
+    from types import SimpleNamespace
+    from minecraft_mod_ai import content_design_graph, fixed_template_generation
+    from minecraft_mod_ai.authored_content_contract import (
+        content_owned_refs, content_request_catalog,
+    )
+    from minecraft_mod_ai.complete_planner import _serialize_content_design
+    from minecraft_mod_ai.planning_detail_slots import DETAIL_RECORDS
+
+    prompt = "Bake fruit into the two named cooked dishes."
+    row = {
+        "kind": "registry", "purpose": "Individual cooking recipes for both dishes",
+        "owner": "kitchen", "source_requirement_id": "cooking-feature",
+    }
+    spec = {key: [] for key in DETAIL_RECORDS["resources_and_ui"]}
+    spec["inapplicable_concerns"] = []
+    spec["data_resources"] = [row]
+    sections = {
+        "resources_and_ui": {
+            "specification": spec, "constraint_evidence_refs": [],
+        },
+    }
+    scope = {
+        "requirements": [{
+            "requirement_id": "cooking-feature", "statement": prompt,
+            "implementation_role": "gameplay",
+        }],
+    }
+
+    def choose(_router, role, messages, **kwargs):
+        if "kind" in kwargs["response_schema"]["properties"]:
+            return {"kind": "recipe_collection"}
+        return {"role": "recipe_collection", "recipes": [
+            {"recipe_id": "baked_apple_recipe",
+             "kind": "smelting_recipe", "ingredients": ["raw_apple"],
+             "result": "baked_apple"},
+            {"recipe_id": "baked_pear_recipe",
+             "kind": "smelting_recipe", "ingredients": ["raw_pear"],
+             "result": "baked_pear"},
+        ]}
+    monkeypatch.setattr(fixed_template_generation, "generate_fixed_template_value", choose)
+
+    def records(_router, identifier, *, context, **kwargs):
+        if identifier == "design/content_entity":
+            rows = [
+                {"entity_id": name, "kind": "item", "role": name}
+                for name in ["raw_apple", "baked_apple", "raw_pear", "baked_pear"]
+            ]
+        elif identifier in {"design/content_relation", "design/decision"}:
+            rows = []
+        elif identifier == "design/content_property":
+            node = context["entity"]
+            if node["kind"] == "item":
+                props = {
+                    "display_name": node["entity_id"],
+                    "main_color": "#BB8833", "shape": "food",
+                }
+            else:
+                assert node["kind"] == "smelting_recipe"
+                props = {
+                    "cooking_type": "smelting",
+                    "experience": "0.1", "cookingtime": "200",
+                }
+            rows = [
+                {"property": name, "value": value} for name, value in props.items()
+            ]
+        else:
+            raise AssertionError(identifier)
+        return {"records": rows}
+
+    monkeypatch.setattr(content_design_graph, "run_record_template", records)
+    plan = content_request_catalog(
+        sections, requested_prompt=prompt, request_scope=scope,
+    )
+    graph = _serialize_content_design(content_design_graph.compile_content_graph(
+        prompt,
+        SimpleNamespace(generate_text=lambda *a, **kw: None),
+        request_catalog=plan, mod_id="food",
+    ))
+    recipes = [
+        node for node in graph["_content_entities"]
+        if node["kind"] == "smelting_recipe"
+    ]
+    assert len(recipes) == 2
+    assert content_owned_refs(sections, graph) == {
+        "resources_and_ui.data_resources",
+    }
+    assert len({
+        node["source_recipe_collection_receipt_sha256"] for node in recipes
+    }) == 1
+
+    broken = deepcopy(graph)
+    removed = recipes[0]["entity_id"]
+    broken["_content_entities"] = [
+        node for node in broken["_content_entities"]
+        if node["entity_id"] != removed
+    ]
+    broken["modules"] = [
+        node for node in broken["modules"] if node["module_id"] != removed
+    ]
+    broken["_implementation_facts"] = [
+        fact for fact in broken["_implementation_facts"]
+        if fact["subject"] != removed
+    ]
+    broken["_content_relations"] = [
+        edge for edge in broken["_content_relations"]
+        if edge["source_id"] != removed
+    ]
+    assert content_owned_refs(sections, broken) == set()
+
+    broken = deepcopy(graph)
+    broken["_content_relations"] = [
+        edge for edge in broken["_content_relations"]
+        if not (edge["source_id"] == removed and edge["relation_type"] == "produces")
+    ]
+    assert content_owned_refs(sections, broken) == set()
+
+    broken = deepcopy(graph)
+    module = next(
+        m for m in broken["modules"] if m["module_id"] == removed
+    )
+    module["config"]["json"]["result"]["id"] = "food:wrong_dish"
+    assert content_owned_refs(sections, broken) == set()
+
+    broken = deepcopy(graph)
+    broken["_implementation_facts"] = [
+        fact for fact in broken["_implementation_facts"]
+        if fact["subject"] != removed
+    ]
+    assert content_owned_refs(sections, broken) == set()
+
+    broken = deepcopy(graph)
+    selected = next(
+        node for node in broken["_content_entities"]
+        if node["entity_id"] == removed
+    )
+    selected["source_recipe_collection_member_ids"] = [removed]
+    assert content_owned_refs(sections, broken) == set()
