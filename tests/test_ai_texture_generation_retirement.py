@@ -49,7 +49,7 @@ def test_direct_asset_generation_function_was_deleted():
 
     assert not hasattr(resource_asset_production, "generate_assets")
     assert not hasattr(mcp_tools, "_minecraft_texture")
-    assert not hasattr(mcp_tools.MMMCore, "generate_assets")
+    assert not hasattr(mcp_tools.MMMToolService, "generate_assets")
     assert not hasattr(mcp_server, "generate_assets")
     assert not hasattr(mod_generation_mcp_server, "generate_assets")
     assert "generate_assets" not in mcp_server._TOOL_STAGES
