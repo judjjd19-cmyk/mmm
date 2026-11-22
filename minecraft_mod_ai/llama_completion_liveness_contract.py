@@ -114,6 +114,16 @@ class _RepeatedOutputWatchdog:
         window = self._min_periodic_chars
         self._suffix = (self._suffix + text)[-window:]
         self._since_check += len(text)
+        # Some grammars permit arbitrarily long escaped whitespace, so a
+        # continuously streaming model can stall on backslash-n for minutes.
+        # Detect this non-progress separately from ordinary repeated source.
+        if len(self._suffix) >= 512 and self._since_check >= 128:
+            tail = self._suffix[-512:]
+            if not tail.replace("\\n", "").replace("\\r", "").strip():
+                raise LlamaDegenerateOutputError(
+                    "LLAMA_DEGENERATE_REPEATED_OUTPUT: whitespace-only "
+                    "grammar slot across 512 output characters"
+                )
         if len(self._suffix) < window or self._since_check < 128:
             return
         self._since_check = 0

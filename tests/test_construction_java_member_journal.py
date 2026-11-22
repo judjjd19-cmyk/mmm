@@ -228,3 +228,54 @@ def test_inflight_competing_inference_cannot_overwrite_disk_commit(tmp_path):
 
     assert journal(tmp_path, ShouldNotInfer()).generate_structured_data(
         "coder", MESSAGES, data_name="race", parameters=parameters) == {"value": 11}
+
+
+def test_known_decoder_repetition_forks_failed_journal_without_dropping_prior_bytes(
+    tmp_path, monkeypatch,
+):
+    from minecraft_mod_ai.llama_completion_liveness_contract import LlamaDegenerateOutputError
+    monkeypatch.setattr(
+        "minecraft_mod_ai.construction_implementation.construction_implementation_fingerprint",
+        lambda: "test-fingerprint")
+    original = journal(tmp_path, Backend())
+    accepted = original.generate_java_source(
+        "coder", MESSAGES, data_name="ping_body", source_frame=FRAME)
+    original_bytes = original.path.read_bytes()
+
+    class Degenerate:
+        def generate_java_source(self, *args, **kwargs):
+            raise AssertionError("the prefix should replay")
+
+        def generate_structured_data(self, *args, **kwargs):
+            raise LlamaDegenerateOutputError("LLAMA_DEGENERATE_REPEATED_OUTPUT")
+
+    failed = journal(tmp_path, Degenerate())
+    assert failed.generate_java_source(
+        "coder", MESSAGES, data_name="ping_body", source_frame=FRAME) == accepted
+    with pytest.raises(LlamaDegenerateOutputError):
+        failed.generate_structured_data(
+            "coder", MESSAGES, data_name="new_member_choice",
+            parameters={"type": "object"},
+        )
+
+    retried_backend = Backend()
+    retried = journal(tmp_path, retried_backend)
+    assert retried.path != original.path
+    assert retried.rows == []
+    assert retried.generate_java_source(
+        "coder", [{"role": "user", "content": "Changed after decoder failure"}],
+        data_name="ping_body", source_frame=FRAME) == accepted
+    assert retried_backend.calls == 1
+    assert original.path.read_bytes() == original_bytes
+    assert retried.path.is_file()
+
+
+def test_decode_fork_marker_rejects_corruption(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        "minecraft_mod_ai.construction_implementation.construction_implementation_fingerprint",
+        lambda: "test-fingerprint")
+    original = journal(tmp_path, Backend())
+    original._decode_recovery_marker.write_text(
+        '{"base_binding":"invalid","epoch":1}', encoding="utf-8")
+    with pytest.raises(ValueError, match="CONSTRUCTION_DECODE_RECOVERY_MARKER_INVALID"):
+        journal(tmp_path, Backend())

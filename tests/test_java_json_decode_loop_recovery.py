@@ -88,3 +88,26 @@ def test_native_payload_changes_sampling_only_for_framed_source_json():
     )
     normal = hardware._server_payload(adapter, strict)
     assert normal.get("repeat_penalty") != 1.20
+
+
+def test_native_java_fragment_loop_recovery_switches_transport_not_validation():
+    from minecraft_mod_ai.java_fragment_grammar import constrain_java_implementation
+    frame = {"kind": "field", "prefix": "private Object value = ", "suffix": ";"}
+    original = _request()
+    original = GenerationRequest(
+        messages=original.messages, response_format="json", response_schema=None,
+        metadata={**original.metadata, "mmm_source_declaration_frame": frame},
+    )
+    replay = GenerationRequest(
+        messages=original.messages, response_format="json", response_schema=None,
+        metadata={**original.metadata, "mmm_decode_repetition_recovery": True},
+    )
+    raw = {"response_format": {"type": "json_object"}}
+    assert constrain_java_implementation(raw, original)
+    assert "grammar" in raw and "response_format" not in raw
+    recovered = {"grammar": raw["grammar"]}
+    assert constrain_java_implementation(recovered, replay)
+    assert recovered == {"response_format": {"type": "json_object"},
+                         "chat_template_kwargs": {"enable_thinking": False}}
+    assert replay.metadata["mmm_strict_source_data"] is True
+    assert replay.metadata["mmm_source_declaration_frame"] == frame
