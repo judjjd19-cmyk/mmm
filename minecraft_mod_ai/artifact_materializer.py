@@ -318,15 +318,28 @@ def materialize_job_output(
             raise MaterializeError("REPLACE_REQUIRES_BEFORE_HASH")
         return materialize_whole_file(target_file, rendered_content, base_dir=base_dir, expected_sha256=job.expected_sha256)
     if operation == "JSON_ARRAY_MERGE":
-        incoming = json.loads(rendered_content) if isinstance(rendered_content, str) else rendered_content
-        current = json.loads(p.read_text(encoding="utf-8")) if p.is_file() else []
-        if not isinstance(incoming, list) or not isinstance(current, list):
-            raise MaterializeError("JSON_ARRAY_REQUIRED")
-        merged = list(current)
-        for value in incoming:
-            if value not in merged:
-                merged.append(value)
-        return materialize_whole_file(p, json.dumps(merged, ensure_ascii=False)+"\n", base_dir=base_dir)
+        from .project_write_lock import project_path_write_locks
+
+        target = p.absolute()
+        lock_root = Path(base_dir).resolve() if base_dir is not None else target.parent
+        with project_path_write_locks(
+            lock_root, (target.relative_to(lock_root).as_posix(),),
+        ):
+            incoming = (
+                json.loads(rendered_content)
+                if isinstance(rendered_content, str) else rendered_content
+            )
+            current = json.loads(p.read_text(encoding="utf-8")) if p.is_file() else []
+            if not isinstance(incoming, list) or not isinstance(current, list):
+                raise MaterializeError("JSON_ARRAY_REQUIRED")
+            merged = list(current)
+            for value in incoming:
+                if value not in merged:
+                    merged.append(value)
+            return materialize_whole_file(
+                p, json.dumps(merged, ensure_ascii=False) + "\n",
+                base_dir=base_dir,
+            )
     if operation in {"CREATE_FILE", "BINARY_WRITE"} and p.is_file():
         incoming = rendered_content if isinstance(rendered_content, bytes) else (
             json.dumps(rendered_content, indent=2, ensure_ascii=False)+"\n"
