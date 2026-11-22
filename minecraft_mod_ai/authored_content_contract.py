@@ -345,12 +345,31 @@ def materialized_data_resource_indices(
     for index, row in enumerate(source_rows):
         kind = resource_definition_kind_for_data_resource(row.get("kind", ""))
         purpose = str(row.get("purpose") or "").strip()[:128]
-        if kind is None or not purpose:
+        if not purpose:
             continue
         source_id = row.get("source_requirement_id")
-        fact_type = CONTENT_KIND_TO_FACT_TYPE[kind]
         source_clause = data_resource_source_json(row)
         digest = hashlib.sha256(source_clause.encode("utf-8")).hexdigest()
+        if kind is None and isinstance(source_id, str) and source_id:
+            # The original model's 'registry' descriptor did not identify
+            # a specific producer. Accept a later *source-bound typed*
+            # selection only if the exact unchanged source row has ONE
+            # consistent kind and it still carries its original owner ID.
+            # A generic lookup catalog itself is not a recipe or a tag.
+            typed = {
+                node.get("typed_resource_selection_v1")
+                for node in candidates[index, digest]
+                if node.get("typed_resource_selection_v1") in {
+                    "crafting_recipe", "smelting_recipe", "registry_tag",
+                }
+                and node.get("typed_resource_selection_v1") == node.get("kind")
+                and source_id in node.get("requirement_refs", ())
+            }
+            if len(typed) == 1:
+                kind = next(iter(typed))
+        if kind is None:
+            continue
+        fact_type = CONTENT_KIND_TO_FACT_TYPE[kind]
         matches = []
         for node in candidates[index, digest]:
             entity_id = node.get("entity_id")
