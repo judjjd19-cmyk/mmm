@@ -49,6 +49,13 @@ def _parse_catalog(content: bytes, *, correct_published_recipe_schema=False):
     )
     if correct_published_recipe_schema:
         _correct_published_recipe_schema(value)
+    from .host_vanilla_visual_catalog_migration import (
+        migrate_published_vanilla_visual_authority,
+    )
+
+    value = migrate_published_vanilla_visual_authority(
+        value, published_catalog_sha256=published_catalog_sha256,
+    )
     bundles = tuple(ResolvedVersionContext.from_dict(bundle) for bundle in value["bundles"])
     return bundles, value["auto_context_id"]
 
