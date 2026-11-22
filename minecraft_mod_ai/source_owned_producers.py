@@ -147,25 +147,25 @@ def bind_source_producer_declaration(unit: Mapping, authored: Mapping) -> dict:
         raise ValueError("SOURCE_PRODUCER_METHOD_METADATA_INVALID")
     forced = source_producer_fixed_methods(unit)
     forced_by_name = {method["name"]: method for method in forced}
-    # An author may enumerate a host-mandatory ABI declaration. The exact
-    # same signature is one obligation, not two Java methods; conflicting
-    # declarations and duplicate helper names remain prohibited.
+    # The mandatory ABI is owned exclusively by the host, not by a model
+    # declaration. Discard every model-authored declaration of a reserved
+    # method before planning bodies, even if its signature differs. Only the
+    # canonical, separately verified host method will be emitted. Never
+    # silently rename arbitrary non-reserved helpers or suppress their clashes.
     helpers = []
-    names = set()
+    helper_names = set()
     for method in methods:
         if not isinstance(method, Mapping):
             raise ValueError("SOURCE_PRODUCER_METHOD_METADATA_INVALID")
         name = method.get("name")
-        if not isinstance(name, str) or name in names:
-            raise ValueError("SOURCE_PRODUCER_RESERVED_METHOD_COLLISION")
-        names.add(name)
-        required = forced_by_name.get(name)
-        if required is None:
-            helpers.append(method)
+        if not isinstance(name, str) or not name:
+            raise ValueError("SOURCE_PRODUCER_METHOD_METADATA_INVALID")
+        if name in forced_by_name:
             continue
-        if (set(method) != set(required)
-                or any(method[field] != required[field] for field in required)):
+        if name in helper_names:
             raise ValueError("SOURCE_PRODUCER_RESERVED_METHOD_COLLISION")
+        helper_names.add(name)
+        helpers.append(method)
     parts["methods"] = [*helpers, *forced]
     if any(field.get("name") in {m["name"] for m in parts["methods"]}
            for field in parts.get("fields", ())):

@@ -367,6 +367,45 @@ class ProgressiveBuildTests(unittest.TestCase):
             (research, gameplay), ("absent-node",),
         ))
 
+    def test_host_scaffold_is_not_first_feature_if_content_implementation_is_pending(self):
+        from types import SimpleNamespace
+        from minecraft_mod_ai.progressive_builds import _has_accepted_runtime_feature
+
+        host = SimpleNamespace(
+            node_id="generate-host-00000000",
+            payload={
+                "kind": "module-shard",
+                "generation_stage": "host",
+                "members": [{
+                    "module_id": "host-ir", "kind": "typed_host",
+                    "config": {"typed_plan_ir": {"schema_version": "mmm/typed-plan-ir-v1"}},
+                }],
+            },
+        )
+        item = SimpleNamespace(
+            node_id="generate-content-00000001",
+            payload={
+                "kind": "module-shard",
+                "generation_stage": "content",
+                "members": [{
+                    "module_id": "one-item", "kind": "item", "config": {},
+                }],
+            },
+        )
+        # A host command/IR scaffold is not proof that the feature source
+        # has been authored while the approved content work still exists.
+        self.assertFalse(_has_accepted_runtime_feature(
+            (host, item), (host.node_id,),
+        ))
+        self.assertTrue(_has_accepted_runtime_feature(
+            (host, item), (host.node_id, item.node_id),
+        ))
+        # A plan consisting only of executable typed-host work still has a
+        # valid early build path; no general host ban is introduced.
+        self.assertTrue(_has_accepted_runtime_feature(
+            (host,), (host.node_id,),
+        ))
+
     def test_persistent_paths_are_bound_to_approved_graph_hash(self):
         from minecraft_mod_ai.progressive_builds import progressive_persistent_directory
         with tempfile.TemporaryDirectory() as tmp:
