@@ -319,6 +319,15 @@ def test_feature_java_author_receives_original_source_steps_and_real_ui_abi():
     ]
     resources = {key: [] for key in DETAIL_RECORDS["resources_and_ui"]}
     resources["inapplicable_concerns"] = []
+    resources["registries"] = [
+        {"identifier": "farm_registry", "purpose": "crop registration",
+         "binding_requirement": "materialized producer required",
+         "source_requirement_id": "farming"},
+    ]
+    resources["data_resources"] = [
+        {"kind": "registry", "purpose": "season to crop lookup",
+         "owner": "world", "source_requirement_id": "farming"},
+    ]
     resources["interactions"] = [
         {"trigger": "player selects a seed", "client_feedback": "show plant",
          "server_action": {"intent": "plant", "inputs": []},
@@ -336,11 +345,17 @@ def test_feature_java_author_receives_original_source_steps_and_real_ui_abi():
     assert [row["record_ref"] for row in records] == [
         "algorithm.steps[0]",
         "integration.entry_points[0]",
+        "resources_and_ui.registries[0]",
+        "resources_and_ui.data_resources[0]",
         "resources_and_ui.interactions[0]",
     ]
     assert all(row["source_requirement_id"] == "farming" for row in records)
     assert records[0]["record"]["operation"] == "grow"
-    assert records[2]["record"]["server_action"]["inputs"] == []
+    assert records[4]["record"]["server_action"]["inputs"] == []
+    assert all(
+        row["implementation_status"] == "source_owned_unverified"
+        for row in records
+    )
     for row in records:
         encoded = json.dumps(
             row["record"], ensure_ascii=False, sort_keys=True,
@@ -358,4 +373,4 @@ def test_feature_java_author_receives_original_source_steps_and_real_ui_abi():
         {}, {"bindings": bindings},
     )
     assert pages["source_execution_records_json"] == records
-    assert contract["binding_pages"][0]["unit_count"] == 3
+    assert contract["binding_pages"][0]["unit_count"] == 5
