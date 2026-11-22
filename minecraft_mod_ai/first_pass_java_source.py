@@ -1318,7 +1318,13 @@ def compose_first_pass_java(
                 member_schema["properties"]["interfaces"]["maxItems"] = 0
                 member_schema["properties"]["fields"]["maxItems"] = 8
                 member_schema["properties"]["constructors"]["maxItems"] = 0
-                member_schema["properties"]["methods"]["maxItems"] = 8
+                # Source producer operations are declared by the HOST from
+                # the approved atomic source graph. Asking the model for a
+                # second list of methods causes ABI collisions and hundreds
+                # of unnecessary per-field schema calls. The model still
+                # authors each host-declared method BODY in its later,
+                # separately verified implementation stage.
+                member_schema["properties"]["methods"]["maxItems"] = 0
             if host_mode and unit.get("host_handler_behavior"):
                 # Runtime effect handlers are commands. The host, not the 9B
                 # model, decides their result type. Parameter names/types remain
