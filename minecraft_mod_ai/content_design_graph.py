@@ -294,7 +294,25 @@ def _materialize_authored_resource_definitions(
             row, requirements, entities,
             router=router, progress=progress, checkpoint=checkpoint,
         )
-        if kind is None or not _resource_definition_has_targets(kind, entities):
+        if kind is None:
+            source_id = row.get("source_requirement_id")
+            if (not isinstance(source_id, str)
+                    or source_id not in requirements or router is None):
+                continue
+            from .source_recipe_collection import materialize_recipe_collection
+
+            for recipe in materialize_recipe_collection(
+                    row, requirements[source_id], entities,
+                    source_record_index=index, router=router,
+                    progress=progress, checkpoint=checkpoint):
+                entity_id = recipe["entity_id"]
+                if entity_id in entities:
+                    raise SlotFillError(
+                        "CONTENT_RECIPE_COLLECTION_ID_COLLISION: " + entity_id)
+                entities[entity_id] = recipe
+                created.append(entity_id)
+            continue
+        if not _resource_definition_has_targets(kind, entities):
             continue
         source_id = row.get("source_requirement_id")
         if source_id and source_id not in requirements:
@@ -928,7 +946,12 @@ def compile_content_graph(
         shared = context.get("design_context")
         if shared is not None and shared not in shared_contexts:
             shared_contexts.append(shared)
-    for edge in records("design/content_relation", {
+    prescribed_recipe_edges = {
+        (edge["relation_type"], edge["source_id"], edge["target_id"]): edge
+        for node in entities.values()
+        for edge in node.get("recipe_collection_links", ())
+    }
+    modeled_relations = records("design/content_relation", {
         "requirement": prompt,
         "requirements": [
             {
@@ -960,7 +983,15 @@ def compile_content_graph(
             }
             for node in entities.values()
         ],
-    }):
+        "source_owned_recipe_relations": list(prescribed_recipe_edges.values()),
+    })
+    for edge in [*modeled_relations, *prescribed_recipe_edges.values()]:
+        relation_key = (
+            edge["relation_type"], edge["source_id"], edge["target_id"])
+        if relation_key in relation_keys and relation_key in prescribed_recipe_edges:
+            # The model may repeat a mandatory source edge, but cannot
+            # replace it or add a different output to a single recipe.
+            continue
         if edge["source_id"] not in entities or edge["target_id"] not in entities:
             raise SlotFillError(f"CONTENT_RELATION_DANGLING: {edge}")
         key = (edge["relation_type"], edge["source_id"], edge["target_id"])
