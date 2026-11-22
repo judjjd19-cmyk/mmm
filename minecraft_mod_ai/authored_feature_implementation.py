@@ -26,6 +26,49 @@ from .source_platform_work import (
 from .task_template_catalog import canonical_specification_input, load_template
 
 
+def _owned_source_execution_records(plan, requirement_id):
+    """Deliver source-authored executable work to the actual Java author.
+
+    The planner and content-discovery routes see ordered algorithm.steps and
+    integration.entry_points, but the feature Java work order historically
+    forwarded only a coarse request and behavior summary. Do not discard the
+    exact original step/input/output/next-step or registration ownership.
+    Each row retains its worksheet identity and digest; no model interpretation
+    is substituted for the original saved source.
+    """
+    from copy import deepcopy
+    from hashlib import sha256
+    from collections.abc import Mapping
+    from .authored_structured_design import active_concern_records
+
+    records = []
+    for section, concerns in (
+        ("algorithm", ("steps",)),
+        ("integration", ("entry_points",)),
+        ("resources_and_ui", ("interactions",)),
+    ):
+        section_rows = active_concern_records(plan.structured_sections, section)
+        for concern in concerns:
+            rows = section_rows.get(concern, ())
+            for index, raw in enumerate(rows):
+                if not isinstance(raw, Mapping):
+                    raise ValueError("SOURCE_EXECUTION_RECORD_INVALID")
+                if raw.get("source_requirement_id") != requirement_id:
+                    continue
+                value = deepcopy(dict(raw))
+                source_json = json.dumps(
+                    value, ensure_ascii=False, sort_keys=True,
+                    separators=(",", ":"), allow_nan=False,
+                )
+                records.append({
+                    "record_ref": f"{section}.{concern}[{index}]",
+                    "source_requirement_id": requirement_id,
+                    "source_sha256": sha256(source_json.encode("utf-8")).hexdigest(),
+                    "record": value,
+                })
+    return records
+
+
 def _source_ui_records(plan, requirement_id):
     from .source_ui_actions import deferred_ui_interactions
     from .source_occurrence_integrity import occurrence_family, ui_record_is_distinct
@@ -216,6 +259,12 @@ def compile_request_feature_jobs(
             raise ValueError("CONSTRUCTION_BEHAVIOR_COVERAGE_MISSING: " + rid)
         bindings["construction_behaviors_json"] = json.dumps(
             behavior_rows, ensure_ascii=False, separators=(",", ":"))
+        # Concrete worksheet actions are independent implementation duties.
+        # Publish their exact typed records into the construction author's
+        # paged binding context, not just the coarse English feature heading.
+        bindings["source_execution_records_json"] = json.dumps(
+            _owned_source_execution_records(plan, rid),
+            ensure_ascii=False, separators=(",", ":"), allow_nan=False)
         required_task_ids = {row["behavior_id"] + ".logic" for row in behavior_rows}
         current_tasks = [task for task in construction_tasks if rid in task.requirement_ids]
         if not required_task_ids <= {task.task_id for task in current_tasks}:
