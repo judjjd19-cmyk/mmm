@@ -646,9 +646,13 @@ def content_owned_refs(
             ):
                 raise ValueError(f"CONTENT_REQUIREMENT_SOURCE_MISMATCH: {ref}")
             rid = requirement.get("requirement_id")
-            if concern in {"assets", "displayed_state"}:
-                # Entity existence cannot prove a texture/model producer or a
-                # live display. Those require their own artifact or source job.
+            if concern in {"assets", "displayed_state", "data_resources"}:
+                # Primary entity existence does not prove an asset, dynamic
+                # display or DATA RESOURCE. A resource registry/recipe/tag
+                # needs the exact dedicated producer/fact receipt checked
+                # above, even when its source owner also registered items.
+                # Otherwise one passive item falsely waives an entire
+                # source-owned collection despite missing recipe modules.
                 continue
             for entity in design.get("_content_entities", ()):
                 if not isinstance(entity, Mapping):
