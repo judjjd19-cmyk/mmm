@@ -290,3 +290,72 @@ def test_canonical_python_generator_java_path_is_required_before_callback_author
     required = json.loads(spec["bindings"]["required_content_source_paths_json"])
     assert expected in required
     assert set(produced[0].requires) == set(entity.produces)
+
+
+def test_feature_java_author_receives_original_source_steps_and_real_ui_abi():
+    """Model-authored feature prose cannot erase its concrete execution graph."""
+    import hashlib
+    import json
+    from types import SimpleNamespace
+    from minecraft_mod_ai.planning_detail_slots import DETAIL_RECORDS
+    from minecraft_mod_ai.authored_feature_implementation import (
+        _owned_source_execution_records,
+    )
+    from minecraft_mod_ai.construction_contract import construction_contract
+
+    steps = {key: [] for key in DETAIL_RECORDS["algorithm"]}
+    steps["inapplicable_concerns"] = []
+    steps["steps"] = [
+        {"operation": "grow", "input": "planted seed", "output": "mature crop",
+         "next_step": "harvest", "source_requirement_id": "farming"},
+        {"operation": "cook", "input": "harvested food", "output": "cooked meal",
+         "next_step": "serve", "source_requirement_id": "cooking"},
+    ]
+    integration = {key: [] for key in DETAIL_RECORDS["integration"]}
+    integration["inapplicable_concerns"] = []
+    integration["entry_points"] = [
+        {"boundary": "server", "owner": "world", "trigger": "random_tick",
+         "source_requirement_id": "farming"},
+    ]
+    resources = {key: [] for key in DETAIL_RECORDS["resources_and_ui"]}
+    resources["inapplicable_concerns"] = []
+    resources["interactions"] = [
+        {"trigger": "player selects a seed", "client_feedback": "show plant",
+         "server_action": {"intent": "plant", "inputs": []},
+         "source_requirement_id": "farming"},
+        {"trigger": "player cooks food", "client_feedback": "show meal",
+         "server_action": {"intent": "cook", "inputs": []},
+         "source_requirement_id": "cooking"},
+    ]
+    plan = SimpleNamespace(structured_sections={
+        "algorithm": {"specification": steps, "constraint_evidence_refs": []},
+        "integration": {"specification": integration, "constraint_evidence_refs": []},
+        "resources_and_ui": {"specification": resources, "constraint_evidence_refs": []},
+    })
+    records = _owned_source_execution_records(plan, "farming")
+    assert [row["record_ref"] for row in records] == [
+        "algorithm.steps[0]",
+        "integration.entry_points[0]",
+        "resources_and_ui.interactions[0]",
+    ]
+    assert all(row["source_requirement_id"] == "farming" for row in records)
+    assert records[0]["record"]["operation"] == "grow"
+    assert records[2]["record"]["server_action"]["inputs"] == []
+    for row in records:
+        encoded = json.dumps(
+            row["record"], ensure_ascii=False, sort_keys=True,
+            separators=(",", ":"), allow_nan=False,
+        ).encode("utf-8")
+        assert row["source_sha256"] == hashlib.sha256(encoded).hexdigest()
+    assert [row["record_ref"] for row in _owned_source_execution_records(plan, "cooking")] == [
+        "algorithm.steps[1]", "resources_and_ui.interactions[1]",
+    ]
+
+    bindings = {"source_execution_records_json": json.dumps(records)}
+    contract, pages = construction_contract(
+        {"id": "minecraft/event/callback", "task": "real feature",
+         "rules": [], "inputs": [], "host_requirements": {}},
+        {}, {"bindings": bindings},
+    )
+    assert pages["source_execution_records_json"] == records
+    assert contract["binding_pages"][0]["unit_count"] == 3
