@@ -110,6 +110,27 @@ def _one_structured_action(
     properties = schema.get("properties")
     if not isinstance(properties, Mapping) or not properties:
         raise ValueError("JAVA_DATA_PAGE_REQUIRES_DECLARED_FIELDS")
+    # Never call a model to invent data the host has already fixed by schema.
+    # This generic cardinality/constant rule applies to EVERY first-pass field,
+    # regardless of the user request or the Java producer kind.
+    if len(properties) == 1:
+        fixed_field, fixed_schema = next(iter(properties.items()))
+        if isinstance(fixed_schema, Mapping):
+            if "const" in fixed_schema:
+                return _validate_native_arguments(
+                    {fixed_field: fixed_schema["const"]}, schema,
+                )
+            fixed_enum = fixed_schema.get("enum")
+            if isinstance(fixed_enum, list) and len(fixed_enum) == 1:
+                return _validate_native_arguments(
+                    {fixed_field: fixed_enum[0]}, schema,
+                )
+            if (fixed_schema.get("type") == "array"
+                    and fixed_schema.get("maxItems") == 0
+                    and fixed_schema.get("minItems", 0) == 0):
+                return _validate_native_arguments(
+                    {fixed_field: []}, schema,
+                )
     # Select page boundaries from the data structure, not an invented token cap.
     # Arrays are planned once by count and authored one entry at a time. Every
     # page is an independent first-pass request, never a failed-output replay.
@@ -181,11 +202,11 @@ def _one_structured_action(
         count_schema = {"type": "object", "properties": {"count": {
             "type": "integer", "enum": list(range(minimum, maximum + 1))}},
             "required": ["count"], "additionalProperties": False}
-        count = _one_structured_action(
+        count = (minimum if minimum == maximum else _one_structured_action(
             router, [*messages, {"role": "user", "content":
                 f"Choose the number of necessary {field} entries; include all requirements."}],
             name=f"{name}_count", schema=count_schema,
-        )["count"]
+        )["count"])
         values: list[Any] = []
         for index in range(count):
             page_schema = {"type": "object", "properties": {"value": child["items"]},
