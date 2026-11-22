@@ -256,3 +256,184 @@ def test_registry_tag_native_fallback_uses_normalized_resource_ids() -> None:
         ProductionModule("moon_ore_tag", "tag", config)
     )
 
+
+
+def test_ambiguous_resource_kind_uses_exact_original_requirement_and_typed_selector(
+    monkeypatch,
+) -> None:
+    from types import SimpleNamespace
+    from minecraft_mod_ai import fixed_template_generation
+
+    entities = {"ingot": _primary("item", "ingot")}
+    evidence = []
+    def choose(_router, role, messages, **kwargs):
+        assert role == "planner"
+        schema = kwargs["response_schema"]
+        assert set(schema["properties"]["kind"]["enum"]) == {
+            "none", "crafting_recipe", "smelting_recipe", "registry_tag",
+        }
+        source = __import__("json").loads(messages[1]["content"])
+        assert source["original_requirement_id"] == "req-one"
+        assert source["original_requirement"] == "Forge one alloy recipe from materials."
+        assert source["canonical_data_record"]["kind"] == "registry"
+        assert source["existing_concrete_targets"][0]["entity_id"] == "ingot"
+        evidence.append(source)
+        return {"kind": "crafting_recipe"}
+    monkeypatch.setattr(fixed_template_generation, "generate_fixed_template_value", choose)
+    progress = {}
+    def checkpoint(key, value):
+        progress[key] = value
+
+    row = {
+        "kind": "registry", "purpose": "A concrete recipe definition",
+        "owner": "forged_alloy", "source_requirement_id": "req-one",
+    }
+    selected = _materialize_authored_resource_definitions(
+        entities, {"data_resources": [row]},
+        [{"requirement_id": "req-one", "requirement":
+          "Forge one alloy recipe from materials."}],
+        router=SimpleNamespace(generate_text=lambda *a, **k: None),
+        progress=progress, checkpoint=checkpoint,
+    )
+    assert len(selected) == 1
+    assert entities[selected[0]]["kind"] == "crafting_recipe"
+    assert entities[selected[0]]["source_resource_record_index"] == 0
+    assert len(evidence) == 1
+    assert len(progress) == 1
+    # The original evidence and output are bound to one checkpoint. A re-run
+    # never reclassifies from fresh prose or model randomness.
+    replay = _materialize_authored_resource_definitions(
+        {"ingot": _primary("item", "ingot")}, {"data_resources": [row]},
+        [{"requirement_id": "req-one", "requirement":
+          "Forge one alloy recipe from materials."}],
+        router=SimpleNamespace(generate_text=lambda *a, **k: None),
+        progress=progress, checkpoint=checkpoint,
+    )
+    assert len(replay) == 1
+    assert len(evidence) == 1
+
+
+def test_ambiguous_data_without_exact_source_owner_never_invents_recipe(
+    monkeypatch,
+) -> None:
+    from types import SimpleNamespace
+    from minecraft_mod_ai import fixed_template_generation
+
+    def impossible(*args, **kwargs):
+        raise AssertionError("No source owner, no classification call")
+    monkeypatch.setattr(
+        fixed_template_generation, "generate_fixed_template_value", impossible,
+    )
+    entities = {"ingot": _primary("item", "ingot")}
+    created = _materialize_authored_resource_definitions(
+        entities,
+        {"data_resources": [{
+            "kind": "registry", "purpose": "Internal source catalog",
+            "owner": "system",
+        }]},
+        [_owned("one")],
+        router=SimpleNamespace(generate_text=lambda *a, **k: None),
+    )
+    assert created == ()
+    assert set(entities) == {"ingot"}
+
+
+def test_ambiguous_data_selector_may_reject_unproven_single_recipe(
+    monkeypatch,
+) -> None:
+    from types import SimpleNamespace
+    from minecraft_mod_ai import fixed_template_generation
+
+    monkeypatch.setattr(
+        fixed_template_generation, "generate_fixed_template_value",
+        lambda *a, **k: {"kind": "none"},
+    )
+    entities = {"ingot": _primary("item", "ingot")}
+    created = _materialize_authored_resource_definitions(
+        entities,
+        {"data_resources": [{
+            "kind": "registry", "purpose": "A collection of unspecified records",
+            "owner": "system", "source_requirement_id": "one",
+        }]},
+        [_owned("one")],
+        router=SimpleNamespace(generate_text=lambda *a, **k: None),
+    )
+    assert created == ()
+    assert set(entities) == {"ingot"}
+
+
+def test_typed_ambiguous_resource_reaches_coverage_only_with_proven_facts(
+    monkeypatch,
+) -> None:
+    from types import SimpleNamespace
+    from minecraft_mod_ai import content_design_graph, fixed_template_generation
+    from minecraft_mod_ai.authored_content_contract import (
+        content_owned_refs, content_request_catalog,
+    )
+    from minecraft_mod_ai.complete_planner import _serialize_content_design
+    from minecraft_mod_ai.planning_detail_slots import DETAIL_RECORDS
+
+    prompt = "Group one new ingot under a named item tag."
+    specification = {key: [] for key in DETAIL_RECORDS["resources_and_ui"]}
+    specification["inapplicable_concerns"] = []
+    specification["data_resources"] = [{
+        "kind": "registry", "purpose": "Named ingot tag resource",
+        "owner": "ingot", "source_requirement_id": "ingot_owner",
+    }]
+    sections = {
+        "resources_and_ui": {
+            "specification": specification, "constraint_evidence_refs": [],
+        },
+    }
+    scope = {
+        "requirements": [{
+            "requirement_id": "ingot_owner", "statement": prompt,
+        }],
+    }
+    monkeypatch.setattr(
+        fixed_template_generation, "generate_fixed_template_value",
+        lambda *a, **k: {"kind": "registry_tag"},
+    )
+    def records(_router, identifier, *, context, **kwargs):
+        if identifier == "design/content_entity":
+            return {"records": [{
+                "entity_id": "ingot", "kind": "item", "role": "Ingot",
+            }]}
+        if identifier == "design/content_relation":
+            tag = next(
+                n for n in context["entities"] if n["kind"] == "registry_tag"
+            )
+            return {"records": [{
+                "relation_type": "contains", "source_id": tag["entity_id"],
+                "target_id": "ingot",
+            }]}
+        if identifier == "design/content_property" and context["entity"]["kind"] == "item":
+            return {"records": [
+                {"property": "display_name", "value": "Ingot"},
+                {"property": "main_color", "value": "#442233"},
+                {"property": "shape", "value": "square"},
+            ]}
+        return {"records": []}
+    monkeypatch.setattr(content_design_graph, "run_record_template", records)
+    design = _serialize_content_design(content_design_graph.compile_content_graph(
+        prompt,
+        SimpleNamespace(generate_text=lambda *a, **k: None),
+        request_catalog=content_request_catalog(sections, request_scope=scope),
+        mod_id="ingotmod",
+    ))
+    tag = next(
+        node for node in design["_content_entities"]
+        if node["kind"] == "registry_tag"
+    )
+    assert tag["typed_resource_selection_v1"] == "registry_tag"
+    assert content_owned_refs(sections, design) == {
+        "resources_and_ui.data_resources",
+    }
+    # A standalone classification cannot prove an implemented tag: the
+    # registered resource fact + exact owned module and relation must survive.
+    without_fact = __import__("copy").deepcopy(design)
+    without_fact["_implementation_facts"] = [
+        row for row in without_fact["_implementation_facts"]
+        if row["fact_type"] != "REGISTRY_TAG"
+    ]
+    assert content_owned_refs(sections, without_fact) == set()
