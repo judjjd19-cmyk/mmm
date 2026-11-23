@@ -711,3 +711,46 @@ def test_canonical_preflight_cannot_freeze_live_or_writable_state():
         {**behavior, "runtime_state_writes": ["energy"]},
         "energy", None, [record],
     ) is None
+
+
+def test_preflight_source_identity_includes_materialized_prerequisite_abi(monkeypatch):
+    from minecraft_mod_ai import source_runtime_values
+    observed = []
+    def author(router, *, behavior, source_name,
+               materialized_prerequisite_api=(), **kwargs):
+        observed.append(materialized_prerequisite_api)
+        return {
+            "java_type": "long", "expression": "world.getGameTime()",
+            "provenance": "host_composed_inspected_source_unverified",
+            "runtime_verified": False,
+        }
+    monkeypatch.setattr(source_runtime_values, "plan_runtime_value", author)
+    from minecraft_mod_ai.runtime_producer_preflight import (
+        preflight_source_runtime_producers,
+    )
+    from minecraft_mod_ai import first_pass_java_declarations, host_source_callback_values
+    monkeypatch.setattr(first_pass_java_declarations,
+                        "callback_parameter_metadata",
+                        lambda event: [{"name": "world", "type": "example.World"}])
+    monkeypatch.setattr(host_source_callback_values,
+                        "partition_callback_runtime_reads",
+                        lambda *args: ([], ["weather_policy"]))
+    b = _behavior("test-prereq")
+    event = _event(b["behavior_id"])
+    base = dict(
+        router=object(), behaviors=[b],
+        selected_events={b["behavior_id"]: event},
+        symbols={}, runtime_bindings={}, source_records=[],
+        verified_state_access=(), inspected_planner=object(),
+        source_work_graph=_graph([b], {b["behavior_id"]: event}),
+    )
+    _, first = preflight_source_runtime_producers(
+        **base, materialized_prerequisite_api=[{"source_sha256": "a" * 64}],
+        incremental_state={})
+    _, second = preflight_source_runtime_producers(
+        **base, materialized_prerequisite_api=[{"source_sha256": "b" * 64}],
+        incremental_state={})
+    assert observed == [
+        [{"source_sha256": "a" * 64}], [{"source_sha256": "b" * 64}],
+    ]
+    assert first["graph"]["input_sha256"] != second["graph"]["input_sha256"]

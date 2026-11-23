@@ -865,6 +865,9 @@ def compose_first_pass_java(
                 router, behaviors=behaviors, selected_events=bound_events,
                 symbols=symbol_index, runtime_bindings=runtime_bindings,
                 source_records=[*source_records, *owned_records],
+                materialized_prerequisite_api=(
+                    (construction_context or {}).get(
+                        "host_verified_prerequisite_api") or ()),
                 verified_state_access=state_access_contracts or (),
                 inspected_planner=runtime_source_planner,
                 source_work_graph=source_work_graph,
