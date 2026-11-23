@@ -69,6 +69,7 @@ def execute_source_work_dag(
                     "available_source_record_refs", "inspected_receiver_types",
                     "binding", "verified_state_access_sha256",
                     "compiler_diagnostic", "rejected_source_expression",
+                    "materialized_prerequisite_api_sha256",
                 )
             },
             "dependencies": {dep: records[dep]["result_sha256"] for dep in deps},
@@ -257,6 +258,76 @@ def _inspected_chain_candidates(
                 "runtime_verified": False,
             }
     return list(candidates.values())
+
+
+
+def _materialized_prerequisite_source_candidates(
+    source_name: str, declarations: Sequence[Mapping[str, Any]],
+    required_java_type: str | None,
+) -> list[dict[str, Any]]:
+    """Only exact, public static read accessors from materialized Java sources.
+
+    Prerequisite Java files are not in the native Minecraft symbol index.
+    This backend binds their real parsed declaration ABI; it never guesses a
+    method from a model's label. Compiler and gameplay verification still apply.
+    """
+    from pathlib import PurePosixPath
+    from .host_prerequisite_api import inspected_prerequisite_symbols
+    from .host_rule_provenance import observation_words
+
+    wanted = observation_words(source_name)
+    if not wanted:
+        return []
+    trusted = []
+    for page in declarations:
+        if not isinstance(page, Mapping):
+            continue
+        path, digest = page.get("path"), page.get("source_sha256")
+        if (page.get("authority") != "materialized_prerequisite_declarations"
+                or not isinstance(path, str)
+                or not path.startswith(("src/main/java/", "src/client/java/"))
+                or not path.endswith(".java")
+                or ".." in PurePosixPath(path).parts
+                or not isinstance(digest, str)
+                or re.fullmatch(r"[0-9a-f]{64}", digest) is None):
+            continue
+        trusted.append(page)
+
+    symbols = inspected_prerequisite_symbols(trusted)
+    options: dict[str, dict[str, Any]] = {}
+    for ref, row in symbols.items():
+        if (not isinstance(row, Mapping)
+                or row.get("kind") != "METHOD"
+                or row.get("provenance") != "materialized_prerequisite_declaration"
+                or row.get("static") is not True
+                or not int(row.get("access") or 0) & 1
+                or row.get("parameters") != []
+                or row.get("throws")):
+            continue
+        owner, method, kind = (
+            row.get("owner"), row.get("name"), row.get("return_type"))
+        owner_record = symbols.get(owner)
+        if (not isinstance(owner, str)
+                or not isinstance(method, str)
+                or not isinstance(kind, str)
+                or not isinstance(owner_record, Mapping)
+                or owner_record.get("kind") != "CLASS"
+                or owner_record.get("provenance") != "materialized_prerequisite_declaration"
+                or not re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_.$]*", owner)
+                or not re.fullmatch(r"(?:get|read|is|has)[A-Z][A-Za-z0-9_$]*", method)
+                or observation_words(method) != wanted
+                or kind == "void"
+                or (required_java_type is not None
+                    and kind != required_java_type)):
+            continue
+        expression = owner + "." + method + "()"
+        options[expression] = {
+            "java_type": kind, "expression": expression,
+            "source_symbol_refs": [str(ref)],
+            "provenance": "host_composed_inspected_source_unverified",
+            "key_types": {}, "item_types": [], "runtime_verified": False,
+        }
+    return list(options.values())
 
 
 def _canonical_state_producer_candidates(
@@ -705,6 +776,7 @@ def execute_missing_runtime_producer(
     callback_params: Sequence[Mapping[str, Any]],
     symbols: Mapping[str, Any],
     verified_state_access: Sequence[Mapping[str, Any]] = (),
+    materialized_prerequisite_api: Sequence[Mapping[str, Any]] = (),
     inspected_planner=None, router=None, allow_source_authoring: bool = False,
     accepted: Mapping[str, Any] | None = None,
     behavior: Mapping[str, Any] | None = None,
@@ -785,6 +857,8 @@ def execute_missing_runtime_producer(
                 inspected_planner=inspected_planner),
             *_canonical_state_producer_candidates(
                 name, verified_state_access, requirement),
+            *_materialized_prerequisite_source_candidates(
+                name, materialized_prerequisite_api, requirement),
         ]
         if not options and allow_source_authoring:
             # A provisional read-only value may require NEW gameplay data,

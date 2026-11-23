@@ -570,7 +570,7 @@ def _schedule_missing_runtime_value(
     binding, symbols, source_records, verified_state_access=(),
     inspected_planner=None, router=None, allow_source_authoring=False,
     compiler_diagnostic="", rejected_source_expression="",
-    allow_design_data=False,
+    allow_design_data=False, materialized_prerequisite_api=(),
 ):
     """Execute pending source work before failing into a report-only state."""
     from .runtime_source_graph import (
@@ -594,6 +594,10 @@ def _schedule_missing_runtime_value(
         json.dumps(verified_state_access, sort_keys=True,
                    ensure_ascii=False, default=str).encode("utf-8")
     ).hexdigest()
+    graph["materialized_prerequisite_api_sha256"] = hashlib.sha256(
+        json.dumps(materialized_prerequisite_api, sort_keys=True,
+                   ensure_ascii=False, default=str).encode("utf-8")
+    ).hexdigest()
     if compiler_diagnostic:
         graph["compiler_diagnostic"] = str(compiler_diagnostic)[:1200]
         graph["rejected_source_expression"] = str(
@@ -602,6 +606,7 @@ def _schedule_missing_runtime_value(
         execution = execute_missing_runtime_producer(
             graph, callback_params=callback_params, symbols=symbols or {},
             verified_state_access=verified_state_access,
+            materialized_prerequisite_api=materialized_prerequisite_api,
             inspected_planner=inspected_planner,
             router=router, allow_source_authoring=allow_source_authoring,
             behavior=behavior, source_records=source_records,
@@ -632,6 +637,7 @@ def plan_runtime_value(
     verified_state_access=(),
     inspected_planner=None,
     allow_source_authoring: bool = False,
+    materialized_prerequisite_api=(),
 ):
     """Materialize one real typed value expression with explicit provenance.
 
@@ -772,12 +778,22 @@ def plan_runtime_value(
                     verified_state_access=verified_state_access,
                     inspected_planner=inspected_planner,
                     router=router, allow_source_authoring=True,
+                    materialized_prerequisite_api=materialized_prerequisite_api,
                     compiler_diagnostic=compiler_diagnostic,
                     rejected_source_expression=prior_plan["expression"])
                 if correction["expression"] == prior_plan["expression"]:
                     raise ValueError("SOURCE_RUNTIME_REPAIR_NO_SEMANTIC_PROGRESS")
                 return correction
             if prior_plan.get("provenance") == "host_composed_inspected_source_unverified":
+                # A saved expression cannot certify a changed generated owner:
+                # matching method names may hide a different method body.
+                old_graph = (prior_plan.get("source_work_receipt") or {}).get("graph") or {}
+                expected_digest = hashlib.sha256(json.dumps(
+                    materialized_prerequisite_api, sort_keys=True,
+                    ensure_ascii=False, default=str).encode("utf-8")
+                ).hexdigest()
+                if old_graph.get("materialized_prerequisite_api_sha256") != expected_digest:
+                    raise ValueError("SOURCE_RUNTIME_REPAIR_MATERIALIZED_API_DRIFT")
                 exact = _schedule_missing_runtime_value(
                     behavior=behavior, source_name=source_name,
                     callback_params=callback_params,
@@ -787,7 +803,8 @@ def plan_runtime_value(
                     verified_state_access=verified_state_access,
                     inspected_planner=inspected_planner,
                     router=router, allow_source_authoring=allow_source_authoring,
-                    allow_design_data=provisional_design)
+                    allow_design_data=provisional_design,
+                    materialized_prerequisite_api=materialized_prerequisite_api)
                 if (exact["expression"] != prior_plan.get("expression")
                         or exact.get("source_symbol_refs") != prior_plan.get("source_symbol_refs")):
                     raise ValueError("SOURCE_RUNTIME_REPAIR_PRODUCER_IDENTITY_DRIFT")
@@ -852,7 +869,8 @@ def plan_runtime_value(
             verified_state_access=verified_state_access,
             inspected_planner=inspected_planner,
             router=router, allow_source_authoring=allow_source_authoring,
-            allow_design_data=provisional_design)
+            allow_design_data=provisional_design,
+            materialized_prerequisite_api=materialized_prerequisite_api)
     allowed = ["live_runtime_read"]
     # Legacy *preview* can author creative, explicitly UNVERIFIED design
     # samples without a source resource. Strict production is handled above

@@ -170,6 +170,7 @@ def preflight_source_runtime_producers(
     inspected_planner: Any,
     source_work_graph: Mapping[str, Any],
     incremental_state: dict[str, Any],
+    materialized_prerequisite_api: Sequence[Mapping[str, Any]] = (),
     checkpoint_path: str = "",
     checkpoint_identity: str = "",
 ) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -322,6 +323,8 @@ def preflight_source_runtime_producers(
         # symbol catalogue, not just the same feature and callback label.
         "symbols_sha256": _digest(symbols),
         "verified_state_access_sha256": _digest(verified_state_access),
+        "materialized_prerequisite_api_sha256": _digest(
+            materialized_prerequisite_api),
         "runtime_verified": False,
     }
     graph["input_sha256"] = _preflight_input_digest(graph)
@@ -370,6 +373,7 @@ def preflight_source_runtime_producers(
                 callback_params=callbacks[owner],
                 binding=runtime_bindings.get(name),
                 source_records=source_records, symbols=symbols,
+                materialized_prerequisite_api=materialized_prerequisite_api,
                 required_java_type=types_by_source.get(identity),
                 strict_source=True, verified_state_access=verified_state_access,
                 inspected_planner=inspected_planner,
