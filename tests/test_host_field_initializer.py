@@ -63,9 +63,26 @@ def test_field_schema_refuses_extra_model_owned_declarations():
 
 def test_field_initializer_is_a_bounded_value_not_a_java_document():
     from minecraft_mod_ai.host_field_initializer import _FIELD_VALUE
+    from minecraft_mod_ai.structured_output import StructuredOutputValidationError
+
     assert _FIELD_VALUE["properties"]["initializer"]["maxLength"] == 1024
-    with pytest.raises(ValueError):
+    frame = {"kind": "field", "prefix": "private final String value = ",
+             "suffix": ";"}
+
+    # The largest permitted initializer is accepted as one Java expression.
+    valid = '"' + "x" * 1022 + '"'
+    assert len(valid) == 1024
+    assert compile_host_field_value(
+        {"initializer": valid}, frame
+    ) == "private final String value = " + valid + ";"
+
+    # A larger value fails at the JSON contract before Java parsing. This
+    # validator deliberately raises RuntimeError, not ValueError.
+    with pytest.raises(StructuredOutputValidationError) as caught:
         compile_host_field_value(
-            {"initializer": "0" * 1025},
-            {"kind": "field", "prefix": "private int value = ", "suffix": ";"},
+            {"initializer": "0" * 1025}, frame,
         )
+    assert any(
+        '$["initializer"]' in error and "too long" in error
+        for error in caught.value.errors
+    )
