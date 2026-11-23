@@ -1053,7 +1053,7 @@ def mutations_schema(allowed_state_symbols: Any = None) -> dict[str, Any]:
             operators = (
                 ["=", "+=", "-=", "*=", "/="]
                 if target_kind == "number"
-                else (["="] if finite_state_values(record) else ["=", "+="])
+                else ["="]
                 if target_kind == "string"
                 else ["="]
             )

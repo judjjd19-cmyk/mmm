@@ -1050,7 +1050,10 @@ def _mutation_operator_choices(target_family: str) -> list[str]:
     if target_family == "number":
         return ["=", "+=", "-=", "*=", "/="]
     if target_family == "string":
-        return ["=", "+="]
+        # An authored string state has no declared append semantics. A season,
+        # mode, or other identity must be replaced, not concatenated. The
+        # runtime still validates explicitly supplied free-text append IR.
+        return ["="]
     if target_family in {"boolean", "map", "list"}:
         return ["="]
     return ["=", "+=", "-=", "*=", "/="]
