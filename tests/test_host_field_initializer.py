@@ -60,3 +60,12 @@ def test_field_schema_refuses_extra_model_owned_declarations():
     with pytest.raises(ValueError):
         compile_host_field_value(
             {"initializer": "5", "package": "injected"}, frame)
+
+def test_field_initializer_is_a_bounded_value_not_a_java_document():
+    from minecraft_mod_ai.host_field_initializer import _FIELD_VALUE
+    assert _FIELD_VALUE["properties"]["initializer"]["maxLength"] == 1024
+    with pytest.raises(ValueError):
+        compile_host_field_value(
+            {"initializer": "0" * 1025},
+            {"kind": "field", "prefix": "private int value = ", "suffix": ";"},
+        )

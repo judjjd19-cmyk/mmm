@@ -19,7 +19,7 @@ from .host_callback_body import parse_expression
 _FIELD_VALUE = {
     "type": "object",
     "properties": {
-        "initializer": {"type": "string", "maxLength": 8192},
+        "initializer": {"type": "string", "maxLength": 1024},
     },
     "required": ["initializer"],
     "additionalProperties": False,
