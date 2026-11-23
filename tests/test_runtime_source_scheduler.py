@@ -596,3 +596,126 @@ def test_checked_live_producer_rejects_unstated_numeric_conversion_threshold():
             allow_source_authoring=True)
     assert "SOURCE_AUTHOR_UNGROUNDED_NUMERIC_LITERAL" in (
         exc.value.graph["blocking_reason"])
+
+
+def test_missing_source_uses_existing_materialized_java_getter_without_model_guess():
+    from minecraft_mod_ai.host_prerequisite_api import java_api_declarations
+    source = (
+        "package example; public final class CropCatalog {"
+        "public static java.util.List<String> getAvailableCropList() "
+        '{ return java.util.List.of("carrot", "potato"); } }'
+    )
+    page = java_api_declarations(
+        source, path="src/main/java/example/CropCatalog.java",
+    )
+    behavior = {
+        **_behavior(), "runtime_state_reads": ["available crop list"],
+    }
+    plan = plan_runtime_value(
+        NeverInfer(), behavior=behavior, source_name="available crop list",
+        callback_params=_callback(), symbols={}, strict_source=True,
+        required_java_type="java.util.List",
+        materialized_prerequisite_api=[page],
+    )
+    assert plan["expression"] == "example.CropCatalog.getAvailableCropList()"
+    assert plan["java_type"] == "java.util.List"
+    assert plan["source_symbol_refs"] == [
+        "materialized:example.CropCatalog#getAvailableCropList()",
+    ]
+    assert plan["runtime_verified"] is False
+    assert plan["source_work_receipt"]["graph"].get(
+        "materialized_prerequisite_api_sha256",
+    )
+
+
+def test_previous_generated_java_body_change_invalidates_producer_receipt():
+    from minecraft_mod_ai.host_prerequisite_api import java_api_declarations
+    def catalog(crop):
+        return java_api_declarations(
+            "package example; public final class CropCatalog {"
+            "public static java.util.List<String> getAvailableCropList() "
+            '{ return java.util.List.of("' + crop + '"); } }',
+            path="src/main/java/example/CropCatalog.java",
+        )
+    args = {
+        "router": NeverInfer(),
+        "behavior": {**_behavior(), "runtime_state_reads": ["available crop list"]},
+        "source_name": "available crop list", "callback_params": _callback(),
+        "symbols": {}, "strict_source": True,
+        "required_java_type": "java.util.List",
+    }
+    original = plan_runtime_value(**args, materialized_prerequisite_api=[
+        catalog("carrot")])
+    with pytest.raises(ValueError, match="REPAIR_MATERIALIZED_API_DRIFT"):
+        plan_runtime_value(**args, prior_plan=original,
+                           materialized_prerequisite_api=[catalog("potato")])
+
+
+def test_untrusted_instance_or_unrelated_prerequisite_getters_do_not_bind():
+    from minecraft_mod_ai.host_prerequisite_api import java_api_declarations
+    from minecraft_mod_ai.runtime_source_scheduler import (
+        _materialized_prerequisite_source_candidates,
+    )
+    method_template = (
+        "package example; public class Catalog {"
+        "public {modifier} java.util.List<String> {name}() "
+        '{ return java.util.List.of("carrot"); } }'
+    )
+    def page(modifier, name):
+        return java_api_declarations(
+            method_template.format(modifier=modifier, name=name),
+            path="src/main/java/example/Catalog.java",
+        )
+    instance = page("", "getAvailableCropList")
+    unrelated = page("static", "getPlayerHunger")
+    trusted = page("static", "getAvailableCropList")
+    assert _materialized_prerequisite_source_candidates(
+        "available crop list", [instance], None) == []
+    assert _materialized_prerequisite_source_candidates(
+        "available crop list", [unrelated], None) == []
+    assert _materialized_prerequisite_source_candidates(
+        "available crop list",
+        [{**trusted, "authority": "model_claim"}], None) == []
+    assert _materialized_prerequisite_source_candidates(
+        "available crop list",
+        [{**trusted, "source_sha256": "bad"}], None) == []
+
+
+def test_existing_java_prerequisite_producer_compiles_and_returns_real_data(tmp_path):
+    from minecraft_mod_ai.host_prerequisite_api import java_api_declarations
+    if not shutil.which("javac") or not shutil.which("java"):
+        pytest.skip("JDK required")
+    source = (
+        "package example; public final class CropCatalog {"
+        "public static java.util.List<String> getAvailableCropList() "
+        '{ return java.util.List.of("carrot", "potato"); } }'
+    )
+    page = java_api_declarations(
+        source, path="src/main/java/example/CropCatalog.java")
+    behavior = {**_behavior(), "runtime_state_reads": ["available crop list"]}
+    plan = plan_runtime_value(
+        NeverInfer(), behavior=behavior, source_name="available crop list",
+        callback_params=_callback(), symbols={}, strict_source=True,
+        required_java_type="java.util.List",
+        materialized_prerequisite_api=[page],
+    )
+    project = tmp_path / "example"
+    project.mkdir()
+    (project / "CropCatalog.java").write_text(source)
+    (project / "Probe.java").write_text(
+        "package example; public final class Probe {"
+        "public static void main(String[] args) {"
+        'if (!(' + plan["expression"] + ').contains("potato"))'
+        ' throw new AssertionError(); } }'
+    )
+    compiled = subprocess.run(
+        ["javac", "-d", str(tmp_path), str(project / "CropCatalog.java"),
+         str(project / "Probe.java")],
+        capture_output=True, text=True,
+    )
+    assert compiled.returncode == 0, compiled.stderr
+    executed = subprocess.run(
+        ["java", "-cp", str(tmp_path), "example.Probe"],
+        capture_output=True, text=True,
+    )
+    assert executed.returncode == 0, executed.stderr
