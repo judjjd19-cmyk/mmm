@@ -244,3 +244,40 @@ def test_bad_planner_metadata_cannot_truncate_host_proven_schema():
             {"messages": [{"role": "user", "content": "data"}]},
             config=_DynamicConfig(), request=request,
         )
+
+def test_dynamic_coder_value_page_honors_verified_schema_cap_but_not_source_edits():
+    from types import SimpleNamespace
+    from minecraft_mod_ai.generation_output_budget import apply_request_generation_budget
+    from minecraft_mod_ai.model_output_atomicity_contract import (
+        effective_structured_output_token_ceiling,
+    )
+    schema = {
+        "type": "object", "properties": {
+            "initializer": {"type": "string", "maxLength": 256},
+        }, "required": ["initializer"], "additionalProperties": False,
+    }
+    needed = effective_structured_output_token_ceiling(
+        schema, absolute_ceiling=None,
+    )
+    request = SimpleNamespace(
+        response_format="json", response_schema=schema, tools=(),
+        metadata={
+            "role": "coder", "mmm_strict_structured_data": True,
+            "mmm_output_token_ceiling": needed,
+        },
+    )
+    actual = apply_request_generation_budget(
+        {"messages": [{"role": "user", "content": "one JSON value"}]},
+        config=_DynamicConfig(), request=request,
+    )
+    assert actual["max_tokens"] == needed
+    assert actual["max_tokens"] < 4096
+    unconstrained = SimpleNamespace(
+        response_format="json", response_schema=schema, tools=(),
+        metadata={"role": "coder", "mmm_output_token_ceiling": needed},
+    )
+    expansive = apply_request_generation_budget(
+        {"messages": [{"role": "user", "content": "source edit"}]},
+        config=_DynamicConfig(), request=unconstrained,
+    )
+    assert expansive["max_tokens"] > 8192

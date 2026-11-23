@@ -462,13 +462,16 @@ def apply_request_generation_budget(
         if ceiling > 0 and not dynamic:
             bounded["max_tokens"] = min(bounded["max_tokens"], ceiling)
         elif (ceiling > 0 and dynamic
-              and metadata.get("role") == "planner"
+              and (metadata.get("role") == "planner"
+                   or metadata.get("mmm_strict_structured_data") is True)
               and getattr(request, "response_format", None) == "json"
               and not (getattr(request, "tools", ()) or ())
               and isinstance(getattr(request, "response_schema", None), Mapping)):
-            # A planner *data* page carries a host-proven, finite JSON
-            # schema. Unlike Java code/edit actions, it cannot produce an
-            # arbitrary-length source file. Dynamic MiMo previously ignored
+            # A planner or coder *data* page carries a host-proven JSON
+            # schema. Source-edit actions remain expansive; a bounded value
+            # atom must not reserve space for an entire Java document. Dynamically
+            # sized output is safe only when its native schema is proven.
+            # Dynamic MiMo previously ignored
             # this proof and sent max_tokens≈30K for 1–4K-token output pages.
             # Verify the actual projected decoder schema before honoring the
             # cap, so a spurious small metadata value cannot truncate a valid

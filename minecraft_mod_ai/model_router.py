@@ -392,8 +392,19 @@ class ModelRouter:
         config, adapter = self._generation_adapter(role)
         schema = dict(parameters)
         from .generation_output_budget import structured_response_token_reserve
-        from .model_output_atomicity_contract import effective_model_transport_schema
+        from .model_output_atomicity_contract import (
+            effective_model_transport_schema,
+            effective_structured_output_token_ceiling,
+        )
         output_reserve = structured_response_token_reserve(effective_model_transport_schema(schema))
+        # Every host-bounded JSON data page, including coder value atoms, has
+        # a finite transport ceiling. The model cannot legitimately emit a
+        # whole Java file into a single field-initializer string.
+        output_ceiling = max(
+            output_reserve,
+            effective_structured_output_token_ceiling(
+                schema, absolute_ceiling=None),
+        )
         native_schema = str(getattr(config, 'adapter', '')) in {
             'llama_cpp', 'vllm', 'openai_compatible',
         }
@@ -428,6 +439,7 @@ class ModelRouter:
                 "role": role,
                 "mmm_data_page": data_name,
                 "mmm_strict_structured_data": True,
+                "mmm_output_token_ceiling": output_ceiling,
                 "mmm_force_non_thinking": True,
                 'mmm_output_token_floor': output_reserve,
                 'mmm_output_capacity_basis': 'conservative_required_json_layout',

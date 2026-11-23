@@ -183,3 +183,28 @@ def test_native_tool_capacity_floor_reaches_adapter_metadata():
         output_token_ceiling=1024, output_token_floor=1024,
     ) == {'value': 'ok'}
     assert router.adapter.request.metadata['mmm_output_token_floor'] == 1024
+
+def test_coder_atomic_structured_data_carries_host_proven_output_ceiling():
+    from minecraft_mod_ai.model_output_atomicity_contract import (
+        effective_structured_output_token_ceiling,
+    )
+    router = _Router()
+    schema = {
+        "type": "object",
+        "properties": {"initializer": {"type": "string", "maxLength": 256}},
+        "required": ["initializer"],
+        "additionalProperties": False,
+    }
+    router.adapter.generate = lambda request: (
+        setattr(router.adapter, "request", request) or '{"initializer":"1"}'
+    )
+    assert router.generate_structured_data(
+        "coder", [{"role": "user", "content": "one value"}],
+        data_name="field", parameters=schema,
+    ) == {"initializer": "1"}
+    request = router.adapter.request
+    assert request.metadata["mmm_strict_structured_data"] is True
+    assert request.metadata["mmm_output_token_ceiling"] >= (
+        effective_structured_output_token_ceiling(
+            schema, absolute_ceiling=None)
+    )
