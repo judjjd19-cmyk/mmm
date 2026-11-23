@@ -174,3 +174,59 @@ def test_unbounded_source_text_still_uses_available_live_context(monkeypatch):
     )
     assert result.content == "public class Result {}"
     assert captured[0]["max_tokens"] == 31_400
+
+
+def test_planner_schema_page_remains_bounded_through_live_context(monkeypatch):
+    """Planner pages share the same host-proven budget as strict coder atoms."""
+    from types import SimpleNamespace
+    from minecraft_mod_ai.model_adapters.base import GenerationRequest
+    from minecraft_mod_ai.model_output_atomicity_contract import (
+        effective_structured_output_token_ceiling,
+    )
+    from minecraft_mod_ai import (
+        llama_lora_runtime, llama_stream_efficiency_contract,
+    )
+
+    config = AdapterConfig(
+        role="planner", adapter="llama_cpp", model_id="MiMo",
+        max_new_tokens=8192, max_context=32768,
+        extra={"runtime_contract": "mimo", "dynamic_output_budget": True},
+    )
+    adapter = LlamaCppAdapter(config)
+    monkeypatch.setattr(
+        llama_exact_context, "live_context_accounting",
+        lambda _url, _payload: SimpleNamespace(remaining_tokens=31_400),
+    )
+    monkeypatch.setattr(
+        llama_lora_runtime, "apply_request_lora",
+        lambda *_args, **_kwargs: None,
+    )
+    monkeypatch.setattr(
+        llama_stream_efficiency_contract, "_report_server_connection",
+        lambda *_args, **_kwargs: None,
+    )
+    captured = []
+    monkeypatch.setattr(
+        llama_cpp_adapter, "_completion_message",
+        lambda _url, payload: (captured.append(dict(payload))
+                               or {"content": '{"value":"ok"}'}),
+    )
+    schema = {
+        "type": "object",
+        "properties": {"value": {"type": "string", "maxLength": 64}},
+        "required": ["value"], "additionalProperties": False,
+    }
+    ceiling = effective_structured_output_token_ceiling(
+        schema, absolute_ceiling=None,
+    )
+    request = GenerationRequest(
+        messages=({"role": "user", "content": "one planner value"},),
+        response_format="json", response_schema=schema,
+        metadata={"role": "planner", "mmm_output_token_ceiling": ceiling},
+    )
+    response, _payload, _message = llama_cpp_adapter._completion_exchange(
+        adapter, "http://local/v1", request,
+    )
+    assert response.content == '{"value":"ok"}'
+    assert captured[0]["max_tokens"] == ceiling
+    assert captured[0]["max_tokens"] < 31_400

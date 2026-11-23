@@ -386,7 +386,8 @@ def _completion_exchange(
         not prepared.tools
         and prepared.response_format == "json"
         and isinstance(prepared.response_schema, Mapping)
-        and metadata.get("mmm_strict_structured_data") is True
+        and (metadata.get("mmm_strict_structured_data") is True
+             or metadata.get("role") == "planner")
         and int(metadata.get("mmm_output_token_ceiling") or 0) > 0
     )
     use_full_context = (
