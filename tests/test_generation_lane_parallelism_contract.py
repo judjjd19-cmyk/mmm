@@ -127,3 +127,23 @@ def test_entities_use_small_pipeline_shards(monkeypatch) -> None:
     shards = list(work_graph_module._module_shards(modules, policy=ScalePolicy()))
     assert [stage for stage, _ in shards] == ["entity", "entity", "entity"]
     assert [len(members) for _, members in shards] == [2, 2, 1]
+
+
+def test_artifact_graph_feature_dependencies_are_not_coalesced_without_progressive_builds(monkeypatch):
+    """A later feature must see the prior committed Java source on every run path."""
+    monkeypatch.setenv("MMM_PROGRESSIVE_BUILDS", "0")
+    features = tuple(
+        ProductionModule(
+            module_id=f"feature_{i}", kind="integration",
+            config={"integration_type": "artifact_graph_owned"},
+            depends_on=(f"feature_{i-1}",) if i else (),
+        )
+        for i in range(3)
+    )
+    shards = list(work_graph_module._module_shards(
+        features, policy=SimpleNamespace(java_shard_size=48, entity_shard_size=24),
+    ))
+    assert [stage for stage, _members in shards] == ["content"] * 3
+    assert [[m.module_id for m in members] for _, members in shards] == [
+        ["feature_0"], ["feature_1"], ["feature_2"],
+    ]

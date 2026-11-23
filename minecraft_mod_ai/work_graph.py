@@ -1198,6 +1198,19 @@ def _module_shards(
             )
 
         shard_size = shard_size_for(stage)
+        # A feature integration can consume a prior feature's *compiled*
+        # Java declaration ABI. It must run in a distinct committed work node
+        # even when progressive builds are disabled. Otherwise _module_shards
+        # may coalesce parent/child producers into one simultaneous action,
+        # leaving the prerequisite source missing at callback preflight.
+        # This preserves the module dependency rather than claiming the
+        # still-unimplemented producer is available.
+        if (
+            module.kind == "integration"
+            and isinstance(module.config, dict)
+            and module.config.get("integration_type") == "artifact_graph_owned"
+        ):
+            shard_size = 1
         batch_key = _module_batch_key(module, stage)
         dependency_groups = {module_group[dependency] for dependency in module.depends_on}
 

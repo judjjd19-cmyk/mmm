@@ -167,6 +167,17 @@ def compile_request_feature_jobs(
         scoped, (), {}, router=None)
     if execution_features and not construction_tasks:
         raise ValueError("CONSTRUCTION_TASK_GRAPH_EMPTY")
+
+    # The original source order is a conservative source-authoring barrier.
+    # Separate integration classes are not independent just because their
+    # generated items share a content owner: a later cooking/UI/season rule
+    # can require a reader produced by an earlier integration. Previously
+    # all such nodes were scheduled as siblings, so a consumer attempted to
+    # invent a missing Minecraft getter before its producer Java even existed.
+    # Use only actual prior feature modules + their canonical Java paths.
+    # This does not certify a getter or make generated fields "verified".
+    preceding_feature_modules = []
+    preceding_feature_source_paths = []
     for feature in execution_features:
         rid = feature["requirement_id"]
         # Runtime behavior may be implemented by a GUI, item, entity or other
@@ -181,6 +192,12 @@ def compile_request_feature_jobs(
             item for item in content_modules
             if item.module_id != feature_module_id(rid)
         ]
+        # Each prior source implementation must finish successfully before
+        # this one can inspect its exact Java declaration ABI. Preserve the
+        # upstream module identity in the production graph; the parser and
+        # javac still reject any missing/incorrect producer method.
+        prior_feature_ids = [item.module_id for item in preceding_feature_modules]
+        prior_feature_paths = list(preceding_feature_source_paths)
         leaf = COMMON_LEAF
         binding = require_registered_leaf_binding(adapter.version_context, leaf)
         implementation = binding["implementation"]
@@ -191,7 +208,8 @@ def compile_request_feature_jobs(
             "integration_type": "artifact_graph_owned", "requirement_refs": [rid],
             "implementation_obligations": [feature["statement"]],
         }, depends_on=tuple(dict.fromkeys(
-            m.module_id for m in (*prerequisite_modules, *runtime_modules)
+            [*(m.module_id for m in (*prerequisite_modules, *runtime_modules)),
+             *prior_feature_ids]
         )))
         module.validate()
         inputs = _canonical_candidate_inputs(
@@ -268,8 +286,13 @@ def compile_request_feature_jobs(
         # Concrete producer paths include generator canonical inputs, whose
         # ArtifactJob.target_path is often intentionally empty.
         bindings["required_content_source_paths_json"] = json.dumps(
-            list(dict.fromkeys(java_producer_paths)), separators=(",", ":"),
+            list(dict.fromkeys([*java_producer_paths, *prior_feature_paths])),
+            separators=(",", ":"),
         )
+        # The same actual files must be visible to read_prerequisite_apis.
+        # Paths are derived from previously generated canonical targets, not
+        # inferred from user-language labels or model-proposed Java symbols.
+        source_paths.extend(prior_feature_paths)
         artifact_owners = {job.owner_module for job in content_jobs}
         for owner in prerequisite_modules:
             if owner.module_id in artifact_owners:
@@ -348,6 +371,8 @@ def compile_request_feature_jobs(
             implementation_id=implementation["implementation_id"],
         ))
         modules.append(module)
+        preceding_feature_modules.append(module)
+        preceding_feature_source_paths.append(spec["target_path"])
 
     # Presentation is a separate client compilation unit. Its dependency edges
     # point to the real common sources it can read, never the reverse.
