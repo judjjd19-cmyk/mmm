@@ -657,9 +657,9 @@ def test_untrusted_instance_or_unrelated_prerequisite_getters_do_not_bind():
         _materialized_prerequisite_source_candidates,
     )
     method_template = (
-        "package example; public class Catalog {"
+        "package example; public class Catalog {{"
         "public {modifier} java.util.List<String> {name}() "
-        '{ return java.util.List.of("carrot"); } }'
+        '{{ return java.util.List.of("carrot"); }} }}'
     )
     def page(modifier, name):
         return java_api_declarations(
