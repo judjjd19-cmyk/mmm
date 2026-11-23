@@ -48,11 +48,13 @@ def author_host_field_initializer(
     field_name: str, field_type: str, obligation: str, owner: str,
     declared_members: Sequence[Mapping[str, Any]] = (),
 ) -> str:
-    """Use one bounded data decision, not a model-authored Java source frame.
+    """Author one immutable-frame field using the native Java grammar.
 
-    If the decision cannot produce a syntactically valid field VALUE, fail
-    without substituting a default, changing the requested requirement, or
-    asking for a text-only correction.
+    A JSON string schema can constrain length but not Java syntax: production
+    repeatedly emitted import declarations inside an initializer. The actual
+    Java grammar constrains the model's token choices, and the existing parser,
+    type/compiler gates and journal still verify the complete host-owned field.
+    No fallback value or unrelated declaration is synthesized.
     """
     task = {
         "target": {
@@ -64,8 +66,16 @@ def author_host_field_initializer(
     }
     messages = [{"role": "user", "content": json.dumps(
         task, ensure_ascii=False, default=str, sort_keys=True)}]
-    response = router.generate_structured_data(
-        "coder", messages, data_name=data_name + "_field_value",
-        parameters=_FIELD_VALUE,
+    fixed_frame = {
+        **frame,
+        "host_native_field_grammar": True,
+        "host_native_field_max_initializer_chars":
+            _FIELD_VALUE["properties"]["initializer"]["maxLength"],
+    }
+    # The existing construction journal stores only a parser-validated full
+    # declaration. Reuse that transactional path rather than committing a raw
+    # JSON value that might be an 'import', extra field, or other Java statement.
+    return router.generate_java_source(
+        "coder", messages, data_name=data_name + "_field_source",
+        source_frame=fixed_frame,
     )
-    return compile_host_field_value(response, frame)

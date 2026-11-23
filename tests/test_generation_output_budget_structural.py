@@ -281,3 +281,34 @@ def test_dynamic_coder_value_page_honors_verified_schema_cap_but_not_source_edit
         config=_DynamicConfig(), request=unconstrained,
     )
     assert expansive["max_tokens"] > 8192
+
+def test_native_java_field_grammar_retains_finite_decode_allowance():
+    from types import SimpleNamespace
+    from minecraft_mod_ai.generation_output_budget import (
+        apply_request_generation_budget, GenerationOutputBudgetError,
+    )
+    import pytest
+
+    frame = {
+        "kind": "field", "prefix": "private static final int count = ",
+        "suffix": ";", "host_native_field_max_initializer_chars": 1024,
+    }
+    minimum = 6 * (len(frame["prefix"]) + 1024 + len(frame["suffix"])) + 32
+    request = SimpleNamespace(
+        response_format="text", response_schema=None, tools=(),
+        metadata={
+            "role": "coder", "mmm_java_source_frame": frame,
+            "mmm_native_java_field": True, "mmm_output_token_ceiling": minimum,
+        },
+    )
+    limited = apply_request_generation_budget(
+        {"messages": [{"role": "user", "content": "one Java field"}]},
+        config=_DynamicConfig(), request=request,
+    )
+    assert limited["max_tokens"] == minimum
+    request.metadata["mmm_output_token_ceiling"] = minimum - 1
+    with pytest.raises(GenerationOutputBudgetError, match="BELOW_FRAME"):
+        apply_request_generation_budget(
+            {"messages": [{"role": "user", "content": "one Java field"}]},
+            config=_DynamicConfig(), request=request,
+        )

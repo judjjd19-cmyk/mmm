@@ -461,6 +461,27 @@ def apply_request_generation_budget(
         dynamic = dynamic_output_budget_enabled(config)
         if ceiling > 0 and not dynamic:
             bounded["max_tokens"] = min(bounded["max_tokens"], ceiling)
+        elif ceiling > 0 and dynamic and metadata.get("mmm_native_java_field") is True:
+            frame = metadata.get("mmm_java_source_frame")
+            if (getattr(request, "response_format", None) != "text"
+                    or getattr(request, "tools", ()) or ()
+                    or not isinstance(frame, Mapping)
+                    or frame.get("kind") != "field"):
+                raise GenerationOutputBudgetError(
+                    "HOST_NATIVE_FIELD_TRANSPORT_CONTRACT_INVALID")
+            limit = frame.get("host_native_field_max_initializer_chars")
+            if type(limit) is not int or limit < 1:
+                raise GenerationOutputBudgetError(
+                    "HOST_NATIVE_FIELD_SIZE_CONTRACT_INVALID")
+            # Same finite proof used by the ModelRouter producer; never trust
+            # arbitrary request metadata to starve a complete Java field.
+            minimum = max(64, (
+                len(str(frame.get("prefix") or ""))
+                + limit + len(str(frame.get("suffix") or ""))) * 6 + 32)
+            if ceiling < minimum:
+                raise GenerationOutputBudgetError(
+                    "HOST_NATIVE_FIELD_DECODE_BUDGET_BELOW_FRAME")
+            bounded["max_tokens"] = min(bounded["max_tokens"], ceiling)
         elif (ceiling > 0 and dynamic
               and (metadata.get("role") == "planner"
                    or metadata.get("mmm_strict_structured_data") is True)

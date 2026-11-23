@@ -472,6 +472,56 @@ class ModelRouter:
                 or not isinstance(suffix, str) or not suffix):
             raise ModelConfigurationError("CONSTRUCTION_SOURCE_FRAME_INVALID")
         config, adapter = self._generation_adapter(role)
+        if source_frame.get("host_native_field_grammar") is True:
+            if source_frame.get("kind") != "field":
+                raise ModelConfigurationError(
+                    "HOST_NATIVE_FIELD_GRAMMAR_REQUIRES_FIELD_FRAME")
+            limit = source_frame.get("host_native_field_max_initializer_chars")
+            if type(limit) is not int or limit < 1:
+                raise ModelConfigurationError("HOST_NATIVE_FIELD_LIMIT_REQUIRED")
+            if str(getattr(config, "adapter", "")).strip().lower() == "llama_cpp":
+                # This path uses the shared tree-sitter-derived *Java field*
+                # grammar at llama.cpp decode time, not a JSON string grammar
+                # which permits imports, packages, and arbitrary statements.
+                # Keep the existing parser + state/API provenance checks after
+                # decoding; the grammar is a syntactic boundary, not gameplay
+                # verification.
+                from .construction_source_repair import validate_generated_java_source
+                reserve = max(64, (
+                    len(prefix) + limit + len(suffix)) * 6 + 32)
+                request = GenerationRequest(
+                    messages=fit_messages_to_context(
+                        [*messages, {"role": "system", "content": (
+                            "Emit the complete host-owned Java field declaration "
+                            "using the enforced native Java grammar. The selected "
+                            "prefix and suffix are immutable; implementation may "
+                            "only fill its initializer expression or the approved "
+                            "empty-value alternative. Use actual declared APIs. "
+                            "Never emit a package/import or additional member."
+                        )}], config=config, tools=()),
+                    response_format="text", response_schema=None, tools=(),
+                    metadata={
+                        "role": role, "mmm_data_page": data_name,
+                        "mmm_native_java_field": True,
+                        "mmm_java_source_frame": dict(source_frame),
+                        "mmm_output_token_ceiling": reserve,
+                        "mmm_strict_source_data": True,
+                        "mmm_force_non_thinking": True,
+                    },
+                )
+                with self._generation_scope(config):
+                    source = adapter.generate(request)
+                validated = validate_generated_java_source(
+                    source, source_frame, prefix, suffix)
+                if validated != source_frame.get("empty_value"):
+                    expression = validated[len(prefix):-len(suffix)]
+                    if len(expression) > limit:
+                        raise ModelConfigurationError(
+                            "HOST_NATIVE_FIELD_INITIALIZER_TOO_LARGE")
+                return validated
+            # Other adapters keep the existing parser-checked Java source
+            # transport; no unvalidated JSON initializer is journaled.
+
         request_messages = fit_messages_to_context(
             [*messages, {"role": "system", "content": (
                 'Return ONLY a JSON object with exactly one string field: '

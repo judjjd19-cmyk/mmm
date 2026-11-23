@@ -390,9 +390,16 @@ def _completion_exchange(
              or metadata.get("role") == "planner")
         and int(metadata.get("mmm_output_token_ceiling") or 0) > 0
     )
+    bounded_native_field = (
+        not prepared.tools
+        and prepared.response_format == "text"
+        and metadata.get("mmm_native_java_field") is True
+        and isinstance(metadata.get("mmm_java_source_frame"), Mapping)
+    )
     use_full_context = (
         use_full_runtime_output_context(adapter.config)
         and not schema_bounded_data
+        and not bounded_native_field
     )
     if prepared.tools:
         payload = capacity_safe_payload(
