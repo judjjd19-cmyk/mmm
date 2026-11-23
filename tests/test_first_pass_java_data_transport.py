@@ -230,3 +230,56 @@ def test_planner_schema_page_remains_bounded_through_live_context(monkeypatch):
     assert response.content == '{"value":"ok"}'
     assert captured[0]["max_tokens"] == ceiling
     assert captured[0]["max_tokens"] < 31_400
+
+def test_native_field_grammar_survives_actual_llama_transport(monkeypatch):
+    from types import SimpleNamespace
+    from minecraft_mod_ai import (
+        llama_lora_runtime, llama_stream_efficiency_contract,
+    )
+
+    config = AdapterConfig(
+        role="coder", adapter="llama_cpp", model_id="MiMo",
+        max_new_tokens=8192, max_context=32768,
+        extra={"runtime_contract": "mimo", "dynamic_output_budget": True},
+    )
+    adapter = LlamaCppAdapter(config)
+    monkeypatch.setattr(adapter, "_server_url", lambda _request: "http://local/v1")
+    monkeypatch.setattr(
+        llama_exact_context, "live_context_accounting",
+        lambda _url, _payload: SimpleNamespace(remaining_tokens=31_400),
+    )
+    monkeypatch.setattr(
+        llama_lora_runtime, "apply_request_lora",
+        lambda *_args, **_kwargs: None,
+    )
+    monkeypatch.setattr(
+        llama_stream_efficiency_contract, "_report_server_connection",
+        lambda *_args, **_kwargs: None,
+    )
+    captured = []
+
+    def reply(_url, payload):
+        captured.append(dict(payload))
+        return {"content": "private static final long count = 42L;"}
+
+    monkeypatch.setattr(llama_cpp_adapter, "_completion_message", reply)
+    frame = {
+        "kind": "field", "prefix": "private static final long count = ",
+        "suffix": ";", "host_native_field_grammar": True,
+        "host_native_field_max_initializer_chars": 1024,
+    }
+    assert DataRouter(adapter).generate_java_source(
+        "coder", [{"role": "user", "content": "field only"}],
+        data_name="real_field", source_frame=frame,
+    ) == "private static final long count = 42L;"
+    assert len(captured) == 1
+    payload = captured[0]
+    assert "grammar" in payload
+    assert payload["grammar"].startswith('root ::= "private static final long count = "')
+    assert payload["grammar"].find('";"') != -1
+    assert payload["max_tokens"] == (
+        len(frame["prefix"]) + 1024 + len(frame["suffix"])
+    ) * 6 + 32
+    assert payload["max_tokens"] < 31_400
+    assert payload.get("response_format") is None
+    assert payload.get("json_schema") is None

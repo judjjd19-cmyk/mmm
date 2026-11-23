@@ -13,9 +13,9 @@ def test_host_compiles_field_expression_without_freeform_source():
     class Recorder:
         def __init__(self):
             self.calls = []
-        def generate_structured_data(self, role, messages, *, data_name, parameters):
-            self.calls.append((role, messages, data_name, parameters))
-            return {"initializer": "42L"}
+        def generate_java_source(self, role, messages, *, data_name, source_frame):
+            self.calls.append((role, messages, data_name, source_frame))
+            return "private static final long count = 42L;"
 
     router = Recorder()
     source = author_host_field_initializer(
@@ -26,7 +26,9 @@ def test_host_compiles_field_expression_without_freeform_source():
     assert source == "private static final long count = 42L;"
     assert len(router.calls) == 1
     assert router.calls[0][0] == "coder"
-    assert router.calls[0][2] == "one_field_field_value"
+    assert router.calls[0][2] == "one_field_field_source"
+    assert router.calls[0][3]["host_native_field_grammar"] is True
+    assert router.calls[0][3]["host_native_field_max_initializer_chars"] == 1024
 
 
 @pytest.mark.parametrize("injection", [
@@ -86,3 +88,24 @@ def test_field_initializer_is_a_bounded_value_not_a_java_document():
         '$["initializer"]' in error and "too long" in error
         for error in caught.value.errors
     )
+
+def test_field_author_does_not_publish_unparsed_json_as_java():
+    frame = {"kind": "field", "prefix": "private int count = ",
+             "suffix": ";", "empty_value": "private int count;"}
+
+    class BadRouter:
+        def generate_java_source(self, role, messages, *, data_name, source_frame):
+            from minecraft_mod_ai.construction_source_repair import (
+                validate_generated_java_source,
+            )
+            return validate_generated_java_source(
+                "private int count = import java.util.*;",
+                source_frame, source_frame["prefix"], source_frame["suffix"],
+            )
+
+    with pytest.raises(ValueError):
+        author_host_field_initializer(
+            BadRouter(), data_name="bad_field", frame=frame,
+            field_name="count", field_type="int", obligation="one real field",
+            owner="Owner",
+        )
