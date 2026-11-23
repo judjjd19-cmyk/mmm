@@ -376,12 +376,29 @@ def _completion_exchange(
     from ..llama_stream_efficiency_contract import _report_server_connection
 
     prepared = _normalized_tool_request(request) if request.tools else request
+    # The first output-budget pass has already proven a finite decoder
+    # ceiling for strict host-owned JSON atoms. The exact live context pass
+    # may CLAMP that ceiling to remaining tokens, but must never EXPAND it
+    # back to the full slot. Expanding here erased every bounded coder page
+    # limit, causing 30k-token attempts for <=1k-character Java values.
+    metadata = prepared.metadata if isinstance(prepared.metadata, Mapping) else {}
+    schema_bounded_data = (
+        not prepared.tools
+        and prepared.response_format == "json"
+        and isinstance(prepared.response_schema, Mapping)
+        and metadata.get("mmm_strict_structured_data") is True
+        and int(metadata.get("mmm_output_token_ceiling") or 0) > 0
+    )
+    use_full_context = (
+        use_full_runtime_output_context(adapter.config)
+        and not schema_bounded_data
+    )
     if prepared.tools:
         payload = capacity_safe_payload(
             server_url,
             _tool_server_payload(adapter, prepared),
             structured_output=False,
-            use_full_context=use_full_runtime_output_context(adapter.config),
+            use_full_context=use_full_context,
             required_output_tokens=int(prepared.metadata.get('mmm_output_token_floor') or 0),
         )
     else:
@@ -389,7 +406,7 @@ def _completion_exchange(
             server_url,
             _server_payload(adapter, prepared),
             structured_output=prepared.response_format == "json",
-            use_full_context=use_full_runtime_output_context(adapter.config),
+            use_full_context=use_full_context,
             required_output_tokens=int(prepared.metadata.get('mmm_output_token_floor') or 0),
         )
 

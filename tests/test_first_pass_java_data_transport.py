@@ -76,3 +76,101 @@ def test_data_page_does_not_extract_json_from_prose(monkeypatch):
                         lambda url, payload: {'content': 'Here is the result: {"value":"java.util.List"}'})
     with pytest.raises(json.JSONDecodeError):
         _one_structured_action(DataRouter(adapter), [], name='import_page', schema=IMPORT_PAGE)
+
+
+def test_strict_coder_data_page_keeps_schema_cap_after_exact_live_context(monkeypatch):
+    """Real transport path must not undo the host-proven JSON page ceiling."""
+    from types import SimpleNamespace
+    from minecraft_mod_ai.model_output_atomicity_contract import (
+        effective_structured_output_token_ceiling,
+    )
+    from minecraft_mod_ai import (
+        llama_lora_runtime, llama_stream_efficiency_contract,
+    )
+
+    config = AdapterConfig(
+        role="coder", adapter="llama_cpp", model_id="MiMo",
+        max_new_tokens=8192, max_context=32768,
+        extra={"runtime_contract": "mimo", "dynamic_output_budget": True},
+    )
+    adapter = LlamaCppAdapter(config)
+    monkeypatch.setattr(adapter, "_server_url", lambda _request: "http://local/v1")
+    monkeypatch.setattr(
+        llama_exact_context, "live_context_accounting",
+        lambda _url, _payload: SimpleNamespace(remaining_tokens=31_400),
+    )
+    monkeypatch.setattr(
+        llama_lora_runtime, "apply_request_lora",
+        lambda *_args, **_kwargs: None,
+    )
+    monkeypatch.setattr(
+        llama_stream_efficiency_contract, "_report_server_connection",
+        lambda *_args, **_kwargs: None,
+    )
+    captured = []
+    schema = {
+        "type": "object",
+        "properties": {"initializer": {"type": "string", "maxLength": 1024}},
+        "required": ["initializer"], "additionalProperties": False,
+    }
+
+    def completion(_url, payload):
+        captured.append(dict(payload))
+        return {"content": '{"initializer":"42"}'}
+
+    monkeypatch.setattr(llama_cpp_adapter, "_completion_message", completion)
+    assert DataRouter(adapter).generate_structured_data(
+        "coder", [{"role": "user", "content": "one bounded initializer"}],
+        data_name="actual_initializer_transport", parameters=schema,
+    ) == {"initializer": "42"}
+
+    assert len(captured) == 1
+    required = effective_structured_output_token_ceiling(
+        schema, absolute_ceiling=None,
+    )
+    assert captured[0]["max_tokens"] == required
+    assert captured[0]["max_tokens"] < 31_400
+    assert captured[0]["json_schema"] == schema
+
+
+def test_unbounded_source_text_still_uses_available_live_context(monkeypatch):
+    """The fix must not truncate legitimate unconstrained Java-source edits."""
+    from types import SimpleNamespace
+    from minecraft_mod_ai.model_adapters.base import GenerationRequest
+    from minecraft_mod_ai import (
+        llama_lora_runtime, llama_stream_efficiency_contract,
+    )
+
+    config = AdapterConfig(
+        role="coder", adapter="llama_cpp", model_id="MiMo",
+        max_new_tokens=8192, max_context=32768,
+        extra={"runtime_contract": "mimo", "dynamic_output_budget": True},
+    )
+    adapter = LlamaCppAdapter(config)
+    monkeypatch.setattr(
+        llama_exact_context, "live_context_accounting",
+        lambda _url, _payload: SimpleNamespace(remaining_tokens=31_400),
+    )
+    monkeypatch.setattr(
+        llama_lora_runtime, "apply_request_lora",
+        lambda *_args, **_kwargs: None,
+    )
+    monkeypatch.setattr(
+        llama_stream_efficiency_contract, "_report_server_connection",
+        lambda *_args, **_kwargs: None,
+    )
+    captured = []
+    monkeypatch.setattr(
+        llama_cpp_adapter, "_completion_message",
+        lambda _url, payload: (captured.append(dict(payload))
+                               or {"content": "public class Result {}"}),
+    )
+    request = GenerationRequest(
+        messages=({"role": "user", "content": "write Java source"},),
+        response_format="text", metadata={"role": "coder"},
+    )
+    result, _payload, _message = llama_cpp_adapter._completion_exchange(
+        adapter, "http://local/v1", request,
+    )
+    assert result.content == "public class Result {}"
+    assert captured[0]["max_tokens"] == 31_400
