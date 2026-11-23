@@ -17,6 +17,8 @@ from minecraft_mod_ai.structured_state_runtime import (
     compile_state_expr_ir,
     state_concern_schema,
     state_variable_default_schema,
+    mutations_schema,
+    validate_mutation_ir,
 )
 
 
@@ -595,3 +597,73 @@ def test_state_mutation_can_express_three_or_more_atomic_assignments():
         "fuel", "heat", "shield",
     ]
     assert len(coder.calls) == 14
+
+
+def test_unenumerated_string_state_uses_replacement_not_implicit_append():
+    """Regression: 'current_season' with domain='season' is not an enum."""
+    symbols = StateSymbolTable([{
+        "name": "current_season", "owner": "player", "type": "string",
+        "unit": "season", "default": "spring", "domain": "season",
+    }])
+    router = StateChoices([
+        {"count": "one"},
+        {"target": "current_season"},
+        {"operator": "="},
+        {"source": "string"},
+        {"value": "summer"},
+    ])
+    page = author_state_field_page(
+        router, "Change the season to summer.",
+        concern="transitions", field="mutation", count=1, symbols=symbols,
+        existing_rows=[{"trigger": "season_change", "from_state": "farm_plot_opened"}],
+    )
+    assert page["transitions"][0]["mutation"] == [{
+        "target": "current_season",
+        "operator": "=",
+        "value": {"kind": "literal", "value": "summer"},
+    }]
+    assert router.calls[2]["response_schema"]["properties"]["operator"]["enum"] == ["="]
+    branches = mutations_schema(symbols)["items"]["oneOf"]
+    assert branches[0]["properties"]["operator"]["enum"] == ["="]
+    validate_mutation_ir(page["transitions"][0]["mutation"], symbols=symbols)
+
+
+def test_string_self_concatenation_stays_invalid_but_explicit_text_append_survives():
+    symbols = StateSymbolTable([{
+        "name": "current_season", "owner": "server", "type": "string",
+        "unit": "season", "default": "spring", "domain": "season",
+    }, {
+        "name": "chat_log", "owner": "server", "type": "string",
+        "unit": "text", "default": "", "domain": "free text",
+    }])
+    with pytest.raises(ValueError, match="STRUCTURED_STATE_STRING_TRANSITION_INVALID"):
+        validate_mutation_ir([{
+            "target": "current_season", "operator": "+=",
+            "value": {"kind": "state_ref", "name": "current_season"},
+        }], symbols=symbols)
+    # Keep backwards-compatible explicitly authored append IR; do not let
+    # the generic planner improvise it without an appendable declaration.
+    validate_mutation_ir([{
+        "target": "chat_log", "operator": "+=",
+        "value": {"kind": "literal", "value": "event"},
+    }], symbols=symbols)
+
+
+def test_numeric_state_increment_operator_remains_available():
+    router = StateChoices([
+        {"count": "one"},
+        {"target": "hull"},
+        {"operator": "+="},
+        {"source": "number"},
+        {"value": "5"},
+    ])
+    page = author_state_field_page(
+        router, "Add five hull points.",
+        concern="updates", field="mutation", count=1,
+        symbols=_symbols(),
+    )
+    assert page["updates"][0]["mutation"] == [{
+        "target": "hull", "operator": "+=",
+        "value": {"kind": "number", "value": "5"},
+    }]
+    assert "+=" in router.calls[2]["response_schema"]["properties"]["operator"]["enum"]
