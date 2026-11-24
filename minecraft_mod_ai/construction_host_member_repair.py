@@ -162,6 +162,9 @@ def repair_compiler_member(router, source: str, diagnostic: str, *,
     from .java_region_parser import _text
     member_name = _text(raw, node.child_by_field_name("name"))
     if member_name.startswith("linkSourceRecord"):
+        return_type = node.child_by_field_name("type")
+        if return_type is not None and _text(raw, return_type) != "void":
+            raise ValueError("SOURCE_RUNTIME_REUSE_HOST_OWNED_COMPILER_ERROR: " + member_name)
         from .source_platform_member_units import source_platform_units
         from .host_java_statement_author import author_java_callback_statements
 

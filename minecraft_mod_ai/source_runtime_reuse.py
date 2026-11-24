@@ -231,6 +231,16 @@ def connected_runtime_source_aliases(raw, outer_body, invoked):
         if not _PRODUCER.fullmatch(name) or len(nodes) != 1:
             continue
         producer = nodes[0]
+        # Leave unrelated (non-forwarding) producer bodies to their
+        # existing independent validators.
+        body = producer.child_by_field_name("body")
+        if body is None or not any(
+                c.type == "return_statement" and len(c.named_children) == 1
+                and c.named_children[0].type == "method_invocation"
+                and c.named_children[0].child_by_field_name("name") is not None
+                and _LINK.fullmatch(_text(raw, c.named_children[0].child_by_field_name("name")))
+                for c in body.named_children):
+            continue
         chain = trace_runtime_source_output(raw, producer)
         if not chain:
             continue
