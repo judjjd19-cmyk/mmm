@@ -299,7 +299,7 @@ verify_runtime_source_owner_work:
     - python -m pip install --disable-pip-version-check -e ".[dev]"
   script:
     - python -m compileall -q minecraft_mod_ai tests
-    - python -m pytest --noconftest -q tests/test_creative_runtime_source_ownership.py tests/test_runtime_source_authority_worksheet.py tests/test_source_authority_counterexamples.py tests/test_runtime_source_contract_authoring.py tests/test_runtime_source_scheduler.py tests/test_runtime_registry_projection.py tests/test_registry_membership_constraints.py tests/test_sampled_value_transition.py
+    - python -m pytest --noconftest -q tests/test_creative_runtime_source_ownership.py tests/test_runtime_source_authority_worksheet.py tests/test_source_authority_counterexamples.py tests/test_runtime_source_contract_authoring.py tests/test_runtime_source_scheduler.py tests/test_runtime_registry_projection.py tests/test_registry_membership_constraints.py tests/test_sampled_value_transition.py tests/test_generation_output_budget_structural.py tests/test_model_router_output_budget.py tests/test_llama_cpp_adapter_request_contract.py
   rules:
     - if: '$CI_PIPELINE_SOURCE == "api" || $CI_PIPELINE_SOURCE == "web"'
 
