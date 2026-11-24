@@ -23,6 +23,7 @@ _CURRENT_MEMBER_FIELDS = (
     "host_state_work_order_scope",
     "runtime_state_observations", "source_owned_work", "bound_runtime_values",
     "source_platform_record", "source_platform_record_ref", "source_platform_atomic",
+    "source_platform_producer_owner", "source_storage_contract",
     "javac_diagnostic",
     "prerequisite_source", "repair_current_declaration", "repair_only_this_method",
     "diagnostic", "error", "previous_implementation", "previous_candidate",
@@ -307,11 +308,14 @@ def scoped_java_member_messages(
         signature = str(task.get("host_signature") or "")
         source_members = task.get("declared_member_api")
         if isinstance(source_members, list):
-            task["declared_member_api"] = [
-                item for item in source_members
-                if isinstance(item, Mapping)
-                and str(item.get("signature") or "") == signature
-            ]
+            from .source_producer_abi import project_owned_members
+            owner = frame.get("host_source_producer_owner")
+            task["declared_member_api"] = project_owned_members(
+                source_members, owner=owner, signature=signature)
+            if owner is not None:
+                task["source_platform_producer_owner"] = owner
+            if frame.get("host_source_storage") is not None:
+                task["source_storage_contract"] = frame["host_source_storage"]
     # Only a behavior-owned member has an explicit state allowlist. A
     # supporting member without one must not silently lose its permitted API.
     bounded_state = isinstance(current.get("assigned_behavior"), Mapping)

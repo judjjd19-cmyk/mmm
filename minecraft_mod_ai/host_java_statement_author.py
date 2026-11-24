@@ -439,9 +439,17 @@ def author_java_callback_statements(
     statements: list[str] = []
     statement_identities: set[tuple] = set()
     def has_required_effect(body: str) -> bool:
-        return _executable_effect(
-            body, source_connection=bool(frame.get("host_single_source_record")),
-        )
+        if not _executable_effect(
+                body, source_connection=bool(frame.get("host_single_source_record"))):
+            return False
+        if frame.get("host_source_storage") is not None:
+            from .source_producer_abi import verify_storage_write
+            try:
+                verify_storage_write(body, frame["host_source_storage"],
+                                     frame["host_source_producer_owner"])
+            except ValueError:
+                return False
+        return True
     # A tiny model often emits the callback's PASS/FAIL result before doing
     # any effect. The host can postpone that terminal statement without
     # treating it as a completed implementation or discarding the request.
