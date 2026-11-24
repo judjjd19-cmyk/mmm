@@ -1452,6 +1452,20 @@ def compose_first_pass_java(
             frame["host_source_producer_owner"] = owner
             if parts.get("host_storage_write"):
                 frame["host_source_storage"] = parts["host_storage_write"]
+                if parts["host_storage_write"].get("registered_writes"):
+                    from .source_producer_abi import compile_registered_population, verify_storage_write
+                    from .construction_source_repair import validate_generated_java_source
+                    plan = parts["host_storage_write"]
+                    statements = compile_registered_population(
+                        plan, plan["registered_inputs"], plan["registered_population"])
+                    if statements != plan["registered_writes"]:
+                        raise ValueError("SOURCE_STORAGE_REGISTERED_WRITE_DRIFT")
+                    body = "\n".join(statements)
+                    verify_storage_write(body, plan, owner)
+                    parts["source"] = validate_generated_java_source(
+                        frame["prefix"] + body + frame["suffix"], frame,
+                        frame["prefix"], frame["suffix"])
+                    return
             native_apis = inspected_source_record_apis(
                 producer_atom["record"],
                 (construction_context or {}).get("symbols") or {},

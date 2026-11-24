@@ -106,7 +106,10 @@ def test_detached_or_unreachable_mutations_cannot_discharge_typed_output(body):
 
 def test_storage_planner_has_closed_choices_and_host_owned_names(monkeypatch):
     import minecraft_mod_ai.runtime_registry_projection as projection
-    monkeypatch.setattr(projection, "_fields", lambda _: [{"type": "example.Token"}])
+    monkeypatch.setattr(projection, "_fields", lambda _: [{
+        "type": "example.Token", "ref": "example.Tokens#A",
+        "owner": "example.Tokens", "name": "A", "source_hash": "a" * 64,
+    }])
     units = source_platform_units([{"record_ref": "resources_and_ui.assets[0]",
         "record": {"kind": "data", "purpose": "Produce values; publish the result",
                    "source_requirement_id": "r"}}], side="COMMON")
@@ -117,6 +120,12 @@ def test_storage_planner_has_closed_choices_and_host_owned_names(monkeypatch):
             if "mode" in parameters["properties"]:
                 return {"mode": "list" if payload["source_atom"]["atomic_ref"].endswith("#part0")
                         else "native_operation"}
+            if "population" in parameters["properties"]:
+                return {"population": "registered_values"}
+            if "count" in parameters["properties"]:
+                return {"count": 1}
+            if "index" in parameters["properties"]:
+                return {"index": 0}
             types = dict(payload["available_types"])
             return {"type_index": next(i for i, t in types.items() if t == "example.Token")}
     parts = plan_source_producer(Router(), unit, [])
@@ -125,6 +134,8 @@ def test_storage_planner_has_closed_choices_and_host_owned_names(monkeypatch):
     assert len(parts["methods"]) == 3
     assert parts["methods"][0]["host_storage_write"]["field"] == parts["fields"][0]["name"]
     assert all(p["static"] for p in parts["methods"])
+    plan = parts["methods"][0]["host_storage_write"]
+    assert plan["registered_writes"] == [plan["field"] + ".add(example.Tokens.A);"]
 
 
 def test_storage_proof_rejects_detached_read_and_accepts_connected_later_effect():
@@ -162,3 +173,21 @@ def test_storage_proof_rejects_detached_read_and_accepts_connected_later_effect(
     proof = verify_source_platform_source(source('ExternalSource.put("values", ' +
                                       owner + "." + reader + "());"), spec)
     assert len(proof["records"]) == 2 and proof["runtime_verified"] is False
+
+
+def test_registered_population_uses_only_bound_refs_and_types():
+    from minecraft_mod_ai.source_producer_abi import (
+        registered_population_candidates, compile_registered_population,
+    )
+    fields = [{"type": "example.Token", "ref": "example.Tokens#" + name,
+               "owner": "example.Tokens", "name": name, "source_hash": "a" * 64}
+              for name in ("A", "B")]
+    types = storage_types(fields)
+    plan = compile_storage(ATOM, "list", types, [types.index("example.Token")])
+    candidates = registered_population_candidates(plan, fields)
+    assert compile_registered_population(plan, candidates, [[1], [0]]) == [
+        plan["field"] + ".add(example.Tokens.B);", plan["field"] + ".add(example.Tokens.A);"]
+    with pytest.raises(ValueError, match="KEY_DUPLICATE"):
+        compile_registered_population(plan, candidates, [[0], [0]])
+    with pytest.raises(ValueError, match="SELECTION_INVALID"):
+        compile_registered_population(plan, candidates, [[2]])

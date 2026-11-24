@@ -94,6 +94,48 @@ def reader_expression(plan):
             + "<>(" + plan["field"] + "))")
 
 
+def registered_population_candidates(plan, fields):
+    """Concrete checked source operands grouped by the actual Java slot type."""
+    result = []
+    for kind in plan["types"]:
+        candidates = [dict(row) for row in fields
+                      if row.get("type") == kind]
+        if any(not isinstance(row.get("ref"), str)
+               or not isinstance(row.get("owner"), str) or not _FQCN.fullmatch(row["owner"])
+               or not isinstance(row.get("name"), str) or not _IDENTIFIER.fullmatch(row["name"])
+               or not isinstance(row.get("source_hash"), str)
+               or not re.fullmatch(r"[a-f0-9]{64}", row["source_hash"])
+               for row in candidates):
+            raise ValueError("SOURCE_STORAGE_REGISTERED_OPERAND_INVALID")
+        if len({row["ref"] for row in candidates}) != len(candidates):
+            raise ValueError("SOURCE_STORAGE_REGISTERED_OPERAND_DUPLICATE")
+        result.append(candidates)
+    return result
+
+
+def compile_registered_population(plan, candidates, selections):
+    """Lower exact materialized Java field references; never invent values."""
+    if len(candidates) != len(plan["types"]) or not selections:
+        raise ValueError("SOURCE_STORAGE_REGISTERED_POPULATION_EMPTY")
+    seen = set()
+    statements = []
+    for selection in selections:
+        if (len(selection) != len(candidates)
+                or any(type(index) is not int or not 0 <= index < len(candidates[pos])
+                       for pos, index in enumerate(selection))):
+            raise ValueError("SOURCE_STORAGE_REGISTERED_OPERAND_SELECTION_INVALID")
+        rows = [candidates[pos][index] for pos, index in enumerate(selection)]
+        if any(row["type"] != kind for row, kind in zip(rows, plan["types"], strict=True)):
+            raise ValueError("SOURCE_STORAGE_REGISTERED_OPERAND_TYPE_MISMATCH")
+        if rows[0]["ref"] in seen:
+            raise ValueError("SOURCE_STORAGE_REGISTERED_KEY_DUPLICATE")
+        seen.add(rows[0]["ref"])
+        arguments = ", ".join(row["owner"] + "." + row["name"] for row in rows)
+        operation = "put" if plan["kind"] == "map" else "add"
+        statements.append(plan["field"] + "." + operation + "(" + arguments + ");")
+    return statements
+
+
 def plan_source_producer(router, unit, prerequisites):
     """Plan each original atomic output before any Java declaration/body.
 
@@ -160,6 +202,38 @@ def plan_source_producer(router, unit, prerequisites):
                 "selected_type_indices": selected,
                 "available_types": list(enumerate(types))})["type_index"])
         plan = compile_storage(atom, mode, types, selected)
+        candidates = registered_population_candidates(plan, fields)
+        # When every slot can be populated from real registered values, let
+        # the model choose exact input identities rather than generate Java.
+        # Arbitrary runtime-derived/literal inputs retain native source work.
+        if all(candidates) and all(len(page) <= 256 for page in candidates):
+            population = choose(atom, "population", {"population": {
+                "type": "string", "enum": ["registered_values", "native_operation", "source_required"],
+            }}, {"storage": plan, "registered_operands": candidates})["population"]
+            if population == "source_required":
+                raise ValueError("SOURCE_STORAGE_POPULATION_UNRESOLVED: " + atom["atomic_ref"])
+            if population == "registered_values":
+                count = choose(atom, "entry_count", {"count": {
+                    "type": "integer", "enum": list(range(1, len(candidates[0]) + 1)),
+                }}, {"storage": plan, "registered_operands": candidates})["count"]
+                entries = []
+                used = set()
+                for entry in range(count):
+                    selected_operands = []
+                    for pos, page in enumerate(candidates):
+                        allowed = [i for i in range(len(page))
+                                   if pos != 0 or i not in used]
+                        index = choose(atom, "entry_" + str(entry) + "_operand_" + str(pos),
+                            {"index": {"type": "integer", "enum": allowed}},
+                            {"storage": plan, "entry_index": entry, "operand_index": pos,
+                             "registered_operands": [dict(index=i, **page[i]) for i in allowed],
+                             "accepted_entries": entries, "selected_operands": selected_operands})["index"]
+                        selected_operands.append(index)
+                    used.add(selected_operands[0])
+                    entries.append(selected_operands)
+                plan["registered_population"] = entries
+                plan["registered_inputs"] = candidates
+                plan["registered_writes"] = compile_registered_population(plan, candidates, entries)
         plans.append(plan)
         methods[atom["method"]] = plan
     parts = bind_source_producer_declaration(unit, {
@@ -179,7 +253,8 @@ def project_owned_members(members, *, owner, signature):
     """Preserve the actual owned data ABI, not unrelated lifecycle helpers."""
     return [
         item for item in members if isinstance(item, Mapping)
-        and (str(item.get("signature") or "") == signature
+        and ((str(item.get("signature") or "") == signature
+              and (not owner or item.get("owner") == owner))
              or (isinstance(owner, str) and owner
                  and item.get("owner") == owner
                  and (item.get("kind") == "field"
