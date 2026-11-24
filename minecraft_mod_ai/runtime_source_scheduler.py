@@ -101,7 +101,8 @@ def execute_source_work_dag(
         handler = executors.get(kind)
         if not callable(handler):
             raise SourceWorkExecutionBlocked(identity, "NO_EXECUTABLE_SOURCE_BACKEND")
-        result = handler(task, {dep: records[dep]["result"] for dep in deps})
+        result = handler(deepcopy(dict(task)),
+                         {dep: deepcopy(records[dep]["result"]) for dep in deps})
         if not isinstance(result, Mapping) or not result:
             raise SourceWorkExecutionBlocked(identity, "SOURCE_PRODUCER_NO_RESULT")
         status = "source_materialized" if kind == "runtime_producer" else "verified_abi"
@@ -120,7 +121,7 @@ def execute_source_work_dag(
         "schema": "mmm/runtime-source-execution-v1",
         "graph": deepcopy(dict(graph)),
         "receipts": records,
-        "last_result": records[tasks[-1]["id"]]["result"],
+        "last_result": deepcopy(records[tasks[-1]["id"]]["result"]),
         "runtime_verified": False,
     }
 
@@ -182,6 +183,15 @@ def verify_runtime_source_execution_receipt(plan: Mapping[str, Any], *,
             source_requirement_id=str(graph.get("source_requirement_id") or ""),
             original_source_quote=str(graph.get("original_source_quote") or ""),
         )
+    if plan.get("source_formula_receipt") is not None:
+        from .source_formula_producer import verify_formula_plan
+        verify_formula_plan(plan, graph)
+    # All ABI/provenance fields, including collection element types, must
+    # survive replay. Checking only expression and return type let a later
+    # consumer silently change its typed input contract.
+    for key, value in validated["last_result"].items():
+        if plan.get(key) != value or key not in plan:
+            raise ValueError("SOURCE_WORK_EXECUTION_RECEIPT_MISMATCH: " + key)
 
 
 def _inspected_chain_candidates(
@@ -269,7 +279,7 @@ def _inspected_chain_candidates(
 
 def _materialized_prerequisite_source_candidates(
     source_name: str, declarations: Sequence[Mapping[str, Any]],
-    required_java_type: str | None,
+    required_java_type: str | None, *, callback_params=(), native_symbols=None,
 ) -> list[dict[str, Any]]:
     """Only exact, public static read accessors from materialized Java sources.
 
@@ -279,9 +289,10 @@ def _materialized_prerequisite_source_candidates(
     """
     from pathlib import PurePosixPath
     from .host_prerequisite_api import inspected_prerequisite_symbols
-    from .host_rule_provenance import observation_words
+    from .host_rule_provenance import _canonical_words
+    from .producer_port_graph import unique_callback_arguments
 
-    wanted = observation_words(source_name)
+    wanted = _canonical_words(source_name)
     if not wanted:
         return []
     trusted = []
@@ -300,6 +311,8 @@ def _materialized_prerequisite_source_candidates(
         trusted.append(page)
 
     symbols = inspected_prerequisite_symbols(trusted)
+    from collections import ChainMap
+    type_symbols = ChainMap(symbols, native_symbols or {})
     options: dict[str, dict[str, Any]] = {}
     for ref, row in symbols.items():
         if (not isinstance(row, Mapping)
@@ -307,7 +320,7 @@ def _materialized_prerequisite_source_candidates(
                 or row.get("provenance") != "materialized_prerequisite_declaration"
                 or row.get("static") is not True
                 or not int(row.get("access") or 0) & 1
-                or row.get("parameters") != []
+                or not isinstance(row.get("parameters"), list)
                 or row.get("throws")):
             continue
         owner, method, kind = (
@@ -321,12 +334,16 @@ def _materialized_prerequisite_source_candidates(
                 or owner_record.get("provenance") != "materialized_prerequisite_declaration"
                 or not re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_.$]*", owner)
                 or not re.fullmatch(r"(?:get|read|is|has)[A-Z][A-Za-z0-9_$]*", method)
-                or observation_words(method) != wanted
+                or _canonical_words(re.sub(r"^(?:get|read|is|has)(?=[A-Z])", "", method)) != wanted
                 or kind == "void"
                 or (required_java_type is not None
                     and kind != required_java_type)):
             continue
-        expression = owner + "." + method + "()"
+        indices = unique_callback_arguments(row["parameters"], callback_params, type_symbols)
+        if indices is None:
+            continue
+        arguments = ", ".join(callback_params[i]["name"] for i in indices)
+        expression = owner + "." + method + "(" + arguments + ")"
         options[expression] = {
             "java_type": kind, "expression": expression,
             "source_symbol_refs": [str(ref)],
@@ -864,8 +881,40 @@ def execute_missing_runtime_producer(
             *_canonical_state_producer_candidates(
                 name, verified_state_access, requirement),
             *_materialized_prerequisite_source_candidates(
-                name, materialized_prerequisite_api, requirement),
+                name, materialized_prerequisite_api, requirement,
+                callback_params=callback_params, native_symbols=symbols),
         ]
+        if not options and allow_source_authoring:
+            # A formula is a new executable producer, not an existing API
+            # whose name happens to resemble the output. Resolve each exact
+            # dependency against actual inspected/native or materialized APIs.
+            from .source_formula_producer import try_compile_formula
+            from .runtime_source_graph import unique_inspected_runtime_read
+
+            def leaf(source):
+                native = unique_inspected_runtime_read(source, callback_params, symbols)
+                available = ([
+                    {**native, "source_symbol_refs": [native["source_symbol_ref"]]}
+                ] if native is not None else []) + [
+                    *_inspected_chain_candidates(
+                        source, callback_params, symbols, None,
+                        inspected_planner=inspected_planner),
+                    *_canonical_state_producer_candidates(
+                        source, verified_state_access, None),
+                    *_materialized_prerequisite_source_candidates(
+                        source, materialized_prerequisite_api, None,
+                        callback_params=callback_params, native_symbols=symbols),
+                ]
+                unique = {(row["expression"], row["java_type"]): row for row in available}
+                return next(iter(unique.values())) if len(unique) == 1 else None
+
+            try:
+                formula = try_compile_formula(graph=graph, behavior=behavior,
+                    source_records=source_records, leaf_resolver=leaf)
+            except ValueError as exc:
+                raise SourceWorkExecutionBlocked(task["id"], str(exc)) from exc
+            if formula is not None:
+                options = [formula]
         if not options and allow_source_authoring:
             # A provisional read-only value may require NEW gameplay data,
             # not another guessed Minecraft getter. The model chooses one
