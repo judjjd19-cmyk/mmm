@@ -312,3 +312,101 @@ def test_native_java_field_grammar_retains_finite_decode_allowance():
             {"messages": [{"role": "user", "content": "one Java field"}]},
             config=_DynamicConfig(), request=request,
         )
+
+
+def _native_field_request():
+    from types import SimpleNamespace
+    from minecraft_mod_ai.generation_output_budget import native_field_output_contract
+    frame = {
+        "kind": "field", "prefix": "private final java.util.List values = ",
+        "suffix": ";", "host_native_field_max_initializer_chars": 1024,
+    }
+    ceiling, floor = native_field_output_contract(frame)
+    return SimpleNamespace(response_format="text", response_schema=None, tools=(),
+        metadata={"role": "coder", "mmm_native_java_field": True,
+                  "mmm_java_source_frame": frame,
+                  "mmm_output_token_ceiling": ceiling}), ceiling, floor
+
+
+def test_decoder_grammar_bytes_are_not_prompt_tokens(monkeypatch):
+    from minecraft_mod_ai.generation_output_budget import payload_input_token_estimate
+    monkeypatch.delenv("MMM_GENERATION_MAX_TOKENS", raising=False)
+    plain = {"messages": [{"role": "user", "content": "a" * 3640}]}
+    for size in (1, 92880, 200000):
+        grammar = {**plain, "grammar": "a" * size}
+        assert payload_input_token_estimate(grammar) == payload_input_token_estimate(plain)
+        assert apply_payload_generation_budget(grammar, config=_DynamicConfig())["max_tokens"] == (
+            apply_payload_generation_budget(plain, config=_DynamicConfig())["max_tokens"])
+        assert grammar["grammar"] == "a" * size
+    assert payload_input_token_estimate({
+        **plain, "messages": [{"role": "user", "content": "a" * 200000}],
+    }) > payload_input_token_estimate(plain)
+
+
+def test_native_source_decode_uses_exact_context_not_serialized_size(monkeypatch):
+    from minecraft_mod_ai.generation_output_budget import (
+        apply_request_generation_budget, request_output_token_floor,
+        assert_request_output_capacity,
+    )
+    from minecraft_mod_ai import llama_exact_context as exact
+    monkeypatch.delenv("MMM_GENERATION_MAX_TOKENS", raising=False)
+    request, ceiling, floor = _native_field_request()
+    # Include large messages to exercise the path where an approximate
+    # packing estimate is overly pessimistic, even without the grammar.
+    payload = {"messages": [{"role": "user", "content": "a" * 100000}],
+               "grammar": "a" * 92880, "max_tokens": 1}
+    bounded = apply_request_generation_budget(payload, config=_DynamicConfig(), request=request)
+    assert bounded["max_tokens"] == ceiling
+    assert bounded["grammar"] == payload["grammar"]
+    assert request_output_token_floor(request) == floor
+    monkeypatch.setattr(exact, "live_context_accounting",
+                        lambda *_: exact.LiveContextAccounting(1388, 32768))
+    wire = exact.capacity_safe_payload("fake", bounded,
+                                      required_output_tokens=request_output_token_floor(request))
+    assert wire["max_tokens"] == ceiling
+    assert_request_output_capacity(request, wire)
+    assert wire["grammar"] == payload["grammar"]
+
+
+def test_native_source_actual_context_pressure_and_final_wire_floor(monkeypatch):
+    import pytest
+    from minecraft_mod_ai.generation_output_budget import (
+        apply_request_generation_budget, request_output_token_floor,
+        assert_request_output_capacity, GenerationOutputBudgetError,
+    )
+    from minecraft_mod_ai import llama_exact_context as exact
+    from minecraft_mod_ai.llama_finish_reason_contract import LlamaCompletionBoundaryError
+    monkeypatch.delenv("MMM_GENERATION_MAX_TOKENS", raising=False)
+    request, ceiling, floor = _native_field_request()
+    payload = apply_request_generation_budget({"messages": []}, config=_DynamicConfig(), request=request)
+    monkeypatch.setattr(exact, "live_context_accounting",
+                        lambda *_: exact.LiveContextAccounting(32768 - floor, 32768))
+    clamped = exact.capacity_safe_payload("fake", payload,
+                                         required_output_tokens=request_output_token_floor(request))
+    assert clamped["max_tokens"] == floor < ceiling
+    assert_request_output_capacity(request, clamped)
+    monkeypatch.setattr(exact, "live_context_accounting",
+                        lambda *_: exact.LiveContextAccounting(32768 - floor + 1, 32768))
+    with pytest.raises(LlamaCompletionBoundaryError, match="required_output_tokens"):
+        exact.capacity_safe_payload("fake", payload,
+                                    required_output_tokens=request_output_token_floor(request))
+    with pytest.raises(GenerationOutputBudgetError, match="available=1"):
+        assert_request_output_capacity(request, {**payload, "max_tokens": 1})
+
+
+def test_native_source_honors_explicit_limits_but_rejects_unviable_caps(monkeypatch):
+    import pytest
+    from minecraft_mod_ai.generation_output_budget import (
+        apply_request_generation_budget, GenerationOutputBudgetError,
+    )
+    monkeypatch.delenv("MMM_GENERATION_MAX_TOKENS", raising=False)
+    request, ceiling, floor = _native_field_request()
+    payload = {"messages": [], "grammar": "a" * 92880}
+    assert apply_request_generation_budget(payload, config=_StaticConfig(), request=request)["max_tokens"] == 1024
+    assert apply_request_generation_budget({**payload, "max_tokens": 512},
+                                           config=_StaticConfig(), request=request)["max_tokens"] == 512
+    monkeypatch.setenv("MMM_GENERATION_MAX_TOKENS", "512")
+    assert apply_request_generation_budget(payload, config=_DynamicConfig(), request=request)["max_tokens"] == 512
+    monkeypatch.setenv("MMM_GENERATION_MAX_TOKENS", "1")
+    with pytest.raises(GenerationOutputBudgetError, match="available=1"):
+        apply_request_generation_budget(payload, config=_DynamicConfig(), request=request)
