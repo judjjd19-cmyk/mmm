@@ -7,7 +7,7 @@ from copy import deepcopy
 
 from .java_region_parser import _parse, _text
 
-_HOST_STATE_INTERNALS = frozenset({"getState", "setState", "exportState", "importState", "clearScopedState", "defaultStateSnapshot"})
+_HOST_STATE_INTERNALS = frozenset({"getState", "setState", "exportState", "importState", "clearScopedState", "defaultStateSnapshot", "applyActionState"})
 
 
 def render_typed_state_accessors(variables) -> str:

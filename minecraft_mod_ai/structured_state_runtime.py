@@ -2013,6 +2013,38 @@ public static synchronized void applyCallbackState(
     $mmmAtomicStateAction("callback", context, writes);
 }
 
+// A rejected typed action must unwind ALL of its state writes, including
+// those before a later guard. The private sentinel uses the same snapshot
+// and rollback path as arithmetic/invariant failures.
+private static final class $mmmRejectedAction extends RuntimeException {
+    final int result;
+    $mmmRejectedAction(int result) {
+        super(null, null, false, false);
+        this.result = result;
+    }
+}
+
+public static synchronized int applyActionState(
+        java.util.Map<String, Object> context,
+        java.util.function.IntSupplier action
+) {
+    if (Boolean.TRUE.equals($mmmInsideTransaction.get())) {
+        // A nested action must not swallow a rejection while the outer
+        // transaction still owns the rollback snapshot.
+        throw new IllegalStateException("STRUCTURED_STATE_NESTED_ACTION_TRANSACTION");
+    }
+    final int[] result = {0};
+    try {
+        $mmmAtomicStateAction("typed action", context, () -> {
+            result[0] = action.getAsInt();
+            if (result[0] <= 0) throw new $mmmRejectedAction(result[0]);
+        });
+        return result[0];
+    } catch ($mmmRejectedAction rejected) {
+        return rejected.result;
+    }
+}
+
 public static synchronized void setState(String name, Object value) {
     if (name == null || name.isBlank()) {
         throw new IllegalArgumentException("State name is required");

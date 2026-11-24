@@ -404,3 +404,63 @@ def test_generated_client_and_server_compile_against_actual_minecraft_26_2(tmp_p
         text=True,
     )
     assert compiled.returncode == 0, compiled.stderr
+
+
+def test_typed_action_rejection_and_exception_roll_back_actual_state(tmp_path, monkeypatch):
+    """Use the production Java program and state runtime, omitting only SDK registration."""
+    from minecraft_mod_ai.typed_plan_java import _Renderer
+    from minecraft_mod_ai.production_state_compiler import render_production_state_java
+    from minecraft_mod_ai.planning_detail_slots import DETAIL_RECORDS
+    javac, java = shutil.which("javac"), shutil.which("java")
+    if not javac or not java:
+        pytest.skip("JDK required")
+    plan = action_plan()
+    body = plan["functions"][0]["body"]
+    def literal(typ, value):
+        return {"op":"literal","type":typ,"value":value}
+    def reject_when(value):
+        return {"op":"if","condition":{"op":"binary","operator":"==",
+            "left":{"op":"ref","name":"amount"},"right":literal("int",value)},
+            "then":[{"op":"return","value":literal("int",0)}],"else":[]}
+    # The later guard reads input AFTER two writes. Its rejection must undo both.
+    body.insert(2, reject_when(3))
+    # A checked runtime exception must also restore the old state.
+    body.insert(3, {"op":"if","condition":{"op":"binary","operator":"==",
+        "left":{"op":"ref","name":"amount"},"right":literal("int",4)},
+        "then":[{"op":"assert","condition":literal("boolean",False),"message":"reject"}],"else":[]})
+    state = {"constraint_evidence_refs":[], "specification":{
+        **{key:[] for key in DETAIL_RECORDS["state_model"]},"inapplicable_concerns":[],
+        "variables":[
+            {"name":"amount","type":"int","default":"0","owner":"server","domain":"count","unit":"count"},
+            {"name":"label","type":"string","default":"","owner":"server","domain":"text","unit":"text"}]}}
+    monkeypatch.setattr(_Renderer, "event_registration", lambda *a, **kw: [])
+    generated = render_typed_plan_java(plan, package="test", minecraft_version="26.2")
+    assert "AuthoredStateModel.applyActionState(" in generated
+    from minecraft_mod_ai.typed_action_java import render_action_dispatch_java
+    sources = {"AuthoredProgram.java":generated,
+               "AuthoredStateModel.java":render_production_state_java(state, package_name="test"),
+               "AuthoredActions.java":render_action_dispatch_java(plan, package="test"),
+               "Probe.java":"""package test;
+public class Probe {
+ static void check(boolean ok) { if (!ok) throw new AssertionError(); }
+ static int run(int amount, String label) {
+   return AuthoredActions.invoke("example", new Object(), java.util.Map.of("amount", amount, "label", label));
+ }
+ static void verify(int amount, String label) {
+   check(((Number)AuthoredStateModel.getState("amount")).intValue()==amount);
+   check(AuthoredStateModel.getState("label").equals(label));
+ }
+ public static void main(String[] args) {
+   check(run(2,"accepted")==1); verify(2,"accepted");
+   check(run(3,"rejected")==0); verify(2,"accepted");
+   try { run(4,"failed"); throw new AssertionError(); } catch(IllegalStateException expected) {}
+   verify(2,"accepted");
+   check(run(5,"later")==1); verify(5,"later");
+ }
+}"""}
+    for name, text in sources.items():
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    subprocess.run([javac,"-d",str(tmp_path),*map(str,tmp_path.glob("*.java"))],
+                   check=True,capture_output=True,text=True,timeout=40)
+    subprocess.run([java,"-cp",str(tmp_path),"test.Probe"],
+                   check=True,capture_output=True,text=True,timeout=40)

@@ -3,6 +3,7 @@ from __future__ import annotations
 """Deterministic Java backend for typed PlanIR."""
 
 import math
+from copy import deepcopy
 from collections.abc import Mapping
 from typing import Any
 
@@ -84,6 +85,61 @@ def _state_read(kind: str, expression: str) -> str:
     if kind == "map":
         return f"((java.util.Map<String, Object>) {expression})"
     raise ValueError(f"cannot read state as {kind!r}")
+
+
+def _nodes(value):
+    if isinstance(value, Mapping):
+        yield value
+        for child in value.values():
+            yield from _nodes(child)
+    elif isinstance(value, (list, tuple)):
+        for child in value:
+            yield from _nodes(child)
+
+
+def _direct_state_action(fn, capabilities):
+    """Select only state-only actions with one stable, host-owned context.
+
+    Arbitrary called functions and external gameplay effects cannot be
+    rolled back by the state model. Never describe those as atomic. This
+    backend compiles direct state transactions, including guarded writes.
+    The context is sampled once and shared by every read, write and invariant.
+    """
+    nodes = list(_nodes(fn["body"]))
+    state_nodes = [node for node in nodes if node.get("op") in {"state_get", "state_set"}]
+    if not any(node.get("op") == "state_set" for node in state_nodes):
+        return None
+    if any(node.get("op") == "call" for node in nodes):
+        return None
+    # Context capabilities must be the actual host identity/read APIs.
+    # No arbitrary capability is presumed reversible.
+    from .typed_host_capabilities import typed_host_capability_contracts
+    trusted = typed_host_capability_contracts()
+    pure_ids = {"player.uuid", "command.has_permission"}
+    for node in nodes:
+        if node.get("op") != "capability":
+            continue
+        identity = node.get("id")
+        if identity not in pure_ids or capabilities.get(identity) != trusted.get(identity):
+            return None
+    context = state_nodes[0]["context"]
+    if (context.get("op") != "map"
+            or any(node["context"] != context for node in state_nodes)):
+        return None
+    parameters = {row["name"] for row in fn["parameters"]}
+    if any(node.get("op") == "ref" and node.get("name") not in parameters
+           for node in _nodes(context)):
+        return None
+    # Keep the sampled context parameter separate from all user local names.
+    occupied = {node.get("name") for node in nodes} | parameters
+    name = "__mmmActionStateContext"
+    while name in occupied:
+        name += "_"
+    body = deepcopy(fn["body"])
+    for node in list(_nodes(body)):
+        if node.get("op") in {"state_get", "state_set"}:
+            node["context"] = {"op": "ref", "name": name}
+    return context, name, body
 
 
 class _Renderer:
@@ -382,6 +438,8 @@ class _Renderer:
         for binding in self.plan.get("event_bindings", ()):
             lines.extend(self.event_registration(binding))
         lines.extend(["    }", ""])
+        from .typed_action_contract import action_bindings
+        actions = {action["function"] for action in action_bindings(self.plan)}
         for fn in self.plan["functions"]:
             self.string_names = {
                 str(param["name"]) for param in fn["parameters"]
@@ -393,7 +451,25 @@ class _Renderer:
             lines.append(
                 f"    private static {_java_type(fn['return_type'])} fn_{fn['id']}({params}) {{"
             )
-            lines.extend(self.block(fn["body"], "        "))
+            transaction = (_direct_state_action(fn, self.capabilities)
+                           if fn["id"] in actions else None)
+            if transaction is None:
+                lines.extend(self.block(fn["body"], "        "))
+            else:
+                context, context_name, body = transaction
+                raw_method = "__mmmActionBody_" + fn["id"]
+                arguments = ", ".join(row["name"] for row in fn["parameters"])
+                invoke_args = ", ".join(filter(None, [arguments, context_name]))
+                lines.extend([
+                    f"        final var {context_name} = {self.expr(context)};",
+                    f"        return AuthoredStateModel.applyActionState({context_name}, "
+                    f"() -> {raw_method}({invoke_args}));",
+                    "    }", "",
+                    f"    private static int {raw_method}("
+                    + ", ".join(filter(None, [params, "java.util.Map<String, Object> " + context_name]))
+                    + ") {",
+                ])
+                lines.extend(self.block(body, "        "))
             lines.extend(["    }", ""])
         lines.append("}")
         return "\n".join(lines) + "\n"
