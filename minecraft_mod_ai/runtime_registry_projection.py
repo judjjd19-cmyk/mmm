@@ -14,7 +14,11 @@ import re
 from collections.abc import Mapping, Sequence
 from pathlib import PurePosixPath
 
-_CONTRACT = "mmm/clock-indexed-registry-projection-v1"
+from .registry_projection_contract import (
+    collection_type, field_matches, recurrence_evidence, registry_matches,
+)
+
+_CONTRACT = "mmm/clock-indexed-registry-projection-v2"
 _FQCN = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)+")
 _IDENT = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*")
 _MAX_FIELDS = 128
@@ -28,16 +32,6 @@ def _digest(value):
 
 
 def _registry_records(behavior, source_name, source_records):
-    from .host_rule_provenance import observation_words
-    generic = {"available", "list", "set", "map", "registry", "registries",
-               "data", "table", "collection", "values", "value", "entries",
-               "entry", "items", "item", "contents", "content"}
-    def domain(value):
-        return {word.rstrip("s") for word in observation_words(value)
-                if word not in generic and len(word) > 2}
-    wanted = domain(source_name)
-    if not wanted:
-        return []
     records = {}
     for entry in source_records:
         if not isinstance(entry, Mapping):
@@ -47,8 +41,8 @@ def _registry_records(behavior, source_name, source_records):
                 or not re.fullmatch(r"resources_and_ui\.registries\[\d+\]", ref)
                 or not isinstance(record, Mapping)
                 or record.get("source_requirement_id") != behavior.get("requirement_id")
-                or not wanted & domain(str(record.get("purpose") or "") + " "
-                                       + str(record.get("kind") or ""))):
+                or not registry_matches(source_name, record)
+                or recurrence_evidence(behavior, record) is None):
             continue
         row = {"record_ref": ref, "record": dict(record)}
         if ref in records and records[ref] != row:
@@ -132,8 +126,13 @@ def _lower(fact):
     if (len({field["ref"] for field in fields}) != len(fields)
             or len({field["type"] for field in fields}) != 1):
         raise ValueError("CLOCK_REGISTRY_FIELD_ABI_CONFLICT")
+    if not isinstance(fact.get("recurrence_evidence"), Mapping):
+        raise ValueError("CLOCK_REGISTRY_RECURRENCE_EVIDENCE_REQUIRED")
+    if not registry_matches(fact["source_name"], fact["registry"]["record"]):
+        raise ValueError("CLOCK_REGISTRY_SOURCE_DOMAIN_MISMATCH")
     for field in fields:
-        if (not _FQCN.fullmatch(field["owner"])
+        if (not field_matches(fact["source_name"], field)
+                or not _FQCN.fullmatch(field["owner"])
                 or not _IDENT.fullmatch(field["name"])
                 or field["ref"] != "materialized:" + field["owner"] + "#" + field["name"]):
             raise ValueError("CLOCK_REGISTRY_FIELD_IDENTITY_INVALID")
@@ -185,8 +184,8 @@ def _decision(delegate, schema, context, name):
         "coder", [{"role": "system", "content": (
             "Author one bounded decision for a new source-owned registry "
             "projection. All reference IDs are host-owned, not proposed "
-            "Java names. Choose not applicable if the original value is not "
-            "a periodic collection selected by game time. Do not replace "
+            "Java names. The host has already selected a periodic source "
+            "contract. Author only its requested policy page; do not replace "
             "live mutable storage or invent registry entries. Unspecified "
             "cycle lengths and memberships are new unverified design choices.")},
             {"role": "user", "content": json.dumps(context, ensure_ascii=False,
@@ -228,12 +227,16 @@ def try_clock_registry_projection(
                 or binding.get("verified_symbol_ref")))):
         return None
     registries = _registry_records(behavior, name, source_records)
-    if not registries:
+    # A single canonical source owner must be known before policy authoring.
+    # Do not let the model choose between competing registry authorities.
+    if len(registries) != 1:
         return None
+    recurrence = recurrence_evidence(behavior, registries[0]["record"])
     clock = _clock(callback_params, symbols, inspected_planner)
     if clock is None:
         return None
-    all_fields = _fields(materialized_prerequisite_api)
+    all_fields = [row for row in _fields(materialized_prerequisite_api)
+                  if field_matches(name, row)]
     from collections import Counter
     counts = Counter(row["type"] for row in all_fields)
     types = sorted(kind for kind, count in counts.items() if 2 <= count <= _MAX_FIELDS)
@@ -248,6 +251,7 @@ def try_clock_registry_projection(
         "behavior_trigger": behavior.get("trigger"),
         "behavior_effects": behavior.get("effects"),
         "registry_records": registries,
+        "recurrence_evidence": recurrence,
         "real_clock": clock,
         "available_registry_element_types": types,
         "registered_fields": all_fields,
@@ -256,27 +260,34 @@ def try_clock_registry_projection(
     ident = _digest(evidence)[:20]
     # A transaction is journaled only after the complete selected policy
     # lowers successfully. Partially authored masks must never become durable.
+    selected_type = collection_type(name, requested)
+    formats = [
+        label for label, kind in (
+            ("clock_indexed_list", "java.util.List"),
+            ("clock_indexed_set", "java.util.Set"),
+        ) if selected_type in (None, kind)
+    ]
     select_schema = _schema({
-        "registry_index": _int(0, len(registries)-1),
+        "registry_index": _int(0, 0),
         "element_type_index": _int(0, len(types)-1),
-        "format": {"type": "string", "enum": ["not_applicable"] + [
-            label for label, kind in (
-                ("clock_indexed_list", "java.util.List"),
-                ("clock_indexed_set", "java.util.Set"),
-            ) if requested in (None, kind)
-        ]},
+        "format": {"type": "string", "enum": formats},
     })
+    # Source ownership, recurrence, registered fields and collection ABI
+    # are host facts. If they determine a unique executable route, never
+    # ask a model to reclassify that route or to return a successful no-op.
+    host_selection = (
+        {"registry_index": 0, "element_type_index": 0, "format": formats[0]}
+        if len(types) == 1 and len(formats) == 1 else None
+    )
 
     def materialize(policy):
-        if policy is None:
-            return None
         if not isinstance(policy, Mapping) or set(policy) != {
                 "selection", "phase_count", "ticks_per_phase", "masks"}:
             raise ValueError("CLOCK_REGISTRY_POLICY_SHAPE_INVALID")
         from .fixed_template_generation import _validate_native_arguments
         selected = _validate_native_arguments(policy["selection"], select_schema)
-        if selected["format"] == "not_applicable":
-            raise ValueError("CLOCK_REGISTRY_POLICY_FORMAT_INVALID")
+        if host_selection is not None and selected != host_selection:
+            raise ValueError("CLOCK_REGISTRY_HOST_SELECTION_DRIFT")
         kind = ("java.util.List" if selected["format"] == "clock_indexed_list"
                 else "java.util.Set")
         if requested not in (None, kind):
@@ -288,6 +299,7 @@ def try_clock_registry_projection(
             "original_requirement_id": behavior.get("requirement_id"),
             "source_name": name,
             "registry": registries[selected["registry_index"]],
+            "recurrence_evidence": recurrence,
             "source_quote": str(behavior["source_quote"]).strip(),
             "fields": fields, "clock": clock, "result_type": kind,
             "phase_count": policy["phase_count"],
@@ -298,9 +310,10 @@ def try_clock_registry_projection(
         return _lower(fact)
 
     def infer(delegate):
-        selected = _decision(delegate, select_schema, evidence, "registry_projection_kind_" + ident)
-        if selected["format"] == "not_applicable":
-            return None, None
+        selected = host_selection
+        if selected is None:
+            selected = _decision(delegate, select_schema, evidence,
+                                 "registry_projection_kind_" + ident)
         timing_schema = _schema({"phase_count": _int(2, 8),
                                  "ticks_per_phase": _int(1, 2147483647)})
         fields = [row for row in all_fields
@@ -360,7 +373,11 @@ def verify_clock_registry_projection(plan, *, graph, behavior=None,
     if behavior is not None:
         if fact["registry"] not in _registry_records(behavior, fact["source_name"], source_records or ()):
             raise ValueError("CLOCK_REGISTRY_SOURCE_RECORD_DRIFT")
-        current = _fields(materialized_prerequisite_api or ())
+        if fact["recurrence_evidence"] != recurrence_evidence(
+                behavior, fact["registry"]["record"]):
+            raise ValueError("CLOCK_REGISTRY_RECURRENCE_DRIFT")
+        current = [row for row in _fields(materialized_prerequisite_api or ())
+                   if field_matches(fact["source_name"], row)]
         if fact["fields"] != [row for row in current if row["type"] == fact["fields"][0]["type"]]:
             raise ValueError("CLOCK_REGISTRY_MATERIALIZED_FIELD_DRIFT")
         if fact["clock"] != _clock(callback_params or (), symbols or {}, inspected_planner):
