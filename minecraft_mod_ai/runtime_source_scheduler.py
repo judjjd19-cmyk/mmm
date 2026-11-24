@@ -183,6 +183,9 @@ def verify_runtime_source_execution_receipt(plan: Mapping[str, Any], *,
             source_requirement_id=str(graph.get("source_requirement_id") or ""),
             original_source_quote=str(graph.get("original_source_quote") or ""),
         )
+    if plan.get("source_formula_receipt") is not None:
+        from .source_formula_producer import verify_formula_plan
+        verify_formula_plan(plan, graph)
     # All ABI/provenance fields, including collection element types, must
     # survive replay. Checking only expression and return type let a later
     # consumer silently change its typed input contract.
@@ -881,6 +884,37 @@ def execute_missing_runtime_producer(
                 name, materialized_prerequisite_api, requirement,
                 callback_params=callback_params, native_symbols=symbols),
         ]
+        if not options and allow_source_authoring:
+            # A formula is a new executable producer, not an existing API
+            # whose name happens to resemble the output. Resolve each exact
+            # dependency against actual inspected/native or materialized APIs.
+            from .source_formula_producer import try_compile_formula
+            from .runtime_source_graph import unique_inspected_runtime_read
+
+            def leaf(source):
+                native = unique_inspected_runtime_read(source, callback_params, symbols)
+                available = ([
+                    {**native, "source_symbol_refs": [native["source_symbol_ref"]]}
+                ] if native is not None else []) + [
+                    *_inspected_chain_candidates(
+                        source, callback_params, symbols, None,
+                        inspected_planner=inspected_planner),
+                    *_canonical_state_producer_candidates(
+                        source, verified_state_access, None),
+                    *_materialized_prerequisite_source_candidates(
+                        source, materialized_prerequisite_api, None,
+                        callback_params=callback_params, native_symbols=symbols),
+                ]
+                unique = {(row["expression"], row["java_type"]): row for row in available}
+                return next(iter(unique.values())) if len(unique) == 1 else None
+
+            try:
+                formula = try_compile_formula(graph=graph, behavior=behavior,
+                    source_records=source_records, leaf_resolver=leaf)
+            except ValueError as exc:
+                raise SourceWorkExecutionBlocked(task["id"], str(exc)) from exc
+            if formula is not None:
+                options = [formula]
         if not options and allow_source_authoring:
             # A provisional read-only value may require NEW gameplay data,
             # not another guessed Minecraft getter. The model chooses one
