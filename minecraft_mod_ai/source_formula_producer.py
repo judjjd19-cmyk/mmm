@@ -48,8 +48,11 @@ def _definitions(records, owner):
             continue
         name = match.group(1)
         if name in result:
-            raise ValueError("SOURCE_FORMULA_OUTPUT_AMBIGUOUS: " + name)
-        result[name] = {"record_ref": entry["record_ref"], "record": dict(row)}
+            # Independent outputs must not be blocked by an unrelated
+            # ambiguous definition. Reject only if the DAG uses this port.
+            result[name] = None
+        else:
+            result[name] = {"record_ref": entry["record_ref"], "record": dict(row)}
     return result
 
 
@@ -96,6 +99,8 @@ def _lower(definitions, root, leaf_resolver, required):
             visiting.add(name)
             try:
                 row = definitions[name]
+                if row is None:
+                    raise ValueError("SOURCE_FORMULA_OUTPUT_AMBIGUOUS: " + name)
                 used_definitions[name] = row
                 result = emit(_expression(row, name))
             finally:
@@ -113,6 +118,8 @@ def _lower(definitions, root, leaf_resolver, required):
             leaves[name] = {"expression": expr, "java_type": typ,
                             "source_symbol_refs": list(refs)}
             result = ("(" + expr + ")", typ)
+        if len(result[0]) > 16384:
+            raise ValueError("SOURCE_FORMULA_BUDGET")
         cached[name] = result
         return result
 

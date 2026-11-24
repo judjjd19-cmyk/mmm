@@ -799,6 +799,10 @@ def plan_runtime_value(
                     raise ValueError("SOURCE_RUNTIME_REPAIR_NO_SEMANTIC_PROGRESS")
                 return correction
             if prior_plan.get("provenance") == "host_composed_inspected_source_unverified":
+                if prior_plan.get("source_formula_receipt") is not None:
+                    from .runtime_source_scheduler import verify_runtime_source_execution_receipt
+                    verify_runtime_source_execution_receipt(
+                        prior_plan, behavior_id=behavior_id, source_name=source_name)
                 # A saved expression cannot certify a changed generated owner:
                 # matching method names may hide a different method body.
                 old_graph = (prior_plan.get("source_work_receipt") or {}).get("graph") or {}
@@ -820,7 +824,8 @@ def plan_runtime_value(
                     allow_design_data=provisional_design,
                     materialized_prerequisite_api=materialized_prerequisite_api)
                 if (exact["expression"] != prior_plan.get("expression")
-                        or exact.get("source_symbol_refs") != prior_plan.get("source_symbol_refs")):
+                        or exact.get("source_symbol_refs") != prior_plan.get("source_symbol_refs")
+                        or exact.get("source_formula_receipt") != prior_plan.get("source_formula_receipt")):
                     raise ValueError("SOURCE_RUNTIME_REPAIR_PRODUCER_IDENTITY_DRIFT")
                 return exact
             if exact is None:
