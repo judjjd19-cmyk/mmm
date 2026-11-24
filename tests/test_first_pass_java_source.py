@@ -530,14 +530,20 @@ def test_field_type_echo_is_normalized_in_actual_host_source_path():
             if data_name == "submit_java_declaration_1":
                 return {"visibility": "private", "static": False,
                         "final": False, "type": "int count"}
-            if data_name == "submit_java_implementation_1_field_value":
-                assert parameters["properties"].keys() == {"initializer"}
-                return {"initializer": ""}
+            assert not data_name.startswith("submit_java_implementation_")
             return super().generate_structured_data(
                 role, messages, data_name=data_name, parameters=parameters)
 
         def generate_java_source(self, role, messages, *, data_name, source_frame):
-            raise AssertionError("Host field initialization must not use free-form Java source")
+            assert role == "coder"
+            assert data_name == "submit_java_implementation_1_field_source"
+            assert source_frame["kind"] == "field"
+            assert source_frame["host_native_field_grammar"] is True
+            assert source_frame["host_native_field_max_initializer_chars"] == 1024
+            assert source_frame["prefix"] == "private int count = "
+            assert source_frame["suffix"] == ";"
+            assert source_frame["empty_value"] == "private int count;"
+            return source_frame["empty_value"]
 
     source = compose_first_pass_java(
         FieldRouter(), {**SPEC, "side": "COMMON"}, [],

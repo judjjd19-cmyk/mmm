@@ -511,14 +511,8 @@ class ModelRouter:
                 )
                 with self._generation_scope(config):
                     source = adapter.generate(request)
-                validated = validate_generated_java_source(
+                return validate_generated_java_source(
                     source, source_frame, prefix, suffix)
-                if validated != source_frame.get("empty_value"):
-                    expression = validated[len(prefix):-len(suffix)]
-                    if len(expression) > limit:
-                        raise ModelConfigurationError(
-                            "HOST_NATIVE_FIELD_INITIALIZER_TOO_LARGE")
-                return validated
             # Other adapters keep the existing parser-checked Java source
             # transport; no unvalidated JSON initializer is journaled.
 
