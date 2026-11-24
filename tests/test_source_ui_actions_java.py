@@ -113,6 +113,13 @@ public class Harness {
   try { AuthoredActions.invoke("IDENTITY", source, java.util.Map.of("amount",3,"extra",1)); throw new AssertionError("extra key"); }
   catch (IllegalArgumentException expected) {}
   check(source.effect == 3);
+  for (Object bad : new Object[]{0, 11, 1.5, true, "3"}) {
+   try { AuthoredSourceActions.invokeSourceAction("IDENTITY", source, java.util.Map.of("amount", bad)); throw new AssertionError("bad direct input"); }
+   catch (IllegalArgumentException expected) {}
+  }
+  try { AuthoredSourceActions.invokeSourceAction("IDENTITY", source, java.util.Map.of("amount",3,"extra",1)); throw new AssertionError("extra direct key"); }
+  catch (IllegalArgumentException expected) {}
+  check(source.effect == 3);
   AuthoredSourceActions.FIELD.register((actor, amount) -> { actor.effect++; return 99; });
   absent(() -> AuthoredActions.invoke("IDENTITY", source, values));
   check(source.effect == 3);

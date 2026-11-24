@@ -48,10 +48,7 @@ def _input_value(row):
 
 def _invocation_case(action, abi):
     arguments = ", ".join(["source", *(_input_value(row) for row in action["inputs"])])
-    keys = ", ".join(json.dumps(row["name"]) for row in action["inputs"])
     return f'''            case {json.dumps(action["id"])}:
-                if (!inputs.keySet().equals(java.util.Set.of({keys})))
-                    throw new IllegalArgumentException("invalid source action inputs");
                 return {abi["event_field"]}.invoker().onAction({arguments});'''
 
 
@@ -75,8 +72,9 @@ public final class AuthoredSourceActions {{
     public static int invokeSourceAction(String action, Object actor, java.util.Map<String, Object> inputs) {{
         if (!(actor instanceof net.minecraft.commands.CommandSourceStack source))
             throw new IllegalArgumentException("server command source required");
-        if (action == null || inputs == null)
-            throw new IllegalArgumentException("action and inputs required");
+        // The source bridge is callable from generated server code as well
+        // as the encoded command. Both paths must enforce the same ABI.
+        inputs = AuthoredActions.normalize(action, inputs);
         switch (action) {{
 {chr(10).join(invocations)}
             default: throw new IllegalArgumentException("unknown source action");
