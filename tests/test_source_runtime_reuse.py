@@ -23,13 +23,14 @@ SOURCE_NAME = "current values"
 
 
 def records():
+    purpose = "Current values table"
     return [
-        {"record_ref": "resources_and_ui.assets[0]", "record": {
-            "kind": "lookup", "purpose": "Current values table",
-            "source_requirement_id": "req-1"}},
         {"record_ref": "resources_and_ui.registries[0]", "record": {
-            "identifier": "values", "purpose": "Current values table",
-            "source_requirement_id": "req-1"}},
+            "identifier": "values", "purpose": purpose,
+            "source_requirement_id": "req-1",
+            "source_output": {"kind": "value_definition", "name": SOURCE_NAME,
+                "java_type": "java.util.List",
+                "definition_sha256": hashlib.sha256(purpose.encode()).hexdigest()}}},
     ]
 
 
@@ -43,7 +44,7 @@ def fixture(monkeypatch):
         calls.append((behavior_id, source_name))
     monkeypatch.setattr(runtime_source_scheduler,
                         "verify_runtime_source_execution_receipt", verify)
-    fact = {"original_requirement_id": "req-1", "registry": records()[1]}
+    fact = {"original_requirement_id": "req-1", "registry": records()[0]}
     plan = {"name": PRODUCER, "java_type": "java.util.List",
             "item_types": ["java.lang.Integer"],
             "expression": "java.util.List.of(world)",
@@ -53,13 +54,8 @@ def fixture(monkeypatch):
     events = {BEHAVIOR: {"parameters": ["int"], "return_type": "void"}}
     units = source_platform_units(records(), side="COMMON")
     class Router:
-        def generate_structured_data(self, role, messages, *, data_name, parameters):
-            assert data_name.startswith("source_runtime_reuse_")
-            payload = json.loads(messages[-1]["content"])
-            assert payload["checked_live_outputs"][0]["producer"] == PRODUCER
-            assert parameters["properties"]["binding"]["enum"] == [
-                "new_source_work", "existing_output_0"]
-            return {"binding": "existing_output_0"}
+        def generate_structured_data(self, *args, **kwargs):
+            raise AssertionError("Typed port identity requires no inference")
     heads = select_source_runtime_bindings(Router(), units, slots, events)
     # Actual callback parameter metadata derives the name "int" from
     # primitive spelling; KEYWORDS canonicalizes it to eventArg0.
@@ -148,7 +144,7 @@ def test_source_reuse_exact_binding_and_live_callback_compile(monkeypatch, tmp_p
             "source_platform_records_json": json.dumps(records())}}
     proof = verify_source_platform_source(source, spec, runtime_bindings=manifest,
                                          runtime_plans={BEHAVIOR: {SOURCE_NAME: plan}})
-    assert len(proof["records"]) == 2
+    assert len(proof["records"]) == 1
     assert all(row["typed_runtime_output_connected"] for row in proof["records"])
     assert not any(row["lifecycle_called"] for row in proof["records"])
     assert proof["runtime_verified"] is False
@@ -170,7 +166,7 @@ def test_source_reuse_exact_binding_and_live_callback_compile(monkeypatch, tmp_p
 def test_reuse_cannot_hide_invalid_or_detached_source(monkeypatch, damage, error):
     units, plan, heads = fixture(monkeypatch)
     source = make_java(units, plan, heads)
-    first, last = [u["name"] for u in units]
+    first = last = units[0]["name"]
     parameter = units[0]["host_source_runtime_binding"]["parameters"][0]["name"]
     if damage == "wrong_arg":
         source = source.replace("this." + first + "(" + parameter + ")", "this." + first + "(0)")
@@ -202,3 +198,26 @@ def test_original_producer_expression_cannot_be_changed_by_alias(monkeypatch):
                     if n.type == "method_declaration" and _name(n, raw) == PRODUCER)
     with pytest.raises(ValueError, match="ORIGINAL_CONTENT_CHANGED"):
         trace_runtime_source_output(raw, producer, expected_expression=plan["expression"])
+
+
+@pytest.mark.parametrize("kind", ["assets", "data_resources", "registries", "displayed_state"])
+def test_same_requirement_does_not_discharge_another_atom(monkeypatch, kind):
+    _, plan, _ = fixture(monkeypatch)
+    other = {"record_ref": "resources_and_ui." + kind + "[1]", "record": {
+        "purpose": "Independent operation", "source_requirement_id": "req-1"}}
+    units = source_platform_units([other], side="CLIENT" if kind == "displayed_state" else "COMMON")
+    assert select_source_runtime_bindings(None, units,
+        {BEHAVIOR: [{"source_name": SOURCE_NAME, "plan": plan}]},
+        {BEHAVIOR: {"parameters": ["int"], "return_type": "void"}}) == {}
+    assert all("host_source_runtime_binding" not in u for u in units)
+
+
+def test_untyped_record_cannot_be_reused_even_with_same_record_identity(monkeypatch):
+    _, plan, _ = fixture(monkeypatch)
+    data = records()
+    del data[0]["record"]["source_output"]
+    plan["clock_registry_projection"]["registry"] = data[0]
+    units = source_platform_units(data, side="COMMON")
+    assert select_source_runtime_bindings(None, units,
+        {BEHAVIOR: [{"source_name": SOURCE_NAME, "plan": plan}]},
+        {BEHAVIOR: {"parameters": ["int"], "return_type": "void"}}) == {}
