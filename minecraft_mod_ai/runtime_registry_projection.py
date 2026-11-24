@@ -288,7 +288,7 @@ def try_clock_registry_projection(
             "original_requirement_id": behavior.get("requirement_id"),
             "source_name": name,
             "registry": registries[selected["registry_index"]],
-            "source_quote": behavior["source_quote"],
+            "source_quote": str(behavior["source_quote"]).strip(),
             "fields": fields, "clock": clock, "result_type": kind,
             "phase_count": policy["phase_count"],
             "ticks_per_phase": policy["ticks_per_phase"],

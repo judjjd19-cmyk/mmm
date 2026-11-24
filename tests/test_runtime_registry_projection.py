@@ -105,6 +105,11 @@ def test_runtime_scheduler_produces_live_registry_projection_and_replays():
     with pytest.raises(ValueError, match="CLOCK_REGISTRY"):
         verify_runtime_source_execution_receipt(
             changed, behavior_id="feature-observer", source_name="available token list")
+    removed = copy.deepcopy(plan)
+    removed.pop("clock_registry_projection")
+    with pytest.raises(ValueError, match="CLOCK_REGISTRY"):
+        verify_runtime_source_execution_receipt(
+            removed, behavior_id="feature-observer", source_name="available token list")
 
 
 @pytest.mark.parametrize("masks", [[1, 1, 1], [7, 7, 7], [0, 0, 0]])

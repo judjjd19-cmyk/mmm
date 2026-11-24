@@ -168,7 +168,8 @@ def verify_runtime_source_execution_receipt(plan: Mapping[str, Any], *,
                 "host_authored_design_data_unverified",
             }):
         raise ValueError("SOURCE_WORK_EXECUTION_RECEIPT_MISMATCH")
-    if plan.get("clock_registry_projection") is not None:
+    if (plan.get("clock_registry_projection") is not None
+            or validated["last_result"].get("clock_registry_projection") is not None):
         from .runtime_registry_projection import verify_clock_registry_projection
         if validated["last_result"].get("clock_registry_projection") != plan.get("clock_registry_projection"):
             raise ValueError("CLOCK_REGISTRY_EXECUTION_RECEIPT_DRIFT")
