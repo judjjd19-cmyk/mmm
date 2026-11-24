@@ -217,10 +217,17 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                 _verify_full_source(saved["source"], spec, context,
                     package=package, name=name, source_context=source_context)
                 from .source_platform_member_units import verify_source_platform_source
-                saved_platform = verify_source_platform_source(saved["source"], spec)
+                platform_checkpoint = _read_checkpoint(platform_proof_path, identifier)
+                # The saved semantic bindings are validated against the
+                # original runtime plan checkpoint before accepting source.
+                raw_runtime_bindings = platform_checkpoint.get("runtime_bindings_json", "{}")
+                saved_runtime_bindings = json.loads(raw_runtime_bindings)
+                saved_platform = verify_source_platform_source(
+                    saved["source"], spec, runtime_bindings=saved_runtime_bindings,
+                    runtime_plans=json.loads(_read_checkpoint(data_proof_path, identifier).get("plans_json", "{}")))
                 if saved_platform is not None:
                     saved_platform["compilation_verified"] = True
-                    previous = _read_checkpoint(platform_proof_path, identifier).get("proof_json")
+                    previous = platform_checkpoint.get("proof_json")
                     if not isinstance(previous, str) or json.loads(previous) != saved_platform:
                         raise ValueError("SOURCE_PLATFORM_CHECKPOINT_PROOF_MISSING_OR_DRIFTED")
                 if required_native:
@@ -287,6 +294,9 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
             else:
                 # A completed compiler-verified source wins over an abandoned
                 # producer-progress snapshot from a crash after publication.
+                from .source_runtime_reuse import save_runtime_reuse_evidence
+                save_runtime_reuse_evidence(root, spec["target_path"], saved["source"],
+                                            saved_runtime_bindings, required_plans)
                 source_preflight_path.unlink(missing_ok=True)
                 return saved["source"]
 
@@ -570,7 +580,10 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                     # Verify exact generated members and initializer reachability
                     # for every assigned source record, including compiler repairs.
                     from .source_platform_member_units import verify_source_platform_source
-                    platform_proof = verify_source_platform_source(source, spec)
+                    platform_proof = verify_source_platform_source(
+                        source, spec,
+                        runtime_bindings=incremental_state.get("source_runtime_reuse_bindings", {}),
+                        runtime_plans=incremental_state.get("runtime_value_producer_plans", {}))
                     if platform_proof is not None:
                         platform_proof["compilation_verified"] = True
                     # A compiler-valid edit may still delete a mandatory
@@ -637,9 +650,16 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                     mutation_receipts, ensure_ascii=False, sort_keys=True),
             })
         if platform_proof is not None:
+            from .source_runtime_reuse import save_runtime_reuse_evidence
+            save_runtime_reuse_evidence(
+                root, spec["target_path"], source,
+                incremental_state.get("source_runtime_reuse_bindings", {}), data_plans)
             _save_checkpoint(platform_proof_path, identifier, {
                 "proof_json": json.dumps(
                     platform_proof, ensure_ascii=False, sort_keys=True),
+                "runtime_bindings_json": json.dumps(
+                    incremental_state.get("source_runtime_reuse_bindings", {}),
+                    ensure_ascii=False, sort_keys=True),
             })
         # Every compiler-valid source, even one with no missing producer,
         # is paired with a hash-bound evidence receipt. No source can inherit

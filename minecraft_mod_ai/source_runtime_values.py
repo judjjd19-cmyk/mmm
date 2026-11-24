@@ -1472,14 +1472,19 @@ def verify_materialized_runtime_values(
                 if producer_body is None:
                     raise ValueError(
                         "SOURCE_RUNTIME_VALUE_PRODUCER_BODY_MISSING: " + source_name)
-                returns = [node for node in producer_body.named_children
-                           if node.type == "return_statement"]
-                if (len(returns) != 1 or len(returns[0].named_children) != 1
-                        or _text(raw, returns[0].named_children[0]).strip()
-                           != original_plan.get("expression", "").strip()):
-                    raise ValueError(
-                        "SOURCE_RUNTIME_VALUE_ORIGINAL_CONTENT_CHANGED: "
-                        + source_name)
+                if original_plan.get("clock_registry_projection") is not None:
+                    from .source_runtime_reuse import trace_runtime_source_output
+                    trace_runtime_source_output(
+                        raw, method, expected_expression=original_plan["expression"])
+                else:
+                    returns = [node for node in producer_body.named_children
+                               if node.type == "return_statement"]
+                    if (len(returns) != 1 or len(returns[0].named_children) != 1
+                            or _text(raw, returns[0].named_children[0]).strip()
+                               != original_plan.get("expression", "").strip()):
+                        raise ValueError(
+                            "SOURCE_RUNTIME_VALUE_ORIGINAL_CONTENT_CHANGED: "
+                            + source_name)
             local_name = runtime_value_local(behavior_id, source_name)
             if (required is not None
                     and original_plan.get("provenance") in {

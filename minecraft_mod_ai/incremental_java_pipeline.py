@@ -95,6 +95,10 @@ def candidate_data(source, diagnostic, state):
         if derived is not None:
             result["derived_runtime_source_plans_json"] = json.dumps(
                 derived, ensure_ascii=False, sort_keys=True)
+        reuse = state.get("source_runtime_reuse_bindings")
+        if reuse is not None:
+            result["source_runtime_reuse_bindings_json"] = json.dumps(
+                reuse, ensure_ascii=False, sort_keys=True)
         source_data = state.get("source_platform_data_receipts")
         if source_data is not None:
             result["source_platform_data_receipts_json"] = json.dumps(
@@ -107,12 +111,20 @@ def candidate_data(source, diagnostic, state):
 def load_candidate(pending, state, direct, *, source_owned_expected=False):
     if not pending:
         return pending
-    if set(pending) - {"source", "diagnostic", "program_json", "engine", "runtime_value_manifest_json", "runtime_value_work_graph_json", "runtime_value_producer_plans_json", "source_platform_data_receipts_json", "runtime_producer_preflight_json", "derived_runtime_source_plans_json"} or not {"source", "diagnostic"} <= set(pending):
+    if set(pending) - {"source", "diagnostic", "program_json", "engine", "runtime_value_manifest_json", "runtime_value_work_graph_json", "runtime_value_producer_plans_json", "source_platform_data_receipts_json", "runtime_producer_preflight_json", "derived_runtime_source_plans_json", "source_runtime_reuse_bindings_json"} or not {"source", "diagnostic"} <= set(pending):
         raise ValueError("JAVA_HOST_CANDIDATE_INVALID")
     if "engine" in pending:
         if pending["engine"] != "host_members" or "program_json" in pending:
             raise ValueError("JAVA_HOST_CANDIDATE_ENGINE_INVALID")
         state["engine"] = "host_members"
+        reuse_json = pending.get("source_runtime_reuse_bindings_json")
+        if reuse_json is not None:
+            if not isinstance(reuse_json, str):
+                raise ValueError("SOURCE_RUNTIME_REUSE_CANDIDATE_MANIFEST_INVALID")
+            reuse = json.loads(reuse_json)
+            if not isinstance(reuse, dict):
+                raise ValueError("SOURCE_RUNTIME_REUSE_CANDIDATE_MANIFEST_INVALID")
+            state["source_runtime_reuse_bindings"] = reuse
         source_data_json = pending.get("source_platform_data_receipts_json")
         if "__mmmSourceData" in pending["source"] and not isinstance(source_data_json, str):
             # A legacy checkpoint has Java bytes but no exact typed producer.
@@ -196,6 +208,7 @@ def load_candidate(pending, state, direct, *, source_owned_expected=False):
                 "runtime_value_producer_plans",
                 "derived_runtime_source_plans",
                 "source_platform_data_receipts",
+                "source_runtime_reuse_bindings",
                 "runtime_producer_preflight",
             ):
                 state.pop(key, None)
@@ -212,6 +225,7 @@ def load_candidate(pending, state, direct, *, source_owned_expected=False):
                     "runtime_value_producer_plans",
                     "derived_runtime_source_plans",
                     "source_platform_data_receipts",
+                "source_runtime_reuse_bindings",
                     "runtime_producer_preflight",
                 ):
                     state.pop(key, None)

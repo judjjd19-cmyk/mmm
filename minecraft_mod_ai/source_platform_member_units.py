@@ -243,7 +243,7 @@ def required_source_platform_units(spec, *, host_mode):
     )
 
 
-def verify_source_platform_source(source, spec):
+def verify_source_platform_source(source, spec, *, runtime_bindings=None, runtime_plans=None):
     """Verify exact assigned source-unit ownership against generated Java AST.
 
     This is source-level structural proof, NOT evidence of Minecraft runtime
@@ -328,6 +328,14 @@ def verify_source_platform_source(source, spec):
                 and (arguments is None or not arguments.named_children)):
             invoked[_name(node, raw)] += 1
 
+    from .source_runtime_reuse import connected_runtime_source_aliases
+    reused = connected_runtime_source_aliases(raw, body, invoked)
+    required_names = {unit["name"] for unit in required}
+    if set(reused) - required_names:
+        raise ValueError("SOURCE_RUNTIME_REUSE_UNKNOWN_SOURCE_ATOM")
+    if runtime_bindings is not None:
+        from .source_runtime_reuse import verify_runtime_binding_manifest
+        verify_runtime_binding_manifest(required, reused, runtime_bindings, runtime_plans)
     proof = []
     admitted_bodies = set()
     storage_outputs = []
@@ -337,6 +345,27 @@ def verify_source_platform_source(source, spec):
         member = declarations.get(name, ())
         if len(member) != 1:
             raise ValueError("SOURCE_PLATFORM_REQUIRED_MEMBER_MISSING: " + name)
+        if name in reused:
+            if invoked[name] != 0:
+                raise ValueError("SOURCE_RUNTIME_REUSE_VALUE_CALLED_AS_LIFECYCLE")
+            from .source_platform_data_compiler import source_data_candidate
+            if source_data_candidate(unit):
+                raise ValueError("SOURCE_RUNTIME_REUSE_IMMUTABLE_SOURCE_REPLACED")
+            atom = unit["source_platform_atomic"]
+            proof.append({
+                "record_ref": unit["source_platform_record_ref"],
+                "atomic_ref": atom["atomic_ref"],
+                "source_start": atom["start"], "source_end": atom["end"],
+                "source_sha256": hashlib.sha256(
+                    atom["source_text"].encode("utf-8")).hexdigest(),
+                "method": name,
+                "source_present": True,
+                "lifecycle_called": False,
+                "effect_structurally_present": False,
+                "typed_runtime_output_connected": True,
+                **reused[name],
+            })
+            continue
         if invoked[name] != 1:
             raise ValueError("SOURCE_PLATFORM_REQUIRED_MEMBER_NOT_CALLED: " + name)
         method_body = member[0].child_by_field_name("body")

@@ -1193,6 +1193,14 @@ def compose_first_pass_java(
     # Source work is mandatory in both direct-source and host-member modes;
     # neither an LLM-chosen plan nor a repaired Java AST can drop these units.
     source_units = required_source_platform_units(spec, host_mode=host_mode)
+    from .source_runtime_reuse import (
+        select_source_runtime_bindings, planned_runtime_binding_manifest,
+    )
+    reused_source_outputs = select_source_runtime_bindings(
+        router, source_units, value_producers, bound_events) if host_mode else {}
+    if host_mode and isinstance((construction_context or {}).get("incremental_state"), dict):
+        construction_context["incremental_state"]["source_runtime_reuse_bindings"] = (
+            planned_runtime_binding_manifest(source_units))
     from .source_owned_producers import (
         build_source_producer_units, source_producer_operations,
     )
@@ -1201,7 +1209,10 @@ def compose_first_pass_java(
     # compiled operation. No source span can be discharged by a guessed call
     # to an undeclared sibling. Existing checksum-bound immutable data keeps
     # its deterministic materialization path.
-    source_support_units = build_source_producer_units(source_units)
+    source_support_units = build_source_producer_units([
+        unit for unit in source_units
+        if not unit.get("host_source_runtime_binding")
+    ])
     units.extend(source_support_units)
     units.extend(source_units)
     source_producer_methods = source_producer_operations(source_support_units)
@@ -1315,7 +1326,10 @@ def compose_first_pass_java(
         kind, member_name = unit["kind"], unit["name"]
         nested_type = kind in {"class", "record", "enum"}
         event_callback = unit.get("verified_event_callback")
-        if host_mode and unit.get("source_platform_record"):
+        if host_mode and unit.get("host_source_runtime_binding"):
+            from .source_runtime_reuse import alias_parts
+            parts = alias_parts(unit["host_source_runtime_binding"])
+        elif host_mode and unit.get("source_platform_record"):
             # A worksheet record has an immutable host-owned helper identity.
             # Do not spend model calls inventing method type/parameters.
             parts = {"visibility": "private", "static": False,
@@ -1518,6 +1532,17 @@ def compose_first_pass_java(
                 require_effect=True,
             )
             return
+        if host_mode and host_unit.get("host_source_runtime_binding"):
+            from .source_runtime_reuse import forward_expression
+            from .construction_source_repair import validate_generated_java_source
+            binding = host_unit["host_source_runtime_binding"]
+            target = binding["next_method"]
+            expression = (forward_expression(target, parts["parameters"])
+                          if target else binding["expression"])
+            parts["source"] = validate_generated_java_source(
+                frame["prefix"] + "return " + expression + ";" + frame["suffix"],
+                frame, frame["prefix"], frame["suffix"])
+            return
         if host_mode and host_unit.get("host_source_producer_link"):
             # Source connections are compiled by the host, never guessed by a
             # 9B model. The corresponding producer body is independently
@@ -1612,7 +1637,11 @@ def compose_first_pass_java(
         if host_mode and host_unit.get("host_value_plan"):
             from .construction_source_repair import validate_generated_java_source
             producer = host_unit["host_value_plan"]
-            source = frame["prefix"] + "return " + producer["expression"] + ";" + frame["suffix"]
+            from .source_runtime_reuse import forward_expression
+            alias = reused_source_outputs.get(producer["name"])
+            expression = (forward_expression(alias, parts["parameters"])
+                          if alias else producer["expression"])
+            source = frame["prefix"] + "return " + expression + ";" + frame["suffix"]
             parts["source"] = validate_generated_java_source(
                 source, frame, frame["prefix"], frame["suffix"])
             return
@@ -1937,6 +1966,7 @@ def compose_first_pass_java(
         if host_mode and bindings.get("request_feature_entrypoint"):
             calls = [
                 unit["name"] for unit in units if unit.get("source_platform_record")
+                and not unit.get("host_source_runtime_binding")
             ] + [
                 unit["name"] for unit in units if unit.get("host_required_behavior")
             ]
