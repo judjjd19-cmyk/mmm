@@ -172,6 +172,60 @@ def build_source_work_graph(
     }
 
 
+def extend_planned_ui_work(graph, behaviors, events):
+    """Include supplementary actions in the original compile dependency graph."""
+    from copy import deepcopy
+
+    amended = deepcopy(dict(graph))
+    if not behaviors:
+        return amended
+    rows = amended["tasks"]
+    owners = {row["behavior_id"] for row in rows}
+    ids = [row.get("behavior_id") for row in behaviors]
+    if (not all(isinstance(owner, str) and owner for owner in ids)
+            or len(set(ids)) != len(ids) or set(ids) & owners
+            or set(events) != set(ids)):
+        raise ValueError("FEATURE_WORK_UI_OWNER_COLLISION_OR_UNBOUND")
+    obligations = []
+    for behavior in behaviors:
+        owner = behavior["behavior_id"]
+        callback = events[owner]
+        if (callback.get("provenance") != "host_source_ui_action"
+                or callback.get("source_requirement_id") != behavior.get("requirement_id")
+                or not behavior.get("requirement_id")
+                or not isinstance(callback.get("event_owner"), str)
+                or not callback.get("event_id")):
+            raise ValueError("FEATURE_WORK_UI_SOURCE_ABI_INVALID")
+        for name in dict.fromkeys(behavior.get("runtime_state_writes") or ()):
+            obligations.append({"behavior_id": owner, "name": name,
+                "reason": "runtime_mutation_requires_verified_effect",
+                "required_action": "Execute the verified mutation on the actual runtime owner."})
+    extra = build_source_work_graph(
+        behaviors, producer_obligations=obligations, inspected_hooks=list(events.values()))
+    for owner in ids:
+        event = events[owner]
+        extra = bind_planned_ui_occurrence(extra, owner, {
+            "callback": event,
+            "files": ["src/main/java/" + event["event_owner"].replace(".", "/") + ".java"],
+        })
+    added = [row for row in extra["tasks"] if row["behavior_id"] != "__feature__"]
+    targets = [row for row in rows if row["kind"] == "target_compile"]
+    if len(targets) != 1:
+        raise ValueError("FEATURE_WORK_UI_COMPILE_BOUNDARY_INVALID")
+    target = targets[0]
+    rows[rows.index(target):rows.index(target)] = added
+    target["depends_on"] = list(dict.fromkeys([*target["depends_on"],
+        *(row["task_id"] for row in added if row["kind"] == "event_registration")]))
+    positions = {row["task_id"]: i for i, row in enumerate(rows)}
+    if len(positions) != len(rows) or any(
+            dep not in positions or positions[dep] >= i
+            for i, row in enumerate(rows) for dep in row["depends_on"]):
+        raise ValueError("FEATURE_WORK_DEPENDENCY_CYCLE_OR_UNBOUND")
+    amended["unverified_obligations"] = sum(row["status"] != "verified" for row in rows)
+    amended["completion_verified"] = False
+    return amended
+
+
 def bind_selected_hooks(
     graph: Mapping[str, Any], selected: Mapping[str, Mapping[str, Any]],
 ) -> dict[str, Any]:

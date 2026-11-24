@@ -800,16 +800,18 @@ def compose_first_pass_java(
                                 "materialized_custom_event_ids", []
                             ).append(produced["callback"]["event_id"])
                             row["evidence"]["source_site_ref"] = str(source_ref)
-    # Keep planned UI behaviors in the SAME early ABI/state preflight; a
-    # controller action's scoped writer is no more privileged than a native
-    # event's state write. Bind source-work hooks before appending auxiliary UI
-    # work, because those supplementary actions are not in the original graph.
+    # Every supplementary UI action belongs to the graph before producer preflight.
+    if host_mode and bindings.get("request_feature_entrypoint") and not direct_feature:
+        ui_events = {row["behavior_id"]: declared_ui[row["behavior_id"]] for row in additional_ui}
+        if source_work_graph is not None and additional_ui:
+            from .feature_source_work_graph import extend_planned_ui_work
+            source_work_graph = extend_planned_ui_work(
+                source_work_graph, additional_ui, ui_events)
+        behaviors = [*behaviors, *additional_ui]
+        bound_events.update(ui_events)
     if source_work_graph is not None:
         from .feature_source_work_graph import bind_selected_hooks
         source_work_graph = bind_selected_hooks(source_work_graph, bound_events)
-    if host_mode and bindings.get("request_feature_entrypoint") and not direct_feature:
-        behaviors = [*behaviors, *additional_ui]
-        bound_events.update({row["behavior_id"]: declared_ui[row["behavior_id"]] for row in additional_ui})
 
     # Validate all selected callbacks, including explicit/custom/UI paths.
     # A strict source contract must be established before runtime producers,

@@ -206,3 +206,29 @@ def test_observer_slots_are_deterministic_distinct_and_keep_source_concepts():
                row["name"].isidentifier() for row in slots)
     assert slots == runtime_observer_methods(graph, "colonize")
     assert runtime_observer_methods(graph, "other") == []
+
+
+def test_supplementary_ui_action_remains_in_compile_and_producer_graph():
+    from minecraft_mod_ai.feature_source_work_graph import (
+        extend_planned_ui_work, require_selected_callback_runtime_producers,
+    )
+    graph = build_source_work_graph([{"behavior_id":"original"}],
+        producer_obligations=[], inspected_hooks=[])
+    ui = {"behavior_id":"action", "requirement_id":"owner", "trigger":"Player confirms",
+          "intent":"Apply selection", "runtime_state_reads":["catalog"],
+          "runtime_state_writes":["selection"]}
+    event = {"event_id":"example.Actions#EVENT", "event_owner":"example.Actions",
+             "source_requirement_id":"owner","provenance":"host_source_ui_action"}
+    amended = extend_planned_ui_work(graph, [ui], {"action":event})
+    amended = bind_selected_hooks(amended, {"action":event})
+    amended = require_selected_callback_runtime_producers(amended, "action", ["catalog"])
+    owned = {r["kind"]:r for r in amended["tasks"] if r["behavior_id"]=="action"}
+    assert set(owned) == {"custom_event_source","occurrence_hook","runtime_producer",
+                         "runtime_mutation","gameplay_effect","event_registration"}
+    assert owned["runtime_producer"]["task_id"] in owned["runtime_mutation"]["depends_on"]
+    target = next(r for r in amended["tasks"] if r["kind"]=="target_compile")
+    assert owned["event_registration"]["task_id"] in target["depends_on"]
+    assert not amended["completion_verified"]
+    assert len(graph["tasks"]) < len(amended["tasks"])
+    with pytest.raises(ValueError, match="COLLISION"):
+        extend_planned_ui_work(amended, [ui], {"action":event})
