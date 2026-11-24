@@ -22,7 +22,7 @@ from .registry_membership_constraints import (
     feasible_membership_masks, validate_complete_membership,
 )
 
-_CONTRACT = "mmm/clock-indexed-registry-projection-v3"
+_CONTRACT = "mmm/clock-indexed-registry-projection-v4"
 _FQCN = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)+")
 _IDENT = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*")
 _MAX_FIELDS = 128

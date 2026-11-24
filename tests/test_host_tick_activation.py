@@ -25,8 +25,9 @@ class Choices:
         self.calls = []
     def generate_structured_data(self, role, messages, *, data_name, parameters):
         self.calls.append((role, messages, data_name, parameters))
-        assert parameters["properties"]["activation"]["enum"] == [
-            "on_rising_edge", "while_true", "SOURCE_UNRESOLVED"]
+        modes = parameters["properties"]["activation"]["enum"]
+        assert modes[:2] == ["on_rising_edge", "while_true"]
+        assert modes[-1] == "SOURCE_UNRESOLVED"
         return {"activation": self.activation}
 
 
@@ -158,3 +159,39 @@ def test_invalid_schedule_input_cannot_skip_typed_abi_preflight():
         select_sampled_activation(Never(), {"behavior_id": "clock"}, event(), invalid)
     with pytest.raises(ValueError, match="CALLBACK_SAMPLED_RUNTIME_INPUT_ABI_REQUIRED"):
         select_sampled_activation(Never(), {"behavior_id": "clock"}, event(), "invalid")
+
+
+@pytest.mark.parametrize("mode", [
+    "value_change_0", "value_transition_0",
+    "guarded_value_change_0", "guarded_value_transition_0",
+])
+def test_typed_scalar_change_modes_are_available(mode):
+    router = Choices(mode)
+    assert select_sampled_activation(
+        router, {"behavior_id": "b1", "trigger": "dynamic observation"},
+        event(), runtime()) == mode
+    assert mode in router.calls[0][3]["properties"]["activation"]["enum"]
+
+
+def test_mutable_object_has_no_unverified_value_transition():
+    router = Choices("SOURCE_UNRESOLVED")
+    with pytest.raises(ValueError, match="CALLBACK_SAMPLED_ACTIVATION_SEMANTICS_REQUIRED"):
+        select_sampled_activation(
+            router, {"behavior_id": "b1", "trigger": "dynamic observation"},
+            event(), [{"name": "data", "type": "java.util.List"}])
+    assert router.calls[0][3]["properties"]["activation"]["enum"] == [
+        "on_rising_edge", "while_true", "SOURCE_UNRESOLVED"]
+
+
+def test_stable_collection_and_multiple_source_keys_have_distinct_modes():
+    rows = [*runtime(), {
+        "name": "data", "type": "java.util.List",
+        "snapshot_kind": "stable_membership",
+        "producer_value_ref": "collection-source",
+    }]
+    router = Choices("value_change_1")
+    assert select_sampled_activation(
+        router, {"behavior_id": "b1", "trigger": "dynamic observation"},
+        event(), rows) == "value_change_1"
+    modes = router.calls[0][3]["properties"]["activation"]["enum"]
+    assert "value_change_0" in modes and "value_change_1" in modes
