@@ -13,6 +13,7 @@ from collections.abc import Mapping
 from .fixed_template_generation import _validate_native_arguments
 from .host_clock_schedule import CLOCK_SCHEDULE_CONTRACT
 from .host_rule_observation import inspected_state_ticks
+from .sampled_value_transition import activation_options
 
 
 _ACTIVATION_SCHEMA = {
@@ -68,7 +69,16 @@ def select_sampled_activation(router, behavior, selected_event, runtime_inputs):
            for row in runtime_inputs):
         return "once_per_sample_value"
 
+    value_modes = activation_options(selected_event, runtime_inputs)
+    schema = {
+        **_ACTIVATION_SCHEMA,
+        "properties": {"activation": {"type": "string", "enum": [
+            *_ACTIVATION_SCHEMA["properties"]["activation"]["enum"][:-1],
+            *value_modes, "SOURCE_UNRESOLVED",
+        ]}},
+    }
     context = {
+        "value_transition_choices": value_modes,
         "original_source": behavior.get("source_quote"),
         "original_trigger": behavior.get("trigger"),
         "intended_effect": behavior.get("effects"),
@@ -88,6 +98,7 @@ def select_sampled_activation(router, behavior, selected_event, runtime_inputs):
         {"behavior_id": behavior.get("behavior_id"),
          "callback": selected_event.get("event_id"),
          "observations": context["typed_runtime_inputs"],
+         "value_transition_choices": value_modes,
          "original_source": context["original_source"],
          "original_trigger": context["original_trigger"],
          "intended_effect": context["intended_effect"]},
@@ -96,20 +107,26 @@ def select_sampled_activation(router, behavior, selected_event, runtime_inputs):
     response = router.generate_structured_data(
         "planner", [
             {"role": "system", "content": (
-                "Choose the activation semantics of ONE verified sampled "
-                "boolean condition. on_rising_edge executes only on the first "
-                "false->true observation and rearms after false; while_true "
-                "executes on every sampled true state. Preserve the original "
-                "effect's repetition requirement, not any keyword or name "
-                "heuristic. If neither can represent the original effect, "
-                "choose SOURCE_UNRESOLVED; never invent a default mode."
+                "Choose the activation semantics of one verified sampled "
+                "occurrence. on_rising_edge executes on false->true; "
+                "while_true executes on every true sample. The typed "
+                "value_transition_choices bind a real observation to its "
+                "owner: value_change applies the first value and subsequent "
+                "different values; value_transition only records the first "
+                "value, then applies changes. The guarded variants also "
+                "require a separately authored predicate. An unguarded "
+                "variant means the selected value comparison is the entire "
+                "trigger. These modes compare with the last successfully "
+                "applied snapshot (and retry unsuccessful effects). "
+                "Select only an executable mode that preserves the whole "
+                "original trigger and effect; otherwise SOURCE_UNRESOLVED."
             )},
             {"role": "user", "content": json.dumps(context, ensure_ascii=False)},
         ],
         data_name="source_sampled_activation_" + identity,
-        parameters=_ACTIVATION_SCHEMA,
+        parameters=schema,
     )
-    mode = _validate_native_arguments(response, _ACTIVATION_SCHEMA)["activation"]
+    mode = _validate_native_arguments(response, schema)["activation"]
     if mode == "SOURCE_UNRESOLVED":
         raise ValueError("CALLBACK_SAMPLED_ACTIVATION_SEMANTICS_REQUIRED")
     return mode

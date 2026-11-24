@@ -177,6 +177,8 @@ def _lower(fact):
             field["ref"] for group in groups for field in group
         }),
         "key_types": {}, "item_types": [fields[0]["type"]],
+        # Immutable container of registered object identities: a snapshot ABI.
+        "snapshot_kind": "stable_membership",
         "clock_registry_projection": dict(fact),
         "clock_registry_projection_sha256": _digest(fact),
         "runtime_verified": False,
