@@ -719,3 +719,33 @@ def test_existing_java_prerequisite_producer_compiles_and_returns_real_data(tmp_
         capture_output=True, text=True,
     )
     assert executed.returncode == 0, executed.stderr
+
+
+def test_no_argument_callback_can_consume_real_static_producer():
+    from minecraft_mod_ai.host_prerequisite_api import java_api_declarations
+    import hashlib
+    source = "package sample; public class Values { public static long getMetric(){ return 7L; } }"
+    page = java_api_declarations(source, path="src/main/java/sample/Values.java")
+    page["authority"] = "materialized_prerequisite_declarations"
+    page["source_sha256"] = hashlib.sha256(source.encode()).hexdigest()
+    behavior = {**_behavior(), "runtime_state_reads": ["metric"]}
+    graph = pending_runtime_source_work(behavior, "metric", required_java_type="long",
+        binding=None, inspected_callback=[], source_record_refs=[])
+    result = execute_missing_runtime_producer(graph, callback_params=[], symbols={},
+        materialized_prerequisite_api=[page], router=NeverInfer(), behavior=behavior)
+    assert result["last_result"]["expression"] == "sample.Values.getMetric()"
+    with pytest.raises(SourceWorkExecutionBlocked, match="OCCURRENCE_CALLBACK_ABI_NOT_SELECTED"):
+        execute_missing_runtime_producer(graph, callback_params=_callback(), symbols={},
+            materialized_prerequisite_api=[page], router=NeverInfer(), behavior=behavior)
+
+
+def test_pinned_source_cannot_fall_through_to_new_producer_authoring(monkeypatch):
+    import minecraft_mod_ai.runtime_registry_projection as projection
+    monkeypatch.setattr(projection, "try_clock_registry_projection",
+        lambda *a, **kw: pytest.fail("Must not author a substitute for a pinned source"))
+    graph = pending_runtime_source_work(_behavior(), "missing", required_java_type=None,
+        binding={"verified_symbol_ref":"unavailable"}, inspected_callback=_callback(),
+        source_record_refs=[])
+    with pytest.raises(SourceWorkExecutionBlocked, match="VERIFIED_SOURCE_SYMBOL_REF_NOT_USED"):
+        execute_missing_runtime_producer(graph, callback_params=_callback(), symbols={},
+            router=NeverInfer(), allow_source_authoring=True, behavior=_behavior())
