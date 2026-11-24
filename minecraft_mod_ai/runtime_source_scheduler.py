@@ -868,7 +868,16 @@ def execute_missing_runtime_producer(
         return len(exact) == 1
 
     def verified_hook(task, _dependencies):
-        if not callback_params:
+        # An inspected no-argument callback is a real ABI. Distinguish it
+        # from missing or changed callback metadata.
+        if (not isinstance(callback_params, (list, tuple))
+                or any(not isinstance(row, Mapping)
+                       or not isinstance(row.get("type"), str)
+                       or not isinstance(row.get("name"), str)
+                       or not re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$]*", row["name"])
+                       for row in callback_params)
+                or len({row["name"] for row in callback_params}) != len(callback_params)
+                or [row["type"] for row in callback_params] != graph.get("inspected_receiver_types")):
             raise SourceWorkExecutionBlocked(
                 task["id"], "OCCURRENCE_CALLBACK_ABI_NOT_SELECTED")
         return {"callback_params": deepcopy(list(callback_params))}
@@ -884,6 +893,16 @@ def execute_missing_runtime_producer(
                 name, materialized_prerequisite_api, requirement,
                 callback_params=callback_params, native_symbols=symbols),
         ]
+        pinned = graph.get("binding")
+        pinned_ref = pinned.get("verified_symbol_ref") if isinstance(pinned, Mapping) else None
+        if pinned_ref is not None:
+            # An explicit owner is not a request to invent a new one.
+            # Check before any alternative authoring or projection can run.
+            if not isinstance(pinned_ref, str) or not pinned_ref:
+                raise SourceWorkExecutionBlocked(task["id"], "VERIFIED_SOURCE_SYMBOL_REF_INVALID")
+            options = [row for row in options if pinned_ref in row.get("source_symbol_refs", ())]
+            if not options:
+                raise SourceWorkExecutionBlocked(task["id"], "VERIFIED_SOURCE_SYMBOL_REF_NOT_USED")
         if not options and allow_source_authoring:
             # A formula is a new executable producer, not an existing API
             # whose name happens to resemble the output. Resolve each exact

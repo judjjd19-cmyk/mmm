@@ -30,7 +30,7 @@ def _preflight_input_digest(graph: Mapping[str, Any]) -> str:
             {key: value for key, value in row.items()
              if key not in {
                  "status", "java_type", "expression_sha256", "provenance",
-                 "blocking_reason",
+                 "blocking_reason", "plan_sha256",
              }} | {"status": "pending"}
             for row in graph["jobs"]
         ],
@@ -81,7 +81,12 @@ def _checkpoint_replay(path, identity, expected_graph):
             or payload.get("runtime_verified") is not False
             or not isinstance(payload.get("graph"), Mapping)):
         return {}
-    if payload["graph"].get("input_sha256") != expected_graph["input_sha256"]:
+    try:
+        saved_digest = _preflight_input_digest(payload["graph"])
+    except (KeyError, TypeError, ValueError):
+        return {}
+    if (payload["graph"].get("input_sha256") != expected_graph["input_sha256"]
+            or saved_digest != expected_graph["input_sha256"]):
         # Stale partial work is diagnostic only; no source can inherit it.
         return {}
     return payload
@@ -449,6 +454,7 @@ def preflight_source_runtime_producers(
         job["status"] = "expression_authored_unverified"
         job["java_type"] = plan["java_type"]
         job["expression_sha256"] = _digest(plan["expression"])
+        job["plan_sha256"] = _digest(plan)
         job["provenance"] = plan.get("provenance")
         # Commit the completed source even if its subsequent dependent clock
         # cannot be found. Never repeat already verified inference after a
@@ -466,13 +472,23 @@ def preflight_source_runtime_producers(
             from .source_runtime_values import runtime_value_method
             params = callbacks[owner]
             clock_name = "__mmmSampledClock"
+            # All policies sharing a clock must retain their own dependency
+            # edge. The first policy materializes it; later ones reuse that
+            # exact checked producer, rather than re-inspecting or dropping
+            # the additional consumers.
+            if owner in derived_clock_plans:
+                clock_job = next(row for row in graph["derived_clock_jobs"]
+                                 if row["consumer_behavior_id"] == owner)
+                clock_job["depends_on"].append(job["producer_task_id"])
+                persist()
+                continue
             saved_clock = prior_clock_plans.get(owner)
             saved_job = next((
                 item for item in prior_clock_jobs
                 if isinstance(item, Mapping)
                 and item.get("consumer_behavior_id") == owner
                 and item.get("source_name") == clock_name
-                and item.get("depends_on") == [job["producer_task_id"]]
+                and job["producer_task_id"] in (item.get("depends_on") or ())
                 and item.get("status") == "expression_authored_unverified"
                 and item.get("runtime_verified") is False
             ), None)
@@ -484,9 +500,10 @@ def preflight_source_runtime_producers(
                     and bool(saved_clock["expression"].strip())
                     and saved_clock.get("runtime_verified") is False
                     and saved_job.get("expression_sha256")
-                        == _digest(saved_clock["expression"])):
+                        == _digest(saved_clock["expression"])
+                    and saved_job.get("plan_sha256") == _digest(saved_clock)):
                 clock_plan = dict(saved_clock)
-                clock_job = dict(saved_job)
+                clock_job = {**saved_job, "depends_on": [job["producer_task_id"]]}
             else:
                 clock = unique_inspected_runtime_read(
                     "game_time", params, symbols, "long",
@@ -534,6 +551,7 @@ def preflight_source_runtime_producers(
                     "source_name": clock_name,
                     "depends_on": [job["producer_task_id"]],
                     "expression_sha256": _digest(clock_plan["expression"]),
+                    "plan_sha256": _digest(clock_plan),
                     "status": "expression_authored_unverified",
                     "runtime_verified": False,
                 }
@@ -598,14 +616,23 @@ def verify_producer_preflight(
         for row in graph["consumer_edges"]
         if isinstance(row, Mapping)
     }
-    if expected != actual or len(expected) != len(graph["jobs"]):
+    if (expected != actual or len(expected) != len(graph["jobs"])
+            or len(actual) != len(graph["consumer_edges"])):
         raise ValueError("SOURCE_PREFLIGHT_CONSUMER_EDGE_DRIFT")
     if graph["input_sha256"] != _preflight_input_digest(graph):
         raise ValueError("SOURCE_PREFLIGHT_SOURCE_IDENTITY_DRIFT")
     shared_types = {}
     shared_design_values = {}
     shared_origins = {}
-    required_clock_owners = set()
+    required_clock_parents = {}
+    expected_values = {(row["consumer_behavior_id"], row["source_name"])
+                       for row in graph["jobs"]}
+    if (not isinstance(plans, Mapping)
+            or any(not isinstance(row, Mapping) for row in plans.values())
+            or {(owner, name) for owner, rows in plans.items() for name in rows}
+               != expected_values
+            or len(expected_values) != len(graph["jobs"])):
+        raise ValueError("SOURCE_PREFLIGHT_PRODUCER_PLAN_DRIFT: PRODUCER_PLAN_COVERAGE_DRIFT")
     for job in graph["jobs"]:
         if (job.get("status") != "expression_authored_unverified"
                 or job.get("runtime_verified") is not False):
@@ -620,6 +647,8 @@ def verify_producer_preflight(
                 or job.get("provenance") != plan.get("provenance")):
             raise ValueError("SOURCE_PREFLIGHT_PRODUCER_PLAN_DRIFT")
         _verify_producer_resource_owner(job, plan)
+        if job.get("plan_sha256") != _digest(plan):
+            raise ValueError("SOURCE_PREFLIGHT_PRODUCER_PLAN_DRIFT")
         identity = (job["original_requirement_id"], job["source_name"])
         abi = shared_types.setdefault(identity, plan["java_type"])
         if abi != plan["java_type"]:
@@ -647,25 +676,27 @@ def verify_producer_preflight(
                 raise ValueError("SOURCE_PREFLIGHT_SHARED_SOURCE_VALUE_CONFLICT")
         from .host_clock_schedule import CLOCK_SCHEDULE_CONTRACT
         if plan.get("source_contract") == CLOCK_SCHEDULE_CONTRACT:
-            required_clock_owners.add(job["consumer_behavior_id"])
+            required_clock_parents.setdefault(job["consumer_behavior_id"], set()).add(
+                job["producer_task_id"])
 
     derived = graph.get("derived_clock_jobs", [])
     if not isinstance(derived, list):
         raise ValueError("SOURCE_PREFLIGHT_DERIVED_DEPENDENCY_INVALID")
-    expected_parents = {
-        (row["consumer_behavior_id"], row["producer_task_id"])
-        for row in graph["jobs"]
-    }
     checked_clock_owners = set()
     for job in derived:
         if (not isinstance(job, Mapping)
                 or job.get("status") != "expression_authored_unverified"
                 or job.get("runtime_verified") is not False
-                or len(job.get("depends_on") or ()) != 1
-                or (job.get("consumer_behavior_id"), job["depends_on"][0])
-                   not in expected_parents):
+                or job.get("source_name") != "__mmmSampledClock"
+                or not isinstance(job.get("depends_on"), list)
+                or not job["depends_on"]):
             raise ValueError("SOURCE_PREFLIGHT_DERIVED_DEPENDENCY_INVALID")
         owner = job["consumer_behavior_id"]
+        parents = job["depends_on"]
+        if (owner not in required_clock_parents
+                or len(set(parents)) != len(parents)
+                or set(parents) != required_clock_parents[owner]):
+            raise ValueError("SOURCE_PREFLIGHT_DERIVED_DEPENDENCY_INVALID")
         if owner in checked_clock_owners:
             raise ValueError("SOURCE_PREFLIGHT_DUPLICATE_DERIVED_CLOCK")
         checked_clock_owners.add(owner)
@@ -673,8 +704,14 @@ def verify_producer_preflight(
         if (not isinstance(value, Mapping)
                 or value.get("java_type") != "long"
                 or value.get("expression") is None
-                or job.get("expression_sha256") !=
-                    _digest(value["expression"])):
+                or job.get("expression_sha256") != _digest(value["expression"])
+                or job.get("plan_sha256") != _digest(value)):
             raise ValueError("SOURCE_PREFLIGHT_DERIVED_CLOCK_PLAN_DRIFT")
-    if checked_clock_owners != required_clock_owners:
+    if checked_clock_owners != set(required_clock_parents):
         raise ValueError("SOURCE_PREFLIGHT_DERIVED_CLOCK_COVERAGE_MISSING")
+    actual_derived = derived_plans or {}
+    if (not isinstance(actual_derived, Mapping)
+            or any(not isinstance(rows, Mapping) for rows in actual_derived.values())
+            or {(owner, name) for owner, rows in actual_derived.items() for name in rows}
+               != {(owner, "__mmmSampledClock") for owner in checked_clock_owners}):
+        raise ValueError("SOURCE_PREFLIGHT_DERIVED_CLOCK_COVERAGE_DRIFT")

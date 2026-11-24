@@ -754,3 +754,46 @@ def test_preflight_source_identity_includes_materialized_prerequisite_abi(monkey
         [{"source_sha256": "a" * 64}], [{"source_sha256": "b" * 64}],
     ]
     assert first["graph"]["input_sha256"] != second["graph"]["input_sha256"]
+
+
+def test_all_clock_policy_parents_and_full_producer_contract_survive_replay(monkeypatch):
+    from copy import deepcopy
+    from minecraft_mod_ai import runtime_source_graph
+    from minecraft_mod_ai.host_clock_schedule import CLOCK_SCHEDULE_CONTRACT
+    from minecraft_mod_ai.runtime_producer_preflight import verify_producer_preflight
+    calls = []
+    def inspect(*args, **kwargs):
+        calls.append(True)
+        return {"java_type": "long", "expression": "world.getGameTime()",
+                "source_symbol_ref": "clock"}
+    monkeypatch.setattr(runtime_source_graph, "unique_inspected_runtime_read", inspect)
+    behavior = {**_behavior("one", "first"), "runtime_state_reads": ["first", "second", "ordinary"]}
+    def author(router, *, source_name, **kwargs):
+        return {"java_type": "java.util.Map", "expression": "java.util.Map.of()",
+                "item_types": ["java.lang.Long"],
+                "provenance": "host_composed_inspected_source_unverified",
+                "source_contract": "ordinary" if source_name == "ordinary" else CLOCK_SCHEDULE_CONTRACT}
+    _, done = _call(monkeypatch, [behavior], producer=author)
+    graph, plans = done["graph"], done["plans"]
+    derived = {"one": {"__mmmSampledClock": done["derived_clock_plans"]["one"]}}
+    assert calls == [True]
+    assert len(graph["derived_clock_jobs"]) == 1
+    assert set(graph["derived_clock_jobs"][0]["depends_on"]) == {
+        row["producer_task_id"] for row in graph["jobs"] if row["source_name"] != "ordinary"}
+    verify_producer_preflight(graph, plans, derived_plans=derived)
+    missing = deepcopy(graph)
+    missing["derived_clock_jobs"][0]["depends_on"].pop()
+    with pytest.raises(ValueError, match="DERIVED_DEPENDENCY_INVALID"):
+        verify_producer_preflight(missing, plans, derived_plans=derived)
+    wrong = deepcopy(graph)
+    wrong["derived_clock_jobs"][0]["depends_on"][0] = graph["jobs"][2]["producer_task_id"]
+    with pytest.raises(ValueError, match="DERIVED_DEPENDENCY_INVALID"):
+        verify_producer_preflight(wrong, plans, derived_plans=derived)
+    changed = deepcopy(plans)
+    changed["one"]["first"]["item_types"] = ["java.lang.String"]
+    with pytest.raises(ValueError, match="PRODUCER_PLAN_DRIFT"):
+        verify_producer_preflight(graph, changed, derived_plans=derived)
+    extra = deepcopy(plans)
+    extra["one"]["unplanned"] = extra["one"]["first"]
+    with pytest.raises(ValueError, match="PRODUCER_PLAN_COVERAGE_DRIFT"):
+        verify_producer_preflight(graph, extra, derived_plans=derived)
