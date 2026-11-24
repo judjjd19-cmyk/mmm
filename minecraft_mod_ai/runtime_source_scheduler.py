@@ -168,6 +168,12 @@ def verify_runtime_source_execution_receipt(plan: Mapping[str, Any], *,
                 "host_authored_design_data_unverified",
             }):
         raise ValueError("SOURCE_WORK_EXECUTION_RECEIPT_MISMATCH")
+    if (plan.get("clock_registry_projection") is not None
+            or validated["last_result"].get("clock_registry_projection") is not None):
+        from .runtime_registry_projection import verify_clock_registry_projection
+        if validated["last_result"].get("clock_registry_projection") != plan.get("clock_registry_projection"):
+            raise ValueError("CLOCK_REGISTRY_EXECUTION_RECEIPT_DRIFT")
+        verify_clock_registry_projection(plan, graph=graph)
     if plan.get("provenance") == "host_authored_design_data_unverified":
         from .host_authored_data_producer import verify_design_source_receipt
         verify_design_source_receipt(
@@ -875,6 +881,20 @@ def execute_missing_runtime_producer(
                     inspected_planner=inspected_planner),
                 source_quote=str(graph.get("original_source_quote") or ""),
             )
+            # A new mod-owned registry may have no native Minecraft getter.
+            # Materialize its actual time-dependent read from existing Java
+            # registry members and a checked callback clock before falling
+            # back to the native-only expression author. No constant fallback.
+            if not semantic_live and not allow_design_data:
+                from .runtime_registry_projection import try_clock_registry_projection
+                projected = try_clock_registry_projection(
+                    router, graph=graph, behavior=behavior,
+                    callback_params=callback_params, symbols=symbols,
+                    source_records=source_records,
+                    materialized_prerequisite_api=materialized_prerequisite_api,
+                    inspected_planner=inspected_planner)
+                if projected is not None:
+                    return projected
             # Source ownership is NOT a type. When a same-feature data
             # worksheet is present but its exact source identity and Java ABI
             # are absent, establish a producer contract FIRST. This prevents

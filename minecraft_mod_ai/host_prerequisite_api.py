@@ -86,6 +86,15 @@ def java_api_declarations(source: str, *, path: str) -> dict:
     imports = [_text(raw, child) for child in root.named_children
                if child.type == "import_declaration"]
     declarations = []
+    # Only initializer calls on the actual platform Registry owner count.
+    # A public static final object alone can be null, a key, or an unrelated
+    # helper constant. Keep the field's declaration and registration receipt
+    # without retaining arbitrary initializer bodies in the model context.
+    registry_classes = {"net.minecraft.core.Registry", "net.minecraft.registry.Registry"}
+    registry_receivers = set(registry_classes)
+    if any("".join(statement.split()) == "import" + owner + ";"
+           for statement in imports for owner in registry_classes):
+        registry_receivers.add("Registry")
 
     def visit(node, parent_owner: str):
         if _is_private(node):
@@ -96,6 +105,7 @@ def java_api_declarations(source: str, *, path: str) -> dict:
             return
         owner = ".".join(part for part in (parent_owner, _text(raw, name)) if part)
         members = []
+        registered_fields = []
         for member in _members(body):
             if _is_private(member):
                 continue
@@ -124,6 +134,14 @@ def java_api_declarations(source: str, *, path: str) -> dict:
                         dimensions = declarator.child_by_field_name("dimensions")
                         names.append(_text(raw, field_name) + (
                             _text(raw, dimensions) if dimensions is not None else ""))
+                        value = declarator.child_by_field_name("value")
+                        if value is not None and value.type == "method_invocation":
+                            receiver = value.child_by_field_name("object")
+                            method = value.child_by_field_name("name")
+                            if (receiver is not None and method is not None
+                                    and _text(raw, method) == "register"
+                                    and _text(raw, receiver) in registry_receivers):
+                                registered_fields.append(_text(raw, field_name))
                 if names:
                     members.append(prefix + " " + ", ".join(names) + ";")
             elif member.type == "enum_constant":
@@ -134,6 +152,8 @@ def java_api_declarations(source: str, *, path: str) -> dict:
             "owner": owner,
             "declaration": raw[node.start_byte:body.start_byte].decode("utf-8").strip(),
             "members": members,
+            **({"registered_fields": sorted(set(registered_fields))}
+               if registered_fields else {}),
         }
         verified_actions = _verified_typed_plan_dispatch_ids(raw, node)
         if verified_actions is not None:
@@ -302,6 +322,8 @@ def inspected_prerequisite_symbols(declarations: list[dict]) -> dict:
                                 "kind": "FIELD", "owner": owner, "name": name,
                                 "return_type": return_type, "access": access,
                                 "static": static,
+                                "final": bool(re.search(r"\bfinal\b", modifiers_text)),
+                                "registered": name in declaration.get("registered_fields", ()),
                                 "provenance": "materialized_prerequisite_declaration",
                             }
                     else:
