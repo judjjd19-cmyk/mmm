@@ -75,7 +75,10 @@ def author_host_field_initializer(
     # The existing construction journal stores only a parser-validated full
     # declaration. Reuse that transactional path rather than committing a raw
     # JSON value that might be an 'import', extra field, or other Java statement.
-    return router.generate_java_source(
+    source = router.generate_java_source(
         "coder", messages, data_name=data_name + "_field_source",
         source_frame=fixed_frame,
     )
+    from .construction_source_repair import validate_generated_java_source
+    return validate_generated_java_source(
+        source, fixed_frame, fixed_frame["prefix"], fixed_frame["suffix"])

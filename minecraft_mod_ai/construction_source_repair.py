@@ -119,6 +119,20 @@ def validate_generated_java_source(result, frame: Mapping, prefix: str, suffix: 
         error.failed_source = result
         raise error
     try:
+        # Apply the native field contract at the shared admission boundary,
+        # including journal replay and non-llama adapters.
+        if frame.get("host_native_field_grammar") is True:
+            limit = frame.get("host_native_field_max_initializer_chars")
+            if frame.get("kind") != "field":
+                raise ModelConfigurationError(
+                    "HOST_NATIVE_FIELD_GRAMMAR_REQUIRES_FIELD_FRAME")
+            if type(limit) is not int or limit < 1:
+                raise ModelConfigurationError("HOST_NATIVE_FIELD_LIMIT_REQUIRED")
+            if result != frame.get("empty_value"):
+                expression = result[len(prefix):-len(suffix)]
+                if len(expression) > limit:
+                    raise ModelConfigurationError(
+                        "HOST_NATIVE_FIELD_INITIALIZER_TOO_LARGE")
         validate_source_frame(result, frame)
         from .host_typed_state_access import (
             validate_host_state_access, validate_behavior_state_provenance,

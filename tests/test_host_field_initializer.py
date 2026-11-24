@@ -109,3 +109,44 @@ def test_field_author_does_not_publish_unparsed_json_as_java():
             field_name="count", field_type="int", obligation="one real field",
             owner="Owner",
         )
+
+
+@pytest.mark.parametrize("candidate", [
+    "private int count = import java.util.*;",
+    "private int count = 1; int extra = 2;",
+    "private int other = 1;",
+])
+def test_field_author_rejects_invalid_router_output_at_admission(candidate):
+    frame = {"kind": "field", "prefix": "private int count = ",
+             "suffix": ";", "empty_value": "private int count;"}
+
+    class UncheckedRouter:
+        def generate_java_source(self, *args, **kwargs):
+            return candidate
+
+    with pytest.raises(ValueError):
+        author_host_field_initializer(
+            UncheckedRouter(), data_name="field", frame=frame,
+            field_name="count", field_type="int", obligation="counter",
+            owner="Owner",
+        )
+
+
+def test_native_field_shared_admission_enforces_limit_for_replay_and_adapters():
+    from minecraft_mod_ai.construction_source_repair import validate_generated_java_source
+    from minecraft_mod_ai.model_adapters.base import ModelConfigurationError
+
+    frame = {"kind": "field", "prefix": "private String value = ",
+             "suffix": ";", "empty_value": "private String value;",
+             "host_native_field_grammar": True,
+             "host_native_field_max_initializer_chars": 1024}
+
+    def validate(source):
+        return validate_generated_java_source(
+            source, frame, frame["prefix"], frame["suffix"])
+
+    valid = frame["prefix"] + '"' + "x" * 1022 + '";'
+    assert validate(valid) == valid
+    assert validate(frame["empty_value"]) == frame["empty_value"]
+    with pytest.raises(ModelConfigurationError, match="HOST_NATIVE_FIELD_INITIALIZER_TOO_LARGE"):
+        validate(frame["prefix"] + '"' + "x" * 1023 + '";')
