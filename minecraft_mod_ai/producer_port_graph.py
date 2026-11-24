@@ -54,25 +54,38 @@ def unique_callback_arguments(declared, callback_params, symbols):
         if not domain:
             return None
         domains.append(domain)
+    # Find one bipartite matching, then remove each matched edge in
+    # turn. Any second complete matching proves ambiguity. This is polynomial
+    # rather than enumerating exponentially many invalid assignments.
     order = sorted(range(len(domains)), key=lambda i: (len(domains[i]), i))
-    matches = []
-    def visit(pos, bound, used):
-        if len(matches) >= 2:
-            return
-        if pos == len(order):
-            matches.append([bound[i] for i in range(len(domains))])
-            return
-        slot = order[pos]
-        for index in domains[slot]:
-            if index in used:
-                continue
-            bound[slot] = index
-            visit(pos + 1, bound, used | {index})
-            bound.pop(slot, None)
-            if len(matches) >= 2:
-                return
-    visit(0, {}, set())
-    return matches[0] if len(matches) == 1 else None
+
+    def matching(forbidden=None):
+        owner = {}
+        def place(slot, visited):
+            for index in domains[slot]:
+                if (slot, index) == forbidden or index in visited:
+                    continue
+                visited.add(index)
+                previous = owner.get(index)
+                if previous is None or place(previous, visited):
+                    owner[index] = slot
+                    return True
+            return False
+        for slot in order:
+            if not place(slot, set()):
+                return None
+        result = [None] * len(domains)
+        for index, slot in owner.items():
+            result[slot] = index
+        return result
+
+    chosen = matching()
+    if chosen is None:
+        return None
+    if any(matching((slot, index)) is not None for slot, index in enumerate(chosen)):
+        return None
+    return chosen
+
 
 
 def exact_value_port(unit, *, source_record, source_name, java_type):

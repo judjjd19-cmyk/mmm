@@ -12,6 +12,7 @@ import json
 import math
 import re
 from collections.abc import Mapping
+from copy import deepcopy
 
 from .fixed_template_generation import _validate_native_arguments
 from .java_operation_ir import java_literal
@@ -616,7 +617,9 @@ def _schedule_missing_runtime_value(
         # Never mark it implemented just because the scheduler attempted it.
         graph["blocking_reason"] = exc.reason
         raise RuntimeSourceWorkRequired(graph) from exc
-    plan = dict(execution["last_result"])
+    # The result and its evidence must never share mutable Python objects.
+    # Editing a candidate must not mutate the receipt of already executed work.
+    plan = deepcopy(dict(execution["last_result"]))
     if not plan.get("expression") or not plan.get("source_symbol_refs"):
         raise ValueError("SOURCE_WORK_MATERIALIZED_EXPRESSION_REQUIRED")
     return {

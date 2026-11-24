@@ -101,7 +101,8 @@ def execute_source_work_dag(
         handler = executors.get(kind)
         if not callable(handler):
             raise SourceWorkExecutionBlocked(identity, "NO_EXECUTABLE_SOURCE_BACKEND")
-        result = handler(task, {dep: records[dep]["result"] for dep in deps})
+        result = handler(deepcopy(dict(task)),
+                         {dep: deepcopy(records[dep]["result"]) for dep in deps})
         if not isinstance(result, Mapping) or not result:
             raise SourceWorkExecutionBlocked(identity, "SOURCE_PRODUCER_NO_RESULT")
         status = "source_materialized" if kind == "runtime_producer" else "verified_abi"
@@ -120,7 +121,7 @@ def execute_source_work_dag(
         "schema": "mmm/runtime-source-execution-v1",
         "graph": deepcopy(dict(graph)),
         "receipts": records,
-        "last_result": records[tasks[-1]["id"]]["result"],
+        "last_result": deepcopy(records[tasks[-1]["id"]]["result"]),
         "runtime_verified": False,
     }
 
@@ -182,6 +183,12 @@ def verify_runtime_source_execution_receipt(plan: Mapping[str, Any], *,
             source_requirement_id=str(graph.get("source_requirement_id") or ""),
             original_source_quote=str(graph.get("original_source_quote") or ""),
         )
+    # All ABI/provenance fields, including collection element types, must
+    # survive replay. Checking only expression and return type let a later
+    # consumer silently change its typed input contract.
+    for key, value in validated["last_result"].items():
+        if plan.get(key) != value or key not in plan:
+            raise ValueError("SOURCE_WORK_EXECUTION_RECEIPT_MISMATCH: " + key)
 
 
 def _inspected_chain_candidates(
@@ -301,7 +308,8 @@ def _materialized_prerequisite_source_candidates(
         trusted.append(page)
 
     symbols = inspected_prerequisite_symbols(trusted)
-    type_symbols = {**(native_symbols or {}), **symbols}
+    from collections import ChainMap
+    type_symbols = ChainMap(symbols, native_symbols or {})
     options: dict[str, dict[str, Any]] = {}
     for ref, row in symbols.items():
         if (not isinstance(row, Mapping)
