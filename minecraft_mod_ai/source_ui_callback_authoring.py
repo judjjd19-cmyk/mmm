@@ -80,6 +80,7 @@ def _ui_behavior(original, callback, bindings, *, independent):
         "behavior_id": str(original.get("behavior_id") or "source_ui") + "." + callback["action_id"],
         "intent": ui_intent, "trigger": str(record["trigger"]),
         "effects": ui_intent, "source_requirement_id": record["source_requirement_id"],
+        "requirement_id": record["source_requirement_id"],
         "source_quote": str(record["trigger"]),
         "original_ui_action_id": callback["action_id"],
         "parent_behavior_id": str(original.get("behavior_id") or ""),

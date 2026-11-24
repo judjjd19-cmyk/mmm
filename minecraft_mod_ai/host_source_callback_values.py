@@ -18,12 +18,40 @@ def _ui_input_paths(callback, name, parameters):
         inputs = callback["action"]["inputs"]
     else:
         return []
-    wanted = observation_words(name)
-    return [
-        {"input_index": index, "symbol_refs": [], "return_type": parameter["type"]}
-        for index, (row, parameter) in enumerate(zip(inputs, parameters[1:], strict=True), 1)
-        if wanted and any(wanted == observation_words(row.get(key, "")) for key in ("label", "name"))
-    ]
+    from .host_rule_provenance import _canonical_words
+    wanted = _canonical_words(name)
+    pairs = list(enumerate(zip(inputs, parameters[1:], strict=True), 1))
+    exact = [(i, p) for i, (row, p) in pairs if row["name"] == name]
+    if not exact:
+        exact = [(i, p) for i, (row, p) in pairs
+                 if wanted and wanted == _canonical_words(row["name"])]
+    if not exact:
+        exact = [(i, p) for i, (row, p) in pairs
+                 if wanted and wanted == _canonical_words(row.get("label", ""))]
+    if len(exact) != 1:
+        return []
+    index, parameter = exact[0]
+    return [{"input_index": index, "symbol_refs": [], "return_type": parameter["type"]}]
+
+
+def callback_runtime_paths(planner, callback, behavior, name, parameters, bindings):
+    """Client form values cannot impersonate authoritative server reads."""
+    binding = bindings.get(name) or {}
+    pin = binding.get("verified_symbol_ref")
+    if callback.get("provenance") in {"host_source_ui_action", "host_typed_ui_action"}:
+        from .source_runtime_values import required_live_runtime_reads
+        if not pin and name not in required_live_runtime_reads(behavior, bindings):
+            direct = _ui_input_paths(callback, name, parameters)
+            if direct:
+                return direct
+        # Only the server actor is an implicit receiver. Client fields
+        # are accessible by their explicit action input identities above.
+        paths = planner.plans(name, callback["parameters"][:1])
+    else:
+        paths = planner.plans(name, callback["parameters"])
+    if pin:
+        paths = [path for path in paths if path["symbol_refs"] == [pin]]
+    return paths
 
 
 def partition_callback_runtime_reads(planner, callback, behavior, parameters, bindings):
@@ -35,11 +63,8 @@ def partition_callback_runtime_reads(planner, callback, behavior, parameters, bi
     """
     resolved, missing = [], []
     for name in dict.fromkeys(behavior.get("runtime_state_reads") or ()):
-        paths = _ui_input_paths(callback, name, parameters) or planner.plans(
-            name, callback["parameters"])
-        pin = (bindings.get(name) or {}).get("verified_symbol_ref")
-        if pin:
-            paths = [path for path in paths if path["symbol_refs"] == [pin]]
+        paths = callback_runtime_paths(
+            planner, callback, behavior, name, parameters, bindings)
         (resolved if paths else missing).append(name)
     return resolved, missing
 
@@ -47,10 +72,8 @@ def partition_callback_runtime_reads(planner, callback, behavior, parameters, bi
 def compile_callback_values(router, planner, callback, behavior, parameters, bindings, *, owner, path):
     sources, missing = {}, []
     for name in dict.fromkeys(behavior.get("runtime_state_reads") or ()):
-        paths = _ui_input_paths(callback, name, parameters) or planner.plans(name, callback["parameters"])
-        pin = (bindings.get(name) or {}).get("verified_symbol_ref")
-        if pin:
-            paths = [path for path in paths if path["symbol_refs"] == [pin]]
+        paths = callback_runtime_paths(
+            planner, callback, behavior, name, parameters, bindings)
         if paths:
             sources[name] = paths
         else:

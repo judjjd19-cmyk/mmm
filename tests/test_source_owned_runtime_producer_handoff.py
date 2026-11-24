@@ -104,3 +104,26 @@ def test_no_source_owned_graph_does_not_admit_unmaterialized_runtime_read():
     assert {row["name"] for row in exc.value.missing} == {
         "configured_rules", "authored_catalog",
     }
+
+
+def test_explicit_ui_inputs_are_distinct_from_server_observations():
+    from minecraft_mod_ai.host_source_callback_values import callback_runtime_paths
+    actor = "example.Actor"
+    symbols = {actor:{"kind":"CLASS","owner":actor,"access":1},
+               "checked":{"kind":"METHOD","owner":actor,"name":"getBalance",
+                          "return_type":"long","parameters":[],"access":1}}
+    planner = RuntimeSourcePlanner(symbols)
+    event = {"provenance":"host_source_ui_action","parameters":[actor,"long","int","int"],
+             "inputs":[{"name":"balance","label":"Balance"},
+                       {"name":"amount","label":"Amount"},
+                       {"name":"other","label":"Amount"}]}
+    params = [{"type":kind,"name":"arg"+str(i)} for i,kind in enumerate(event["parameters"])]
+    behavior = {"runtime_state_reads":["balance","amount"],"runtime_state_writes":[]}
+    pin = {"balance":{"binding":"world_state","verified_symbol_ref":"checked"}}
+    assert callback_runtime_paths(planner,event,behavior,"balance",params,pin)[0]["symbol_refs"]==["checked"]
+    live = {"balance":{"binding":"world_state","semantic_status":"host_native_runtime_owner"}}
+    assert callback_runtime_paths(planner,event,behavior,"balance",params,live)[0]["input_index"]==0
+    assert callback_runtime_paths(planner,event,behavior,"amount",params,{})[0]["input_index"]==2
+    event["inputs"][1]["name"]="first"
+    assert callback_runtime_paths(planner,event,behavior,"amount",params,{})==[]
+    assert callback_runtime_paths(planner,event,behavior,"int",params,{})==[]

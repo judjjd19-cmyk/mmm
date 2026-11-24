@@ -91,7 +91,7 @@ def render_action_dispatch_java(plan, *, package):
 public final class AuthoredActions {{
     private AuthoredActions() {{}}
 
-    private static java.util.Map<String, Object> normalize(String action, java.util.Map<String, Object> inputs) {{
+    static java.util.Map<String, Object> normalize(String action, java.util.Map<String, Object> inputs) {{
         if (action == null || inputs == null) throw new IllegalArgumentException("action and inputs required");
         var normalized = new java.util.LinkedHashMap<String, Object>();
         switch (action) {{
