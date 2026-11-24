@@ -239,3 +239,117 @@ def verify_storage_write(body, plan, owner):
                     and len(arguments.named_children) in methods.get(_text(raw, name), ())):
                 return
     raise ValueError("SOURCE_STORAGE_OUTPUT_NOT_WRITTEN: " + field)
+
+
+def _without_space(text):
+    return "".join(text.split())
+
+
+def verify_materialized_storage(raw, nested, atom, producer_node):
+    """Reconstruct the typed output ABI from actual Java after compile/repair.
+
+    This is intentionally source proof, not runtime evidence. No field or
+    getter may substitute for the source operation that populates it.
+    """
+    from .java_region_parser import _text, _name
+    field, reader = storage_identity(atom)
+    body = nested.child_by_field_name("body")
+    fields, readers = [], []
+    for member in body.named_children:
+        if member.type == "field_declaration":
+            for child in member.named_children:
+                if child.type == "variable_declarator" and _name(child, raw) == field:
+                    fields.append((member, child))
+        elif member.type == "method_declaration" and _name(member, raw) == reader:
+            readers.append(member)
+    if not fields and not readers:
+        return None
+    if len(fields) != 1 or len(readers) != 1:
+        raise ValueError("SOURCE_STORAGE_OUTPUT_ABI_MISSING: " + field)
+    declared, variable = fields[0]
+    getter = readers[0]
+    declared_type = _text(raw, declared.child_by_field_name("type"))
+    normalized = _without_space(declared_type)
+    match = re.fullmatch(r"(java\.util\.(?:List|Set|Map))<([^<>]+)>", normalized)
+    if match is None:
+        raise ValueError("SOURCE_STORAGE_OUTPUT_TYPE_INVALID: " + field)
+    mode = {value[0]: key for key, value in _STORAGE.items()}[match[1]]
+    kinds = tuple(match[2].split(","))
+    plan = compile_storage(atom, mode, kinds, tuple(range(len(kinds))))
+    modifiers = next((c for c in declared.named_children if c.type == "modifiers"), None)
+    flags = set(_text(raw, modifiers).split()) if modifiers is not None else set()
+    value = variable.child_by_field_name("value")
+    if (not {"private", "static", "final"} <= flags or value is None
+            or _without_space(_text(raw, value)) != _without_space(plan["initializer"])):
+        raise ValueError("SOURCE_STORAGE_OUTPUT_INITIALIZER_DRIFT: " + field)
+    getter_flags = next((c for c in getter.named_children if c.type == "modifiers"), None)
+    parameters = getter.child_by_field_name("parameters")
+    return_type = getter.child_by_field_name("type")
+    getter_body = getter.child_by_field_name("body")
+    if (getter_flags is None or not {"public", "static"} <= set(_text(raw, getter_flags).split())
+            or parameters is None or parameters.named_children or return_type is None
+            or _without_space(_text(raw, return_type)) != normalized
+            or getter_body is None
+            or _without_space(_text(raw, getter_body))
+               != _without_space("{ return " + reader_expression(plan) + "; }")):
+        raise ValueError("SOURCE_STORAGE_OUTPUT_READER_DRIFT: " + field)
+    producer_body = producer_node.child_by_field_name("body")
+    verify_storage_write(_text(raw, producer_body)[1:-1], plan, _name(nested, raw))
+    return plan
+
+
+def verify_connected_storage_consumers(raw, root, storage_outputs, source_consumers):
+    """Require a structurally consumed read, not a detached producer store.
+
+    Only later source operations with an existing lifecycle proof are admitted
+    by this narrow backend. A genuine runtime/event-only consumer needs a
+    separate typed callback binding, not a guessed association. Calls or field
+    reads must reach an effect or returned value used by the consumer; a bare
+    getter statement, self-read, or dead branch is not a consumer.
+    """
+    from .java_region_parser import _text
+    from .host_source_callback_values import _effect_dependencies
+    for output in storage_outputs:
+        owner, plan, index = output["owner"], output["plan"], output["index"]
+        field, reader = plan["field"], plan["reader"]
+        found = False
+        for consumer in source_consumers:
+            if consumer["index"] <= index:
+                continue
+            method = consumer["method"]
+            body = method.child_by_field_name("body")
+            if body is None:
+                continue
+            dependency_ids = _effect_dependencies(raw, body, predicate=False)
+            # Verify an exact receiver/field on the admitted source operation,
+            # rather than accepting the occurrence of a matching word.
+            if not ({field, reader} & dependency_ids):
+                continue
+            pending = [body]
+            while pending:
+                node = pending.pop()
+                if node.type == "method_invocation":
+                    name = node.child_by_field_name("name")
+                    receiver = node.child_by_field_name("object")
+                    args = node.child_by_field_name("arguments")
+                    if (name is not None and _text(raw, name) == reader
+                            and args is not None and not args.named_children
+                            and ((receiver is not None and _text(raw, receiver) == owner)
+                                 or (receiver is None and consumer["owner"] == owner))):
+                        if node.parent.type != "expression_statement":
+                            found = True
+                if node.type == "field_access":
+                    obj = node.child_by_field_name("object")
+                    name = node.child_by_field_name("field")
+                    if (obj is not None and name is not None
+                            and _text(raw, obj) == owner and _text(raw, name) == field
+                            and consumer["owner"] == owner):
+                        if node.parent.type != "assignment_expression":
+                            found = True
+                pending.extend(node.named_children)
+                if found:
+                    break
+            if found:
+                break
+        if not found:
+            raise ValueError("SOURCE_STORAGE_CONSUMER_UNCONNECTED: " + plan["atomic_ref"])

@@ -330,7 +330,9 @@ def verify_source_platform_source(source, spec):
 
     proof = []
     admitted_bodies = set()
-    for unit in required:
+    storage_outputs = []
+    source_consumers = []
+    for source_index, unit in enumerate(required):
         name = unit["name"]
         member = declarations.get(name, ())
         if len(member) != 1:
@@ -381,6 +383,19 @@ def verify_source_platform_source(source, spec):
                 raise ValueError("SOURCE_PLATFORM_PRODUCER_METHOD_MISSING: " + name)
             effect_body = producers[0].child_by_field_name("body")
             producer_owner, producer_method = expected_owner, expected_method
+            from .source_producer_abi import verify_materialized_storage
+            storage = verify_materialized_storage(
+                raw, nested[0],
+                {**unit["source_platform_atomic"], "method": expected_method},
+                producers[0],
+            )
+            source_consumers.append({
+                "owner": expected_owner, "method": producers[0], "index": source_index,
+            })
+            if storage is not None:
+                storage_outputs.append({
+                    "owner": expected_owner, "plan": storage, "index": source_index,
+                })
         if effect_body is None or not _executable_effect(
                 _text(raw, effect_body), source_connection=True):
             raise ValueError("SOURCE_PLATFORM_REQUIRED_MEMBER_NO_EFFECT: " + name)
@@ -448,6 +463,8 @@ def verify_source_platform_source(source, spec):
                 "producer_body_checked": True}
                if producer_owner is not None else {}),
         })
+    from .source_producer_abi import verify_connected_storage_consumers
+    verify_connected_storage_consumers(raw, root, storage_outputs, source_consumers)
     return {
         "schema_version": "mmm/source-platform-member-proof-v1",
         "source_sha256": hashlib.sha256(source.encode("utf-8")).hexdigest(),
