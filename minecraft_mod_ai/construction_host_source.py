@@ -294,6 +294,9 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
             else:
                 # A completed compiler-verified source wins over an abandoned
                 # producer-progress snapshot from a crash after publication.
+                from .source_runtime_reuse import save_runtime_reuse_evidence
+                save_runtime_reuse_evidence(root, spec["target_path"], saved["source"],
+                                            saved_runtime_bindings, required_plans)
                 source_preflight_path.unlink(missing_ok=True)
                 return saved["source"]
 
@@ -647,6 +650,10 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                     mutation_receipts, ensure_ascii=False, sort_keys=True),
             })
         if platform_proof is not None:
+            from .source_runtime_reuse import save_runtime_reuse_evidence
+            save_runtime_reuse_evidence(
+                root, spec["target_path"], source,
+                incremental_state.get("source_runtime_reuse_bindings", {}), data_plans)
             _save_checkpoint(platform_proof_path, identifier, {
                 "proof_json": json.dumps(
                     platform_proof, ensure_ascii=False, sort_keys=True),

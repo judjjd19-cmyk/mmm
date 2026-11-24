@@ -314,11 +314,14 @@ def connected_runtime_source_aliases(raw, outer_body, invoked):
                 owners.append(handler_name)
         if not owners:
             raise ValueError("SOURCE_RUNTIME_REUSE_CONSUMER_UNCONNECTED: " + name)
+        terminal = _text(raw, _return_expression(raw, methods[chain[-1]][0])).strip()
+        expression_sha256 = hashlib.sha256(terminal.encode()).hexdigest()
         for i, alias in enumerate(chain):
             if alias in outputs:
                 raise ValueError("SOURCE_RUNTIME_REUSE_ALIAS_MULTIPLE_OWNERS")
             outputs[alias] = {"producer_method": name, "callback_methods": sorted(owners),
-                              "next_method": chain[i + 1] if i + 1 < len(chain) else None}
+                              "next_method": chain[i + 1] if i + 1 < len(chain) else None,
+                              "expression_sha256": expression_sha256}
     return outputs
 
 
@@ -363,8 +366,43 @@ def verify_runtime_binding_manifest(units, reused, manifest, plans):
                 or entry.get("producer") != plan.get("name")
                 or reused[name]["producer_method"] != plan.get("name")
                 or reused[name]["next_method"] != entry.get("next_method")
+                or not isinstance(plan.get("expression"), str)
+                or reused[name]["expression_sha256"] != hashlib.sha256(
+                    plan["expression"].strip().encode()).hexdigest()
                 or reused[name]["callback_methods"] != [
                     "handleBehavior" + hashlib.sha256(owner.encode()).hexdigest()[:20]]):
             raise ValueError("SOURCE_RUNTIME_REUSE_MANIFEST_PROVENANCE_DRIFT")
         from .runtime_source_scheduler import verify_runtime_source_execution_receipt
         verify_runtime_source_execution_receipt(plan, behavior_id=owner, source_name=source_name)
+
+
+def _reuse_evidence_location(project_root, target_path, source):
+    from .construction_coverage import _safe_source_evidence_path
+    identity = hashlib.sha256((target_path + "\\0" + hashlib.sha256(
+        source.encode()).hexdigest()).encode()).hexdigest()
+    return _safe_source_evidence_path(
+        project_root, "construction_runtime_reuse", target_path), identity
+
+
+def save_runtime_reuse_evidence(project_root, target_path, source, bindings, plans):
+    if not bindings:
+        return
+    from .construction_direct_writer import _save_checkpoint
+    path, identity = _reuse_evidence_location(project_root, target_path, source)
+    selected_plans = {}
+    for binding in bindings.values():
+        owner, name = binding["behavior_id"], binding["source_name"]
+        selected_plans.setdefault(owner, {})[name] = plans[owner][name]
+    _save_checkpoint(path, identity, {
+        "bindings_json": json.dumps(bindings, sort_keys=True, ensure_ascii=False),
+        "plans_json": json.dumps(selected_plans, sort_keys=True, ensure_ascii=False),
+    })
+
+
+def read_runtime_reuse_evidence(project_root, target_path, source):
+    from .construction_direct_writer import _read_checkpoint
+    path, identity = _reuse_evidence_location(project_root, target_path, source)
+    evidence = _read_checkpoint(path, identity)
+    if not evidence or set(evidence) != {"bindings_json", "plans_json"}:
+        raise ValueError("SOURCE_RUNTIME_REUSE_FINAL_EVIDENCE_REQUIRED")
+    return json.loads(evidence["bindings_json"]), json.loads(evidence["plans_json"])
