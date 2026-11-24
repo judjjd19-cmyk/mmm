@@ -85,8 +85,11 @@ class Router:
             assert [row["name"] for row in evidence["registered_fields"]] == ["A", "B", "C"]
             assert evidence["recurrence_evidence"]["unit"] == "phase"
             return {"phase_count": 3, "ticks_per_phase": 100}
-        if data_name.startswith("registry_projection_members_"):
-            return {"mask_" + str(i): mask for i, mask in enumerate(self.masks)}
+        if data_name.startswith("registry_projection_member_"):
+            index = int(data_name.rsplit("_", 1)[1])
+            allowed = parameters["properties"]["mask"]["enum"]
+            assert self.masks[index] in allowed, "model choice outside constrained domain"
+            return {"mask": self.masks[index]}
         raise AssertionError(data_name)
 
 
@@ -104,11 +107,11 @@ def test_runtime_scheduler_produces_live_registry_projection_and_replays():
     assert "Decorations" not in plan["expression"]
     assert "example.World#getGameTime" in plan["source_symbol_refs"]
     assert plan["item_types"] == ["example.Token"]
-    assert len(router.calls) == 2
+    assert len(router.calls) == 4
     verify_runtime_source_execution_receipt(
         plan, behavior_id="feature-observer", source_name="available token list")
     assert plan_runtime_value(router, prior_plan=plan, **args) == plan
-    assert len(router.calls) == 2
+    assert len(router.calls) == 4
     changed = copy.deepcopy(plan)
     changed["clock_registry_projection"]["masks"][0] = 2
     with pytest.raises(ValueError, match="CLOCK_REGISTRY"):
@@ -123,7 +126,12 @@ def test_runtime_scheduler_produces_live_registry_projection_and_replays():
 
 @pytest.mark.parametrize("masks", [[1, 1, 1], [7, 7, 7], [0, 0, 0]])
 def test_no_empty_phase_or_constant_list_is_admitted(masks):
+    from minecraft_mod_ai.registry_membership_constraints import validate_complete_membership
     with pytest.raises(ValueError, match="CLOCK_REGISTRY_(EMPTY_PHASE|NOT_A_CHANGING_VALUE)"):
+        validate_complete_membership(3, 3, masks)
+    # The same invalid sequence cannot even be authored with the closed
+    # domains: a test router attempting the prohibited choice is rejected.
+    with pytest.raises(AssertionError, match="outside constrained domain"):
         plan_runtime_value(Router(masks), **fixture())
 
 

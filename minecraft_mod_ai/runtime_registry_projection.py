@@ -18,7 +18,11 @@ from .registry_projection_contract import (
     collection_type, field_matches, recurrence_evidence, registry_matches,
 )
 
-_CONTRACT = "mmm/clock-indexed-registry-projection-v2"
+from .registry_membership_constraints import (
+    feasible_membership_masks, validate_complete_membership,
+)
+
+_CONTRACT = "mmm/clock-indexed-registry-projection-v3"
 _FQCN = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)+")
 _IDENT = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*")
 _MAX_FIELDS = 128
@@ -136,6 +140,7 @@ def _lower(fact):
                 or not _IDENT.fullmatch(field["name"])
                 or field["ref"] != "materialized:" + field["owner"] + "#" + field["name"]):
             raise ValueError("CLOCK_REGISTRY_FIELD_IDENTITY_INVALID")
+    validate_complete_membership(phases, len(fields), masks)
     groups = [
         [field for field, mask in zip(fields, masks) if mask & (1 << phase)]
         for phase in range(phases)
@@ -257,7 +262,7 @@ def try_clock_registry_projection(
         "registered_fields": all_fields,
         "required_type": requested,
     }
-    ident = _digest(evidence)[:20]
+    ident = _digest([_CONTRACT, evidence])[:20]
     # A transaction is journaled only after the complete selected policy
     # lowers successfully. Partially authored masks must never become durable.
     selected_type = collection_type(name, requested)
@@ -324,22 +329,42 @@ def try_clock_registry_projection(
                            "registry_projection_timing_" + ident)
         phases = timing["phase_count"]
         masks = []
-        for offset in range(0, len(fields), 3):
-            page = fields[offset:offset+3]
+        for offset, field in enumerate(fields):
+            # An independent numeric range for each page admits assignments
+            # that make the global policy impossible. Project the exact
+            # remaining feasible domain into the sampler's closed enum BEFORE
+            # inference. Every admitted prefix has a valid completion.
+            allowed = feasible_membership_masks(phases, len(fields), masks)
+            if not allowed:
+                raise ValueError("MEMBERSHIP_CONSTRAINT_NO_COMPLETION")
             page_schema = _schema({
-                "mask_" + str(i): _int(0, (1 << phases)-1)
-                for i in range(len(page))
+                "mask": {"type": "integer", "enum": list(allowed)},
             })
+            covered = 0
+            for accepted in masks:
+                covered |= accepted
             result = _decision(delegate, page_schema, {
                 **context, **timing,
-                "membership_page": page, "accepted_masks": masks,
+                "membership_field": field,
+                "accepted_memberships": [
+                    {"ref": previous["ref"], "mask": mask}
+                    for previous, mask in zip(fields, masks)
+                ],
+                "uncovered_phases": [
+                    phase for phase in range(phases)
+                    if not covered & (1 << phase)
+                ],
+                "remaining_fields": len(fields) - offset - 1,
                 "mask_contract": (
-                    "Each bit denotes membership in that zero-based phase. "
-                    "Zero excludes an unrelated field. Each phase needs real "
-                    "members and the resulting collection must vary over the cycle."
+                    "Each bit denotes membership in its zero-based phase. "
+                    "Choose the creative membership from the admitted domain "
+                    "for this registered object. The host owns feasibility."
                 ),
-            }, "registry_projection_members_" + ident + "_" + str(offset))
-            masks.extend(result["mask_" + str(i)] for i in range(len(page)))
+            }, "registry_projection_member_" + ident + "_" + str(offset))
+            mask = result["mask"]
+            if type(mask) is not int or mask not in allowed:
+                raise ValueError("MEMBERSHIP_CONSTRAINT_UNADMITTED_CHOICE")
+            masks.append(mask)
         policy = {"selection": selected, **timing, "masks": masks}
         return policy, materialize(policy)
 
