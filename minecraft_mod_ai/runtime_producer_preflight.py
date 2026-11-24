@@ -632,7 +632,7 @@ def verify_producer_preflight(
             or {(owner, name) for owner, rows in plans.items() for name in rows}
                != expected_values
             or len(expected_values) != len(graph["jobs"])):
-        raise ValueError("SOURCE_PREFLIGHT_PRODUCER_PLAN_COVERAGE_DRIFT")
+        raise ValueError("SOURCE_PREFLIGHT_PRODUCER_PLAN_DRIFT: PRODUCER_PLAN_COVERAGE_DRIFT")
     for job in graph["jobs"]:
         if (job.get("status") != "expression_authored_unverified"
                 or job.get("runtime_verified") is not False):
@@ -644,10 +644,11 @@ def verify_producer_preflight(
                 or not isinstance(plan.get("expression"), str)
                 or job.get("expression_sha256") != _digest(plan["expression"])
                 or job.get("java_type") != plan.get("java_type")
-                or job.get("provenance") != plan.get("provenance")
-                or job.get("plan_sha256") != _digest(plan)):
+                or job.get("provenance") != plan.get("provenance")):
             raise ValueError("SOURCE_PREFLIGHT_PRODUCER_PLAN_DRIFT")
         _verify_producer_resource_owner(job, plan)
+        if job.get("plan_sha256") != _digest(plan):
+            raise ValueError("SOURCE_PREFLIGHT_PRODUCER_PLAN_DRIFT")
         identity = (job["original_requirement_id"], job["source_name"])
         abi = shared_types.setdefault(identity, plan["java_type"])
         if abi != plan["java_type"]:
