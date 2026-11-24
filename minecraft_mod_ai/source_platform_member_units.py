@@ -243,7 +243,7 @@ def required_source_platform_units(spec, *, host_mode):
     )
 
 
-def verify_source_platform_source(source, spec):
+def verify_source_platform_source(source, spec, *, runtime_bindings=None, runtime_plans=None):
     """Verify exact assigned source-unit ownership against generated Java AST.
 
     This is source-level structural proof, NOT evidence of Minecraft runtime
@@ -333,6 +333,9 @@ def verify_source_platform_source(source, spec):
     required_names = {unit["name"] for unit in required}
     if set(reused) - required_names:
         raise ValueError("SOURCE_RUNTIME_REUSE_UNKNOWN_SOURCE_ATOM")
+    if runtime_bindings is not None:
+        from .source_runtime_reuse import verify_runtime_binding_manifest
+        verify_runtime_binding_manifest(required, reused, runtime_bindings, runtime_plans)
     proof = []
     admitted_bodies = set()
     storage_outputs = []

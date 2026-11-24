@@ -1193,9 +1193,14 @@ def compose_first_pass_java(
     # Source work is mandatory in both direct-source and host-member modes;
     # neither an LLM-chosen plan nor a repaired Java AST can drop these units.
     source_units = required_source_platform_units(spec, host_mode=host_mode)
-    from .source_runtime_reuse import select_source_runtime_bindings
+    from .source_runtime_reuse import (
+        select_source_runtime_bindings, planned_runtime_binding_manifest,
+    )
     reused_source_outputs = select_source_runtime_bindings(
         router, source_units, value_producers, bound_events) if host_mode else {}
+    if host_mode and isinstance((construction_context or {}).get("incremental_state"), dict):
+        construction_context["incremental_state"]["source_runtime_reuse_bindings"] = (
+            planned_runtime_binding_manifest(source_units))
     from .source_owned_producers import (
         build_source_producer_units, source_producer_operations,
     )

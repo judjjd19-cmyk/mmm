@@ -29,6 +29,8 @@ def select_source_runtime_bindings(router, units, runtime_slots, events):
     from .fixed_template_generation import _validate_native_arguments
     from .runtime_source_scheduler import verify_runtime_source_execution_receipt
     from .source_platform_data_compiler import source_data_candidate
+    if not units or not runtime_slots:
+        return {}
     candidates = []
     for behavior_id, slots in sorted(runtime_slots.items()):
         for slot in slots:
@@ -255,9 +257,18 @@ def connected_runtime_source_aliases(raw, outer_body, invoked):
             # Verify actual method reference to this handler from the
             # unconditional, lifecycle-connected registration.
             reg_body = methods[registrar][0].child_by_field_name("body")
-            if not any(n.type == "method_reference"
-                       and "".join(_text(raw, n).split()) == "this::" + handler_name
-                       for n in _reachable_handler_nodes(raw, reg_body)):
+            registrations = []
+            for n in _reachable_handler_nodes(raw, reg_body):
+                if n.type != "method_invocation":
+                    continue
+                called, args = n.child_by_field_name("name"), n.child_by_field_name("arguments")
+                if (called is not None and _text(raw, called) == "register"
+                        and args is not None and any(
+                            arg.type == "method_reference"
+                            and "".join(_text(raw, arg).split()) == "this::" + handler_name
+                            for arg in args.named_children)):
+                    registrations.append(n)
+            if len(registrations) != 1:
                 continue
             body = handler_nodes[0].child_by_field_name("body")
             live = _reachable_handler_nodes(raw, body)
@@ -286,7 +297,20 @@ def connected_runtime_source_aliases(raw, outer_body, invoked):
                         and any(a.type == "identifier" and _text(raw, a) == local
                                 for a in args.named_children)):
                     called_consumers.add(_text(raw, called))
-            if {"matchesBehavior" + suffix, "applyBehavior" + suffix} <= called_consumers:
+            condition, effect = "matchesBehavior" + suffix, "applyBehavior" + suffix
+            if not {condition, effect} <= called_consumers:
+                continue
+            if len(methods.get(condition, ())) != 1 or len(methods.get(effect, ())) != 1:
+                continue
+            from .host_source_callback_values import _effect_dependencies
+            from .host_java_statement_author import _executable_effect
+            condition_body = methods[condition][0].child_by_field_name("body")
+            effect_body = methods[effect][0].child_by_field_name("body")
+            if condition_body is None or effect_body is None:
+                continue
+            if (local in (_effect_dependencies(raw, condition_body, predicate=True)
+                          | _effect_dependencies(raw, effect_body, predicate=False))
+                    and _executable_effect(_text(raw, effect_body))):
                 owners.append(handler_name)
         if not owners:
             raise ValueError("SOURCE_RUNTIME_REUSE_CONSUMER_UNCONNECTED: " + name)
@@ -295,3 +319,50 @@ def connected_runtime_source_aliases(raw, outer_body, invoked):
                 raise ValueError("SOURCE_RUNTIME_REUSE_ALIAS_MULTIPLE_OWNERS")
             outputs[alias] = {"producer_method": name, "callback_methods": sorted(owners)}
     return outputs
+
+
+def planned_runtime_binding_manifest(units):
+    """Keep the semantic selection separate from compiler-authored bytes."""
+    return {
+        unit["name"]: {key: unit["host_source_runtime_binding"][key] for key in (
+            "behavior_id", "producer", "source_name", "source_requirement_id",
+            "source_record", "java_type", "projection_sha256", "next_method",
+        )}
+        for unit in units if unit.get("host_source_runtime_binding")
+    }
+
+
+def verify_runtime_binding_manifest(units, reused, manifest, plans):
+    """Check exact source-atom ownership against accepted producer receipts.
+
+    Compiler repair must not swap the selected output or replace a planned
+    value alias with an unrelated lifecycle mutation. Checkpoint replay has
+    the same required manifest, including the deliberately empty case.
+    """
+    if not isinstance(manifest, Mapping) or set(manifest) != set(reused):
+        raise ValueError("SOURCE_RUNTIME_REUSE_PLANNED_BINDINGS_DRIFT")
+    if not isinstance(plans, Mapping):
+        raise ValueError("SOURCE_RUNTIME_REUSE_ORIGINAL_PLANS_MISSING")
+    by_name = {unit["name"]: unit for unit in units}
+    for name, entry in manifest.items():
+        if not isinstance(entry, Mapping) or name not in by_name:
+            raise ValueError("SOURCE_RUNTIME_REUSE_MANIFEST_ATOM_INVALID")
+        unit = by_name[name]
+        owner, source_name = entry.get("behavior_id"), entry.get("source_name")
+        if not isinstance(owner, str) or not isinstance(source_name, str):
+            raise ValueError("SOURCE_RUNTIME_REUSE_MANIFEST_OWNER_INVALID")
+        plan = plans.get(owner, {}).get(source_name)
+        fact = plan.get("clock_registry_projection") if isinstance(plan, Mapping) else None
+        if (not isinstance(fact, Mapping)
+                or entry.get("source_requirement_id") != unit["source_platform_record"].get("source_requirement_id")
+                or entry.get("source_requirement_id") != fact.get("original_requirement_id")
+                or entry.get("source_record") != fact.get("registry")
+                or entry.get("java_type") != plan.get("java_type")
+                or entry.get("projection_sha256") != plan.get("clock_registry_projection_sha256")
+                or entry.get("producer") != plan.get("name")
+                or reused[name]["producer_method"] != plan.get("name")
+                or reused[name]["callback_methods"] != [
+                    "handleBehavior" + hashlib.sha256(owner.encode()).hexdigest()[:20]]):
+            raise ValueError("SOURCE_RUNTIME_REUSE_MANIFEST_PROVENANCE_DRIFT")
+        from .runtime_source_scheduler import verify_runtime_source_execution_receipt
+        verify_runtime_source_execution_receipt(plan, behavior_id=owner, source_name=source_name)
