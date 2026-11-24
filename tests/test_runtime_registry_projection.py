@@ -43,8 +43,15 @@ public final class Tokens {
     public static final Token C = Registry.register(new Token("C"));
     public static final Token UNUSED = null;
 }"""
+    unrelated = """package example;
+import net.minecraft.core.Registry;
+public final class Decorations {
+    public static final Token D = Registry.register(new Token("D"));
+    public static final Token E = Registry.register(new Token("E"));
+}"""
     pages = [
         java_api_declarations(src, path="src/main/java/example/Tokens.java"),
+        java_api_declarations(unrelated, path="src/main/java/example/Decorations.java"),
         java_api_declarations("package example; public record Token(String name) {}",
                               path="src/main/java/example/Token.java"),
     ]
@@ -73,9 +80,10 @@ class Router:
         self.calls.append(data_name)
         evidence = json.loads(messages[-1]["content"])
         if data_name.startswith("registry_projection_kind_"):
-            assert [row["name"] for row in evidence["registered_fields"]] == ["A", "B", "C"]
-            return {"registry_index": 0, "element_type_index": 0, "format": self.mode}
+            raise AssertionError("A unique executable source must not be reclassified")
         if data_name.startswith("registry_projection_timing_"):
+            assert [row["name"] for row in evidence["registered_fields"]] == ["A", "B", "C"]
+            assert evidence["recurrence_evidence"]["unit"] == "phase"
             return {"phase_count": 3, "ticks_per_phase": 100}
         if data_name.startswith("registry_projection_members_"):
             return {"mask_" + str(i): mask for i, mask in enumerate(self.masks)}
@@ -93,13 +101,14 @@ def test_runtime_scheduler_produces_live_registry_projection_and_replays():
     assert "example.Tokens.B" in plan["expression"]
     assert "example.Tokens.C" in plan["expression"]
     assert "UNUSED" not in plan["expression"]
+    assert "Decorations" not in plan["expression"]
     assert "example.World#getGameTime" in plan["source_symbol_refs"]
     assert plan["item_types"] == ["example.Token"]
-    assert len(router.calls) == 3
+    assert len(router.calls) == 2
     verify_runtime_source_execution_receipt(
         plan, behavior_id="feature-observer", source_name="available token list")
     assert plan_runtime_value(router, prior_plan=plan, **args) == plan
-    assert len(router.calls) == 3
+    assert len(router.calls) == 2
     changed = copy.deepcopy(plan)
     changed["clock_registry_projection"]["masks"][0] = 2
     with pytest.raises(ValueError, match="CLOCK_REGISTRY"):
@@ -165,3 +174,36 @@ public class Projection {
                    check=True, capture_output=True, text=True)
     subprocess.run(["java", "-cp", str(tmp_path), "example.Projection"],
                    check=True, capture_output=True, text=True)
+
+
+def test_untyped_named_collection_does_not_reask_route():
+    args = fixture()
+    args["required_java_type"] = None
+    router = Router(mode="not_applicable")
+    plan = plan_runtime_value(router, **args)
+    assert plan["java_type"] == "java.util.List"
+    assert all("registry_projection_kind_" not in name for name in router.calls)
+    assert plan["clock_registry_projection"]["recurrence_evidence"]["unit"] == "phase"
+
+
+def test_registry_and_clock_alone_do_not_prove_recurrence():
+    args = fixture()
+    args["behavior"].update({
+        "source_quote": "Show currently available tokens from the player's inventory.",
+        "intent": "Display available tokens",
+        "trigger": "Player opens a menu",
+        "effects": "Show current inventory",
+    })
+    router = Router()
+    with pytest.raises(RuntimeSourceWorkRequired):
+        plan_runtime_value(router, **args)
+    assert not router.calls
+
+
+def test_replay_rejects_changed_recurrence():
+    args = fixture()
+    router = Router()
+    plan = plan_runtime_value(router, **args)
+    args["behavior"]["trigger"] = "Player opens a menu"
+    with pytest.raises(ValueError, match="CLOCK_REGISTRY_"):
+        plan_runtime_value(router, prior_plan=plan, **args)
