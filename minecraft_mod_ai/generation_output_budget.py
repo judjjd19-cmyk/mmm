@@ -137,12 +137,51 @@ def structured_response_token_reserve(schema: Mapping[str, Any]) -> int:
 
 
 
+def native_field_output_contract(frame: Mapping[str, Any]) -> tuple[int, int]:
+    """Return (finite decode ceiling, minimum viable layout reserve).
+
+    The native grammar is a decoder constraint, not model prompt content.
+    Reserve the fixed declaration and room for its initializer, separately
+    from the conservative upper bound on the admitted initializer length.
+    These are packing bounds, not measurements of a particular tokenizer.
+    """
+    if not isinstance(frame, Mapping) or frame.get("kind") != "field":
+        raise GenerationOutputBudgetError("HOST_NATIVE_FIELD_TRANSPORT_CONTRACT_INVALID")
+    prefix, suffix = frame.get("prefix"), frame.get("suffix")
+    limit = frame.get("host_native_field_max_initializer_chars")
+    if (not isinstance(prefix, str) or not prefix
+            or not isinstance(suffix, str) or not suffix
+            or type(limit) is not int or limit < 1):
+        raise GenerationOutputBudgetError("HOST_NATIVE_FIELD_SIZE_CONTRACT_INVALID")
+    ceiling = max(64, (len(prefix) + limit + len(suffix)) * 6 + 32)
+    floor = max(64, len(prefix.encode("utf-8")) + len(suffix.encode("utf-8")) + 32)
+    return ceiling, floor
+
+
+def _native_field_request_contract(request: Any) -> tuple[int, int] | None:
+    metadata = getattr(request, "metadata", {})
+    if not isinstance(metadata, Mapping) or metadata.get("mmm_native_java_field") is not True:
+        return None
+    if (getattr(request, "response_format", None) != "text"
+            or getattr(request, "tools", ()) or ()):
+        raise GenerationOutputBudgetError("HOST_NATIVE_FIELD_TRANSPORT_CONTRACT_INVALID")
+    ceiling, floor = native_field_output_contract(metadata.get("mmm_java_source_frame"))
+    if int(metadata.get("mmm_output_token_ceiling") or 0) < ceiling:
+        raise GenerationOutputBudgetError("HOST_NATIVE_FIELD_DECODE_BUDGET_BELOW_FRAME")
+    return ceiling, floor
+
+
+def request_output_token_floor(request: Any) -> int:
+    """One required-output contract for both budget and exact wire checks."""
+    metadata = getattr(request, "metadata", {})
+    declared = int(metadata.get("mmm_output_token_floor") or 0) if isinstance(metadata, Mapping) else 0
+    native = _native_field_request_contract(request)
+    return max(declared, native[1] if native is not None else 0)
+
+
 def assert_request_output_capacity(request: Any, payload: Mapping[str, Any]) -> None:
     """Do not silently reduce a schema-sized action at the final wire boundary."""
-    metadata = getattr(request, "metadata", {})
-    if not isinstance(metadata, Mapping):
-        return
-    required = int(metadata.get("mmm_output_token_floor") or 0)
+    required = request_output_token_floor(request)
     available = int(payload.get("max_tokens") or 0)
     if required > available:
         raise GenerationOutputBudgetError(
@@ -356,6 +395,11 @@ def payload_input_token_estimate(payload: Mapping[str, Any]) -> int:
 
     value = dict(payload)
     value.pop("max_tokens", None)
+    # GBNF is consumed by the decoder, not rendered by the chat template.
+    # Counting its serialized bytes as prompt tokens starves every sufficiently
+    # large grammar even when the actual chat fits comfortably in the slot.
+    # Keep messages, tools and schemas: those may be rendered by the template.
+    value.pop("grammar", None)
     try:
         encoded = json.dumps(
             value,
@@ -451,6 +495,26 @@ def apply_request_generation_budget(
     and internally chosen page ceilings are packing estimates, not decode caps.
     Explicit static profiles retain their requested output cap.
     """
+    native = _native_field_request_contract(request)
+    if native is not None:
+        # An explicitly bounded grammar action is sent through exact live
+        # context accounting by the llama adapter. Do not let an approximate
+        # serialization estimate pre-clamp its decode allowance. Preserve
+        # configured/static ceilings; the live context can only shrink it.
+        ceiling, _floor = native
+        configured = _configured_output_ceiling(config)
+        budget = min(ceiling, configured) if configured is not None else ceiling
+        if not dynamic_output_budget_enabled(config):
+            from .planner_operation import current_output_limit
+            operation_limit = current_output_limit()
+            if operation_limit is not None:
+                budget = min(budget, operation_limit)
+            requested = int(payload.get("max_tokens") or 0)
+            if requested > 0:
+                budget = min(budget, requested)
+        bounded = {**payload, "max_tokens": budget}
+        assert_request_output_capacity(request, bounded)
+        return bounded
     bounded = apply_payload_generation_budget(
         payload, config=config,
         structured_output=getattr(request, "response_format", None) == "json",
@@ -460,27 +524,6 @@ def apply_request_generation_budget(
         ceiling = int(metadata.get("mmm_output_token_ceiling") or 0)
         dynamic = dynamic_output_budget_enabled(config)
         if ceiling > 0 and not dynamic:
-            bounded["max_tokens"] = min(bounded["max_tokens"], ceiling)
-        elif ceiling > 0 and dynamic and metadata.get("mmm_native_java_field") is True:
-            frame = metadata.get("mmm_java_source_frame")
-            if (getattr(request, "response_format", None) != "text"
-                    or getattr(request, "tools", ()) or ()
-                    or not isinstance(frame, Mapping)
-                    or frame.get("kind") != "field"):
-                raise GenerationOutputBudgetError(
-                    "HOST_NATIVE_FIELD_TRANSPORT_CONTRACT_INVALID")
-            limit = frame.get("host_native_field_max_initializer_chars")
-            if type(limit) is not int or limit < 1:
-                raise GenerationOutputBudgetError(
-                    "HOST_NATIVE_FIELD_SIZE_CONTRACT_INVALID")
-            # Same finite proof used by the ModelRouter producer; never trust
-            # arbitrary request metadata to starve a complete Java field.
-            minimum = max(64, (
-                len(str(frame.get("prefix") or ""))
-                + limit + len(str(frame.get("suffix") or ""))) * 6 + 32)
-            if ceiling < minimum:
-                raise GenerationOutputBudgetError(
-                    "HOST_NATIVE_FIELD_DECODE_BUDGET_BELOW_FRAME")
             bounded["max_tokens"] = min(bounded["max_tokens"], ceiling)
         elif (ceiling > 0 and dynamic
               and (metadata.get("role") == "planner"

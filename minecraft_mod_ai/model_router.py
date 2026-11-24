@@ -487,8 +487,8 @@ class ModelRouter:
                 # decoding; the grammar is a syntactic boundary, not gameplay
                 # verification.
                 from .construction_source_repair import validate_generated_java_source
-                reserve = max(64, (
-                    len(prefix) + limit + len(suffix)) * 6 + 32)
+                from .generation_output_budget import native_field_output_contract
+                reserve, floor = native_field_output_contract(source_frame)
                 request = GenerationRequest(
                     messages=fit_messages_to_context(
                         [*messages, {"role": "system", "content": (
@@ -505,6 +505,7 @@ class ModelRouter:
                         "mmm_native_java_field": True,
                         "mmm_java_source_frame": dict(source_frame),
                         "mmm_output_token_ceiling": reserve,
+                        "mmm_output_token_floor": floor,
                         "mmm_strict_source_data": True,
                         "mmm_force_non_thinking": True,
                     },
