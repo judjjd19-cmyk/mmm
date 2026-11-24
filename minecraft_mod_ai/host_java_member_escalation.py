@@ -278,6 +278,10 @@ def validate_complete_source_member(raw: Any, frame: Mapping[str, Any],
     if require_effect and not _executable_effect(
             body, source_connection=bool(frame.get("host_single_source_record"))):
         raise ValueError("JAVA_MEMBER_RECOVERY_EFFECT_REQUIRED")
+    if frame.get("host_source_storage") is not None:
+        from .source_producer_abi import verify_storage_write
+        verify_storage_write(body, frame["host_source_storage"],
+                             frame["host_source_producer_owner"])
     _reject_unverified_source_self_dispatch(body, frame)
     _validate_verified_prerequisite_calls(
         source, frame.get("host_verified_prerequisite_api", ()),

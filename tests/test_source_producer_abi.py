@@ -1,0 +1,193 @@
+"""General producer ABI regression tests; no gameplay-specific labels."""
+import json
+import shutil
+import subprocess
+
+import pytest
+
+from minecraft_mod_ai.source_producer_abi import (
+    compile_storage, plan_source_producer, project_owned_members, reader_expression,
+    storage_field, storage_reader, storage_types, verify_storage_write,
+)
+from minecraft_mod_ai.source_owned_producers import build_source_producer_units
+from minecraft_mod_ai.source_platform_member_units import source_platform_units, verify_source_platform_source
+from minecraft_mod_ai.construction_java_context import scoped_java_member_messages
+
+ATOM = {"method": "produceSourcePart0123456789abcdef0123", "atomic_ref": "records[0]"}
+
+
+def test_type_ids_never_admit_json_object_or_guessed_java_types():
+    types = storage_types([{"type": "object"}, {"type": "java.lang.Object"},
+                           {"type": "example.Item"}])
+    assert "object" not in types and "java.lang.Object" not in types
+    assert "example.Item" in types
+    with pytest.raises(ValueError, match="UNBOUND_TYPE"):
+        compile_storage(ATOM, "list", ("object",), [0])
+    with pytest.raises(ValueError, match="TYPE_SELECTION"):
+        compile_storage(ATOM, "map", types, [0])
+    with pytest.raises(ValueError, match="TYPE_SELECTION"):
+        compile_storage(ATOM, "list", types, [len(types)])
+    with pytest.raises(ValueError, match="TYPE_SELECTION"):
+        compile_storage(ATOM, "list", types, [False])
+
+
+@pytest.mark.parametrize("mode,indices,expected", [
+    ("list", [0], "java.util.List<java.lang.String>"),
+    ("set", [2], "java.util.Set<java.lang.Integer>"),
+    ("map", [0, 2], "java.util.Map<java.lang.String, java.lang.Integer>"),
+])
+def test_storage_declaration_and_read_abi_compile_in_jvm(tmp_path, mode, indices, expected):
+    plan = compile_storage(ATOM, mode, storage_types([]), indices)
+    assert plan["java_type"] == expected
+    assert storage_field(plan)["static"] and storage_field(plan)["final"]
+    assert storage_reader(plan)["return_type"] == expected
+    if not shutil.which("javac") or not shutil.which("java"):
+        pytest.skip("requires JDK")
+    field, reader = plan["field"], plan["reader"]
+    first, second = {
+        "list": ('add("a")', 'add("b")'),
+        "set": ("add(1)", "add(2)"),
+        "map": ('put("a", 1)', 'put("b", 2)'),
+    }[mode]
+    source = f"""
+    public class StorageTest {{
+        private static final {expected} {field} = {plan["initializer"]};
+        public static {expected} {reader}() {{ return {reader_expression(plan)}; }}
+        public static void main(String[] args) {{
+            {field}.{first};
+            var first = {reader}();
+            {field}.{second};
+            if (first.size() != 1 || {reader}().size() != 2)
+                throw new AssertionError();
+            try {{ first.clear(); throw new AssertionError(); }}
+            catch (UnsupportedOperationException expected) {{}}
+        }}
+    }}
+    """
+    path = tmp_path / "StorageTest.java"
+    path.write_text(source, encoding="utf-8")
+    subprocess.run(["javac", str(path)], check=True, capture_output=True, text=True)
+    subprocess.run(["java", "-cp", str(tmp_path), "StorageTest"],
+                   check=True, capture_output=True, text=True)
+
+
+def test_producer_scope_keeps_real_owner_storage_not_lifecycle_methods():
+    members = [
+        {"owner": "Producer", "kind": "method", "name": "run", "signature": "void run()"},
+        {"owner": "Producer", "kind": "field", "name": "values", "signature": "static java.util.List values"},
+        {"owner": "Producer", "kind": "method", "name": "readSourcePartX", "signature": "List readSourcePartX()"},
+        {"owner": "Producer", "kind": "method", "name": "other", "signature": "void other()"},
+        {"owner": "Another", "kind": "field", "name": "values", "signature": "int values"},
+    ]
+    frame = {"kind": "method", "prefix": "void run() {", "suffix": "}",
+             "host_single_source_record": "records[0]", "host_source_producer_owner": "Producer"}
+    task = {"host_signature": "void run()", "declared_member_api": members,
+            "response_source_frame": frame}
+    projected = scoped_java_member_messages(
+        [{"role": "user", "content": json.dumps(task)}], frame)
+    out = json.loads(projected[-1]["content"])
+    assert out["declared_member_api"] == members[:3]
+    assert project_owned_members(members, owner=None, signature="void run()") == members[:1]
+
+
+@pytest.mark.parametrize("body", [
+    "Other.initialize();", "return;",
+    "if (false) { FIELD.add(1); }",
+    "java.util.List FIELD = new java.util.ArrayList(); FIELD.add(1);",
+    "Other.FIELD.add(1);",
+])
+def test_detached_or_unreachable_mutations_cannot_discharge_typed_output(body):
+    plan = compile_storage(ATOM, "list", storage_types([]), [2])
+    field = plan["field"]
+    with pytest.raises(ValueError, match="SOURCE_STORAGE_"):
+        verify_storage_write(body.replace("FIELD", field), plan, "Producer")
+    verify_storage_write(field + ".add(1);", plan, "Producer")
+
+
+def test_storage_planner_has_closed_choices_and_host_owned_names(monkeypatch):
+    import minecraft_mod_ai.runtime_registry_projection as projection
+    monkeypatch.setattr(projection, "_fields", lambda _: [{
+        "type": "example.Token", "ref": "example.Tokens#A",
+        "owner": "example.Tokens", "name": "A", "source_hash": "a" * 64,
+    }])
+    units = source_platform_units([{"record_ref": "resources_and_ui.assets[0]",
+        "record": {"kind": "data", "purpose": "Produce values; publish the result",
+                   "source_requirement_id": "r"}}], side="COMMON")
+    unit = build_source_producer_units(units)[0]
+    class Router:
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            payload = json.loads(messages[-1]["content"])
+            if "mode" in parameters["properties"]:
+                return {"mode": "list" if payload["source_atom"]["atomic_ref"].endswith("#part0")
+                        else "native_operation"}
+            if "population" in parameters["properties"]:
+                return {"population": "registered_values"}
+            if "count" in parameters["properties"]:
+                return {"count": 1}
+            if "index" in parameters["properties"]:
+                return {"index": 0}
+            types = dict(payload["available_types"])
+            return {"type_index": next(i for i, t in types.items() if t == "example.Token")}
+    parts = plan_source_producer(Router(), unit, [])
+    assert len(parts["fields"]) == 1
+    assert parts["fields"][0]["type"] == "java.util.List<example.Token>"
+    assert len(parts["methods"]) == 3
+    assert parts["methods"][0]["host_storage_write"]["field"] == parts["fields"][0]["name"]
+    assert all(p["static"] for p in parts["methods"])
+    plan = parts["methods"][0]["host_storage_write"]
+    assert plan["registered_writes"] == [plan["field"] + ".add(example.Tokens.A);"]
+
+
+def test_storage_proof_rejects_detached_read_and_accepts_connected_later_effect():
+    from minecraft_mod_ai.source_owned_producers import source_producer_owner
+    records = [{"record_ref": "resources_and_ui.assets[0]",
+        "record": {"kind": "data", "purpose": "Produce values; publish the result",
+                   "source_requirement_id": "r"}}]
+    units = source_platform_units(records, side="COMMON")
+    support = build_source_producer_units(units)[0]
+    owner = source_producer_owner(records[0]["record_ref"], records[0]["record"])
+    first, second = support["host_source_producer"]["atoms"]
+    plan = compile_storage(first, "list", storage_types([]), [2])
+    field, reader = plan["field"], plan["reader"]
+    links = "\n".join(
+        "private void " + u["name"] + "() { " + owner + "." +
+        u["host_source_producer_link"]["method"] + "(); }" for u in units)
+    init = " ".join("this." + u["name"] + "();" for u in units)
+    spec = {"side": "COMMON", "bindings": {"request_feature_entrypoint": True,
+        "class_name": "Generic", "source_platform_records_json": json.dumps(records)}}
+    def source(effect):
+        return f"""
+        public class Generic {{
+            public void onInitialize() {{ {init} }}
+            {links}
+            private static class {owner} {{
+                private static final {plan["java_type"]} {field} = {plan["initializer"]};
+                private static void {first["method"]}() {{ {field}.add(1); }}
+                public static {plan["java_type"]} {reader}() {{ return {reader_expression(plan)}; }}
+                private static void {second["method"]}() {{ {effect} }}
+            }}
+        }}
+        """
+    with pytest.raises(ValueError, match="SOURCE_STORAGE_CONSUMER_UNCONNECTED"):
+        verify_source_platform_source(source('ExternalSource.put("ignored", 1);'), spec)
+    proof = verify_source_platform_source(source('ExternalSource.put("values", ' +
+                                      owner + "." + reader + "());"), spec)
+    assert len(proof["records"]) == 2 and proof["runtime_verified"] is False
+
+
+def test_registered_population_uses_only_bound_refs_and_types():
+    from minecraft_mod_ai.source_producer_abi import (
+        registered_population_candidates, compile_registered_population,
+    )
+    fields = [{"type": "example.Token", "ref": "example.Tokens#" + name,
+               "owner": "example.Tokens", "name": name, "source_hash": "a" * 64}
+              for name in ("A", "B")]
+    types = storage_types(fields)
+    plan = compile_storage(ATOM, "list", types, [types.index("example.Token")])
+    candidates = registered_population_candidates(plan, fields)
+    assert compile_registered_population(plan, candidates, [[1], [0]]) == [
+        plan["field"] + ".add(example.Tokens.B);", plan["field"] + ".add(example.Tokens.A);"]
+    with pytest.raises(ValueError, match="KEY_DUPLICATE"):
+        compile_registered_population(plan, candidates, [[0], [0]])
+    with pytest.raises(ValueError, match="SELECTION_INVALID"):
+        compile_registered_population(plan, candidates, [[2]])

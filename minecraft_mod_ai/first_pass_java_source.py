@@ -1343,26 +1343,13 @@ def compose_first_pass_java(
                      "type_parameters": ", ".join(event_callback.get("type_parameters") or []),
                      "parameters": names, "throws": list(event_callback.get("throws") or []),
                      "annotations": []}
+        elif host_mode and unit.get("host_source_producer"):
+            from .source_producer_abi import plan_source_producer
+            parts = plan_source_producer(
+                router, unit, (construction_context or {}).get(
+                    "host_verified_prerequisite_api") or ())
         else:
             member_schema = metadata_schema(kind, member_name)
-            if host_mode and unit.get("host_source_producer"):
-                # A source producer is an actual separate Java owner, not a
-                # rebranded no-argument link method. The host fixes identity,
-                # static lifecycle and required source-span methods. The model
-                # may design bounded typed fields/helpers inside the owner.
-                member_schema["properties"]["superclass"] = {
-                    "type": "string", "const": "",
-                }
-                member_schema["properties"]["interfaces"]["maxItems"] = 0
-                member_schema["properties"]["fields"]["maxItems"] = 8
-                member_schema["properties"]["constructors"]["maxItems"] = 0
-                # Source producer operations are declared by the HOST from
-                # the approved atomic source graph. Asking the model for a
-                # second list of methods causes ABI collisions and hundreds
-                # of unnecessary per-field schema calls. The model still
-                # authors each host-declared method BODY in its later,
-                # separately verified implementation stage.
-                member_schema["properties"]["methods"]["maxItems"] = 0
             if host_mode and unit.get("host_handler_behavior"):
                 # Runtime effect handlers are commands. The host, not the 9B
                 # model, decides their result type. Parameter names/types remain
@@ -1375,9 +1362,6 @@ def compose_first_pass_java(
                 schema=member_schema,
                 page_structure=nested_type,
             ))
-        if host_mode and unit.get("host_source_producer"):
-            from .source_owned_producers import bind_source_producer_declaration
-            parts = bind_source_producer_declaration(unit, parts)
         parts = canonicalize_field_type_metadata(kind, member_name, parts)
         validate_declaration_metadata(kind, member_name, parts, owner=class_name)
         declarations.append((unit, parts))
@@ -1441,6 +1425,20 @@ def compose_first_pass_java(
         unit_event = next((entry.get("verified_event_callback")
                            for entry in units if entry["name"] == name), None)
         producer_atom = source_producer_methods.get((owner, name))
+        if host_mode and parts.get("host_storage_plan"):
+            from .construction_source_repair import validate_generated_java_source
+            source = frame["prefix"] + parts["host_storage_plan"]["initializer"] + frame["suffix"]
+            parts["source"] = validate_generated_java_source(
+                source, frame, frame["prefix"], frame["suffix"])
+            return
+        if host_mode and parts.get("host_storage_reader"):
+            from .source_producer_abi import reader_expression
+            from .construction_source_repair import validate_generated_java_source
+            source = (frame["prefix"] + "return "
+                      + reader_expression(parts["host_storage_reader"]) + ";" + frame["suffix"])
+            parts["source"] = validate_generated_java_source(
+                source, frame, frame["prefix"], frame["suffix"])
+            return
         if host_mode and producer_atom is not None:
             # Author the REAL source producer within its declared owner. This
             # is independently syntax/effect/API-validated before the host
@@ -1451,6 +1449,23 @@ def compose_first_pass_java(
             from .construction_java_context import scoped_java_member_messages
             frame["host_single_source_record"] = producer_atom["atomic_ref"]
             frame["host_source_record_payload"] = dict(producer_atom["record"])
+            frame["host_source_producer_owner"] = owner
+            if parts.get("host_storage_write"):
+                frame["host_source_storage"] = parts["host_storage_write"]
+                if parts["host_storage_write"].get("registered_writes"):
+                    from .source_producer_abi import compile_registered_population, verify_storage_write
+                    from .construction_source_repair import validate_generated_java_source
+                    plan = parts["host_storage_write"]
+                    statements = compile_registered_population(
+                        plan, plan["registered_inputs"], plan["registered_population"])
+                    if statements != plan["registered_writes"]:
+                        raise ValueError("SOURCE_STORAGE_REGISTERED_WRITE_DRIFT")
+                    body = "\n".join(statements)
+                    verify_storage_write(body, plan, owner)
+                    parts["source"] = validate_generated_java_source(
+                        frame["prefix"] + body + frame["suffix"], frame,
+                        frame["prefix"], frame["suffix"])
+                    return
             native_apis = inspected_source_record_apis(
                 producer_atom["record"],
                 (construction_context or {}).get("symbols") or {},
@@ -1468,6 +1483,7 @@ def compose_first_pass_java(
                 "source_platform_record": producer_atom["record"],
                 "source_platform_record_ref": producer_atom["atomic_ref"],
                 "source_platform_producer_owner": owner,
+                "source_storage_contract": frame.get("host_source_storage"),
                 "host_signature": declaration_header(kind, name, parts),
                 "declared_member_api": signature_index,
                 "response_source_frame": frame,
