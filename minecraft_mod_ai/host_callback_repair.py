@@ -48,6 +48,11 @@ def repair_callback_body(router, *, raw, node, original, frame, diagnostic,
                 "do not replace it with an AI-authored stub; " + diagnostic)
             error.failed_source = original
             raise error
+        if name == "matchesBehavior" + suffix and (
+                "this.__mmmSampleHistory" + suffix in original):
+            raise ValueError(
+                "JAVA_HOST_OWNED_VALUE_TRANSITION: compiler rejected "
+                "host-owned comparison; do not replace it with an AI predicate")
         if name in {"matchesBehavior" + suffix, "applyBehavior" + suffix}:
             selected = behavior
             break
