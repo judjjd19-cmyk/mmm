@@ -1,0 +1,355 @@
+"""Compile new source-owned cyclic registry projections from real Java inputs.
+
+The target game cannot have a getter for every newly requested mod feature.
+A projection is neither a guessed native getter nor an immutable substitute
+for live state: the clock is inspected, the members already exist in accepted
+prerequisite Java, and the host compiles the finite policy into a live read.
+Unspecified policy choices are new design, not verified gameplay observations.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from collections.abc import Mapping, Sequence
+from pathlib import PurePosixPath
+
+_CONTRACT = "mmm/clock-indexed-registry-projection-v1"
+_FQCN = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)+")
+_IDENT = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*")
+_MAX_FIELDS = 128
+
+
+def _digest(value):
+    return hashlib.sha256(json.dumps(
+        value, sort_keys=True, ensure_ascii=False, allow_nan=False,
+        separators=(",", ":"),
+    ).encode("utf-8")).hexdigest()
+
+
+def _registry_records(behavior, source_name, source_records):
+    from .host_rule_provenance import observation_words
+    generic = {"available", "list", "set", "map", "registry", "registries",
+               "data", "table", "collection", "values", "value", "entries",
+               "entry", "items", "item", "contents", "content"}
+    def domain(value):
+        return {word.rstrip("s") for word in observation_words(value)
+                if word not in generic and len(word) > 2}
+    wanted = domain(source_name)
+    if not wanted:
+        return []
+    records = {}
+    for entry in source_records:
+        if not isinstance(entry, Mapping):
+            continue
+        ref, record = entry.get("record_ref"), entry.get("record")
+        if (not isinstance(ref, str)
+                or not re.fullmatch(r"resources_and_ui\.registries\[\d+\]", ref)
+                or not isinstance(record, Mapping)
+                or record.get("source_requirement_id") != behavior.get("requirement_id")
+                or not wanted & domain(str(record.get("purpose") or "") + " "
+                                       + str(record.get("kind") or ""))):
+            continue
+        row = {"record_ref": ref, "record": dict(record)}
+        if ref in records and records[ref] != row:
+            raise ValueError("CLOCK_REGISTRY_SOURCE_RECORD_DRIFT")
+        records[ref] = row
+    return [records[ref] for ref in sorted(records)]
+
+
+def _fields(declarations):
+    from .host_prerequisite_api import inspected_prerequisite_symbols
+    trusted = [
+        row for row in declarations if isinstance(row, Mapping)
+        and row.get("authority") == "materialized_prerequisite_declarations"
+        and isinstance(row.get("path"), str)
+        and row["path"].startswith("src/main/java/")
+        and row["path"].endswith(".java")
+        and ".." not in PurePosixPath(row["path"]).parts
+        and isinstance(row.get("source_sha256"), str)
+        and re.fullmatch(r"[0-9a-f]{64}", row["source_sha256"])
+    ]
+    symbols = inspected_prerequisite_symbols(trusted)
+    result = []
+    for ref, row in sorted(symbols.items()):
+        if (not isinstance(row, Mapping)
+                or row.get("kind") != "FIELD"
+                or row.get("provenance") != "materialized_prerequisite_declaration"
+                or row.get("static") is not True
+                or row.get("final") is not True
+                or not int(row.get("access") or 0) & 1):
+            continue
+        owner, name, kind = row.get("owner"), row.get("name"), row.get("return_type")
+        cls = symbols.get(owner, {})
+        if (not isinstance(owner, str) or not _FQCN.fullmatch(owner)
+                or not isinstance(name, str) or not _IDENT.fullmatch(name)
+                or not isinstance(kind, str) or not _FQCN.fullmatch(kind)
+                or kind.startswith(("java.", "javax."))
+                or cls.get("kind") != "CLASS"
+                or cls.get("provenance") != "materialized_prerequisite_declaration"
+                or not isinstance(cls.get("source_hash"), str)):
+            continue
+        result.append({"ref": ref, "owner": owner, "name": name,
+                       "type": kind, "source_hash": cls["source_hash"]})
+    return result
+
+
+def _clock(callback_params, symbols, inspected_planner=None):
+    from .runtime_source_graph import unique_inspected_runtime_read
+    from .runtime_source_scheduler import _inspected_chain_candidates
+    clock = unique_inspected_runtime_read("game_time", callback_params, symbols, "long")
+    if clock is None:
+        options = _inspected_chain_candidates(
+            "game_time", callback_params, symbols, "long",
+            inspected_planner=inspected_planner)
+        if len(options) == 1:
+            clock = options[0]
+    if not isinstance(clock, Mapping) or clock.get("java_type") != "long":
+        return None
+    refs = list(clock.get("source_symbol_refs") or [clock.get("source_symbol_ref")])
+    expression = clock.get("expression")
+    if (not refs or any(not isinstance(ref, str) or ref not in symbols for ref in refs)
+            or not isinstance(expression, str)
+            or not re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*\(\))+", expression)):
+        return None
+    return {"expression": expression, "refs": sorted(set(refs)), "java_type": "long"}
+
+
+def _lower(fact):
+    if (not isinstance(fact, Mapping) or fact.get("schema") != _CONTRACT
+            or fact.get("runtime_verified") is not False):
+        raise ValueError("CLOCK_REGISTRY_RECEIPT_INVALID")
+    fields, masks = fact["fields"], fact["masks"]
+    phases, ticks = fact["phase_count"], fact["ticks_per_phase"]
+    if (type(phases) is not int or not 2 <= phases <= 8
+            or type(ticks) is not int or not 1 <= ticks <= 2147483647
+            or not isinstance(fields, list) or not 1 <= len(fields) <= _MAX_FIELDS
+            or not isinstance(masks, list) or len(fields) != len(masks)
+            or any(type(mask) is not int or not 0 <= mask < (1 << phases)
+                   for mask in masks)):
+        raise ValueError("CLOCK_REGISTRY_POLICY_INVALID")
+    if (len({field["ref"] for field in fields}) != len(fields)
+            or len({field["type"] for field in fields}) != 1):
+        raise ValueError("CLOCK_REGISTRY_FIELD_ABI_CONFLICT")
+    for field in fields:
+        if (not _FQCN.fullmatch(field["owner"])
+                or not _IDENT.fullmatch(field["name"])
+                or field["ref"] != "materialized:" + field["owner"] + "#" + field["name"]):
+            raise ValueError("CLOCK_REGISTRY_FIELD_IDENTITY_INVALID")
+    groups = [
+        [field for field, mask in zip(fields, masks) if mask & (1 << phase)]
+        for phase in range(phases)
+    ]
+    if any(not group for group in groups):
+        raise ValueError("CLOCK_REGISTRY_EMPTY_PHASE")
+    if len({tuple(field["ref"] for field in group) for group in groups}) < 2:
+        raise ValueError("CLOCK_REGISTRY_NOT_A_CHANGING_VALUE")
+    clock = fact["clock"]
+    if (clock.get("java_type") != "long" or not clock.get("refs")
+            or not re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*\(\))+", clock["expression"])):
+        raise ValueError("CLOCK_REGISTRY_LIVE_CLOCK_INVALID")
+    # The value is selected on each actual callback invocation, not cached as
+    # a fixed list and not derived from wall-clock time. FloorMod handles
+    # negative game time, and the host bounds the cycle before emitting Java.
+    kind = fact["result_type"]
+    if kind not in {"java.util.List", "java.util.Set"}:
+        raise ValueError("CLOCK_REGISTRY_RESULT_TYPE_INVALID")
+    groups_java = [kind + ".of(" + ", ".join(
+        field["owner"] + "." + field["name"] for field in group) + ")"
+        for group in groups]
+    expression = ("java.util.List.of(" + ", ".join(groups_java)
+                  + ").get((int) (java.lang.Math.floorMod("
+                  + clock["expression"] + ", " + str(phases * ticks)
+                  + "L) / " + str(ticks) + "L))")
+    return {
+        "java_type": kind, "expression": expression,
+        "provenance": "host_authored_checked_source_unverified",
+        "source_symbol_refs": sorted(set(clock["refs"]) | {
+            field["ref"] for group in groups for field in group
+        }),
+        "key_types": {}, "item_types": [fields[0]["type"]],
+        "clock_registry_projection": dict(fact),
+        "clock_registry_projection_sha256": _digest(fact),
+        "runtime_verified": False,
+    }
+
+
+def _decision(delegate, schema, context, name):
+    from .fixed_template_generation import _validate_native_arguments
+    return _validate_native_arguments(delegate.generate_structured_data(
+        "coder", [{"role": "system", "content": (
+            "Author one bounded decision for a new source-owned registry "
+            "projection. All reference IDs are host-owned, not proposed "
+            "Java names. Choose not applicable if the original value is not "
+            "a periodic collection selected by game time. Do not replace "
+            "live mutable storage or invent registry entries. Unspecified "
+            "cycle lengths and memberships are new unverified design choices.")},
+            {"role": "user", "content": json.dumps(context, ensure_ascii=False,
+                                                  sort_keys=True)}],
+        data_name=name, parameters=schema,
+    ), schema)
+
+
+def _schema(properties):
+    return {"type": "object", "properties": properties,
+            "required": list(properties), "additionalProperties": False}
+
+
+def _int(low, high):
+    return {"type": "integer", "minimum": low, "maximum": high}
+
+
+def try_clock_registry_projection(
+    router, *, graph, behavior, callback_params, symbols, source_records,
+    materialized_prerequisite_api, inspected_planner=None,
+):
+    """Return a live typed collection plan, or None when this route is inapplicable."""
+    from .construction_behavior_state import _runtime_owned_state_reference
+    from .runtime_source_authority import original_source_mutates_named_value
+    name = graph.get("source_name")
+    binding = graph.get("binding")
+    requested = graph.get("required_java_type")
+    if (not isinstance(behavior, Mapping) or not isinstance(name, str)
+            or requested not in (None, "java.util.List", "java.util.Set")
+            or name not in (behavior.get("runtime_state_reads") or ())
+            or name in (behavior.get("runtime_state_writes") or ())
+            or _runtime_owned_state_reference(name)
+            or original_source_mutates_named_value(behavior, name)
+            or not behavior.get("source_quote")
+            or (binding is not None and (
+                not isinstance(binding, Mapping)
+                or binding.get("semantic_status") != "host_classified_unbound_read"
+                or binding.get("original_name") != name
+                or binding.get("verified_symbol_ref")))):
+        return None
+    registries = _registry_records(behavior, name, source_records)
+    if not registries:
+        return None
+    clock = _clock(callback_params, symbols, inspected_planner)
+    if clock is None:
+        return None
+    all_fields = _fields(materialized_prerequisite_api)
+    types = sorted({row["type"] for row in all_fields
+                    if 2 <= sum(1 for other in all_fields if other["type"] == row["type"]) <= _MAX_FIELDS})
+    if not types:
+        return None
+    evidence = {
+        "source_name": name,
+        "original_requirement_id": behavior.get("requirement_id"),
+        "original_source_quote": behavior["source_quote"],
+        "behavior_intent": behavior.get("intent"),
+        "behavior_trigger": behavior.get("trigger"),
+        "behavior_effects": behavior.get("effects"),
+        "registry_records": registries,
+        "real_clock": clock,
+        "available_registry_element_types": types,
+        "registered_fields": all_fields,
+        "required_type": requested,
+    }
+    ident = _digest(evidence)[:20]
+    # A transaction is journaled only after the complete selected policy
+    # lowers successfully. Partially authored masks must never become durable.
+    select_schema = _schema({
+        "registry_index": _int(0, len(registries)-1),
+        "element_type_index": _int(0, len(types)-1),
+        "format": {"type": "string", "enum": ["not_applicable", "clock_indexed_list", "clock_indexed_set"]},
+    })
+
+    def materialize(policy):
+        if policy is None:
+            return None
+        if not isinstance(policy, Mapping) or set(policy) != {
+                "selection", "phase_count", "ticks_per_phase", "masks"}:
+            raise ValueError("CLOCK_REGISTRY_POLICY_SHAPE_INVALID")
+        from .fixed_template_generation import _validate_native_arguments
+        selected = _validate_native_arguments(policy["selection"], select_schema)
+        if selected["format"] == "not_applicable":
+            raise ValueError("CLOCK_REGISTRY_POLICY_FORMAT_INVALID")
+        kind = ("java.util.List" if selected["format"] == "clock_indexed_list"
+                else "java.util.Set")
+        if requested not in (None, kind):
+            raise ValueError("CLOCK_REGISTRY_REQUESTED_TYPE_DRIFT")
+        fields = [row for row in all_fields
+                  if row["type"] == types[selected["element_type_index"]]]
+        fact = {
+            "schema": _CONTRACT,
+            "original_requirement_id": behavior.get("requirement_id"),
+            "source_name": name,
+            "registry": registries[selected["registry_index"]],
+            "source_quote": behavior["source_quote"],
+            "fields": fields, "clock": clock, "result_type": kind,
+            "phase_count": policy["phase_count"],
+            "ticks_per_phase": policy["ticks_per_phase"],
+            "masks": policy["masks"],
+            "runtime_verified": False,
+        }
+        return _lower(fact)
+
+    def infer(delegate):
+        selected = _decision(delegate, select_schema, evidence, "registry_projection_kind_" + ident)
+        if selected["format"] == "not_applicable":
+            return None, None
+        timing_schema = _schema({"phase_count": _int(2, 8),
+                                 "ticks_per_phase": _int(1, 2147483647)})
+        fields = [row for row in all_fields
+                  if row["type"] == types[selected["element_type_index"]]]
+        context = {**evidence, "selected_registry": registries[selected["registry_index"]],
+                   "selected_fields": fields, "selected_format": selected["format"]}
+        timing = _decision(delegate, timing_schema, context,
+                           "registry_projection_timing_" + ident)
+        phases = timing["phase_count"]
+        masks = []
+        for offset in range(0, len(fields), 3):
+            page = fields[offset:offset+3]
+            page_schema = _schema({
+                "mask_" + str(i): _int(0, (1 << phases)-1)
+                for i in range(len(page))
+            })
+            result = _decision(delegate, page_schema, {
+                **context, **timing,
+                "membership_page": page, "accepted_masks": masks,
+                "mask_contract": (
+                    "Each bit denotes membership in that zero-based phase. "
+                    "Zero excludes an unrelated field. Each phase needs real "
+                    "members and the resulting collection must vary over the cycle."
+                ),
+            }, "registry_projection_members_" + ident + "_" + str(offset))
+            masks.extend(result["mask_" + str(i)] for i in range(len(page)))
+        policy = {"selection": selected, **timing, "masks": masks}
+        return policy, materialize(policy)
+
+    from .construction_journal import JournaledConstructionRouter
+    from .source_owner_inference_cache import infer_shared_source_owner
+    def author():
+        if isinstance(router, JournaledConstructionRouter):
+            return router.generate_validated_structured_data(
+                "coder", [{"role": "user", "content": json.dumps(evidence, sort_keys=True, ensure_ascii=False)}],
+                data_name="registry_projection_complete_" + ident,
+                parameters=select_schema, validate=materialize, infer=infer)
+        return infer(router)[1]
+    return infer_shared_source_owner(router, _CONTRACT, ident, author)
+
+
+def verify_clock_registry_projection(plan, *, graph, behavior=None,
+                                     callback_params=None, symbols=None,
+                                     source_records=None, materialized_prerequisite_api=None,
+                                     inspected_planner=None):
+    """Recompile the actual policy; on replay verify the input Java inventory too."""
+    fact = plan.get("clock_registry_projection")
+    if (not isinstance(fact, Mapping)
+            or fact.get("source_name") != graph.get("source_name")
+            or fact.get("original_requirement_id") != graph.get("source_requirement_id")
+            or fact.get("source_quote") != graph.get("original_source_quote")
+            or fact.get("registry", {}).get("record_ref") not in graph.get("available_source_record_refs", ())):
+        raise ValueError("CLOCK_REGISTRY_SOURCE_OWNER_DRIFT")
+    expected = _lower(fact)
+    if any(plan.get(key) != value for key, value in expected.items()):
+        raise ValueError("CLOCK_REGISTRY_EXPRESSION_OR_POLICY_DRIFT")
+    if behavior is not None:
+        if fact["registry"] not in _registry_records(behavior, fact["source_name"], source_records or ()):
+            raise ValueError("CLOCK_REGISTRY_SOURCE_RECORD_DRIFT")
+        current = _fields(materialized_prerequisite_api or ())
+        if fact["fields"] != [row for row in current if row["type"] == fact["fields"][0]["type"]]:
+            raise ValueError("CLOCK_REGISTRY_MATERIALIZED_FIELD_DRIFT")
+        if fact["clock"] != _clock(callback_params or (), symbols or {}, inspected_planner):
+            raise ValueError("CLOCK_REGISTRY_LIVE_CLOCK_DRIFT")

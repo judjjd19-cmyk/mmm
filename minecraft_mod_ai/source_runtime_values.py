@@ -765,6 +765,17 @@ def plan_runtime_value(
                 )
                 verify_runtime_source_execution_receipt(
                     prior_plan, behavior_id=behavior_id, source_name=source_name)
+                if prior_plan.get("clock_registry_projection") is not None:
+                    from .runtime_registry_projection import verify_clock_registry_projection
+                    old_graph = prior_plan["source_work_receipt"]["graph"]
+                    verify_clock_registry_projection(
+                        prior_plan, graph=old_graph, behavior=behavior,
+                        callback_params=callback_params, symbols=symbols,
+                        source_records=source_records,
+                        materialized_prerequisite_api=materialized_prerequisite_api,
+                        inspected_planner=inspected_planner)
+                    if compiler_diagnostic:
+                        raise ValueError("CLOCK_REGISTRY_HOST_COMPILER_REPAIR_REQUIRED")
                 if not compiler_diagnostic:
                     return dict(prior_plan)
                 if not allow_source_authoring:

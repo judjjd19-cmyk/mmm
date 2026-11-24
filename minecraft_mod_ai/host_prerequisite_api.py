@@ -302,6 +302,7 @@ def inspected_prerequisite_symbols(declarations: list[dict]) -> dict:
                                 "kind": "FIELD", "owner": owner, "name": name,
                                 "return_type": return_type, "access": access,
                                 "static": static,
+                                "final": bool(re.search(r"\bfinal\b", modifiers_text)),
                                 "provenance": "materialized_prerequisite_declaration",
                             }
                     else:
