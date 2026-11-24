@@ -77,6 +77,7 @@ def _fields(declarations):
                 or row.get("provenance") != "materialized_prerequisite_declaration"
                 or row.get("static") is not True
                 or row.get("final") is not True
+                or row.get("registered") is not True
                 or not int(row.get("access") or 0) & 1):
             continue
         owner, name, kind = row.get("owner"), row.get("name"), row.get("return_type")
@@ -154,9 +155,13 @@ def _lower(fact):
     kind = fact["result_type"]
     if kind not in {"java.util.List", "java.util.Set"}:
         raise ValueError("CLOCK_REGISTRY_RESULT_TYPE_INVALID")
-    groups_java = [kind + ".of(" + ", ".join(
+    # List.of is appropriate for registered object values. Set.copyOf also
+    # tolerates aliases of the same registered object, unlike Set.of.
+    groups_java = ["java.util.List.of(" + ", ".join(
         field["owner"] + "." + field["name"] for field in group) + ")"
         for group in groups]
+    if kind == "java.util.Set":
+        groups_java = ["java.util.Set.copyOf(" + group + ")" for group in groups]
     expression = ("java.util.List.of(" + ", ".join(groups_java)
                   + ").get((int) (java.lang.Math.floorMod("
                   + clock["expression"] + ", " + str(phases * ticks)
@@ -229,10 +234,12 @@ def try_clock_registry_projection(
     if clock is None:
         return None
     all_fields = _fields(materialized_prerequisite_api)
-    types = sorted({row["type"] for row in all_fields
-                    if 2 <= sum(1 for other in all_fields if other["type"] == row["type"]) <= _MAX_FIELDS})
+    from collections import Counter
+    counts = Counter(row["type"] for row in all_fields)
+    types = sorted(kind for kind, count in counts.items() if 2 <= count <= _MAX_FIELDS)
     if not types:
         return None
+    all_fields = [row for row in all_fields if row["type"] in types]
     evidence = {
         "source_name": name,
         "original_requirement_id": behavior.get("requirement_id"),
@@ -252,7 +259,12 @@ def try_clock_registry_projection(
     select_schema = _schema({
         "registry_index": _int(0, len(registries)-1),
         "element_type_index": _int(0, len(types)-1),
-        "format": {"type": "string", "enum": ["not_applicable", "clock_indexed_list", "clock_indexed_set"]},
+        "format": {"type": "string", "enum": ["not_applicable"] + [
+            label for label, kind in (
+                ("clock_indexed_list", "java.util.List"),
+                ("clock_indexed_set", "java.util.Set"),
+            ) if requested in (None, kind)
+        ]},
     })
 
     def materialize(policy):
