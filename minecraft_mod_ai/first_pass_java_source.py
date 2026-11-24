@@ -883,6 +883,7 @@ def compose_first_pass_java(
     callback_values = {}
     value_producers = {}
     clock_histories = {}
+    value_histories = {}
     bound_cycle_time_by_behavior = {}
     for index, item in enumerate(plan["units"], 1):
         unit = dict(item)
@@ -1106,6 +1107,8 @@ def compose_first_pass_java(
                             "producer_value_ref": slot["task_id"],
                             "key_types": producer.get("key_types", {}),
                             "item_types": producer.get("item_types", []),
+                            **({"snapshot_kind": producer["snapshot_kind"]}
+                               if producer.get("snapshot_kind") else {}),
                             **({"source_contract": producer["source_contract"]}
                                if producer.get("source_contract") else {}),
                             **({"sampled_clock_for": slot["sampled_clock_for"]}
@@ -1126,6 +1129,15 @@ def compose_first_pass_java(
                         })
                 from .host_tick_activation import select_sampled_activation
                 sampling = select_sampled_activation(router, row, event, runtime_inputs)
+                from .sampled_value_transition import (
+                    history_field_name, resolve_activation,
+                )
+                transition = resolve_activation(sampling, event, runtime_inputs)
+                if transition is not None:
+                    value_histories[behavior_id] = {
+                        **transition,
+                        "field": history_field_name(condition.removeprefix("matchesBehavior")),
+                    }
                 if sampling in {"on_rising_edge", "once_per_sample_value"}:
                     clock_histories[behavior_id] = (
                         "activeCondition" + condition.removeprefix("matchesBehavior"),
@@ -1137,7 +1149,9 @@ def compose_first_pass_java(
                                 + str(row.get("trigger") or row["intent"])
                                 + ". Return boolean; perform no gameplay effects or state mutations.",
                      "host_condition_behavior": behavior_id, "verified_event_callback": event,
-                     "host_runtime_inputs": runtime_inputs},
+                     "host_runtime_inputs": runtime_inputs,
+                     **({"host_value_transition": value_histories[behavior_id]}
+                        if transition is not None else {})},
                     {"kind": "method", "name": effect,
                      "purpose": "Apply only these effects after all source observations "
                                 "and the host's trigger predicate passed: "
@@ -1531,8 +1545,15 @@ def compose_first_pass_java(
             inputs.extend(source_names)
             arguments = ", ".join(inputs)
             setup = setup + "\n".join(source_calls) + ("\n" if source_calls else "")
+            transition = value_histories.get(host_unit["host_handler_behavior"])
             history = clock_histories.get(host_unit["host_handler_behavior"])
-            if history:
+            if transition is not None:
+                from .sampled_value_transition import render_value_dispatch
+                statement = render_value_dispatch(
+                    transition, field=transition["field"], owner=inputs[0],
+                    condition=condition, effect=effect, arguments=arguments,
+                )
+            elif history:
                 field, _, sampling = history
                 world = inputs[0]
                 active = f"this.{condition}({arguments})"
@@ -1560,6 +1581,17 @@ def compose_first_pass_java(
                     condition, effect, arguments, results,
                 )
             parts["source"] = frame["prefix"] + setup + statement + frame["suffix"]
+            return
+        if (host_mode and host_unit.get("host_value_transition")
+                and not host_unit["host_value_transition"]["guarded"]):
+            from .construction_source_repair import validate_generated_java_source
+            from .sampled_value_transition import render_value_predicate
+            transition = host_unit["host_value_transition"]
+            source = frame["prefix"] + render_value_predicate(
+                transition, field=transition["field"],
+                owner=parts["parameters"][0]["name"]) + frame["suffix"]
+            parts["source"] = validate_generated_java_source(
+                source, frame, frame["prefix"], frame["suffix"])
             return
         if host_mode and host_unit.get("host_value_plan"):
             from .construction_source_repair import validate_generated_java_source
@@ -1644,6 +1676,7 @@ def compose_first_pass_java(
             ), None),
             "current_unit_purpose": purpose,
             "bound_runtime_values": runtime_inputs,
+            "host_value_transition": selected_host_unit.get("host_value_transition"),
             "assigned_behavior": owned_behavior,
             "source_platform_record": scoped_source_record,
             "source_platform_record_ref": (
@@ -1835,6 +1868,10 @@ def compose_first_pass_java(
         else:
             finished.append(f"private final java.util.Set<{world_type}> {name} = "
                             "java.util.Collections.newSetFromMap(new java.util.WeakHashMap<>());")
+    from .sampled_value_transition import render_history_field
+    for transition in value_histories.values():
+        finished.append(render_history_field(
+            transition["field"], transition["owner_type"]))
     if callback_values or value_producers:
         from .host_source_callback_values import verify_callback_value_uses
         for behavior in behaviors:
