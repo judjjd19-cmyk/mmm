@@ -314,10 +314,11 @@ def connected_runtime_source_aliases(raw, outer_body, invoked):
                 owners.append(handler_name)
         if not owners:
             raise ValueError("SOURCE_RUNTIME_REUSE_CONSUMER_UNCONNECTED: " + name)
-        for alias in chain:
+        for i, alias in enumerate(chain):
             if alias in outputs:
                 raise ValueError("SOURCE_RUNTIME_REUSE_ALIAS_MULTIPLE_OWNERS")
-            outputs[alias] = {"producer_method": name, "callback_methods": sorted(owners)}
+            outputs[alias] = {"producer_method": name, "callback_methods": sorted(owners),
+                              "next_method": chain[i + 1] if i + 1 < len(chain) else None}
     return outputs
 
 
@@ -361,6 +362,7 @@ def verify_runtime_binding_manifest(units, reused, manifest, plans):
                 or entry.get("projection_sha256") != plan.get("clock_registry_projection_sha256")
                 or entry.get("producer") != plan.get("name")
                 or reused[name]["producer_method"] != plan.get("name")
+                or reused[name]["next_method"] != entry.get("next_method")
                 or reused[name]["callback_methods"] != [
                     "handleBehavior" + hashlib.sha256(owner.encode()).hexdigest()[:20]]):
             raise ValueError("SOURCE_RUNTIME_REUSE_MANIFEST_PROVENANCE_DRIFT")
