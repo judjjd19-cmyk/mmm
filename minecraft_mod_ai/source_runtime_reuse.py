@@ -4,7 +4,7 @@ A source value is not a lifecycle command. A value obligation may bind an
 already scheduled producer with the same original requirement. Its canonical
 link method then returns the real value and is invoked in the real callback
 chain; no empty initializer, duplicate store, or guessed Java API is emitted.
-The model selects identity only. The host owns every type and argument.
+Only an explicit, source-owned value port can discharge its own atom.
 """
 from __future__ import annotations
 
@@ -21,12 +21,11 @@ _HANDLER = re.compile(r"handleBehavior[a-f0-9]{20}")
 def select_source_runtime_bindings(router, units, runtime_slots, events):
     """Offer already verified live outputs, never a fabricated candidate.
 
-    Scope to the exact original requirement; cross-record reuse is an
-    explicit semantic decision, not equality of words or names. Other
-    obligations remain separately required and may not be auto-satisfied.
+    Scope to the exact declared value-only source port. No model choice
+    can discharge an unrelated or compound obligation.
     """
     from .first_pass_java_declarations import callback_parameter_metadata
-    from .fixed_template_generation import _validate_native_arguments
+    from .producer_port_graph import exact_value_port
     from .runtime_source_scheduler import verify_runtime_source_execution_receipt
     from .source_platform_data_compiler import source_data_candidate
     if not units or not runtime_slots:
@@ -65,44 +64,21 @@ def select_source_runtime_bindings(router, units, runtime_slots, events):
         if source_data_candidate(unit):
             continue
         record = unit["source_platform_record"]
-        atom = unit["source_platform_atomic"]
         requirement = record.get("source_requirement_id")
-        available = [c for c in candidates if requirement
-                     and c["source_requirement_id"] == requirement]
-        if not available:
+        available = []
+        for candidate in candidates:
+            if not requirement or candidate["source_requirement_id"] != requirement:
+                continue
+            port = exact_value_port(
+                unit, source_record=candidate["source_record"],
+                source_name=candidate["source_name"], java_type=candidate["java_type"])
+            if port is not None:
+                available.append(dict(candidate, source_port_sha256=port))
+        # Identity is fixed by upstream source definition, never a model
+        # decision about whether another obligation happens to sound similar.
+        if len(available) != 1:
             continue
-        choices = ["new_source_work"] + [
-            "existing_output_" + str(i) for i in range(len(available))]
-        if len(choices) > 256:
-            raise ValueError("SOURCE_RUNTIME_REUSE_CATALOGUE_REQUIRES_DECOMPOSITION")
-        schema = {"type": "object", "properties": {
-            "binding": {"type": "string", "enum": choices}},
-            "required": ["binding"], "additionalProperties": False}
-        payload = {
-            "source_record_ref": unit["source_platform_record_ref"],
-            "source_record": record, "source_atom": atom,
-            "checked_live_outputs": [
-                {**{k: v for k, v in c.items() if k != "expression"},
-                 "binding": choices[i + 1]} for i, c in enumerate(available)],
-        }
-        digest = hashlib.sha256(json.dumps(
-            payload, ensure_ascii=False, sort_keys=True,
-            separators=(",", ":")).encode()).hexdigest()[:20]
-        result = _validate_native_arguments(router.generate_structured_data(
-            "coder", [
-                {"role": "system", "content": (
-                    "Bind this exact original source atom to an existing checked "
-                    "live output only if that output implements the atom's value "
-                    "definition. A separate mutation, registration, presentation, "
-                    "timer, or other independent output is new source work. "
-                    "Do not claim another obligation has been implemented. "
-                    "Choose one offered identity, not Java code."
-                )},
-                {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
-            ], data_name="source_runtime_reuse_" + digest, parameters=schema), schema)
-        if result["binding"] == "new_source_work":
-            continue
-        selected = available[choices.index(result["binding"]) - 1]
+        selected = available[0]
         unit["host_source_runtime_binding"] = dict(selected)
         chains.setdefault(selected["producer"], []).append(unit)
     for producer, chain in chains.items():
@@ -331,6 +307,7 @@ def planned_runtime_binding_manifest(units):
         unit["name"]: {key: unit["host_source_runtime_binding"][key] for key in (
             "behavior_id", "producer", "source_name", "source_requirement_id",
             "source_record", "java_type", "projection_sha256", "next_method",
+            "source_port_sha256",
         )}
         for unit in units if unit.get("host_source_runtime_binding")
     }
@@ -357,7 +334,12 @@ def verify_runtime_binding_manifest(units, reused, manifest, plans):
             raise ValueError("SOURCE_RUNTIME_REUSE_MANIFEST_OWNER_INVALID")
         plan = plans.get(owner, {}).get(source_name)
         fact = plan.get("clock_registry_projection") if isinstance(plan, Mapping) else None
-        if (not isinstance(fact, Mapping)
+        from .producer_port_graph import exact_value_port
+        port = (exact_value_port(unit, source_record=fact.get("registry"),
+                                 source_name=source_name, java_type=plan.get("java_type"))
+                if isinstance(fact, Mapping) else None)
+        if (port is None or entry.get("source_port_sha256") != port
+                or not isinstance(fact, Mapping)
                 or entry.get("source_requirement_id") != unit["source_platform_record"].get("source_requirement_id")
                 or entry.get("source_requirement_id") != fact.get("original_requirement_id")
                 or entry.get("source_record") != fact.get("registry")

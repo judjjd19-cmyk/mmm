@@ -153,14 +153,11 @@ def exact_materialized_static_read(
         declared = row.get("parameters") or []
         if not isinstance(declared, (list, tuple)):
             continue
-        if len(declared) == 0:
-            matched_params = [()]
-        elif len(declared) == 1 and isinstance(declared[0], str):
-            matched_params = [(param["name"],) for param in params
-                              if param["type"] == declared[0]]
-        else:
+        from .producer_port_graph import unique_callback_arguments
+        indices = unique_callback_arguments(declared, params, symbols)
+        if indices is None:
             continue
-        for match in matched_params:
+        for match in [tuple(params[i]["name"] for i in indices)]:
             expression = owner + "." + name + "(" + ", ".join(match) + ")"
             candidates[(expression, result_type)] = {
                 "java_type": result_type,

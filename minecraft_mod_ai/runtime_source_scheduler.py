@@ -269,7 +269,7 @@ def _inspected_chain_candidates(
 
 def _materialized_prerequisite_source_candidates(
     source_name: str, declarations: Sequence[Mapping[str, Any]],
-    required_java_type: str | None,
+    required_java_type: str | None, *, callback_params=(), native_symbols=None,
 ) -> list[dict[str, Any]]:
     """Only exact, public static read accessors from materialized Java sources.
 
@@ -280,6 +280,7 @@ def _materialized_prerequisite_source_candidates(
     from pathlib import PurePosixPath
     from .host_prerequisite_api import inspected_prerequisite_symbols
     from .host_rule_provenance import observation_words
+    from .producer_port_graph import unique_callback_arguments
 
     wanted = observation_words(source_name)
     if not wanted:
@@ -300,6 +301,7 @@ def _materialized_prerequisite_source_candidates(
         trusted.append(page)
 
     symbols = inspected_prerequisite_symbols(trusted)
+    type_symbols = {**(native_symbols or {}), **symbols}
     options: dict[str, dict[str, Any]] = {}
     for ref, row in symbols.items():
         if (not isinstance(row, Mapping)
@@ -307,7 +309,7 @@ def _materialized_prerequisite_source_candidates(
                 or row.get("provenance") != "materialized_prerequisite_declaration"
                 or row.get("static") is not True
                 or not int(row.get("access") or 0) & 1
-                or row.get("parameters") != []
+                or not isinstance(row.get("parameters"), list)
                 or row.get("throws")):
             continue
         owner, method, kind = (
@@ -326,7 +328,11 @@ def _materialized_prerequisite_source_candidates(
                 or (required_java_type is not None
                     and kind != required_java_type)):
             continue
-        expression = owner + "." + method + "()"
+        indices = unique_callback_arguments(row["parameters"], callback_params, type_symbols)
+        if indices is None:
+            continue
+        arguments = ", ".join(callback_params[i]["name"] for i in indices)
+        expression = owner + "." + method + "(" + arguments + ")"
         options[expression] = {
             "java_type": kind, "expression": expression,
             "source_symbol_refs": [str(ref)],
@@ -864,7 +870,8 @@ def execute_missing_runtime_producer(
             *_canonical_state_producer_candidates(
                 name, verified_state_access, requirement),
             *_materialized_prerequisite_source_candidates(
-                name, materialized_prerequisite_api, requirement),
+                name, materialized_prerequisite_api, requirement,
+                callback_params=callback_params, native_symbols=symbols),
         ]
         if not options and allow_source_authoring:
             # A provisional read-only value may require NEW gameplay data,

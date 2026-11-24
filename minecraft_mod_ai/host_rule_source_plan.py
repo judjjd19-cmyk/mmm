@@ -234,19 +234,17 @@ class RuntimeSourcePlanner:
         for ref, row in self.materialized_producers:
             if wanted != observation_words(row.get("name")):
                 continue
-            arguments = []
-            for parameter in parameter_types(row) if row["kind"] == "METHOD" else ():
-                compatible = [index for index, kind in enumerate(input_types)
-                              if parameter in self.ancestors(kind)]
-                if len(compatible) != 1:
-                    break
-                arguments.append(compatible[0])
-            else:
+            from .producer_port_graph import unique_argument_indices
+            arguments = unique_argument_indices(
+                parameter_types(row) if row["kind"] == "METHOD" else (),
+                input_types, self.symbols)
+            if arguments is not None:
                 found.append({"input_index": None, "symbol_refs": [ref],
                               "argument_indices": arguments, "return_type": row["return_type"]})
         unique = {}
         for path in found:
-            key = (path["input_index"], tuple(path["symbol_refs"]), path.get("entity_owner"))
+            key = (path["input_index"], tuple(path["symbol_refs"]),
+                   tuple(path.get("argument_indices", ())), path.get("entity_owner"))
             unique[key] = path
         result = sorted(unique.values(), key=lambda p: (
             len(p["symbol_refs"]), p["input_index"] if p["input_index"] is not None else len(input_types),
@@ -364,7 +362,7 @@ def materialize_runtime_sources(router, program, source_plans):
                     and not (symbol.get("static") or int(symbol.get("access", 0)) & 8)):
                 require_receiver(value)
             prefix = (*prefix, ref)
-            identity = (choice["input_index"], prefix)
+            identity = (choice["input_index"], prefix, tuple(choice.get("argument_indices", ())))
             if identity not in shared:
                 if is_inspected_noun_navigation(symbol, program.symbols):
                     if value is None or len(prefix) == len(choice["symbol_refs"]):
