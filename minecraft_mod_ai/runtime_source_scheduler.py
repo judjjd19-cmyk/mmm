@@ -286,10 +286,10 @@ def _materialized_prerequisite_source_candidates(
     """
     from pathlib import PurePosixPath
     from .host_prerequisite_api import inspected_prerequisite_symbols
-    from .host_rule_provenance import observation_words
+    from .host_rule_provenance import _canonical_words
     from .producer_port_graph import unique_callback_arguments
 
-    wanted = observation_words(source_name)
+    wanted = _canonical_words(source_name)
     if not wanted:
         return []
     trusted = []
@@ -331,7 +331,7 @@ def _materialized_prerequisite_source_candidates(
                 or owner_record.get("provenance") != "materialized_prerequisite_declaration"
                 or not re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_.$]*", owner)
                 or not re.fullmatch(r"(?:get|read|is|has)[A-Z][A-Za-z0-9_$]*", method)
-                or observation_words(method) != wanted
+                or _canonical_words(re.sub(r"^(?:get|read|is|has)(?=[A-Z])", "", method)) != wanted
                 or kind == "void"
                 or (required_java_type is not None
                     and kind != required_java_type)):
