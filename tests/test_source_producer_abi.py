@@ -480,7 +480,11 @@ def test_registered_page_never_publishes_invalid_rows():
     def choose(atom, action, schema, payload):
         calls.append(payload)
         assert payload["accepted_entries"] == []
-        return {"rows": [{"key": 0}, {"key": 2}]}
+        if "rows" in schema:
+            return {"rows": [{"key": 0}, {"key": 2}]}
+        assert payload["page_recovery"]["reason"] == "page_selection_failed"
+        assert schema["index"]["enum"] == [0, 1, -1]
+        return {"index": -1}
     with pytest.raises(ValueError, match="SOURCE_STORAGE_POPULATION_UNRESOLVED"):
         _select_registered_entries(ATOM, plan, [rows], choose, 2)
     assert len(calls) == 3
@@ -542,3 +546,43 @@ def test_populated_storage_cannot_be_certified_after_destructive_mutation():
         verify_storage_write(field + ".add(1); " + field + ".clear();", plan, "Owner")
     with pytest.raises(ValueError, match="SOURCE_STORAGE_DESTRUCTIVE_WRITE_UNPROVEN"):
         verify_storage_write(field + ".add(1); Owner." + field + ".remove(0);", plan, "Owner")
+
+
+@pytest.mark.parametrize("mode", ["list", "set", "map", "map_list", "map_set"])
+def test_repeated_invalid_page_switches_to_decoder_constrained_operands(mode):
+    from minecraft_mod_ai.source_producer_abi import _select_registered_entries
+    rows = [{"type": "example.Token", "ref": f"example.Tokens#T{i}",
+             "owner": "example.Tokens", "name": f"T{i}", "source_hash": "a" * 64}
+            for i in range(20)]
+    nested = mode in {"map_list", "map_set"}
+    arity = 2 if mode.startswith("map") else 1
+    plan = compile_storage(ATOM, mode, ["example.Token"], [0] * arity)
+    initial = (0, 10) if arity == 2 else (0,)
+    page_calls = []
+    scalar_calls = []
+    def choose(atom, action, schema, payload):
+        if "rows" in schema:
+            page_calls.append(payload)
+            assert payload["accepted_entries"] == [list(initial)]
+            # Both broad-grammar answers repeat the already accepted entry.
+            return {"rows": [{"key": 0, **({"value": 10} if arity == 2 else {})}]
+                            * payload["page_size"]}
+        scalar_calls.append(payload)
+        allowed = schema["index"]["enum"]
+        assert allowed[-1] == -1
+        assert payload["page_recovery"]["reason"] == "page_selection_failed"
+        pos = payload["operand_index"]
+        used = payload["accepted_entries"]
+        if pos == 0 and not nested:
+            assert not {row[0] for row in used}.intersection(allowed)
+        if pos == 1 and nested:
+            key = payload["selected_operands"][0]
+            assert not {row[1] for row in used if row[0] == key}.intersection(allowed)
+        return {"index": allowed[0]}
+    entries = _select_registered_entries(ATOM, plan, [rows] * arity, choose, 20,
+                                         initial=(initial,))
+    assert entries[0] == list(initial)
+    assert len(entries) == 20
+    assert len({tuple(row) if nested else row[0] for row in entries}) == 20
+    assert len(page_calls) == 2
+    assert len(scalar_calls) == 19 * arity

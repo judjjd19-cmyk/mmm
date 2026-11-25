@@ -247,7 +247,7 @@ def _select_registered_entries(atom, plan, candidates, choose, count, *, initial
     if len(used) != len(entries):
         raise ValueError("SOURCE_STORAGE_REGISTERED_KEY_DUPLICATE")
 
-    def single_entry():
+    def single_entry(*, recovery=None):
         selected = []
         for pos, page in enumerate(candidates):
             if nested:
@@ -257,12 +257,23 @@ def _select_registered_entries(atom, plan, candidates, choose, count, *, initial
                            [i for i in range(len(page)) if (selected[0], i) not in used])
             else:
                 allowed = [i for i in range(len(page)) if pos != 0 or i not in used]
+            # A closed enum removes duplicate choices from the decoder itself.
+            # Unresolved remains a legitimate result, never force a different
+            # but semantically unrelated registered value to fill the quota.
+            if not allowed:
+                raise ValueError("SOURCE_STORAGE_REGISTERED_DOMAIN_EXHAUSTED")
             index = choose(atom, "entry_" + str(len(entries)) + "_operand_" + str(pos),
-                {"index": {"type": "integer", "enum": allowed}},
+                {"index": {"type": "integer", "enum": [*allowed, -1]}},
                 {"storage": plan, "entry_index": len(entries), "operand_index": pos,
                  "intended_entry_count": count,
                  "registered_operands": [dict(index=i, **page[i]) for i in allowed],
-                 "accepted_entries": entries, "selected_operands": selected})["index"]
+                 "accepted_entries": entries, "selected_operands": selected,
+                 "selection_contract": "Choose an admissible operand required by the original source. Use -1 if none is semantically justified.",
+                 "page_recovery": recovery})["index"]
+            if index == -1:
+                from .generation_source_recovery import SourceDependencyFailure
+                raise SourceDependencyFailure("SOURCE_STORAGE_POPULATION_UNRESOLVED",
+                                              atomic_ref=atom["atomic_ref"])
             if type(index) is not int or index not in allowed:
                 raise ValueError("SOURCE_STORAGE_REGISTERED_OPERAND_SELECTION_INVALID")
             selected.append(index)
@@ -271,10 +282,11 @@ def _select_registered_entries(atom, plan, candidates, choose, count, *, initial
     # Small scalar work retains the original exact-selection contract.
     # Larger work gets at most four rows per atomic response, with a bounded
     # repair frontier. No single-call response needs to contain a whole table.
+    scalar_recovery = None
     while len(entries) < count:
         remaining = count - len(entries)
-        if remaining == 1:
-            row = single_entry()
+        if remaining == 1 or scalar_recovery is not None:
+            row = single_entry(recovery=scalar_recovery)
             used.add(tuple(row) if nested else row[0])
             entries.append(row)
             continue
@@ -295,7 +307,7 @@ def _select_registered_entries(atom, plan, candidates, choose, count, *, initial
                    "accepted_entries": entries,
                    "row_contract": "Each row contains a key/element index and, when required, a value index. Select only source-required entries. Do not repeat keys (or identical pairs in nested maps)."}
         rejected = None
-        for attempt in range(3):
+        for attempt in range(2):
             answer = choose(atom, f"entry_page_{len(entries)}_{attempt}", schema,
                             {**context, "rejected_page": rejected})["rows"]
             if not isinstance(answer, list) or len(answer) != size:
@@ -323,9 +335,13 @@ def _select_registered_entries(atom, plan, candidates, choose, count, *, initial
             used.update(staged_keys)
             break
         else:
-            from .generation_source_recovery import SourceDependencyFailure
-            raise SourceDependencyFailure("SOURCE_STORAGE_POPULATION_UNRESOLVED",
-                                          atomic_ref=atom["atomic_ref"])
+            # Repeating a broad grammar at temperature zero cannot remove a
+            # prohibited pair. Switch the remaining transaction to the exact
+            # conditional operand domains, not a third identical page call.
+            # Retain accepted rows and do not publish any rejected page rows.
+            scalar_recovery = {"reason": "page_selection_failed",
+                               "rejected_page": rejected,
+                               "failed_page_start": len(entries)}
     return entries
 
 
