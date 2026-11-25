@@ -331,6 +331,55 @@ def _evidence(context: dict, intent: str, *, target_path: str, owner: str, route
     return _project_file_evidence(evidence, members, context['symbols'], intent)
 
 
+def source_atom_api_catalogue(context, router, atoms, *, target_path, owner):
+    """Retrieve callable evidence for each original source obligation.
+
+    One actual classpath index is shared for the file. Do not replace an
+    absent family hint with an empty ABI or substitute a broad feature query.
+    Retrieval only nominates declarations; it never certifies their effects.
+    """
+    from .construction_direct_writer import _evidence as scoped_evidence
+    from .construction_retrieval import ConstructionEvidenceIndex
+    from .construction_file_api_evidence import FileAPIEvidence, prompt_symbol_record
+    from .source_platform_member_units import inspected_source_record_apis
+
+    symbols = context.get("symbols") or {}
+    if not symbols or "source_pages" not in context:
+        return {}
+    index = ConstructionEvidenceIndex(
+        symbols, context["source_pages"], router, target_path=target_path,
+        owner=owner, authoring_contract=context.get("authoring_contract", {}))
+    members = FileAPIEvidence(symbols, target_path=target_path, owner=owner,
+                              by_owner=index.by_owner)
+    result = {}
+    for atom in atoms:
+        intent = atom.get("responsibility") or atom["source_text"]
+        native = inspected_source_record_apis(
+            atom["record"], symbols, record_ref=atom["record_ref"])
+        evidence = scoped_evidence(index, intent, context["source_pages"])
+        nominated = []
+        seen = set()
+        for row in [*native, *evidence.get("target_api", ())]:
+            ref = row.get("symbol_id")
+            actual = symbols.get(ref)
+            if actual is None or ref in seen:
+                continue
+            if actual.get("provenance") == "construction_plan":
+                continue
+            if actual.get("side") == "CLIENT" and not target_path.startswith("src/client/"):
+                continue
+            seen.add(ref)
+            nominated.append({**prompt_symbol_record(actual), "symbol_id": ref})
+        evidence["target_api"] = nominated
+        evidence = _project_file_evidence(evidence, members, symbols, intent)
+        # The compact planning view and actual body author use the same
+        # nominated symbols. Only static methods are checked by the early
+        # native arity gate; javac checks all other call forms.
+        evidence["target_api"] = nominated
+        result[atom["atomic_ref"]] = evidence
+    return result
+
+
 def _diagnostic_api_evidence(context: dict, source: str, diagnostic: str) -> list[dict]:
     """Provide exact indexed candidate symbols after a compiler failure.
 

@@ -1222,13 +1222,19 @@ def compose_first_pass_java(
         for atom in producer["host_source_producer"]["atoms"]
     ]
     dependency_graph = None
+    atom_api_catalogue = {}
     if host_mode and atom_catalogue:
+        from .construction_file_author import source_atom_api_catalogue
+        atom_api_catalogue = source_atom_api_catalogue(
+            construction_context, router, atom_catalogue,
+            target_path=task["target_path"], owner=package_name + "." + class_name)
         from .source_producer_abi import plan_source_dependency_graph, source_dependency_order
         dependency_graph = plan_source_dependency_graph(
             router, atom_catalogue, (construction_context or {}).get(
                 "host_verified_prerequisite_api") or (),
             symbols=(construction_context or {}).get("symbols") or {},
-            recovery=(construction_context or {}).get("source_generation_recovery"))
+            recovery=(construction_context or {}).get("source_generation_recovery"),
+            atom_api_catalogue=atom_api_catalogue)
         atom_catalogue = source_dependency_order(atom_catalogue, dependency_graph)
         positions = {atom["atomic_ref"]: i for i, atom in enumerate(atom_catalogue)}
         for support in source_support_units:
@@ -1399,7 +1405,7 @@ def compose_first_pass_java(
                 symbols=(construction_context or {}).get("symbols") or {},
                 recovery=(construction_context or {}).get("source_generation_recovery"),
                 prior_outputs=prior_outputs, source_obligations=atom_catalogue,
-                dependency_graph=dependency_graph)
+                dependency_graph=dependency_graph, atom_api_catalogue=atom_api_catalogue)
         else:
             member_schema = metadata_schema(kind, member_name)
             if host_mode and unit.get("host_handler_behavior"):
@@ -1597,8 +1603,11 @@ def compose_first_pass_java(
                 (construction_context or {}).get("symbols") or {},
                 record_ref=producer_atom["record_ref"],
             )
-            if native_apis:
-                frame["host_inspected_source_api"] = native_apis
+            atom_evidence = atom_api_catalogue.get(producer_atom["atomic_ref"])
+            if atom_evidence is None:
+                atom_evidence = {"target_api": native_apis, "class_members": [],
+                                 "typed_input_producers": []}
+            frame["host_inspected_source_api"] = atom_evidence["target_api"]
             current = {
                 "target_path": task["target_path"],
                 "class": class_name,
@@ -1613,10 +1622,7 @@ def compose_first_pass_java(
                 "host_signature": declaration_header(kind, name, parts),
                 "declared_member_api": signature_index,
                 "response_source_frame": frame,
-                "inspected_target_api": {
-                    "target_api": native_apis, "class_members": [],
-                    "typed_input_producers": [],
-                },
+                "inspected_target_api": atom_evidence,
             }
             platform_record = {
                 "record_ref": producer_atom["record_ref"],

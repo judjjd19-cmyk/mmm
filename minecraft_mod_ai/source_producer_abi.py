@@ -157,7 +157,7 @@ def compile_registered_population(plan, candidates, selections):
     return statements
 
 
-def producer_operation_catalog(atom, fields, symbols):
+def producer_operation_catalog(atom, fields, symbols, *, atom_api_catalogue=None):
     """Carry actual registered values and inspected native signatures to ABI selection.
 
     The registered catalogue is derived from materialized source, not from
@@ -184,10 +184,13 @@ def producer_operation_catalog(atom, fields, symbols):
         seen.add(row["ref"])
         registered.append({k: row[k] for k in
                            ("ref", "owner", "name", "type", "source_hash")})
+    evidence = (atom_api_catalogue or {}).get(atom["atomic_ref"])
+    native = (evidence["target_api"] if evidence is not None else
+              inspected_source_record_apis(atom["record"], symbols or {},
+                                           record_ref=atom["record_ref"]))
     return {
         "registered_operands": sorted(registered, key=lambda row: row["ref"]),
-        "inspected_native_operations": inspected_source_record_apis(
-            atom["record"], symbols or {}, record_ref=atom["record_ref"]),
+        "inspected_native_operations": native,
     }
 
 
@@ -485,7 +488,8 @@ def _compact_registered_context(context):
     return projected
 
 
-def plan_source_dependency_graph(router, atoms, prerequisites, *, symbols=None, recovery=None):
+def plan_source_dependency_graph(router, atoms, prerequisites, *, symbols=None, recovery=None,
+                                 atom_api_catalogue=None):
     """Choose the real effect endpoints before allocating any collection.
 
     Worksheet position is not a dependency. First classify all original
@@ -541,7 +545,8 @@ def plan_source_dependency_graph(router, atoms, prerequisites, *, symbols=None, 
         modes = ["native_operation", "source_required"]
         if candidates:
             modes.extend((*_STORAGE, *_NESTED))
-        catalogue = producer_operation_catalog(atom, fields, symbols)
+        catalogue = producer_operation_catalog(atom, fields, symbols,
+                                               atom_api_catalogue=atom_api_catalogue)
         context = _compact_registered_context({
             "same_requirement_obligations": candidates,
             "available_types": list(enumerate(storage_types(fields))),
@@ -629,7 +634,8 @@ def source_dependency_order(atoms, graph):
 
 
 def plan_source_producer(router, unit, prerequisites, *, symbols=None, recovery=None,
-                         prior_outputs=(), source_obligations=(), dependency_graph=None):
+                         prior_outputs=(), source_obligations=(), dependency_graph=None,
+                         atom_api_catalogue=None):
     """Plan each original atomic output before any Java declaration/body.
 
     A model selects a concrete executable storage ABI or a native effect.
@@ -728,7 +734,8 @@ def plan_source_producer(router, unit, prerequisites, *, symbols=None, recovery=
         return _validate_native_arguments(result, schema)
 
     for atom in producer["atoms"]:
-        catalogue = producer_operation_catalog(atom, fields, symbols)
+        catalogue = producer_operation_catalog(atom, fields, symbols,
+                                               atom_api_catalogue=atom_api_catalogue)
         route = dependency_graph.get(atom["atomic_ref"]) if dependency_graph is not None else None
         if dependency_graph is not None and (not isinstance(route, Mapping)
                 or route.get("mode") not in _MODES or route["mode"] == "source_required"):
