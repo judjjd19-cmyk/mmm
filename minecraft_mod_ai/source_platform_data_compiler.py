@@ -265,6 +265,24 @@ def _collect_source_data_pages(
             ):
                 rejected = {"error": "SOURCE_DATA_SCALAR_PAGE_INVALID"}
                 continue
+            # Validate the tentative aggregate BEFORE mutating the accepted
+            # tree. A malformed scalar, scalar parent, or illegal array index
+            # cannot be repaired after its path becomes immutable.
+            staged = {
+                "root_kind": proposed_root[0], "root_text": proposed_root[1],
+                "nodes": [*nodes, *fresh],
+            }
+            try:
+                _validate_source_data_delta(staged)
+                if not page["has_more"]:
+                    _source_data_from_nodes(staged)
+            except ValueError as exc:
+                rejected = {"error": str(exc),
+                            "rejected_paths": [node["path"] for node in fresh],
+                            "accepted_paths": sorted(used_paths),
+                            "requested_page": page_idx}
+                continue
+
             # Commit only a validated delta. Never add anything from a failed
             # correction attempt, and never erase an already accepted node.
             if root_kind is None:
@@ -281,9 +299,8 @@ def _collect_source_data_pages(
                     "root_text": root_text,
                     "nodes": nodes,
                 }
-                # An LLM end-of-page flag is not proof of a valid tree:
-                # validate all parents and list gaps before publication.
-                _source_data_from_nodes(response)
+                # Completion was validated against the tentative aggregate,
+                # before any accepted paths were committed.
                 return response
             break
         else:
@@ -357,6 +374,45 @@ def _source_pointer(pointer: str) -> tuple[str, ...]:
             raise ValueError("SOURCE_DATA_POINTER_INVALID")
         parts.append(part.replace("~1", "/").replace("~0", "~"))
     return tuple(parts)
+
+
+def _validate_source_data_delta(response: Mapping) -> None:
+    """Validate irreversible tree invariants while allowing future parents.
+
+    Intermediate pages can contain a child before its parent or temporarily
+    leave a list gap. A declared scalar cannot acquire children, and a
+    declared list can never have a non-canonical or out-of-range index.
+    """
+    rows = response["nodes"]
+    if len(rows) > 512:
+        raise ValueError("SOURCE_DATA_REQUIRES_DECOMPOSITION")
+    kind = response["root_kind"]
+    _source_atom(kind, response["root_text"])
+    shapes = {(): kind}
+    for row in rows:
+        path = _source_pointer(row["path"])
+        if path in shapes:
+            raise ValueError("SOURCE_DATA_DUPLICATE_PATH")
+        _source_atom(row["kind"], row["text"])
+        shapes[path] = row["kind"]
+    for path in shapes:
+        if not path:
+            continue
+        # Every known ancestor must be a container, even if an intermediate
+        # parent will only be supplied on a future page.
+        for depth in range(len(path)):
+            ancestor = path[:depth]
+            parent_kind = shapes.get(ancestor)
+            if parent_kind is None:
+                continue
+            if parent_kind not in {"map", "list"}:
+                raise ValueError("SOURCE_DATA_PARENT_NOT_CONTAINER")
+            if parent_kind == "list":
+                leaf = path[depth]
+                if not _INTEGER.fullmatch(leaf) or leaf.startswith("-") or leaf != str(int(leaf)):
+                    raise ValueError("SOURCE_DATA_ARRAY_INDEX_INVALID")
+                if int(leaf) >= 512:
+                    raise ValueError("SOURCE_DATA_ARRAY_REQUIRES_DECOMPOSITION")
 
 
 def _source_data_from_nodes(response: Mapping):

@@ -458,3 +458,51 @@ def test_relative_pointer_data_materializes_into_host_compiled_java():
     java = ("class SourceData { java.util.Map get() { return "
             + plan["expression"] + "; } }")
     assert not _parse(java)[1].has_error
+
+
+@pytest.mark.parametrize("invalid", [
+    {"path": "/saved/child", "kind": "string", "text": "impossible"},
+    {"path": "/numbers/nonindex", "kind": "integer", "text": "3"},
+    {"path": "/new", "kind": "integer", "text": "not a number"},
+    {"path": "/missing/child", "kind": "string", "text": "missing parent"},
+])
+def test_bad_tree_delta_is_repaired_before_immutable_paths_are_committed(invalid):
+    class Pages:
+        calls = []
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            self.calls.append(data_name)
+            def page(nodes, more):
+                return {"root_kind": "map", "root_text": "", "nodes": nodes,
+                        "has_more": more}
+            if data_name == "delta_page_0":
+                return page([
+                    {"path": "/saved", "kind": "string", "text": "original"},
+                    {"path": "/numbers", "kind": "list", "text": ""},
+                    {"path": "/numbers/0", "kind": "integer", "text": "1"},
+                ], True)
+            if data_name == "delta_page_1":
+                return page([invalid], False)
+            assert data_name == "delta_repair_1_page_1"
+            context = json.loads(messages[-1]["content"])
+            assert invalid["path"] not in context["accepted_node_paths"]
+            return page([{"path": "/new", "kind": "integer", "text": "2"}], False)
+    model = Pages()
+    result = _collect_source_data_pages(model, [], "delta")
+    assert _source_data_from_nodes(result) == {"saved": "original", "numbers": [1], "new": 2}
+    assert model.calls == ["delta_page_0", "delta_page_1", "delta_repair_1_page_1"]
+
+
+def test_future_parent_and_array_gap_are_allowed_only_until_tree_completion():
+    from minecraft_mod_ai.source_platform_data_compiler import _validate_source_data_delta
+    partial = {"root_kind": "map", "root_text": "", "nodes": [
+        {"path": "/values/1", "kind": "integer", "text": "2"},
+    ]}
+    _validate_source_data_delta(partial)
+    with pytest.raises(ValueError, match="MISSING_PARENT"):
+        _source_data_from_nodes(partial)
+    partial["nodes"].extend([
+        {"path": "/values", "kind": "list", "text": ""},
+        {"path": "/values/0", "kind": "integer", "text": "1"},
+    ])
+    _validate_source_data_delta(partial)
+    assert _source_data_from_nodes(partial) == {"values": [1, 2]}
