@@ -783,6 +783,14 @@ def test_storage_cannot_claim_empty_or_escaped_population(body):
     ("var target = External.REGISTRY; if (flag) { target = new Container(); } target.add(Producer.READER());", False),
     ("var target = java.util.List.of(); target.add(Producer.READER());", False),
     ("External.VALUES[0] = Producer.READER();", True),
+    ("External.publish(false ? Producer.READER() : Other.read());", False),
+    ("External.publish(true ? Other.read() : Producer.READER());", False),
+    ("External.publish(true ? Producer.READER() : Other.read());", True),
+    ("External.publish(false && Producer.READER().isEmpty());", False),
+    ("External.publish(Producer.READER().isEmpty() || true);", False),
+    ("if (false && Producer.READER().isEmpty()) { External.publish(1); }", False),
+    ("if (true || Producer.READER().isEmpty()) { External.publish(1); }", False),
+    ("if (!false && Producer.READER().isEmpty()) { External.publish(1); }", True),
     ("for (var value : Producer.READER()) { var local = new Container(); local.field.add(value); }", False),
 ])
 def test_connected_source_flow_supports_real_iteration_not_detached_mutation(body, expected):

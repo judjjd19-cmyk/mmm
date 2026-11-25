@@ -1177,12 +1177,63 @@ def _consumes_source_output(raw, body, *, owner, plan, consumer_owner):
     from .host_callback_body import _effect_operation
     reader = plan["reader"]
 
+    def constant_truth(node):
+        if node is None:
+            return None
+        if node.type == "parenthesized_expression" and len(node.named_children) == 1:
+            return constant_truth(node.named_children[0])
+        if node.type == "true":
+            return True
+        if node.type == "false":
+            return False
+        if node.type == "unary_expression":
+            operator = node.child_by_field_name("operator")
+            operand = node.child_by_field_name("operand")
+            if operator is not None and _text(raw, operator) == "!":
+                value = constant_truth(operand)
+                return None if value is None else not value
+        if node.type == "binary_expression":
+            operator = node.child_by_field_name("operator")
+            op = _text(raw, operator) if operator is not None else ""
+            left = constant_truth(node.child_by_field_name("left"))
+            right = constant_truth(node.child_by_field_name("right"))
+            if op == "&&":
+                if left is False or right is False:
+                    return False
+                if left is True and right is True:
+                    return True
+            if op == "||":
+                if left is True or right is True:
+                    return True
+                if left is False and right is False:
+                    return False
+        return None
+
     def depends(node, aliases):
         if node is None or node.type in {"lambda_expression", "class_body",
                                         "method_declaration", "class_declaration"}:
             return False
         if node.type == "identifier":
             return aliases.get(_text(raw, node), (False, False))[0]
+        if node.type == "ternary_expression":
+            condition = node.child_by_field_name("condition")
+            yes = node.child_by_field_name("consequence")
+            no = node.child_by_field_name("alternative")
+            known = constant_truth(condition)
+            if known is not None:
+                return depends(yes if known else no, aliases)
+            # A producer mentioned only in one optional arm is not a
+            # definite value at the consumer; a conditional with identical
+            # arms does not carry its condition into the resulting value.
+            if yes is not None and no is not None:
+                return (depends(yes, aliases) and depends(no, aliases)) or (
+                    _text(raw, yes) != _text(raw, no) and depends(condition, aliases))
+            return False
+        if node.type == "binary_expression":
+            operator = node.child_by_field_name("operator")
+            if operator is not None and _text(raw, operator) in {"&&", "||"}:
+                if constant_truth(node) is not None:
+                    return False
         if node.type == "method_invocation":
             name = node.child_by_field_name("name")
             receiver = node.child_by_field_name("object")
@@ -1261,12 +1312,12 @@ def _consumes_source_output(raw, body, *, owner, plan, consumer_owner):
             return False, True
         if kind == "if_statement":
             condition = node.child_by_field_name("condition")
-            literal = _text(raw, condition).strip("() \t\r\n") if condition is not None else ""
+            truth = constant_truth(condition)
             controlled = guard or depends(condition, aliases)
             yes_aliases, no_aliases = dict(aliases), dict(aliases)
-            yes = (False, False) if literal == "false" else visit(
+            yes = (False, False) if truth is False else visit(
                 node.child_by_field_name("consequence"), yes_aliases, controlled)
-            no = (False, False) if literal == "true" else visit(
+            no = (False, False) if truth is True else visit(
                 node.child_by_field_name("alternative"), no_aliases, controlled)
             live = [state for outcome, state in ((yes, yes_aliases), (no, no_aliases))
                     if outcome[1]]
