@@ -202,6 +202,11 @@ def recover_materialized_source(atom, fields, choose, *, prior_plan=None):
     if not fields or len(fields) > 256:
         return None
     fields = sorted(fields, key=lambda row: row["ref"])
+    from .source_producer_values import _SCALAR_TYPES, plan_mixed_population
+    # A scalar type descriptor is not a registered operand. Its actual value
+    # is authored separately, under the original requirement, and validated.
+    options = [*fields, *({"type": kind, "origin": "new_unverified_game_design"}
+                          for kind in _SCALAR_TYPES)]
     modes = [*list(_STORAGE), *list(_NESTED)]
     if prior_plan is not None:
         modes = [prior_plan["kind"]]
@@ -217,7 +222,7 @@ def recover_materialized_source(atom, fields, choose, *, prior_plan=None):
     arity = _STORAGE["map" if shape in _NESTED else shape][2]
     chosen = []
     for slot in range(arity):
-        allowed = [i for i, row in enumerate(fields)
+        allowed = [i for i, row in enumerate(options)
                    if prior_plan is None or row["type"] == prior_plan["types"][slot]]
         if not allowed:
             return None
@@ -225,12 +230,26 @@ def recover_materialized_source(atom, fields, choose, *, prior_plan=None):
             {"operand": {"type": "integer", "enum": allowed}}, {
                 "recovery_stage": "bind_concrete_source_operands",
                 "shape": shape, "slot": slot, "selected_operands": chosen,
-                "registered_operands": [dict(index=i, **fields[i]) for i in allowed],
+                "operand_options": [dict(index=i, **options[i]) for i in allowed],
             })["operand"]
-        chosen.append(fields[selection])
+        chosen.append(options[selection])
     types = tuple(row["type"] for row in chosen)
     plan = compile_storage(atom, shape, types, tuple(range(arity)))
     candidates = registered_population_candidates(plan, fields)
+    if any(row.get("origin") == "new_unverified_game_design" for row in chosen):
+        if not any("ref" in row for row in chosen):
+            return None
+        recovered = plan_mixed_population(atom, plan, candidates, choose)
+        if recovered is None:
+            return None
+        recovered["recovery"] = {
+            "schema": "mmm/operand-first-source-recovery-v1",
+            "atomic_ref": atom["atomic_ref"],
+            "source_sha256": hashlib.sha256(atom["source_text"].encode()).hexdigest(),
+            "input_refs": [row["ref"] for row in chosen if "ref" in row],
+            "runtime_verified": False,
+        }
+        return recovered
     initial = tuple(next(i for i, row in enumerate(page)
                          if row["ref"] == chosen[pos]["ref"])
                     for pos, page in enumerate(candidates))
@@ -401,6 +420,21 @@ def plan_source_producer(router, unit, prerequisites, *, symbols=None):
                 plan["registered_population"] = entries
                 plan["registered_inputs"] = candidates
                 plan["registered_writes"] = compile_registered_population(plan, candidates, entries)
+        elif not all(candidates):
+            from .source_producer_values import mixed_population_supported, plan_mixed_population
+            if mixed_population_supported(atom, plan, candidates):
+                mode = choose(atom, "mixed_population", {"population": {
+                    "type": "string",
+                    "enum": ["typed_design_values", "native_operation", "source_required"],
+                }}, {"storage": plan, "registered_operands": candidates,
+                      "scalar_origin": "new_unverified_game_design"})["population"]
+                if mode == "typed_design_values":
+                    plan = plan_mixed_population(atom, plan, candidates, choose)
+                elif mode == "source_required":
+                    recovered = recover_materialized_source(atom, fields, choose, prior_plan=plan)
+                    if recovered is None:
+                        raise ValueError("SOURCE_STORAGE_POPULATION_UNRESOLVED: " + atom["atomic_ref"])
+                    plan = recovered
         plans.append(plan)
         methods[atom["method"]] = plan
     parts = bind_source_producer_declaration(unit, {

@@ -327,3 +327,25 @@ def test_consumer_dataflow_is_exact_and_reachable(effect, expected):
     method = root.named_children[0].child_by_field_name("body").named_children[0]
     assert _consumes_source_output(raw, method.child_by_field_name("body"),
         owner="Producer", plan=plan, consumer_owner="Consumer") is expected
+
+
+def test_mixed_population_compiles_typed_keys_and_actual_objects():
+    from minecraft_mod_ai.source_producer_values import compile_mixed_population, scalar_expression
+    from minecraft_mod_ai.source_producer_abi import registered_population_candidates
+    rows = [{"type": "example.Token", "ref": "materialized:example.Tokens#A",
+             "owner": "example.Tokens", "name": "A", "source_hash": "a" * 64}]
+    types = storage_types(rows)
+    plan = compile_storage(ATOM, "map_list", types, [0, types.index("example.Token")])
+    inputs = registered_population_candidates(plan, rows)
+    entries = [[{"origin": "new_unverified_game_design", "value": "group"},
+                {"origin": "registered", "index": 0, "ref": rows[0]["ref"]}]]
+    writes = compile_mixed_population(plan, inputs, entries)
+    assert writes == [plan["field"] +
+        '.computeIfAbsent("group", key -> new java.util.ArrayList<>()).add(example.Tokens.A);']
+    verify_storage_write(writes[0], plan, "Producer")
+    with pytest.raises(ValueError, match="IDENTITY_INVALID"):
+        compile_mixed_population(plan, inputs, [[entries[0][0],
+            {**entries[0][1], "ref": "invented"}]])
+    with pytest.raises(ValueError, match="INTEGER_INVALID"):
+        scalar_expression("java.lang.Integer", "System.exit(0)")
+    assert scalar_expression("java.lang.String", 'a"b') == '"a\\"b"'

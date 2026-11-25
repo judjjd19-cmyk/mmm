@@ -1488,6 +1488,25 @@ def compose_first_pass_java(
             ]
             if parts.get("host_storage_write"):
                 frame["host_source_storage"] = parts["host_storage_write"]
+                if parts["host_storage_write"].get("mixed_writes"):
+                    from .source_producer_values import compile_mixed_population
+                    from .source_producer_abi import registered_population_candidates, verify_storage_write
+                    from .runtime_registry_projection import _fields
+                    from .construction_source_repair import validate_generated_java_source
+                    plan = parts["host_storage_write"]
+                    live_inputs = registered_population_candidates(plan, _fields(
+                        (construction_context or {}).get("host_verified_prerequisite_api") or ()))
+                    if live_inputs != plan["mixed_inputs"]:
+                        raise ValueError("SOURCE_MIXED_INPUT_CATALOGUE_DRIFT")
+                    statements = compile_mixed_population(plan, live_inputs, plan["mixed_entries"])
+                    if statements != plan["mixed_writes"]:
+                        raise ValueError("SOURCE_MIXED_WRITE_DRIFT")
+                    body = "\n".join(statements)
+                    verify_storage_write(body, plan, owner)
+                    parts["source"] = validate_generated_java_source(
+                        frame["prefix"] + body + frame["suffix"], frame,
+                        frame["prefix"], frame["suffix"])
+                    return
                 if parts["host_storage_write"].get("registered_writes"):
                     from .source_producer_abi import compile_registered_population, verify_storage_write
                     from .construction_source_repair import validate_generated_java_source
