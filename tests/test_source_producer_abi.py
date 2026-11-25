@@ -273,3 +273,57 @@ def test_only_explicit_preceding_cross_owner_reader_is_visible():
     ]
     assert project_owned_members(members, owner="Current", signature="void run()",
                                  readers=[members[0]]) == [members[0], members[2]]
+
+
+def test_unresolved_primary_route_materializes_new_operand_first_producer(monkeypatch):
+    import minecraft_mod_ai.runtime_registry_projection as projection
+    rows = [
+        {"type": "example.Token", "ref": "materialized:example.Tokens#" + name,
+         "owner": "example.Tokens", "name": name, "source_hash": "a" * 64}
+        for name in ("A", "B")
+    ]
+    monkeypatch.setattr(projection, "_fields", lambda _: rows)
+    units = source_platform_units([{"record_ref": "resources_and_ui.assets[0]",
+        "record": {"kind": "data", "purpose": "Create a collection of registered tokens",
+                   "source_requirement_id": "r"}}], side="COMMON")
+    unit = build_source_producer_units(units)[0]
+    class Router:
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            props = parameters["properties"]
+            if "mode" in props:
+                return {"mode": "source_required"}
+            if "shape" in props:
+                return {"shape": "list"}
+            if "operand" in props:
+                return {"operand": 0}
+            if "entry" in props:
+                return {"entry": 0}
+            raise AssertionError(data_name)
+    parts = plan_source_producer(Router(), unit, [])
+    plan = parts["methods"][0]["host_storage_write"]
+    assert plan["recovery"]["runtime_verified"] is False
+    assert plan["java_type"] == "java.util.List<example.Token>"
+    assert plan["registered_writes"] == [
+        plan["field"] + ".add(example.Tokens.A);",
+        plan["field"] + ".add(example.Tokens.B);",
+    ]
+
+
+@pytest.mark.parametrize("effect,expected", [
+    ("External.publish(Producer.READER());", True),
+    ("var values = Producer.READER(); External.publish(values);", True),
+    ("Other.READER(); External.publish(Other.READER());", False),
+    ("if (false) { External.publish(Producer.READER()); } External.publish(Other.READER());", False),
+    ("var values = Producer.READER(); values = Other.READER(); External.publish(values);", False),
+    ("var values = Producer.READER(); values.clear();", False),
+    ("return; External.publish(Producer.READER());", False),
+])
+def test_consumer_dataflow_is_exact_and_reachable(effect, expected):
+    from minecraft_mod_ai.java_region_parser import _parse
+    from minecraft_mod_ai.source_producer_abi import _consumes_source_output
+    plan = compile_storage(ATOM, "list", storage_types([]), [2])
+    effect = effect.replace("READER", plan["reader"])
+    raw, root = _parse("class Consumer { void run() { " + effect + " } }")
+    method = root.named_children[0].child_by_field_name("body").named_children[0]
+    assert _consumes_source_output(raw, method.child_by_field_name("body"),
+        owner="Producer", plan=plan, consumer_owner="Consumer") is expected

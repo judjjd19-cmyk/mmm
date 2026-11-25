@@ -190,6 +190,94 @@ def producer_operation_catalog(atom, fields, symbols):
     }
 
 
+def recover_materialized_source(atom, fields, choose, *, prior_plan=None):
+    """Produce a new, operand-first source work order before Java consumers.
+
+    The normal route chooses Java types before data. If that route cannot
+    identify a producer, invert the dependency: select concrete registered
+    values first, derive their types from materialized Java, and compile the
+    actual owned storage and write operations. No arbitrary Java, fake
+    source IDs, or retry of the rejected mode request is involved.
+    """
+    if not fields or len(fields) > 256:
+        return None
+    fields = sorted(fields, key=lambda row: row["ref"])
+    modes = [*list(_STORAGE), *list(_NESTED)]
+    if prior_plan is not None:
+        modes = [prior_plan["kind"]]
+    shape = choose(atom, "recover_materialized_shape", {"shape": {
+        "type": "string", "enum": ["unresolved", *modes],
+    }}, {"recovery_stage": "produce_missing_source",
+         "rejected_storage": prior_plan, "registered_operands": fields,
+         "storage_shapes": {**{k: v[0] for k, v in _STORAGE.items()},
+                            **{k: "java.util.Map<K," + _STORAGE[v][0] + "<V>>"
+                               for k, v in _NESTED.items()}}})["shape"]
+    if shape == "unresolved":
+        return None
+    arity = _STORAGE["map" if shape in _NESTED else shape][2]
+    chosen = []
+    for slot in range(arity):
+        allowed = [i for i, row in enumerate(fields)
+                   if prior_plan is None or row["type"] == prior_plan["types"][slot]]
+        if not allowed:
+            return None
+        selection = choose(atom, "recover_materialized_operand_" + str(slot),
+            {"operand": {"type": "integer", "enum": allowed}}, {
+                "recovery_stage": "bind_concrete_source_operands",
+                "shape": shape, "slot": slot, "selected_operands": chosen,
+                "registered_operands": [dict(index=i, **fields[i]) for i in allowed],
+            })["operand"]
+        chosen.append(fields[selection])
+    types = tuple(row["type"] for row in chosen)
+    plan = compile_storage(atom, shape, types, tuple(range(arity)))
+    candidates = registered_population_candidates(plan, fields)
+    initial = tuple(next(i for i, row in enumerate(page)
+                         if row["ref"] == chosen[pos]["ref"])
+                    for pos, page in enumerate(candidates))
+    # Enumerate the bounded product of real source references, not Java text.
+    from itertools import product
+    available = list(product(*(range(len(page)) for page in candidates)))
+    if shape not in _NESTED and arity == 2:
+        available = [row for row in available if row[0] != initial[0]]
+    else:
+        available = [row for row in available if row != initial]
+    entries = [initial]
+    while available and len(entries) < 256:
+        # One bounded page prevents a large Cartesian catalogue from being
+        # dumped into a single small-model request. The model can stop.
+        page = available[:64]
+        selection = choose(atom, "recover_materialized_entry_" + str(len(entries)),
+            {"entry": {"type": "integer", "enum": [-1, *range(len(page))]}}, {
+                "recovery_stage": "materialize_owned_collection",
+                "storage": plan, "accepted_entries": entries,
+                "candidate_entries": [
+                    {"index": i, "operands": [candidates[pos][idx]
+                                              for pos, idx in enumerate(row)]}
+                    for i, row in enumerate(page)],
+                "remaining_entry_count": len(available),
+            })["entry"]
+        if selection == -1:
+            break
+        selected = page[selection]
+        entries.append(selected)
+        if shape not in _NESTED and arity == 2:
+            available = [row for row in available if row[0] != selected[0]]
+        else:
+            available.remove(selected)
+    plan["registered_population"] = [list(row) for row in entries]
+    plan["registered_inputs"] = candidates
+    plan["registered_writes"] = compile_registered_population(
+        plan, candidates, plan["registered_population"])
+    plan["recovery"] = {
+        "schema": "mmm/operand-first-source-recovery-v1",
+        "atomic_ref": atom["atomic_ref"],
+        "source_sha256": hashlib.sha256(atom["source_text"].encode()).hexdigest(),
+        "input_refs": [row["ref"] for row in chosen],
+        "runtime_verified": False,
+    }
+    return plan
+
+
 def plan_source_producer(router, unit, prerequisites, *, symbols=None):
     """Plan each original atomic output before any Java declaration/body.
 
@@ -248,7 +336,12 @@ def plan_source_producer(router, unit, prerequisites, *, symbols=None):
                           **catalogue,
                       })["mode"]
         if mode == "source_required":
-            raise ValueError("SOURCE_PRODUCER_ABI_UNRESOLVED: " + atom["atomic_ref"])
+            recovered = recover_materialized_source(atom, fields, choose)
+            if recovered is None:
+                raise ValueError("SOURCE_PRODUCER_ABI_UNRESOLVED: " + atom["atomic_ref"])
+            plans.append(recovered)
+            methods[atom["method"]] = recovered
+            continue
         if mode == "native_operation":
             continue
         count = _STORAGE["map" if mode in _NESTED else mode][2]
@@ -270,7 +363,12 @@ def plan_source_producer(router, unit, prerequisites, *, symbols=None):
                 "type": "string", "enum": ["registered_values", "native_operation", "source_required"],
             }}, {"storage": plan, "registered_operands": candidates})["population"]
             if population == "source_required":
-                raise ValueError("SOURCE_STORAGE_POPULATION_UNRESOLVED: " + atom["atomic_ref"])
+                recovered = recover_materialized_source(atom, fields, choose, prior_plan=plan)
+                if recovered is None:
+                    raise ValueError("SOURCE_STORAGE_POPULATION_UNRESOLVED: " + atom["atomic_ref"])
+                plans.append(recovered)
+                methods[atom["method"]] = recovered
+                continue
             if population == "registered_values":
                 nested = mode in _NESTED
                 maximum = (min(256, len(candidates[0]) * len(candidates[1]))
@@ -467,58 +565,125 @@ def verify_materialized_storage(raw, nested, atom, producer_node):
     return plan
 
 
-def verify_connected_storage_consumers(raw, root, storage_outputs, source_consumers):
-    """Require a structurally consumed read, not a detached producer store.
+def _consumes_source_output(raw, body, *, owner, plan, consumer_owner):
+    """Conservative receiver-specific dataflow into reachable effects.
 
-    Only later source operations with an existing lifecycle proof are admitted
-    by this narrow backend. A genuine runtime/event-only consumer needs a
-    separate typed callback binding, not a guessed association. Calls or field
-    reads must reach an effect or returned value used by the consumer; a bare
-    getter statement, self-read, or dead branch is not a consumer.
+    A similarly named call elsewhere in a dead branch cannot certify a read
+    by a different receiver. Only exact getter/field identities and aliases
+    that carry those values into actual effect arguments or guards count.
     """
     from .java_region_parser import _text
-    from .host_source_callback_values import _effect_dependencies
+    from .host_callback_body import _effect_operation
+    field, reader = plan["field"], plan["reader"]
+
+    def depends(node, aliases):
+        if node is None or node.type in {"lambda_expression", "class_body",
+                                        "method_declaration", "class_declaration"}:
+            return False
+        if node.type == "identifier":
+            return aliases.get(_text(raw, node), False)
+        if node.type == "method_invocation":
+            name = node.child_by_field_name("name")
+            receiver = node.child_by_field_name("object")
+            args = node.child_by_field_name("arguments")
+            if (name is not None and _text(raw, name) == reader
+                    and args is not None and not args.named_children
+                    and ((receiver is not None and _text(raw, receiver) == owner)
+                         or (receiver is None and consumer_owner == owner))):
+                return True
+        if node.type == "field_access":
+            obj = node.child_by_field_name("object")
+            name = node.child_by_field_name("field")
+            if (consumer_owner == owner and obj is not None and name is not None
+                    and _text(raw, obj) == owner and _text(raw, name) == field):
+                return True
+        # Method/field identifiers are names, not variable uses.
+        ignored = []
+        if node.type == "method_invocation":
+            ignored = [node.child_by_field_name("name")]
+        elif node.type == "field_access":
+            ignored = [node.child_by_field_name("field")]
+        return any(depends(child, aliases) for child in node.named_children
+                   if child not in ignored)
+
+    def visit(node, aliases, guard=False):
+        if node is None:
+            return False, True
+        kind = node.type
+        if kind in {"block", "else_clause"}:
+            for statement in node.named_children:
+                found, live = visit(statement, aliases, guard)
+                if found or not live:
+                    return found, live
+            return False, True
+        if kind in {"return_statement", "throw_statement", "break_statement", "continue_statement"}:
+            return False, False
+        if kind == "local_variable_declaration":
+            for variable in node.named_children:
+                if variable.type == "variable_declarator":
+                    name = variable.child_by_field_name("name")
+                    if name is not None:
+                        aliases[_text(raw, name)] = depends(
+                            variable.child_by_field_name("value"), aliases)
+            return False, True
+        if kind == "if_statement":
+            condition = node.child_by_field_name("condition")
+            literal = _text(raw, condition).strip("() \t\r\n") if condition is not None else ""
+            controlled = guard or depends(condition, aliases)
+            yes = (False, False) if literal == "false" else visit(
+                node.child_by_field_name("consequence"), dict(aliases), controlled)
+            no = (False, False) if literal == "true" else visit(
+                node.child_by_field_name("alternative"), dict(aliases), controlled)
+            # Do not carry aliases past branch-local reassignments without a
+            # control-flow join proof.
+            aliases.update((name, False) for name in aliases)
+            return yes[0] or no[0], yes[1] or no[1]
+        if kind != "expression_statement" or not node.named_children:
+            # Unknown control-flow is not a proof; invalidate local aliases.
+            if kind not in {"line_comment", "block_comment"}:
+                aliases.update((name, False) for name in aliases)
+            return False, True
+        expression = node.named_children[0]
+        if expression.type == "assignment_expression":
+            left = expression.child_by_field_name("left")
+            right = expression.child_by_field_name("right")
+            if left is not None and left.type == "identifier":
+                name = _text(raw, left)
+                if name in aliases:
+                    aliases[name] = depends(right, aliases)
+                    return False, True
+            if left is not None and left.type == "field_access":
+                receiver = left.child_by_field_name("object")
+                if receiver is not None and _text(raw, receiver) not in aliases:
+                    return (guard or depends(right, aliases)) and _effect_operation(
+                        "assign", _text(raw, node)), True
+        if expression.type == "method_invocation":
+            receiver = expression.child_by_field_name("object")
+            name = expression.child_by_field_name("name")
+            args = expression.child_by_field_name("arguments")
+            if (receiver is not None and name is not None and args is not None
+                    and _text(raw, receiver) not in aliases
+                    and not depends(receiver, aliases)
+                    and receiver.type != "object_creation_expression"
+                    and _text(raw, receiver) != "this"
+                    and _text(raw, name).startswith(("register", "bind", "attach", "add",
+                        "put", "set", "write", "store", "persist", "publish", "draw", "install"))
+                    and _effect_operation("call", _text(raw, node))):
+                return guard or depends(args, aliases), True
+        return False, True
+
+    return visit(body, {})[0]
+
+
+def verify_connected_storage_consumers(raw, root, storage_outputs, source_consumers):
+    """Require an exact, reachable, lifecycle-ordered use of each storage read."""
     for output in storage_outputs:
         owner, plan, index = output["owner"], output["plan"], output["index"]
-        field, reader = plan["field"], plan["reader"]
-        found = False
-        for consumer in source_consumers:
-            if consumer["index"] <= index:
-                continue
-            method = consumer["method"]
-            body = method.child_by_field_name("body")
-            if body is None:
-                continue
-            dependency_ids = _effect_dependencies(raw, body, predicate=False)
-            # Verify an exact receiver/field on the admitted source operation,
-            # rather than accepting the occurrence of a matching word.
-            if not ({field, reader} & dependency_ids):
-                continue
-            pending = [body]
-            while pending:
-                node = pending.pop()
-                if node.type == "method_invocation":
-                    name = node.child_by_field_name("name")
-                    receiver = node.child_by_field_name("object")
-                    args = node.child_by_field_name("arguments")
-                    if (name is not None and _text(raw, name) == reader
-                            and args is not None and not args.named_children
-                            and ((receiver is not None and _text(raw, receiver) == owner)
-                                 or (receiver is None and consumer["owner"] == owner))):
-                        if node.parent.type != "expression_statement":
-                            found = True
-                if node.type == "field_access":
-                    obj = node.child_by_field_name("object")
-                    name = node.child_by_field_name("field")
-                    if (obj is not None and name is not None
-                            and _text(raw, obj) == owner and _text(raw, name) == field
-                            and consumer["owner"] == owner):
-                        if node.parent.type != "assignment_expression":
-                            found = True
-                pending.extend(node.named_children)
-                if found:
-                    break
-            if found:
-                break
-        if not found:
+        if not any(
+            consumer["index"] > index
+            and _consumes_source_output(
+                raw, consumer["method"].child_by_field_name("body"),
+                owner=owner, plan=plan, consumer_owner=consumer["owner"])
+            for consumer in source_consumers
+        ):
             raise ValueError("SOURCE_STORAGE_CONSUMER_UNCONNECTED: " + plan["atomic_ref"])
