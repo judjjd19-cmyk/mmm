@@ -226,3 +226,31 @@ def test_prerequisite_api_reads_exact_original_bytes(tmp_path):
     with pytest.raises(ValueError, match="CONSTRUCTION_PREREQUISITE_HASH_MISMATCH"):
         read_prerequisite_apis({"project_root": tmp_path}, target_path="src/main/java/example/Consumer.java",
                               source_context=source_context)
+
+
+def test_materialized_symbols_preserve_array_abi_and_enclosing_visibility():
+    from minecraft_mod_ai.host_prerequisite_api import inspected_prerequisite_symbols
+    code = """package example;
+class Hidden {
+    public static class Nested { public static int getValue() { return 1; } }
+}
+public class Visible {
+    public int scalar, array[];
+    public int getArray()[] { return array; }
+    public int read(int a) { return a; }
+    public int read(int a[]) { return a[0]; }
+    @Hint("public static final") int internal;
+    @Hint("static final") public int instance;
+}
+"""
+    symbols = inspected_prerequisite_symbols([
+        java_api_declarations(code, path="src/main/java/example/Visible.java")])
+    assert "example.Hidden.Nested" not in symbols
+    assert symbols["materialized:example.Visible#scalar"]["return_type"] == "int"
+    assert symbols["materialized:example.Visible#array"]["return_type"] == "int[]"
+    assert symbols["materialized:example.Visible#getArray()"]["return_type"] == "int[]"
+    assert "materialized:example.Visible#read(int)" in symbols
+    assert "materialized:example.Visible#read(int[])" in symbols
+    assert "materialized:example.Visible#internal" not in symbols
+    instance = symbols["materialized:example.Visible#instance"]
+    assert instance["static"] is False and instance["final"] is False

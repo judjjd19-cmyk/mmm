@@ -19,9 +19,13 @@ _TYPES = frozenset({
 })
 
 
-def _is_private(node) -> bool:
+def _modifier_flags(node):
     modifiers = next((child for child in node.named_children if child.type == "modifiers"), None)
-    return modifiers is not None and any(child.type == "private" for child in modifiers.children)
+    return {child.type for child in modifiers.children} if modifiers is not None else set()
+
+
+def _is_private(node) -> bool:
+    return "private" in _modifier_flags(node)
 
 
 def _members(body):
@@ -96,7 +100,7 @@ def java_api_declarations(source: str, *, path: str) -> dict:
            for statement in imports for owner in registry_classes):
         registry_receivers.add("Registry")
 
-    def visit(node, parent_owner: str):
+    def visit(node, parent_owner: str, *, public_parent=True, implicit_public=False):
         if _is_private(node):
             return
         name = node.child_by_field_name("name")
@@ -104,13 +108,16 @@ def java_api_declarations(source: str, *, path: str) -> dict:
         if name is None or body is None:
             return
         owner = ".".join(part for part in (parent_owner, _text(raw, name)) if part)
+        publicly_accessible = public_parent and (
+            implicit_public or "public" in _modifier_flags(node))
         members = []
         registered_fields = []
         for member in _members(body):
             if _is_private(member):
                 continue
             if member.type in _TYPES:
-                visit(member, owner)
+                visit(member, owner, public_parent=publicly_accessible,
+                      implicit_public=node.type in {"interface_declaration", "annotation_type_declaration"})
             elif member.type in {"method_declaration", "constructor_declaration",
                                  "compact_constructor_declaration", "annotation_type_element_declaration"}:
                 implementation = member.child_by_field_name("body")
@@ -152,6 +159,7 @@ def java_api_declarations(source: str, *, path: str) -> dict:
             "owner": owner,
             "declaration": raw[node.start_byte:body.start_byte].decode("utf-8").strip(),
             "members": members,
+            "publicly_accessible": publicly_accessible,
             **({"registered_fields": sorted(set(registered_fields))}
                if registered_fields else {}),
         }
@@ -270,8 +278,19 @@ def inspected_prerequisite_symbols(declarations: list[dict]) -> dict:
             if not isinstance(owner, str) or owner not in all_types:
                 continue
             class_header = str(declaration.get("declaration") or "")
-            if not re.search(r"\bpublic\b", class_header):
-                continue
+            if declaration.get("publicly_accessible") is not True:
+                # Legacy records may predate the visibility field. Requiring
+                # an actual AST token prevents annotation strings from acting
+                # as visibility, while fresh records retain outer-owner access.
+                if "publicly_accessible" in declaration:
+                    continue
+                try:
+                    _, class_tree = _parse(class_header + " {}")
+                except (ValueError, TypeError):
+                    continue
+                classes = [item for item in class_tree.named_children if item.type in _TYPES]
+                if len(classes) != 1 or "public" not in _modifier_flags(classes[0]):
+                    continue
             parent = re.search(r"\bextends\s+([A-Za-z_$][\w$.<>]*)", class_header)
             superclass = (resolve(parent.group(1), owner=owner, aliases=aliases)
                           if parent else None)
@@ -304,17 +323,18 @@ def inspected_prerequisite_symbols(declarations: list[dict]) -> dict:
                 for member in members.named_children:
                     if member.type not in {"method_declaration", "field_declaration"}:
                         continue
-                    modifiers = next((node for node in member.named_children
-                                      if node.type == "modifiers"), None)
-                    modifiers_text = _text(raw, modifiers) if modifiers is not None else ""
-                    if not re.search(r"\bpublic\b", modifiers_text):
+                    flags = _modifier_flags(member)
+                    if "public" not in flags:
                         continue
-                    static = bool(re.search(r"\bstatic\b", modifiers_text))
+                    static = "static" in flags
                     access = 1 | (8 if static else 0)
                     type_node = member.child_by_field_name("type")
                     if type_node is None:
                         continue
-                    return_type = resolve(_text(raw, type_node), owner=owner, aliases=aliases)
+                    dimensions = member.child_by_field_name("dimensions")
+                    return_type = resolve(
+                        _text(raw, type_node) + (_text(raw, dimensions) if dimensions is not None else ""),
+                        owner=owner, aliases=aliases)
                     if return_type is None:
                         continue
                     if member.type == "field_declaration":
@@ -325,14 +345,17 @@ def inspected_prerequisite_symbols(declarations: list[dict]) -> dict:
                             if field_name is None:
                                 continue
                             name = _text(raw, field_name)
+                            dimensions = child.child_by_field_name("dimensions")
+                            field_type = return_type + (
+                                "".join(_text(raw, dimensions).split()) if dimensions is not None else "")
                             key = "materialized:" + owner + "#" + name
                             if key in symbols:
                                 raise ValueError("CONSTRUCTION_PREREQUISITE_MEMBER_COLLISION: " + key)
                             symbols[key] = {
                                 "kind": "FIELD", "owner": owner, "name": name,
-                                "return_type": return_type, "access": access,
+                                "return_type": field_type, "access": access,
                                 "static": static,
-                                "final": bool(re.search(r"\bfinal\b", modifiers_text)),
+                                "final": "final" in flags,
                                 "registered": name in declaration.get("registered_fields", ()),
                                 "provenance": "materialized_prerequisite_declaration",
                             }
@@ -347,11 +370,15 @@ def inspected_prerequisite_symbols(declarations: list[dict]) -> dict:
                             continue
                         types = []
                         for param in parameters_node.named_children:
+                            if param.type in {"line_comment", "block_comment", "receiver_parameter"}:
+                                continue
                             if param.type != "formal_parameter":
                                 types = []
                                 break
                             param_type = param.child_by_field_name("type")
-                            resolved = (resolve(_text(raw, param_type),
+                            dimensions = param.child_by_field_name("dimensions")
+                            resolved = (resolve(_text(raw, param_type) + (
+                                                "".join(_text(raw, dimensions).split()) if dimensions is not None else ""),
                                                 owner=owner, aliases=aliases)
                                         if param_type is not None else None)
                             if resolved is None:
