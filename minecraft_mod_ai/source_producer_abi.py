@@ -190,6 +190,72 @@ def producer_operation_catalog(atom, fields, symbols):
     }
 
 
+def _output_abi_summary(plan):
+    """Retain the reader ABI, not the entire previous generation transaction.
+
+    Full operand identities, selected entries and compiled Java remain in
+    the host plan and its journal. The next atom needs the callable output
+    contract; re-serializing those private internals grows context needlessly.
+    """
+    keys = ("atomic_ref", "kind", "types", "java_type", "method", "field", "reader")
+    summary = {key: plan[key] for key in keys}
+    summary["entry_count"] = len(plan.get("registered_population",
+                                         plan.get("mixed_entries", ())))
+    summary["plan_sha256"] = hashlib.sha256(json.dumps(
+        plan, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    ).encode()).hexdigest()
+    return summary
+
+
+def _registered_entry_capacity(plan, candidates):
+    if not candidates or not all(candidates):
+        return 0
+    capacity = len(candidates[0])
+    if plan["kind"] in _NESTED:
+        capacity *= len(candidates[1])
+    # This is the existing host collection-work bound, not an instruction
+    # to populate that many entries. The model must declare its intended size.
+    return min(256, capacity)
+
+
+def _select_registered_entries(atom, plan, candidates, choose, count, *, initial=()):
+    """Select actual slot IDs without materializing a Cartesian product.
+
+    Exact accepted indices are sufficient to prevent repeated keys/pairs.
+    Each slot sees only its own inspected catalogue, not every possible pair.
+    """
+    maximum = _registered_entry_capacity(plan, candidates)
+    if type(count) is not int or not len(initial) <= count <= maximum or count < 1:
+        raise ValueError("SOURCE_STORAGE_POPULATION_COUNT_INVALID")
+    nested = plan["kind"] in _NESTED
+    entries = [list(row) for row in initial]
+    used = {tuple(row) if nested else row[0] for row in entries}
+    if len(used) != len(entries):
+        raise ValueError("SOURCE_STORAGE_REGISTERED_KEY_DUPLICATE")
+    for entry in range(len(entries), count):
+        selected = []
+        for pos, page in enumerate(candidates):
+            if nested:
+                allowed = ([i for i in range(len(page))
+                            if any((i, j) not in used for j in range(len(candidates[1])))]
+                           if pos == 0 else
+                           [i for i in range(len(page)) if (selected[0], i) not in used])
+            else:
+                allowed = [i for i in range(len(page)) if pos != 0 or i not in used]
+            index = choose(atom, "entry_" + str(entry) + "_operand_" + str(pos),
+                {"index": {"type": "integer", "enum": allowed}},
+                {"storage": plan, "entry_index": entry, "operand_index": pos,
+                 "intended_entry_count": count,
+                 "registered_operands": [dict(index=i, **page[i]) for i in allowed],
+                 "accepted_entries": entries, "selected_operands": selected})["index"]
+            if type(index) is not int or index not in allowed:
+                raise ValueError("SOURCE_STORAGE_REGISTERED_OPERAND_SELECTION_INVALID")
+            selected.append(index)
+        used.add(tuple(selected) if nested else selected[0])
+        entries.append(selected)
+    return entries
+
+
 def recover_materialized_source(atom, fields, choose, *, prior_plan=None):
     """Produce a new, operand-first source work order before Java consumers.
 
@@ -253,36 +319,22 @@ def recover_materialized_source(atom, fields, choose, *, prior_plan=None):
     initial = tuple(next(i for i, row in enumerate(page)
                          if row["ref"] == chosen[pos]["ref"])
                     for pos, page in enumerate(candidates))
-    # Enumerate the bounded product of real source references, not Java text.
-    from itertools import product
-    available = list(product(*(range(len(page)) for page in candidates)))
-    if shape not in _NESTED and arity == 2:
-        available = [row for row in available if row[0] != initial[0]]
-    else:
-        available = [row for row in available if row != initial]
-    entries = [initial]
-    while available and len(entries) < 256:
-        # One bounded page prevents a large Cartesian catalogue from being
-        # dumped into a single small-model request. The model can stop.
-        page = available[:64]
-        selection = choose(atom, "recover_materialized_entry_" + str(len(entries)),
-            {"entry": {"type": "integer", "enum": [-1, *range(len(page))]}}, {
-                "recovery_stage": "materialize_owned_collection",
-                "storage": plan, "accepted_entries": entries,
-                "candidate_entries": [
-                    {"index": i, "operands": [candidates[pos][idx]
-                                              for pos, idx in enumerate(row)]}
-                    for i, row in enumerate(page)],
-                "remaining_entry_count": len(available),
-            })["entry"]
-        if selection == -1:
-            break
-        selected = page[selection]
-        entries.append(selected)
-        if shape not in _NESTED and arity == 2:
-            available = [row for row in available if row[0] != selected[0]]
-        else:
-            available.remove(selected)
+    maximum = _registered_entry_capacity(plan, candidates)
+    # Decide semantic cardinality before any entry-selection loop. Zero is
+    # explicit unresolved work; no seed or arbitrary all-pairs population
+    # is published merely because the model chose a storage shape.
+    count = choose(atom, "recover_materialized_count", {"count": {
+        "type": "integer", "enum": list(range(maximum + 1)),
+    }}, {"recovery_stage": "decide_required_collection_cardinality",
+         "storage": plan, "registered_operands": candidates,
+         "initial_selected_indices": list(initial),
+         "maximum_entry_count": maximum,
+         "count_contract": "Choose the number of actual entries required by the original source obligation, including the initial selected entry. Capacity is not desired count. Use 0 if the real mapping cannot be determined.",
+    })["count"]
+    if count == 0:
+        return None
+    entries = _select_registered_entries(atom, plan, candidates, choose, count,
+                                         initial=(initial,))
     plan["registered_population"] = [list(row) for row in entries]
     plan["registered_inputs"] = candidates
     plan["registered_writes"] = compile_registered_population(
@@ -325,7 +377,8 @@ def plan_source_producer(router, unit, prerequisites, *, symbols=None):
         payload = {
             "protocol": "mmm/typed-source-producer-v1",
             "source_record": producer["record"], "source_atom": atom,
-            "existing_output_contracts": plans, **context,
+            "existing_output_contracts": [_output_abi_summary(plan) for plan in plans],
+            **context,
         }
         digest = hashlib.sha256(json.dumps(
             [payload, schema], ensure_ascii=False, sort_keys=True,
@@ -340,7 +393,8 @@ def plan_source_producer(router, unit, prerequisites, *, symbols=None):
                     "Use source_required when no supported contract represents "
                     "the original source obligation. No Java source or invented types."
                 )},
-                {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
+                {"role": "user", "content": json.dumps(
+                    payload, ensure_ascii=False, separators=(",", ":"))},
             ], data_name="source_producer_abi_" + action + "_" + digest,
             parameters=schema)
         return _validate_native_arguments(result, schema)
@@ -390,34 +444,17 @@ def plan_source_producer(router, unit, prerequisites, *, symbols=None):
                 methods[atom["method"]] = recovered
                 continue
             if population == "registered_values":
-                nested = mode in _NESTED
-                maximum = (min(256, len(candidates[0]) * len(candidates[1]))
-                           if nested else len(candidates[0]))
+                maximum = _registered_entry_capacity(plan, candidates)
                 count = choose(atom, "entry_count", {"count": {
-                    "type": "integer", "enum": list(range(1, maximum + 1)),
-                }}, {"storage": plan, "registered_operands": candidates})["count"]
-                entries = []
-                used = set()
-                for entry in range(count):
-                    selected_operands = []
-                    for pos, page in enumerate(candidates):
-                        if nested:
-                            allowed = ([i for i in range(len(page))
-                                        if any((i, j) not in used for j in range(len(candidates[1])))]
-                                       if pos == 0 else
-                                       [i for i in range(len(page))
-                                        if (selected_operands[0], i) not in used])
-                        else:
-                            allowed = [i for i in range(len(page))
-                                       if pos != 0 or i not in used]
-                        index = choose(atom, "entry_" + str(entry) + "_operand_" + str(pos),
-                            {"index": {"type": "integer", "enum": allowed}},
-                            {"storage": plan, "entry_index": entry, "operand_index": pos,
-                             "registered_operands": [dict(index=i, **page[i]) for i in allowed],
-                             "accepted_entries": entries, "selected_operands": selected_operands})["index"]
-                        selected_operands.append(index)
-                    used.add(tuple(selected_operands) if nested else selected_operands[0])
-                    entries.append(selected_operands)
+                    "type": "integer", "enum": list(range(maximum + 1)),
+                }}, {"storage": plan, "registered_operands": candidates,
+                     "maximum_entry_count": maximum,
+                     "count_contract": "Choose only the entries required by the source obligation, not the capacity. Use 0 if no actual mapping can be determined.",
+                })["count"]
+                if count == 0:
+                    raise SourceDependencyFailure("SOURCE_STORAGE_POPULATION_UNRESOLVED",
+                                                  atomic_ref=atom["atomic_ref"])
+                entries = _select_registered_entries(atom, plan, candidates, choose, count)
                 plan["registered_population"] = entries
                 plan["registered_inputs"] = candidates
                 plan["registered_writes"] = compile_registered_population(plan, candidates, entries)

@@ -309,8 +309,10 @@ def test_unresolved_primary_route_materializes_new_operand_first_producer(monkey
                 return {"shape": "list"}
             if "operand" in props:
                 return {"operand": 0}
-            if "entry" in props:
-                return {"entry": 0}
+            if "count" in props:
+                return {"count": 2}
+            if "index" in props:
+                return {"index": props["index"]["enum"][0]}
             raise AssertionError(data_name)
     parts = plan_source_producer(Router(), unit, [])
     plan = parts["methods"][0]["host_storage_write"]
@@ -362,3 +364,81 @@ def test_mixed_population_compiles_typed_keys_and_actual_objects():
     with pytest.raises(ValueError, match="INTEGER_INVALID"):
         scalar_expression("java.lang.Integer", "System.exit(0)")
     assert scalar_expression("java.lang.String", 'a"b') == '"a\\"b"'
+
+
+@pytest.mark.parametrize("requested_count", [3, 256])
+def test_large_recovery_uses_declared_cardinality_and_small_next_atom_context(monkeypatch, requested_count):
+    """A 20-by-20 domain must not become a model-authored Cartesian sweep."""
+    import minecraft_mod_ai.runtime_registry_projection as projection
+    rows = [
+        {"type": "example.Token", "ref": "materialized:example.registry.RegisteredTokens#TOKEN_" + str(i),
+         "owner": "example.registry.RegisteredTokens", "name": "TOKEN_" + str(i),
+         "source_hash": "a" * 64}
+        for i in range(20)
+    ]
+    monkeypatch.setattr(projection, "_fields", lambda _: rows)
+    units = source_platform_units([{"record_ref": "resources_and_ui.assets[0]",
+        "record": {"kind": "data", "purpose": "Produce related values; publish the result",
+                   "source_requirement_id": "r"}}], side="COMMON")
+    unit = build_source_producer_units(units)[0]
+    sizes = []
+    actions = []
+    class Router:
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            props = parameters["properties"]
+            content = messages[-1]["content"]
+            payload = json.loads(content)
+            sizes.append(len(content.encode("utf-8")))
+            actions.append(data_name)
+            assert "candidate_entries" not in payload
+            if "mode" in props:
+                if payload["source_atom"]["atomic_ref"].endswith("#part0"):
+                    return {"mode": "source_required"}
+                previous = payload["existing_output_contracts"]
+                assert len(previous) == 1
+                assert previous[0]["entry_count"] == requested_count
+                assert previous[0]["java_type"] == "java.util.Map<example.Token, java.util.List<example.Token>>"
+                assert "registered_inputs" not in previous[0]
+                assert "registered_writes" not in previous[0]
+                assert "registered_population" not in previous[0]
+                return {"mode": "native_operation"}
+            if "shape" in props:
+                return {"shape": "map_list"}
+            if "operand" in props:
+                return {"operand": 0}
+            if "count" in props:
+                return {"count": requested_count}
+            if "index" in props:
+                return {"index": props["index"]["enum"][0]}
+            raise AssertionError(data_name)
+    parts = plan_source_producer(Router(), unit, [])
+    plan = parts["methods"][0]["host_storage_write"]
+    assert len(plan["registered_writes"]) == requested_count
+    assert len({tuple(row) for row in plan["registered_population"]}) == requested_count
+    assert len(actions) == 5 + 2 * (requested_count - 1) + 1
+    assert max(sizes) < 20000
+
+
+def test_recovery_zero_cardinality_cannot_publish_seed(monkeypatch):
+    import minecraft_mod_ai.runtime_registry_projection as projection
+    rows = [{"type": "example.Token", "ref": "materialized:example.Tokens#A",
+             "owner": "example.Tokens", "name": "A", "source_hash": "a" * 64}]
+    monkeypatch.setattr(projection, "_fields", lambda _: rows)
+    units = source_platform_units([{"record_ref": "resources_and_ui.assets[0]",
+        "record": {"kind": "data", "purpose": "Produce linked values",
+                   "source_requirement_id": "r"}}], side="COMMON")
+    unit = build_source_producer_units(units)[0]
+    class Router:
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            props = parameters["properties"]
+            if "mode" in props:
+                return {"mode": "source_required"}
+            if "shape" in props:
+                return {"shape": "list"}
+            if "operand" in props:
+                return {"operand": 0}
+            if "count" in props:
+                return {"count": 0}
+            raise AssertionError("Unresolved mapping must not select entries")
+    with pytest.raises(ValueError, match="SOURCE_PRODUCER_ABI_UNRESOLVED"):
+        plan_source_producer(Router(), unit, [])
