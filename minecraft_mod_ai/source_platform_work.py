@@ -8,13 +8,8 @@ import json
 import re
 
 from .authored_structured_design import active_concern_records
-from .platform_backend_contract import (
-    deterministic_backend_capabilities,
-    production_backend_is_supported,
-)
-from .registered_leaf_binding import is_registered_candidate_artifact, require_registered_leaf_binding
+ from .registered_leaf_binding import is_registered_candidate_artifact, require_registered_leaf_binding
 from .resolved_version_context import VersionContextError
-from .typed_platform_ir import PLATFORM_KINDS, platform_coverable_refs
 
 
 COMMON_LEAF = "minecraft/event/callback"
@@ -90,15 +85,10 @@ def source_platform_work(plan, adapter, *, deterministic_kinds=None) -> tuple[So
     if context is None or not plan.request_scope.get("requirements"):
         return ()
     rows = active_concern_records(plan.structured_sections, "resources_and_ui")
-    covered = {
-        ref for module in plan.typed_plan_ir.get("platform_modules", ())
-        for ref in module.get("covers", ())
-    }
-    eligible = _source_feature_ids(plan)
+     eligible = _source_feature_ids(plan)
     if not eligible:
         return ()
-    kinds = deterministic_backend_capabilities(adapter) if deterministic_kinds is None else deterministic_kinds
-    from .authored_content_contract import materialized_data_resource_indices
+     from .authored_content_contract import materialized_data_resource_indices
     # Do not duplicate a source-hash-bound artifact that already owns this row.
     proven_data = materialized_data_resource_indices(
         rows.get("data_resources", []),
@@ -118,12 +108,11 @@ def source_platform_work(plan, adapter, *, deterministic_kinds=None) -> tuple[So
         if concern == "data_resources":
             if len(proven_data) == len(rows[concern]):
                 continue
-        elif concern == "registries" and (ref in covered or any(
-            production_backend_is_supported(kinds, kind)
-            and platform_coverable_refs(kind, (ref,))
-            for kind in PLATFORM_KINDS
-        )):
-            continue
+        # A backend can supply registered objects without implementing the
+        # worksheet's lookup, binding, or registry initialization contract.
+        # Preserve each source-owned registry obligation even if typed IR
+        # already creates those objects; the source job receives their actual
+        # declarations and must connect rather than duplicate registration.
         # Code-owned asset and live display records need an exact executable
         # source job even if an item/GUI backend exists. A generic capability
         # or concern-wide covers claim cannot discharge their original duty.

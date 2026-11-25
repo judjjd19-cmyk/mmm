@@ -531,3 +531,24 @@ def test_backend_availability_cannot_erase_code_owned_assets_or_live_display():
     assigned = {row.record_ref for row in work}
     assert "resources_and_ui.assets[0]" in assigned
     assert "resources_and_ui.displayed_state[0]" in assigned
+
+
+def test_registry_binding_is_not_discharged_by_a_generic_backend():
+    from minecraft_mod_ai.source_platform_work import (
+        source_platform_work, fully_routed_source_platform_refs,
+    )
+    plan = _plan()
+    rows = plan.structured_sections["resources_and_ui"]["specification"]["registries"]
+    rows.append({**rows[0], "identifier": "another_table",
+                 "binding_requirement": "Resolve a different registered object"})
+    plan = replace(plan, typed_plan_ir={"platform_modules": [{
+        "module_id": "unrelated_item", "kind": "item",
+        "covers": ["resources_and_ui.registries"],
+    }]})
+    work = source_platform_work(plan, host_target("26.2"),
+                                deterministic_kinds=("item",))
+    registry_work = [row for row in work if row.concern_ref == "resources_and_ui.registries"]
+    assert [row.record for row in registry_work] == rows
+    assert "resources_and_ui.registries" in fully_routed_source_platform_refs(plan, work)
+    assert "resources_and_ui.registries" not in fully_routed_source_platform_refs(
+        plan, tuple(row for row in work if row != registry_work[1]))
