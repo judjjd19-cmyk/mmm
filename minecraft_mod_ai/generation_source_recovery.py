@@ -70,6 +70,57 @@ def _approved_java_jobs(jobs):
     return result
 
 
+def approved_source_job_edges(jobs):
+    """Derive producer edges from approved port IDs and explicit required paths.
+
+    Optional content hints cannot create scheduling dependencies. Missing
+    external source paths remain unresolved; no arbitrary path owner is invented.
+    """
+    from .implementation_identity import ExecutorType
+    from .task_template_catalog import canonical_specification_input
+    jobs = tuple(jobs)
+    producers = {}
+    for job in jobs:
+        for port in job.produces:
+            if port in producers and producers[port] != job.job_id:
+                raise ValueError("SOURCE_RECOVERY_PORT_OWNER_AMBIGUOUS: " + port)
+            producers[port] = job.job_id
+    path_producers = {}
+    for job_id, (_owner, path) in _approved_java_jobs(jobs).items():
+        path_producers.setdefault(path, []).append(job_id)
+    edges = {job.job_id: set() for job in jobs}
+    for job in jobs:
+        edges[job.job_id].update(producers[port] for port in job.requires if port in producers)
+        if job.executor_type is not ExecutorType.PYTHON_GENERATOR:
+            continue
+        inputs = job.deterministic_inputs.get("_canonical_inputs")
+        if not isinstance(inputs, dict):
+            continue
+        spec = canonical_specification_input(job.canonical_leaf, inputs)
+        if spec.get("language") != "java":
+            continue
+        bindings = spec.get("bindings") or {}
+        required = json.loads(bindings.get("required_content_source_paths_json", "[]"))
+        if not isinstance(required, list) or any(not isinstance(path, str) for path in required):
+            raise ValueError("SOURCE_RECOVERY_REQUIRED_PATHS_INVALID")
+        for raw in required:
+            path = _source_path(raw.replace("\\", "/"))
+            owners = path_producers.get(path, ())
+            if len(owners) > 1:
+                raise ValueError("SOURCE_RECOVERY_PATH_OWNER_AMBIGUOUS: " + raw)
+            if owners:
+                edges[job.job_id].add(owners[0])
+        if job.job_id in edges[job.job_id]:
+            raise ValueError("SOURCE_RECOVERY_SELF_DEPENDENCY: " + job.job_id)
+    # Fail before any source work, not after scheduler deadlock.
+    from graphlib import TopologicalSorter, CycleError
+    try:
+        tuple(TopologicalSorter(edges).static_order())
+    except CycleError as exc:
+        raise ValueError("SOURCE_RECOVERY_APPROVED_ARTIFACT_CYCLE") from exc
+    return edges
+
+
 def _ancestors(nodes, seed):
     pending = [seed]
     found = set()
@@ -151,7 +202,8 @@ def select_recovery_requests(plan, approved_jobs, failures, project_root):
 
 
 def _read_attempts(connection, ledger):
-    row = connection.execute("SELECT value FROM metadata WHERE key = ?", (_META,)).fetchone()
+    row = connection.execute("SELECT value FROM metadata WHERE key = ?",
+                             (_META + ":" + ledger.graph_hash,)).fetchone()
     if row is None:
         return []
     value = json.loads(row[0])
@@ -206,7 +258,7 @@ def invalidate_source_recovery(ledger, plan, requests, *, max_attempts=3):
             raise ValueError("SOURCE_RECOVERY_DEPENDENCY_CLOSURE_INVALID")
         attempts.extend({**r, "impacted_node_ids": list(impacted)} for r in novel)
         connection.execute("INSERT OR REPLACE INTO metadata(key, value) VALUES (?, ?)",
-                           (_META, json.dumps({"graph_hash": plan.graph_hash, "attempts": attempts},
+                           (_META + ":" + plan.graph_hash, json.dumps({"graph_hash": plan.graph_hash, "attempts": attempts},
                                              sort_keys=True, ensure_ascii=False)))
         connection.commit()
         return impacted

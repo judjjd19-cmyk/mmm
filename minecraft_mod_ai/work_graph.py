@@ -162,6 +162,36 @@ def build_production_work_plan(proposal: CompleteProposal, *, policy: ScalePolic
             module_node[module.module_id] = node_id
             for anchor in _exclusive_anchor_keys(module):
                 exclusive_anchor_node[anchor] = node_id
+    # The approved artifact contract also owns concrete source dependencies.
+    # Project its exact port/path edges into the module scheduler before any
+    # execution. The approval and module payloads themselves remain unchanged.
+    from .artifact_job import parse_artifact_jobs
+    from .generation_source_recovery import approved_source_job_edges
+    from graphlib import TopologicalSorter, CycleError
+
+    artifact_jobs = parse_artifact_jobs(proposal.game_design.get("_artifact_jobs", ()))
+    artifact_by_id = {job.job_id: job for job in artifact_jobs}
+    try:
+        source_edges = approved_source_job_edges(artifact_jobs)
+        additional = {}
+        for consumer, prerequisites in source_edges.items():
+            consumer_node = module_node.get(artifact_by_id[consumer].owner_module)
+            if consumer_node is None:
+                continue
+            for producer in prerequisites:
+                producer_node = module_node.get(artifact_by_id[producer].owner_module)
+                if producer_node is None:
+                    raise ValueError("SOURCE_RECOVERY_APPROVED_PRODUCER_NODE_MISSING: " + producer)
+                if consumer_node != producer_node:
+                    additional.setdefault(consumer_node, set()).add(producer_node)
+        nodes = [
+            _node(node.node_id, node.stage,
+                  sorted(set(node.dependencies) | additional[node.node_id]), node.payload)
+            if node.node_id in additional else node for node in nodes
+        ]
+        tuple(TopologicalSorter({node.node_id: set(node.dependencies) for node in nodes}).static_order())
+    except (ValueError, CycleError) as exc:
+        raise WorkGraphError("APPROVED_SOURCE_DEPENDENCY_GRAPH_INVALID: " + str(exc)) from exc
     # The image/texture production feature has no scheduled nodes.
     # Reject stale saved asset proposals rather than silently dropping work.
     if proposal.assets:

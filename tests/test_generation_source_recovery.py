@@ -58,3 +58,21 @@ def test_unapproved_or_present_dependency_is_never_repaired(tmp_path, monkeypatc
     target.parent.mkdir(parents=True)
     target.write_text("changed")
     assert select_recovery_requests(plan, (), {"consumer": failure_record(failure)}, tmp_path) == []
+
+
+def test_explicit_source_path_is_a_real_job_dependency(monkeypatch):
+    import minecraft_mod_ai.generation_source_recovery as recovery
+    import minecraft_mod_ai.task_template_catalog as catalog
+    from minecraft_mod_ai.implementation_identity import ExecutorType
+    path = "src/main/java/example/Producer.java"
+    def job(job_id, spec, requires=(), produces=()):
+        return SimpleNamespace(job_id=job_id, owner_module=job_id,
+            executor_type=ExecutorType.PYTHON_GENERATOR, canonical_leaf="example",
+            deterministic_inputs={"_canonical_inputs": spec},
+            requires=requires, produces=produces)
+    monkeypatch.setattr(catalog, "canonical_specification_input", lambda leaf, inputs: inputs)
+    p = job("p", {"language": "java", "operation": "CREATE_FILE", "target_path": path})
+    c = job("c", {"language": "java", "operation": "CREATE_FILE",
+                  "target_path": "src/main/java/example/Consumer.java",
+                  "bindings": {"required_content_source_paths_json": '["' + path + '"]'}})
+    assert recovery.approved_source_job_edges([c, p]) == {"p": set(), "c": {"p"}}

@@ -21,7 +21,7 @@ from .progressive_builds import (
 
 
 def verified_partial_artifact(
-    run_root: str | Path, *, mod_id: str,
+    run_root: str | Path, *, mod_id: str, excluded_nodes=(),
 ) -> dict[str, Any] | None:
     root = Path(run_root).expanduser().resolve() / "progressive-builds"
     manifest = root / "index.json"
@@ -35,6 +35,7 @@ def verified_partial_artifact(
         rows = payload.get("candidates")
         if not isinstance(rows, list):
             return None
+        excluded = set(excluded_nodes)
         valid: list[dict[str, Any]] = []
         for row in rows:
             if (not isinstance(row, dict)
@@ -48,6 +49,8 @@ def verified_partial_artifact(
                         isinstance(item, str) and item
                         for item in row["completed_generation_nodes"]
                     )):
+                continue
+            if excluded.intersection(row["completed_generation_nodes"]):
                 continue
             try:
                 path = _unaliased_file_within(
@@ -64,7 +67,7 @@ def verified_partial_artifact(
         best = _best_receipt(valid)
         if best is None:
             return None
-        if payload.get("latest_verified_build_only_jar") != best["jar_path"]:
+        if not excluded and payload.get("latest_verified_build_only_jar") != best["jar_path"]:
             return None
         return best
     except (OSError, UnicodeError, ValueError, TypeError, KeyError,

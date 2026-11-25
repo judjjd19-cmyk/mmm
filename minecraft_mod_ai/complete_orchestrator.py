@@ -537,9 +537,10 @@ class CompleteProductionOrchestrator:
         while True:
             generation = self._execute_generation_work(approved=approved, ordered=ordered, work_plan=work_plan, ledger=ledger, project_root=project_root, run_root=run_root, options=generation_options, router=router)
             failure = generation.get("partial_failure_report") or {}
+            failures = failure.get("source_dependency_failures", {})
             requests = select_recovery_requests(
                 work_plan, parse_artifact_jobs(approved.game_design.get("_artifact_jobs", ())),
-                failure.get("source_dependency_failures", {}), project_root)
+                failures, project_root) if failures else []
             impacted = invalidate_source_recovery(ledger, work_plan, requests) if requests else ()
             if not impacted:
                 break
@@ -561,8 +562,18 @@ class CompleteProductionOrchestrator:
             from .partial_artifact_contract import verified_partial_artifact
 
             failure = generation['partial_failure_report']
+            from .generation_source_recovery import load_source_recovery_intents
+            # Existing progressive JARs are historical snapshots. Their node
+            # lists alone cannot attest the new source generation epoch.
+            # Preserve independently built candidates, never offer a candidate
+            # containing a source-recovery-invalidated node as current proof.
+            invalidated_nodes = {
+                node_id for intent in load_source_recovery_intents(ledger).values()
+                for node_id in intent.get("impacted_node_ids", ())
+            }
             candidate = (
-                verified_partial_artifact(run_root, mod_id=spec.mod_id)
+                verified_partial_artifact(run_root, mod_id=spec.mod_id,
+                                          excluded_nodes=invalidated_nodes)
                 if not options.source_only else None
             )
             if candidate is None:
@@ -1969,6 +1980,9 @@ class CompleteProductionOrchestrator:
                 if prior is not None and prior.job_id != job.job_id:
                     raise CompleteProductionError(f"ARTIFACT_DUPLICATE_PRODUCER: {port}")
                 artifact_producers[port] = job
+        from .generation_source_recovery import approved_source_job_edges
+        approved_job_edges = approved_source_job_edges(artifact_jobs)
+        artifact_jobs_by_id = {job.job_id: job for job in artifact_jobs}
         generation_nodes = tuple(node for node in work_plan.nodes if node.stage.startswith('generate:'))
         node_by_id = {node.node_id: node for node in generation_nodes}
         generation_stages = tuple(sorted({node.stage for node in generation_nodes}))
@@ -2087,9 +2101,9 @@ class CompleteProductionOrchestrator:
                 while cursor < len(artifact_jobs_to_run):
                     current_job = artifact_jobs_to_run[cursor]
                     cursor += 1
-                    for dependency in current_job.requires:
-                        prerequisite = artifact_producers.get(dependency)
-                        if prerequisite is not None and prerequisite.job_id not in seen_job_ids:
+                    for producer_id in sorted(approved_job_edges[current_job.job_id]):
+                        prerequisite = artifact_jobs_by_id[producer_id]
+                        if prerequisite.job_id not in seen_job_ids:
                             artifact_jobs_to_run.append(prerequisite)
                             seen_job_ids.add(prerequisite.job_id)
 
@@ -2461,6 +2475,17 @@ class CompleteProductionOrchestrator:
             node.node_id for node in generation_nodes
             if str(ledger.task(node.node_id)["state"]) in {"succeeded", "completed"}
         }
+        # Re-entry collects preserved accepted receipts as well as the new
+        # executions; otherwise successful independent modules disappear from
+        # final coverage and release evidence.
+        for previous in generation_nodes:
+            if previous.node_id not in generation_completed_ids:
+                continue
+            receipt = ledger.cached_receipt(previous.node_id, input_hash=previous.input_hash)
+            if not isinstance(receipt, dict):
+                raise CompleteProductionError("GENERATION_ACCEPTED_RECEIPT_MISSING: " + previous.node_id)
+            module_receipts.extend(item for item in receipt.get("receipts", ())
+                                   if isinstance(item, dict))
         # Successful features are allowed to create candidate JARs even when an
         # unrelated generation node fails. A feature batch may be small enough
         # that only one generation node exists.

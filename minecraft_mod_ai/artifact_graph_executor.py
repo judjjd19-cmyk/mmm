@@ -451,6 +451,8 @@ def execute_artifact_graph(
             "ports": {name: port.to_dict() for name, port in registry.all_ports().items()},
         }
 
+    from .generation_source_recovery import approved_source_job_edges
+    source_edges = approved_source_job_edges(ordered_jobs)
     order = {job.job_id: index for index, job in enumerate(ordered_jobs)}
     by_id = {job.job_id: job for job in ordered_jobs}
     dependency_ids: dict[str, set[str]] = {}
@@ -461,6 +463,7 @@ def execute_artifact_graph(
             for name in job.requires
             if name in producers
         }
+        required_producers.update(source_edges[job.job_id])
         dependency_ids[job.job_id] = required_producers
         for producer_id in required_producers:
             dependents[producer_id].append(job.job_id)

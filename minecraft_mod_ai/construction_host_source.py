@@ -183,6 +183,8 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
         "classpath": context.get("java_classpath_fingerprint", ""),
         "prerequisites": context.get("prerequisite_hashes", {}),
         "work_order": context.get("feature_work_order_sha256", ""),
+        **({"source_generation_recovery": context["source_generation_recovery"]}
+           if context.get("source_generation_recovery") is not None else {}),
         "implementation": construction_implementation_fingerprint(),
     })
     checkpoint = root / ".mmm" / "construction_host_files" / (identifier + ".json")
