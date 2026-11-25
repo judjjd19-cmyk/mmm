@@ -218,24 +218,42 @@ def _executable_effect(source: str, *, source_connection: bool = False) -> bool:
             then = node.child_by_field_name("consequence")
             alternate = node.child_by_field_name("alternative")
             if literal == "true":
-                return visit(then, set(locally_allocated))
+                return visit(then, locally_allocated)
             if literal == "false":
-                return visit(alternate, set(locally_allocated))
-            yes = visit(then, set(locally_allocated))
-            no = visit(alternate, set(locally_allocated))
+                return visit(alternate, locally_allocated)
+            yes_state, no_state = set(locally_allocated), set(locally_allocated)
+            yes = visit(then, yes_state)
+            no = visit(alternate, no_state)
+            # A local allocation on either continuing path is not a proven
+            # external owner. Preserve the conservative origin across joins.
+            locally_allocated.clear()
+            if yes[1]:
+                locally_allocated.update(yes_state)
+            if no[1]:
+                locally_allocated.update(no_state)
             return yes[0] or no[0], yes[1] or no[1]
         if kind in {"else_clause", "labeled_statement"}:
             for child in node.named_children:
                 return visit(child, locally_allocated)
             return False, True
-        if kind == "while_statement":
+        if kind in {"while_statement", "for_statement", "enhanced_for_statement",
+                    "do_statement"}:
             condition = node.child_by_field_name("condition")
             literal = _text(raw, condition).strip("() \t\r\n") if condition else ""
-            if literal == "false":
-                return False, True
-            effect, _continues = visit(
-                node.child_by_field_name("body"), set(locally_allocated))
-            return effect, True
+            loop_state = set(locally_allocated)
+            initial_effect = False
+            if kind == "for_statement":
+                init = node.child_by_field_name("init")
+                if init is not None:
+                    initial_effect, _ = visit(init, loop_state)
+            if kind != "do_statement" and literal == "false":
+                return initial_effect, True
+            effect, _continues = visit(node.child_by_field_name("body"), loop_state)
+            # The loop may run zero times or change the receiver's origin.
+            # Retain possible local origins instead of treating them as a
+            # proven external owner after a conditional allocation.
+            locally_allocated.update(loop_state)
+            return initial_effect or effect, True
         if kind == "expression_statement" and node.named_children:
             expression = node.named_children[0]
             if expression.type == "assignment_expression":
@@ -254,6 +272,10 @@ def _executable_effect(source: str, *, source_connection: bool = False) -> bool:
                     # If it matters to the game, the new value must still be
                     # passed to an external owner via a separate observable call.
                     return False, True
+            if expression.type == "assignment_expression":
+                target = expression.child_by_field_name("left")
+                if target is not None and local_receiver(target, locally_allocated):
+                    return False, True
             operation = {"method_invocation": "call",
                          "assignment_expression": "assign"}.get(expression.type)
             if operation and _effect_operation(operation, _text(raw, node)):
@@ -261,9 +283,8 @@ def _executable_effect(source: str, *, source_connection: bool = False) -> bool:
                     return True, True
                 if operation == "assign":
                     target = expression.child_by_field_name("left")
-                    receiver = (target.child_by_field_name("object")
-                                if target is not None else None)
-                    if not local_receiver(receiver, locally_allocated):
+                    if (target is not None and target.type in {"field_access", "array_access"}
+                            and not local_receiver(target, locally_allocated)):
                         return True, True
                 else:
                     method = expression.child_by_field_name("name")

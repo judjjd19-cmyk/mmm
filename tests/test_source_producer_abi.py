@@ -854,3 +854,25 @@ public class Tokens {
     changed = [java_api_declarations(source.replace("ID, ITEM", "OTHER_ID, ITEM"), path=path)]
     with pytest.raises(ValueError, match="SOURCE_STORAGE_PREREQUISITE_DRIFT"):
         verify_storage_prerequisite_inputs(plans, changed)
+
+
+@pytest.mark.parametrize("body", [
+    "var values = new int[3]; values[0] = 1;",
+    "var local = new Container(); local.field = 1;",
+    "var value = External.get(); if (condition) { value = new Container(); } value.add(1);",
+    "var value = External.get(); if (true) { value = new Container(); } value.field = 1;",
+    "for (; false;) { External.publish(1); }",
+])
+def test_effect_proof_keeps_receiver_origins_across_arrays_branches_and_loops(body):
+    from minecraft_mod_ai.host_java_statement_author import _executable_effect
+    assert not _executable_effect(body, source_connection=True)
+
+
+def test_reachable_external_mutation_after_branch_remains_visible():
+    from minecraft_mod_ai.host_java_statement_author import _executable_effect
+    assert _executable_effect(
+        "var value = new Container(); if (true) { value = External.get(); } value.add(1);",
+        source_connection=True)
+    assert _executable_effect(
+        "for (var value : External.values()) { External.publish(value); }",
+        source_connection=True)
