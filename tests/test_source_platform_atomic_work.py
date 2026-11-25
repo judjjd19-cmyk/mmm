@@ -42,13 +42,13 @@ def _source_for(units, *, duplicate=False):
 def test_compound_record_has_all_source_spans_independent():
     source = "Produce A, bind B, and expose C; connect D to E"
     units = source_platform_units(_record(source), side="COMMON")
-    assert len(units) == 4
-    assert len({entry["name"] for entry in units}) == 4
-    assert len({entry["source_platform_atomic"]["atomic_ref"] for entry in units}) == 4
+    assert len(units) == 2
+    assert len({entry["name"] for entry in units}) == 2
+    assert len({entry["source_platform_atomic"]["atomic_ref"] for entry in units}) == 2
     assert "".join(entry["source_platform_atomic"]["source_text"]
                    for entry in units) == source
     assert [entry["source_platform_atomic"]["responsibility"] for entry in units] == [
-        "Produce A", "bind B", "and expose C", "connect D to E",
+        "Produce A, bind B, and expose C", "connect D to E",
     ]
     assert all(entry["source_platform_record"]["purpose"] == source for entry in units)
 
@@ -89,7 +89,7 @@ def test_atomic_names_follow_source_and_not_dictionary_key_order():
 
 
 def test_parent_receipt_requires_every_atomic_child_and_unique_effect():
-    rows = _record("Produce A, produce B, and produce C; connect D")
+    rows = _record("Produce A; produce B; produce C; connect D")
     units = source_platform_units(rows, side="COMMON")
     assert len(units) == 4
     source = _source_for(units)
@@ -138,3 +138,18 @@ def test_source_job_assignment_does_not_hide_unmaterialized_content_discovery():
     assert len(normal) == len(assigned_only) == 1
     assert normal == assigned_only
     assert assigned_only[0]["source_records"] == [row]
+
+
+@pytest.mark.parametrize("purpose", [
+    "Authoritative names, typed values, and lookup keys",
+    "Register coordinates x, y, and z; publish the resulting object",
+    "Use the player's items, properties, and permissions; expose the result",
+    'Map "a,b;c" to an object; connect it',
+])
+def test_list_arguments_are_not_independent_producers(purpose):
+    units = source_platform_units(_record(purpose), side="COMMON")
+    assert len(units) == (1 if ";" not in purpose else 2)
+    assert "".join(unit["source_platform_atomic"]["source_text"]
+                   for unit in units) == purpose
+    assert units[0]["source_platform_atomic"]["responsibility"].startswith(
+        purpose.split(";")[0])

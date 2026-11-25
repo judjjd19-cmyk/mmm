@@ -673,7 +673,7 @@ def plan_source_producer(router, unit, prerequisites, *, symbols=None, recovery=
     def output_summary(plan, owner):
         original = atom_by_ref[plan["atomic_ref"]]
         return {**_output_abi_summary(plan), "owner": owner,
-                "source_definition": original["source_text"],
+                "source_definition": original.get("responsibility") or original["source_text"],
                 "source_requirement_id": original["record"].get("source_requirement_id")}
 
     def earlier_outputs(atom):
@@ -685,7 +685,8 @@ def plan_source_producer(router, unit, prerequisites, *, symbols=None, recovery=
 
     def later_obligations(atom):
         current = by_ref[atom["atomic_ref"]]
-        return [{"atomic_ref": row["atomic_ref"], "source_text": row["source_text"]}
+        return [{"atomic_ref": row["atomic_ref"], "source_text": row["source_text"],
+                 "responsibility": row.get("responsibility") or row["source_text"]}
                 for row in obligation_rows[current + 1:] if same_requirement(atom, row)]
 
     def recovery_for(atom):

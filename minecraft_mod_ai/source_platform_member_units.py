@@ -78,20 +78,17 @@ def inspected_source_record_apis(record: Mapping, symbols: Mapping, *,
 
 
 def _top_level_clause_boundaries(purpose: str) -> tuple[int, ...]:
-    """Detect written clause/list boundaries without game-specific vocabulary.
+    """Preserve complete lists and split only explicit top-level clauses.
 
-    Do not split quoted data, nested arguments, or isolated commas.
-    Source offsets, punctuation and ordering are kept intact.
+    A comma-separated list is not a list of independent executable duties.
+    Its nouns, types, keys, values and shared predicate may depend on each
+    other. Do not fabricate a separate Java producer for each list element.
+    Keep exact source offsets and split only explicit clause separators.
     """
-    import re
-
     depth = 0
     quote = None
     escaped = False
-    semicolons = []
-    comma_groups = []
-    clause_commas = []
-    start = 0
+    boundaries = []
     for pos, char in enumerate(purpose):
         if quote is not None:
             if escaped:
@@ -101,32 +98,20 @@ def _top_level_clause_boundaries(purpose: str) -> tuple[int, ...]:
             elif char == quote:
                 quote = None
             continue
+        # Apostrophes inside a word are not quotation delimiters.
+        if char == "'" and pos > 0 and pos + 1 < len(purpose) and (
+                purpose[pos - 1].isalnum() and purpose[pos + 1].isalnum()):
+            continue
         if char in ('"', "'"):
             quote = char
-            continue
-        if char in "([{":
+        elif char in "([{":
             depth += 1
         elif char in ")]}":
             depth = max(0, depth - 1)
-        elif depth == 0:
-            if char == ",":
-                clause_commas.append(pos + 1)
-            elif char in ";\n":
-                semicolons.append(pos + 1)
-                comma_groups.append((start, pos + 1, tuple(clause_commas)))
-                clause_commas = []
-                start = pos + 1
-    comma_groups.append((start, len(purpose), tuple(clause_commas)))
-    boundaries = set(semicolons)
-    # List grammar, not domain vocabulary. A lone comma is not proof that
-    # a parameter list should become separate implementation jobs.
-    coordinator = re.compile(
-        r"^\s*(?:and|or|및|그리고|또는)\b", flags=re.IGNORECASE,
-    )
-    for start, end, commas in comma_groups:
-        if len(commas) >= 2 and coordinator.search(purpose[commas[-1]:end]):
-            boundaries.update(commas)
-    return tuple(sorted(pos for pos in boundaries if 0 < pos < len(purpose)))
+        elif depth == 0 and char in ";\n":
+            if 0 < pos + 1 < len(purpose):
+                boundaries.append(pos + 1)
+    return tuple(boundaries)
 
 
 def _atomic_source_spans(record: Mapping) -> tuple[tuple[int, int], ...]:
