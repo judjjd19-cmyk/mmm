@@ -1131,41 +1131,37 @@ def build_authored_design_coverage_receipt(
                 # exact source-platform members against the CURRENT approved
                 # record ledger before accepting even a hash-valid Java artifact.
                 from .source_platform_member_units import verify_source_platform_source
-                platform_proof = verify_source_platform_source(source_text, specification)
-                if platform_proof:
+                if (specification.get("bindings") or {}).get("source_platform_records_json"):
                     from .source_storage_evidence import (
-                        read_source_storage_evidence, storage_evidence_path,
+                        read_source_storage_evidence, verify_storage_prerequisite_inputs,
                     )
-                    if (any(row.get("storage_output") for row in platform_proof["records"])
-                            or storage_evidence_path(project_root, relative).exists()):
-                        storage_plans = read_source_storage_evidence(project_root, relative, source_text)
-                        if storage_plans:
-                            from .artifact_job import parse_artifact_jobs
-                            from .artifact_graph_executor import _declared_java_source_ports, ArtifactGraphError
-                            from .request_runtime_records import generated_owner_source_context
-                            from .host_prerequisite_api import read_prerequisite_apis
-                            from .source_storage_evidence import verify_storage_prerequisite_inputs
-                            try:
-                                port_paths = _declared_java_source_ports(parse_artifact_jobs(artifact_jobs))
-                            except ArtifactGraphError as exc:
-                                raise ValueError("SOURCE_STORAGE_PREREQUISITE_GRAPH_INVALID") from exc
-                            required_paths = tuple(port_paths[port] for port in job.get("requires", ())
-                                                   if port in port_paths)
-                            source_context = generated_owner_source_context(
-                                project_root, specification, required_paths=required_paths)
-                            verify_storage_prerequisite_inputs(
-                                storage_plans, read_prerequisite_apis(
-                                    {"project_root": project_root}, target_path=relative,
-                                    source_context=source_context))
-                        verify_source_platform_source(source_text, specification,
-                                                       storage_plans=storage_plans)
-                if platform_proof and any(
-                        row.get("typed_runtime_output_connected")
-                        for row in platform_proof["records"]):
                     from .source_runtime_reuse import read_runtime_reuse_evidence
-                    bindings, plans = read_runtime_reuse_evidence(project_root, relative, source_text)
+                    storage_plans = read_source_storage_evidence(project_root, relative, source_text)
+                    runtime_bindings, runtime_plans = read_runtime_reuse_evidence(
+                        project_root, relative, source_text)
+                    if storage_plans:
+                        from .artifact_job import parse_artifact_jobs
+                        from .artifact_graph_executor import _declared_java_source_ports, ArtifactGraphError
+                        from .request_runtime_records import generated_owner_source_context
+                        from .host_prerequisite_api import read_prerequisite_apis
+                        try:
+                            port_paths = _declared_java_source_ports(parse_artifact_jobs(artifact_jobs))
+                        except ArtifactGraphError as exc:
+                            raise ValueError("SOURCE_STORAGE_PREREQUISITE_GRAPH_INVALID") from exc
+                        required_paths = tuple(port_paths[port] for port in job.get("requires", ())
+                                               if port in port_paths)
+                        source_context = generated_owner_source_context(
+                            project_root, specification, required_paths=required_paths)
+                        verify_storage_prerequisite_inputs(
+                            storage_plans, read_prerequisite_apis(
+                                {"project_root": project_root}, target_path=relative,
+                                source_context=source_context))
+                    # Both manifests are checked together, including empty
+                    # manifests. Removing a producer and its evidence cannot
+                    # authorize an alternate unplanned implementation.
                     verify_source_platform_source(source_text, specification,
-                        runtime_bindings=bindings, runtime_plans=plans)
+                        storage_plans=storage_plans, runtime_bindings=runtime_bindings,
+                        runtime_plans=runtime_plans)
                 authorship = json.loads(_authored_source_path(project_root, relative).read_text(encoding='utf-8'))
                 coverage = json.loads(_coverage_path(project_root, requirements[0]).read_text(encoding='utf-8'))
                 source_sha = hashlib.sha256(source.read_bytes()).hexdigest()

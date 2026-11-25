@@ -367,10 +367,12 @@ def _reuse_evidence_location(project_root, target_path, source):
 
 
 def save_runtime_reuse_evidence(project_root, target_path, source, bindings, plans):
-    if not bindings:
-        return
+    # The deliberately empty manifest is also authoritative. Always replace
+    # older evidence instead of leaving a receipt for different source bytes.
     from .construction_direct_writer import _save_checkpoint
     path, identity = _reuse_evidence_location(project_root, target_path, source)
+    if not isinstance(bindings, Mapping) or not isinstance(plans, Mapping):
+        raise ValueError("SOURCE_RUNTIME_REUSE_MANIFEST_INVALID")
     selected_plans = {}
     for binding in bindings.values():
         owner, name = binding["behavior_id"], binding["source_name"]
@@ -387,4 +389,7 @@ def read_runtime_reuse_evidence(project_root, target_path, source):
     evidence = _read_checkpoint(path, identity)
     if not evidence or set(evidence) != {"bindings_json", "plans_json"}:
         raise ValueError("SOURCE_RUNTIME_REUSE_FINAL_EVIDENCE_REQUIRED")
-    return json.loads(evidence["bindings_json"]), json.loads(evidence["plans_json"])
+    bindings, plans = json.loads(evidence["bindings_json"]), json.loads(evidence["plans_json"])
+    if not isinstance(bindings, dict) or not isinstance(plans, dict):
+        raise ValueError("SOURCE_RUNTIME_REUSE_MANIFEST_INVALID")
+    return bindings, plans

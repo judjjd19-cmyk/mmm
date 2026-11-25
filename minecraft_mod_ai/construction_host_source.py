@@ -304,10 +304,10 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
             else:
                 # A completed compiler-verified source wins over an abandoned
                 # producer-progress snapshot from a crash after publication.
-                from .source_runtime_reuse import save_runtime_reuse_evidence
-                save_runtime_reuse_evidence(root, spec["target_path"], saved["source"],
-                                            saved_runtime_bindings, required_plans)
                 if saved_platform is not None:
+                    from .source_runtime_reuse import save_runtime_reuse_evidence
+                    save_runtime_reuse_evidence(root, spec["target_path"], saved["source"],
+                                                saved_runtime_bindings, required_plans)
                     from .source_storage_evidence import save_source_storage_evidence
                     save_source_storage_evidence(root, spec["target_path"], saved["source"], saved_storage_plans)
                 source_preflight_path.unlink(missing_ok=True)
@@ -580,7 +580,11 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                                 source_context=source_context,
                                 construction_context={
                                     **context, "host_direct_feature_source": False,
+                                    "host_state_access": state_access,
+                                    "host_verified_prerequisite_api": prompt["materialized_prerequisite_api"],
+                                    "host_state_work_order_scope": prompt["host_state_work_order_scope"],
                                     "runtime_mutation_receipts": mutation_receipts,
+                                    "incremental_state": incremental_state,
                                 },
                                 behaviors=behavior_rows,
                             )
