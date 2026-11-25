@@ -227,6 +227,15 @@ public final class Tank implements ClientModInitializer {
                             'if (false) graphics.text(font, label, 2, 2, -1, false);')
     with pytest.raises(ValueError, match="SOURCE_PRESENTATION_LIVE_VALUE_REQUIRED"):
         assert_canonical_java_target(hidden, spec)
+    overwritten = source.replace("graphics.text(font, label, 2, 2, -1, false);",
+        'label = Component.literal("fixed"); graphics.text(font, label, 2, 2, -1, false);')
+    with pytest.raises(ValueError, match="SOURCE_PRESENTATION_LIVE_VALUE_REQUIRED"):
+        assert_canonical_java_target(overwritten, spec)
+    unrelated = source.replace("Snapshot.pressure()", "0").replace(
+        "private static int fixedPressure() { return 0; }",
+        "private static int fixedPressure() { var label = Snapshot.pressure(); return 0; }")
+    with pytest.raises(ValueError, match="SOURCE_PRESENTATION_LIVE_VALUE_REQUIRED"):
+        assert_canonical_java_target(unrelated, spec)
 
 
 def test_view_feature_depends_on_state_code_owned_by_a_different_requirement():

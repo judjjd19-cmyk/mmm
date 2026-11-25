@@ -180,44 +180,148 @@ def _assert_source_presentation(source: str, bindings: Mapping[str, Any]) -> Non
     if not any(item["record_ref"].startswith("resources_and_ui.displayed_state[") for item in records):
         return
 
-    definitions = defaultdict(list)
-    for node in nodes:
-        if node.type == "variable_declarator":
-            target, value = node.child_by_field_name("name"), node.child_by_field_name("value")
-        elif node.type == "assignment_expression":
-            target, value = node.child_by_field_name("left"), node.child_by_field_name("right")
+    def enclosing_callable(node):
+        while node is not None:
+            if node.type in {"method_declaration", "constructor_declaration",
+                             "lambda_expression"}:
+                return node
+            node = node.parent
+        return None
+
+    def field_values(cls, name):
+        if cls is None:
+            return []
+        values = []
+        for member in cls.child_by_field_name("body").named_children:
+            if member.type != "field_declaration":
+                continue
+            for declarator in member.named_children:
+                if declarator.type != "variable_declarator":
+                    continue
+                target = declarator.child_by_field_name("name")
+                value = declarator.child_by_field_name("value")
+                if target is not None and target.text == name and value is not None:
+                    values.append(value)
+        return values
+
+    def scope_contains(declaration, use):
+        parent = declaration.parent
+        while parent is not None:
+            if parent.type in {"block", "for_statement", "enhanced_for_statement",
+                               "catch_clause", "lambda_expression"}:
+                return parent.start_byte <= use.start_byte < parent.end_byte
+            if parent.type in {"method_declaration", "constructor_declaration", "class_body"}:
+                break
+            parent = parent.parent
+        return False
+
+    def reaching_values(node):
+        # Resolve local variables in the current callable and lexical scope.
+        # A same-name local from another method cannot supply a screen value.
+        # Only a reachable assignment BEFORE this use may replace its value.
+        callable_node = enclosing_callable(node)
+        cls = enclosing_class(node)
+        if node.type == "field_access":
+            field = node.child_by_field_name("field")
+            receiver = node.child_by_field_name("object")
+            if field is None or receiver is None:
+                return []
+            if receiver.text == b"this":
+                return field_values(cls, field.text)
+            owner_class = unique_class(receiver.text.decode())
+            return field_values(owner_class, field.text)
+        name = node.text
+        if callable_node is None:
+            return field_values(cls, name)
+        body = callable_node.child_by_field_name("body")
+        candidates = []
+        declarations = []
+        for item in reachable_nodes(body):
+            if item.start_byte >= node.start_byte:
+                continue
+            if item.type == "variable_declarator":
+                target = item.child_by_field_name("name")
+                if target is not None and target.text == name and scope_contains(item, node):
+                    declarations.append(item)
+        if declarations:
+            declaration = max(declarations, key=lambda item: item.start_byte)
+            initial = declaration.child_by_field_name("value")
+            if initial is not None:
+                candidates.append(initial)
+            lower = declaration.end_byte
         else:
-            continue
-        if target is not None and value is not None:
-            definitions[target.text].append(value)
+            parameters = callable_node.child_by_field_name("parameters")
+            if parameters is not None:
+                for param in parameters.named_children:
+                    target = param.child_by_field_name("name")
+                    if (target is not None and target.text == name) or (
+                            param.type == "identifier" and param.text == name):
+                        return []
+            candidates = field_values(cls, name)
+            lower = body.start_byte if body is not None else node.start_byte
+
+        for item in reachable_nodes(body):
+            if item.type != "assignment_expression" or not lower <= item.start_byte < node.start_byte:
+                continue
+            target = item.child_by_field_name("left")
+            value = item.child_by_field_name("right")
+            if target is None or target.type != "identifier" or target.text != name or value is None:
+                continue
+            # A conditional write may replace the previous value. Require
+            # both possible definitions to be live, rather than selecting a
+            # convenient historical assignment from a branch or loop.
+            parent = item.parent
+            conditional = False
+            while parent is not None and parent != body:
+                if parent.type in {"if_statement", "for_statement", "enhanced_for_statement",
+                                   "while_statement", "do_statement", "switch_expression",
+                                   "try_statement", "catch_clause"}:
+                    conditional = True
+                    break
+                parent = parent.parent
+            if conditional:
+                candidates.append(value)
+            else:
+                candidates = [value]
+        return candidates
 
     def reads_value(node, seen=frozenset()):
+        if node is None:
+            return False
         if node.type in {"identifier", "field_access"}:
-            field = node.child_by_field_name("field")
-            name = (field if field is not None else node).text
-            return name not in seen and any(
-                reads_value(value, seen | {name}) for value in definitions.get(name, ())
+            key = ("value", node.id)
+            values = reaching_values(node)
+            return bool(values) and key not in seen and all(
+                reads_value(value, seen | {key}) for value in values
             )
         if node.type == "method_invocation":
             method = _name(node, raw)
-            if method not in {"literal", "translatable", "of", "format", "valueOf", "toString"}:
-                receiver = node.child_by_field_name("object")
-                receiver_text = receiver.text.decode() if receiver is not None else None
-                local = receiver_text in (None, "this") or receiver_text in classes
-                if not local:
-                    return True
-                arguments = node.child_by_field_name("arguments")
-                called = local_methods(node, receiver_text, method,
-                                       len(arguments.named_children) if arguments else 0)
-                key = ("method", tuple(body.id for body in called))
-                return bool(called) and key not in seen and any(
-                    reads_value(result, seen | {key})
-                    for body in called
-                    for statement in reachable_nodes(body.child_by_field_name("body"))
-                    if statement.type == "return_statement" for result in statement.named_children
-                )
-            node = node.child_by_field_name("arguments")
-        return node is not None and any(reads_value(child, seen) for child in node.named_children)
+            receiver = node.child_by_field_name("object")
+            receiver_text = receiver.text.decode() if receiver is not None else None
+            arguments = node.child_by_field_name("arguments")
+            if method in {"literal", "translatable", "of", "format", "valueOf", "toString"}:
+                return (reads_value(receiver, seen) or reads_value(arguments, seen))
+            local = receiver_text in (None, "this") or receiver_text in classes
+            if not local:
+                # Calls to ordinary allocation/formatting/diagnostic helpers
+                # are not by themselves a live observation. External source
+                # methods still need actual target compilation; this is only
+                # a structural dataflow proof.
+                if method in {"hashCode", "random", "currentTimeMillis", "nanoTime",
+                              "println", "print", "log", "debug"}:
+                    return False
+                return True
+            called = local_methods(node, receiver_text, method,
+                                   len(arguments.named_children) if arguments else 0)
+            key = ("method", tuple(body.id for body in called))
+            if not called or key in seen:
+                return False
+            returns = [result for body in called
+                       for statement in reachable_nodes(body.child_by_field_name("body"))
+                       if statement.type == "return_statement"
+                       for result in statement.named_children]
+            return bool(returns) and all(reads_value(result, seen | {key}) for result in returns)
+        return any(reads_value(child, seen) for child in node.named_children)
 
     text_draws = {"text", "drawString", "drawText", "drawCenteredString", "centeredText", "drawTextWithShadow"}
     for node in reachable:
