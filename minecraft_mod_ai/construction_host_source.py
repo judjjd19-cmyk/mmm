@@ -225,6 +225,12 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                 raw_runtime_bindings = platform_checkpoint.get("runtime_bindings_json", "{}")
                 saved_runtime_bindings = json.loads(raw_runtime_bindings)
                 saved_storage_plans = json.loads(platform_checkpoint.get("storage_plans_json", "{}"))
+                if saved_storage_plans:
+                    from .host_prerequisite_api import read_prerequisite_apis
+                    from .source_storage_evidence import verify_storage_prerequisite_inputs
+                    verify_storage_prerequisite_inputs(
+                        saved_storage_plans, read_prerequisite_apis(
+                            context, target_path=spec["target_path"], source_context=source_context))
                 saved_platform = verify_source_platform_source(
                     saved["source"], spec, runtime_bindings=saved_runtime_bindings,
                     runtime_plans=json.loads(_read_checkpoint(data_proof_path, identifier).get("plans_json", "{}")),
@@ -588,6 +594,13 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                     # Verify exact generated members and initializer reachability
                     # for every assigned source record, including compiler repairs.
                     from .source_platform_member_units import verify_source_platform_source
+                    from .source_storage_evidence import verify_storage_prerequisite_inputs
+                    if incremental_state.get("source_storage_plans"):
+                        from .host_prerequisite_api import read_prerequisite_apis
+                        verify_storage_prerequisite_inputs(
+                            incremental_state["source_storage_plans"],
+                            read_prerequisite_apis(context, target_path=spec["target_path"],
+                                                   source_context=source_context))
                     platform_proof = verify_source_platform_source(
                         source, spec,
                         runtime_bindings=incremental_state.get("source_runtime_reuse_bindings", {}),

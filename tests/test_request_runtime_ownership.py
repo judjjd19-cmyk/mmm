@@ -346,3 +346,18 @@ def test_owner_source_path_accepts_mixed_portable_separators(tmp_path):
         )
         assert len(actual) == 1
         assert actual[0]["public_declarations"]
+
+
+def test_owner_source_path_cannot_alias_a_different_materialized_owner(tmp_path):
+    from minecraft_mod_ai.request_runtime_records import generated_owner_source_context
+    owner = tmp_path / "src/main/java/actual"
+    owner.mkdir(parents=True)
+    (owner / "Example.java").write_text("public class Example {}")
+    alias = owner.with_name("alias")
+    try:
+        alias.symlink_to(owner, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlink unavailable")
+    with pytest.raises(ValueError, match="RUNTIME_OWNER_SOURCE_PATH_INVALID"):
+        generated_owner_source_context(tmp_path, {"bindings": {
+            "required_content_source_paths_json": json.dumps(["src/main/java/alias/Example.java"])}})

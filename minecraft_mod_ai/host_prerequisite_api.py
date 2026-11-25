@@ -172,19 +172,25 @@ def java_api_declarations(source: str, *, path: str) -> dict:
 
 def read_prerequisite_apis(context: dict, *, target_path: str, source_context=()) -> list[dict]:
     """Read all dependency APIs once, preserving overloads and generic types."""
+    from .request_runtime_records import checked_prerequisite_source_path
     root = Path(context["project_root"]).resolve()
     rows, seen = [], set()
     for item in source_context:
         relative = item.get("path") if isinstance(item, dict) else None
         if not isinstance(relative, str) or not relative.endswith(".java"):
             continue
-        requested = root / relative
-        absolute = requested.resolve()
-        if (not absolute.is_relative_to(root) or not absolute.is_file()
-                or requested.is_symlink() or relative == target_path or absolute in seen):
+        portable, absolute = checked_prerequisite_source_path(root, relative)
+        if portable == target_path.replace("\\", "/") or portable in seen:
             continue
-        seen.add(absolute)
-        rows.append(java_api_declarations(absolute.read_text(encoding="utf-8"), path=relative))
+        if not absolute.is_file():
+            raise ValueError("CONSTRUCTION_PREREQUISITE_MISSING: " + portable)
+        data = absolute.read_bytes()
+        digest = hashlib.sha256(data).hexdigest()
+        if item.get("sha256") is not None and item["sha256"] != digest:
+            raise ValueError("CONSTRUCTION_PREREQUISITE_HASH_MISMATCH: " + portable)
+        seen.add(portable)
+        rows.append(java_api_declarations(data.decode("utf-8"), path=portable))
+
     return rows
 
 
@@ -269,6 +275,8 @@ def inspected_prerequisite_symbols(declarations: list[dict]) -> dict:
             parent = re.search(r"\bextends\s+([A-Za-z_$][\w$.<>]*)", class_header)
             superclass = (resolve(parent.group(1), owner=owner, aliases=aliases)
                           if parent else None)
+            if owner in symbols:
+                raise ValueError("CONSTRUCTION_PREREQUISITE_OWNER_COLLISION: " + owner)
             symbols[owner] = {
                 "kind": "CLASS", "owner": owner, "access": 1,
                 "provenance": "materialized_prerequisite_declaration",
@@ -318,6 +326,8 @@ def inspected_prerequisite_symbols(declarations: list[dict]) -> dict:
                                 continue
                             name = _text(raw, field_name)
                             key = "materialized:" + owner + "#" + name
+                            if key in symbols:
+                                raise ValueError("CONSTRUCTION_PREREQUISITE_MEMBER_COLLISION: " + key)
                             symbols[key] = {
                                 "kind": "FIELD", "owner": owner, "name": name,
                                 "return_type": return_type, "access": access,
@@ -352,6 +362,8 @@ def inspected_prerequisite_symbols(declarations: list[dict]) -> dict:
                             name = _text(raw, name_node)
                             key = ("materialized:" + owner + "#" + name
                                    + "(" + ",".join(types) + ")")
+                            if key in symbols:
+                                raise ValueError("CONSTRUCTION_PREREQUISITE_MEMBER_COLLISION: " + key)
                             symbols[key] = {
                                 "kind": "METHOD", "owner": owner, "name": name,
                                 "return_type": return_type, "parameters": types,

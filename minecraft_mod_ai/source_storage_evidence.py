@@ -51,6 +51,34 @@ def storage_plan_writes(plan):
     return writes
 
 
+def verify_storage_prerequisite_inputs(plans, declarations):
+    """Rebind persisted registered inputs to actual materialized declarations.
+
+    Matching a receipt to itself does not prove the referenced owner still
+    exists or has the same registered field. A previously selected operand
+    must match the live owner, field, type, and original source bytes.
+    """
+    from .runtime_registry_projection import _fields
+    if not isinstance(plans, Mapping):
+        raise ValueError("SOURCE_STORAGE_MANIFEST_INVALID")
+    required = {}
+    for entry in plans.values():
+        plan = entry["plan"]
+        storage_plan_writes(plan)
+        for key in ("registered_inputs", "mixed_inputs"):
+            for page in plan.get(key, ()):
+                for row in page:
+                    ref = row["ref"]
+                    if ref in required and required[ref] != row:
+                        raise ValueError("SOURCE_STORAGE_PLAN_INPUT_IDENTITY_DRIFT")
+                    required[ref] = row
+    if required:
+        live = {row["ref"]: row for row in _fields(declarations)}
+        for ref, row in required.items():
+            if live.get(ref) != row:
+                raise ValueError("SOURCE_STORAGE_PREREQUISITE_DRIFT: " + ref)
+
+
 def verify_storage_plan(raw, method, actual, entry, *, owner):
     from .java_region_parser import _text, class_body_token_identity
 

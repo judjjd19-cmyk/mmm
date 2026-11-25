@@ -91,6 +91,30 @@ def ui_record_action_guards(sections, owners):
     return projected
 
 
+def checked_prerequisite_source_path(project_root, relative):
+    """Resolve a portable source path without allowing lexical or symlink aliases."""
+    if not isinstance(relative, str):
+        raise ValueError("RUNTIME_OWNER_SOURCE_PATH_INVALID")
+    portable = relative.replace("\\", "/")
+    segments = PurePosixPath(portable).parts
+    if (not portable or "\x00" in portable
+            or PureWindowsPath(relative).is_absolute() or PureWindowsPath(relative).drive
+            or PurePosixPath(portable).is_absolute()
+            or any(segment in {"", ".", ".."} for segment in portable.split("/"))
+            or tuple(segments[:3]) not in (("src", "main", "java"), ("src", "client", "java"))
+            or len(segments) < 5 or not portable.endswith(".java")):
+        raise ValueError("RUNTIME_OWNER_SOURCE_PATH_INVALID")
+    root = Path(project_root).resolve()
+    path = root
+    for segment in segments:
+        path = path / segment
+        if path.is_symlink():
+            raise ValueError("RUNTIME_OWNER_SOURCE_PATH_INVALID: symlink " + portable)
+    if not path.resolve().is_relative_to(root):
+        raise ValueError("RUNTIME_OWNER_SOURCE_PATH_INVALID")
+    return portable, path
+
+
 def generated_owner_source_context(project_root, spec, *, required_paths=()):
     """Read only materialized approved sources; required graph edges never vanish."""
     root = Path(project_root).resolve()
@@ -101,46 +125,28 @@ def generated_owner_source_context(project_root, spec, *, required_paths=()):
         not isinstance(path, str) for path in source_required
     ):
         raise ValueError("RUNTIME_OWNER_REQUIRED_SOURCE_LIST_INVALID")
-    paths = [*optional_paths, *source_required, *required_paths]
-    if not isinstance(optional_paths, list) or any(
-        not isinstance(item, str) for item in paths
-    ):
+    if not isinstance(optional_paths, list) or any(not isinstance(item, str) for item in optional_paths):
         raise ValueError("RUNTIME_OWNER_SOURCE_PATH_LIST_INVALID")
-    required = {*source_required, *required_paths}
+    if not isinstance(required_paths, (tuple, list)) or any(not isinstance(item, str) for item in required_paths):
+        raise ValueError("RUNTIME_OWNER_REQUIRED_SOURCE_LIST_INVALID")
+    required = {checked_prerequisite_source_path(root, path)[0]
+                for path in (*source_required, *required_paths)}
     readable = []
-    for relative in dict.fromkeys(paths):
-        # Source paths in artifacts are portable POSIX strings, but native
-        # Windows Path.relative_to() supplies backslashes. Never equate an
-        # unnormalized string prefix with an authorized source directory.
-        # Resolve both forms to strictly checked segments before touching
-        # the filesystem, and reject traversal/absolute/drive/UNC paths.
-        portable = relative.replace("\\", "/")
-        segments = PurePosixPath(portable).parts
-        if (
-            not portable or "\x00" in portable
-            or PureWindowsPath(relative).is_absolute()
-            or PureWindowsPath(relative).drive
-            or PurePosixPath(portable).is_absolute()
-            or ".." in portable.split("/")
-            or any(segment in {"", ".", ".."} for segment in segments)
-            or tuple(segments[:3]) not in (
-                ("src", "main", "java"), ("src", "client", "java")
-            )
-            or len(segments) < 5
-        ):
-            raise ValueError("RUNTIME_OWNER_SOURCE_PATH_INVALID")
-        path = root.joinpath(*segments).resolve()
-        if not path.is_relative_to(root):
-            raise ValueError("RUNTIME_OWNER_SOURCE_PATH_INVALID")
+    seen = set()
+    for relative in (*optional_paths, *source_required, *required_paths):
+        portable, path = checked_prerequisite_source_path(root, relative)
+        if portable in seen:
+            continue
+        seen.add(portable)
         if not path.is_file() or path.stat().st_size > 512 * 1024:
-            if relative in required:
+            if portable in required:
                 if not path.exists():
                     from .generation_source_recovery import SourceDependencyFailure
                     raise SourceDependencyFailure(
                         "ARTIFACT_REQUIRED_JAVA_SOURCE_NOT_MATERIALIZED", path=portable)
                 raise ValueError("ARTIFACT_REQUIRED_JAVA_SOURCE_NOT_MATERIALIZED: " + relative)
             continue  # Only explicitly optional sources may be omitted.
-        readable.append((relative, path))
+        readable.append((portable, path))
     result = []
     per_file = max(1, 9000 // max(1, len(readable)))
     for relative, path in readable:

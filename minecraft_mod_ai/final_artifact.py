@@ -1139,6 +1139,24 @@ def build_authored_design_coverage_receipt(
                     if (any(row.get("storage_output") for row in platform_proof["records"])
                             or storage_evidence_path(project_root, relative).exists()):
                         storage_plans = read_source_storage_evidence(project_root, relative, source_text)
+                        if storage_plans:
+                            from .artifact_job import parse_artifact_jobs
+                            from .artifact_graph_executor import _declared_java_source_ports, ArtifactGraphError
+                            from .request_runtime_records import generated_owner_source_context
+                            from .host_prerequisite_api import read_prerequisite_apis
+                            from .source_storage_evidence import verify_storage_prerequisite_inputs
+                            try:
+                                port_paths = _declared_java_source_ports(parse_artifact_jobs(artifact_jobs))
+                            except ArtifactGraphError as exc:
+                                raise ValueError("SOURCE_STORAGE_PREREQUISITE_GRAPH_INVALID") from exc
+                            required_paths = tuple(port_paths[port] for port in job.get("requires", ())
+                                                   if port in port_paths)
+                            source_context = generated_owner_source_context(
+                                project_root, specification, required_paths=required_paths)
+                            verify_storage_prerequisite_inputs(
+                                storage_plans, read_prerequisite_apis(
+                                    {"project_root": project_root}, target_path=relative,
+                                    source_context=source_context))
                         verify_source_platform_source(source_text, specification,
                                                        storage_plans=storage_plans)
                 if platform_proof and any(

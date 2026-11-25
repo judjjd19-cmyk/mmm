@@ -826,3 +826,31 @@ def test_source_graph_reorders_producers_not_native_effects():
         source_dependency_order(rows, {**graph, "data": {"mode": "list", "consumer_atomic_ref": "data"}})
     with pytest.raises(ValueError, match="CONSUMER_ROUTE_INVALID"):
         source_dependency_order(rows, {**graph, "data": {"mode": "list", "consumer_atomic_ref": "absent"}})
+
+
+def test_persisted_registered_population_rebinds_to_live_prerequisite():
+    from minecraft_mod_ai.host_prerequisite_api import java_api_declarations
+    from minecraft_mod_ai.runtime_registry_projection import _fields
+    from minecraft_mod_ai.source_storage_evidence import verify_storage_prerequisite_inputs
+    from minecraft_mod_ai.source_producer_abi import registered_population_candidates, compile_registered_population
+    source = """package example;
+import net.minecraft.core.Registry;
+import net.minecraft.world.item.Item;
+public class Tokens {
+    public static final Item A = Registry.register(BuiltinRegistries.ITEM, ID, ITEM);
+}"""
+    path = "src/main/java/example/Tokens.java"
+    pages = [java_api_declarations(source, path=path)]
+    rows = _fields(pages)
+    assert len(rows) == 1
+    plan = compile_storage(ATOM, "list", [rows[0]["type"]], [0])
+    candidates = registered_population_candidates(plan, rows)
+    plan.update(registered_inputs=candidates, registered_population=[[0]],
+                registered_writes=compile_registered_population(plan, candidates, [[0]]))
+    plans = {ATOM["atomic_ref"]: {"owner": "Producer", "plan": plan}}
+    verify_storage_prerequisite_inputs(plans, pages)
+    with pytest.raises(ValueError, match="SOURCE_STORAGE_PREREQUISITE_DRIFT"):
+        verify_storage_prerequisite_inputs(plans, [])
+    changed = [java_api_declarations(source.replace("ID, ITEM", "OTHER_ID, ITEM"), path=path)]
+    with pytest.raises(ValueError, match="SOURCE_STORAGE_PREREQUISITE_DRIFT"):
+        verify_storage_prerequisite_inputs(plans, changed)

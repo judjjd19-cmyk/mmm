@@ -195,3 +195,34 @@ def test_materialized_typed_plan_exports_only_real_dispatch_case_ids():
         path="src/main/java/sample/AuthoredProgram.java",
     )
     assert "verified_dispatch_ids" not in unverified["types"][0]
+
+
+def test_prerequisite_owner_cannot_be_shadowed_by_another_source_file():
+    import pytest
+    from minecraft_mod_ai.host_prerequisite_api import inspected_prerequisite_symbols
+    first = java_api_declarations("package example; public class Tokens { public int read() { return 1; } }",
+                                  path="src/main/java/example/Tokens.java")
+    second = java_api_declarations("package example; public class Tokens { public int read() { return 2; } }",
+                                   path="src/client/java/example/Tokens.java")
+    with pytest.raises(ValueError, match="CONSTRUCTION_PREREQUISITE_OWNER_COLLISION"):
+        inspected_prerequisite_symbols([first, second])
+
+
+def test_prerequisite_api_reads_exact_original_bytes(tmp_path):
+    import hashlib
+    import pytest
+    from minecraft_mod_ai.host_prerequisite_api import read_prerequisite_apis
+    relative = "src/main/java/example/Tokens.java"
+    path = tmp_path / relative
+    path.parent.mkdir(parents=True)
+    data = b"package example;\r\npublic class Tokens {}\r\n"
+    path.write_bytes(data)
+    digest = hashlib.sha256(data).hexdigest()
+    source_context = [{"path": relative, "sha256": digest}]
+    page, = read_prerequisite_apis({"project_root": tmp_path}, target_path="src/main/java/example/Consumer.java",
+                                  source_context=source_context)
+    assert page["source_sha256"] == digest
+    path.write_bytes(data.replace(b"Tokens", b"Changed"))
+    with pytest.raises(ValueError, match="CONSTRUCTION_PREREQUISITE_HASH_MISMATCH"):
+        read_prerequisite_apis({"project_root": tmp_path}, target_path="src/main/java/example/Consumer.java",
+                              source_context=source_context)
