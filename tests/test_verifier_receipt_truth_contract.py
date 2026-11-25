@@ -387,3 +387,50 @@ def test_gradle_build_name_without_executed_task_argv_cannot_certify_release(nam
                 },
             },
         )
+
+
+@pytest.mark.parametrize("command_update", [
+    {"exit_code": False}, {"timed_out": None},
+    {"command": ["echo", "build"]},
+    {"command": ["gradle", "--dry-run", "build"]},
+    {"command": ["gradle", "build", "-x", "test"]},
+    {"command": ["gradle", "--exclude-task=compileJava", "build"]},
+    {"command": ["gradle", "--project-dir", "build", "help"]},
+])
+def test_build_receipt_shared_gate_rejects_nonexecuted_or_partial_build(command_update):
+    from minecraft_mod_ai.verifier_receipt_truth_contract import _commands_passed
+    from minecraft_mod_ai.complete_orchestrator import CompleteProductionOrchestrator
+    command = {"name": "build", "command": ["gradle", "build"],
+               "exit_code": 0, "timed_out": False}
+    report = {"status": "PASS", "commands": [{**command, **command_update}]}
+    assert not _commands_passed(report)
+    assert not CompleteProductionOrchestrator._full_gradle_build_receipt_passed(report)
+
+
+def test_build_ledger_rejects_failed_sibling_and_mismatched_jar_identity():
+    command = {"name": "build", "command": ["gradle", "build", "-x", "runGameTest"],
+               "exit_code": 0, "timed_out": False}
+    build = {"status": "PASS", "commands": [command],
+             "jar_sha256": "sha256:jar", "artifact_receipt": {"sha256": "sha256:jar"}}
+    final = {"status": "PASS", "production_jar": "PASS",
+             "artifact_sha256": "sha256:jar", "toolchain_attested": True}
+    row = _row("build", "build-project")
+    assert _decorate_receipt(row, {"build": build, "final_build_receipt": final})
+    for changed_build, changed_final in (
+        ({**build, "commands": [command, {**command, "exit_code": 1}]}, final),
+        ({**build, "jar_sha256": "sha256:other"}, final),
+        (build, {**final, "artifact_sha256": "sha256:other"}),
+        (build, {**final, "toolchain_attested": False}),
+    ):
+        with pytest.raises(VerifierReceiptTruthError, match="VERIFIER_RECEIPT_MISSING"):
+            _decorate_receipt(row, {"build": changed_build, "final_build_receipt": changed_final})
+
+
+@pytest.mark.parametrize("stage,receipt", [
+    ("validate:source", {"checks_run": 1, "project_manifest": "sha256:tree"}),
+    ("validate:jar", {"checks_run": 1, "jar_sha256": "sha256:jar"}),
+    ("validate:quality", {"receipt_id": "r", "receipt_sha256": "sha256:r", "dimension_id": "d"}),
+])
+def test_mandatory_validation_cannot_be_marked_not_required(stage, receipt):
+    with pytest.raises(VerifierReceiptTruthError, match="VERIFIER_RECEIPT_STATUS_INVALID"):
+        _decorate_receipt(_row(stage), {**receipt, "status": "NOT_REQUIRED"})

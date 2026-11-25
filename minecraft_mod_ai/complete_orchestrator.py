@@ -4006,30 +4006,9 @@ class CompleteProductionOrchestrator:
         skips `clean`, but it is still release-grade only when its recorded argv
         proves that the full Gradle `build` task actually ran.
         """
-        if not isinstance(build_report, dict) or build_report.get('status') != 'PASS':
-            return False
-        commands = build_report.get('commands')
-        if (not isinstance(commands, (list, tuple))
-                or any(not isinstance(command, dict) for command in commands)):
-            return False
-        builds = [
-            command for command in commands
-            if command.get('name') in {'build', 'clean_build', 'incremental_build'}
-        ]
-        if not builds:
-            return False
-        # A PASS label cannot conceal a failed sibling/retry of the build task
-        # or a command receipt lacking a real argument vector.
-        for command in builds:
-            argv = command.get('command')
-            if (type(command.get('exit_code')) is not int
-                    or command['exit_code'] != 0
-                    or command.get('timed_out') is not False
-                    or not isinstance(argv, (list, tuple))
-                    or not all(isinstance(arg, str) for arg in argv)
-                    or 'build' not in argv):
-                return False
-        return True
+        from .verifier_receipt_truth_contract import _commands_passed
+
+        return isinstance(build_report, dict) and _commands_passed(build_report)
 
     @staticmethod
     def _gametest_execution_passed(build_report: dict[str, Any] | None) -> bool:

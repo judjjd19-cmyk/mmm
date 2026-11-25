@@ -43,37 +43,63 @@ def _canonical_hash(value: Any) -> str:
 
 
 def _command_is_full_gradle_build(item: Mapping[str, Any]) -> bool:
-    """Recognize a release-grade Gradle build receipt by executed task evidence.
-
-    Optimized builds may be labeled `incremental_build`; that label is accepted only
-    when the recorded argv proves the full Gradle `build` task actually executed.
-    """
-
-    if item.get("exit_code") != 0 or item.get("timed_out") is True:
-        return False
-    name = str(item.get("name") or "")
-    if name not in {"build", "clean_build", "incremental_build"}:
+    """A successful full build, not a skipped or unrelated Gradle invocation."""
+    if (type(item.get("exit_code")) is not int
+            or item["exit_code"] != 0 or item.get("timed_out") is not False
+            or item.get("name") not in {"build", "clean_build", "incremental_build"}):
         return False
     argv = item.get("command")
-    if not isinstance(argv, Sequence) or isinstance(argv, (str, bytes, bytearray)):
+    if (not isinstance(argv, (list, tuple)) or not argv
+            or not all(isinstance(arg, str) for arg in argv)):
         return False
-    # A claimed task label is not an executed Gradle command.
-    return any(str(argument) == "build" for argument in argv)
+    # The runner invokes Gradle directly, with an optional separate GameTest.
+    # Reject dry runs and task exclusions that could skip compilation or tests.
+    if argv[0].replace("\\", "/").rsplit("/", 1)[-1].casefold() not in {
+            "gradle", "gradle.bat", "gradle.exe", "gradlew", "gradlew.bat"}:
+        return False
+    tasks = []
+    index = 1
+    while index < len(argv):
+        arg = argv[index]
+        if arg in {"-m", "--dry-run"}:
+            return False
+        if arg in {"-x", "--exclude-task"}:
+            index += 1
+            if index >= len(argv) or argv[index] != "runGameTest":
+                return False
+        elif arg.startswith("--exclude-task="):
+            if arg.split("=", 1)[1] != "runGameTest":
+                return False
+        elif arg.startswith("-x") and arg != "-x":
+            if arg[2:] != "runGameTest":
+                return False
+        elif arg in {"-p", "--project-dir", "-g", "--gradle-user-home",
+                     "-c", "--settings-file", "-b", "--build-file",
+                     "-I", "--init-script", "--max-workers", "--console",
+                     "--warning-mode", "--priority"}:
+            index += 1
+            if index >= len(argv):
+                return False
+        elif not arg.startswith("-"):
+            tasks.append(arg)
+        index += 1
+    return "build" in tasks
 
 
 def _commands_passed(build: Mapping[str, Any]) -> bool:
     commands = build.get("commands")
-    if not isinstance(commands, Sequence) or isinstance(commands, (str, bytes, bytearray)):
+    if (build.get("status") != "PASS"
+            or not isinstance(commands, (list, tuple))
+            or any(not isinstance(item, Mapping) for item in commands)):
         return False
-    return any(
-        isinstance(item, Mapping) and _command_is_full_gradle_build(item)
-        for item in commands
-    )
+    builds = [item for item in commands
+              if item.get("name") in {"build", "clean_build", "incremental_build"}]
+    return bool(builds) and all(_command_is_full_gradle_build(item) for item in builds)
 
 
 def _validation_evidence(stage: str, node_id: str, receipt: Mapping[str, Any]) -> dict[str, Any]:
     status = str(receipt.get("status") or "").strip().upper()
-    if status not in {"PASS", "NOT_REQUIRED"}:
+    if status != "PASS" and not (stage == "validate:runtime" and status == "NOT_REQUIRED"):
         raise VerifierReceiptTruthError(
             f"VERIFIER_RECEIPT_STATUS_INVALID: {node_id} cannot succeed with status {status!r}."
         )
@@ -161,10 +187,13 @@ def _build_evidence(node_id: str, receipt: Mapping[str, Any]) -> dict[str, Any]:
         raise VerifierReceiptTruthError(
             "VERIFIER_RECEIPT_MISSING: build success requires final production-JAR attestation."
         )
-    artifact_sha = str(artifact.get("sha256") or final.get("artifact_sha256") or "")
-    if not artifact_sha.startswith("sha256:"):
+    artifact_sha = str(artifact.get("sha256") or "")
+    final_sha = str(final.get("artifact_sha256") or "")
+    if (not artifact_sha.startswith("sha256:") or artifact_sha != final_sha
+            or ("jar_sha256" in build and build["jar_sha256"] != artifact_sha)
+            or final.get("toolchain_attested") is not True):
         raise VerifierReceiptTruthError(
-            "VERIFIER_RECEIPT_MISSING: build success requires a SHA-256 artifact identity."
+            "VERIFIER_RECEIPT_MISSING: build success requires matching artifact identities and toolchain attestation."
         )
     return {
         "verifier": "gradle_and_final_artifact",
@@ -228,7 +257,11 @@ def _verifier_implementation_hash(verifier: str) -> str:
         raise VerifierReceiptTruthError(
             f"VERIFIER_ID_UNKNOWN: no implementation identity for verifier {verifier!r}."
         )
-    code_hash = "sha256:" + hashlib.sha256(marshal.dumps(function.__code__)).hexdigest()
+    functions = [function]
+    if verifier == "gradle_and_final_artifact":
+        functions.extend((_commands_passed, _command_is_full_gradle_build))
+    code_hash = "sha256:" + hashlib.sha256(b"".join(
+        marshal.dumps(item.__code__) for item in functions)).hexdigest()
     return _canonical_hash(
         {"contract": _VERIFIER_REUSE_CONTRACT, "verifier": verifier, "implementation_code_hash": code_hash}
     )
