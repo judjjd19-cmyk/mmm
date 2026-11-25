@@ -215,6 +215,18 @@ public final class Tank implements ClientModInitializer {
             assert_canonical_java_target(source.replace("Snapshot.pressure()", expression), spec)
     with pytest.raises(ValueError, match="SOURCE_PRESENTATION_CLIENT_HOOK_REQUIRED"):
         assert_canonical_java_target(source.replace("registerTankScreen();", 'System.out.println("started");'), spec)
+    with pytest.raises(ValueError, match="SOURCE_PRESENTATION_CLIENT_HOOK_REQUIRED"):
+        assert_canonical_java_target(source.replace("registerTankScreen();",
+                                                    "if (false) registerTankScreen();"), spec)
+    detached = source.replace("registerTankScreen();", "Other.registerTankScreen();")
+    detached = detached.replace("private static final class View", 
+        "private static class Other { static void registerTankScreen() {} } private static final class View")
+    with pytest.raises(ValueError, match="SOURCE_PRESENTATION_CLIENT_HOOK_REQUIRED"):
+        assert_canonical_java_target(detached, spec)
+    hidden = source.replace('graphics.text(font, label, 2, 2, -1, false);',
+                            'if (false) graphics.text(font, label, 2, 2, -1, false);')
+    with pytest.raises(ValueError, match="SOURCE_PRESENTATION_LIVE_VALUE_REQUIRED"):
+        assert_canonical_java_target(hidden, spec)
 
 
 def test_view_feature_depends_on_state_code_owned_by_a_different_requirement():

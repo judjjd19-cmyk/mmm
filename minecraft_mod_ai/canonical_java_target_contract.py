@@ -38,41 +38,144 @@ def _assert_source_presentation(source: str, bindings: Mapping[str, Any]) -> Non
     raw, root = _parse(source)
     nodes = tuple(_walk_named(root))
     owner = bindings["source_presentation_entrypoint"].rsplit(".", 1)[-1]
-    classes = {_name(node, raw): node for node in nodes if node.type == "class_declaration"}
+    classes = defaultdict(list)
     methods = defaultdict(list)
     for node in nodes:
-        if node.type == "method_declaration":
+        if node.type == "class_declaration":
+            classes[_name(node, raw)].append(node)
+        elif node.type == "method_declaration":
             methods[_name(node, raw)].append(node)
+
+    def enclosing_class(node):
+        while node is not None:
+            if node.type == "class_declaration":
+                return node
+            node = node.parent
+        return None
+
+    def reachable_nodes(node):
+        """Walk executed syntax, not unrelated declarations or dead branches.
+
+        Lambda/method-reference bodies are deferred; only an external
+        registration call can expose them to the client lifecycle.
+        """
+        if node is None:
+            return
+        yield node
+        kind = node.type
+        if kind in {"class_declaration", "method_declaration", "constructor_declaration",
+                    "lambda_expression", "method_reference", "class_body"}:
+            return
+        if kind == "if_statement":
+            condition = node.child_by_field_name("condition")
+            literal = condition.text.decode().strip("() \t\r\n") if condition else ""
+            yield from reachable_nodes(condition)
+            if literal != "false":
+                yield from reachable_nodes(node.child_by_field_name("consequence"))
+            if literal != "true":
+                yield from reachable_nodes(node.child_by_field_name("alternative"))
+            return
+        if kind in {"while_statement", "for_statement"}:
+            condition = node.child_by_field_name("condition")
+            if condition is not None and condition.text.decode().strip("() \t\r\n") == "false":
+                yield from reachable_nodes(node.child_by_field_name("init"))
+                return
+        for child in node.named_children:
+            yield from reachable_nodes(child)
+            if kind == "block" and child.type in {"return_statement", "throw_statement",
+                                                  "break_statement", "continue_statement"}:
+                break
+
+    def unique_class(name):
+        matches = classes.get(name, ())
+        return matches[0] if len(matches) == 1 else None
+
+    def local_methods(node, receiver, name, arity=None):
+        if receiver in (None, "this"):
+            current = enclosing_class(node)
+            while current is not None:
+                candidates = [method for method in methods.get(name, ())
+                              if enclosing_class(method) == current]
+                if candidates:
+                    break
+                current = enclosing_class(current.parent)
+            else:
+                candidates = []
+        else:
+            current = unique_class(receiver)
+            candidates = [method for method in methods.get(name, ())
+                          if current is not None and enclosing_class(method) == current]
+        if arity is not None:
+            candidates = [method for method in candidates
+                          if len(method.child_by_field_name("parameters").named_children) == arity
+                          or any(p.type == "spread_parameter" for p in
+                                 method.child_by_field_name("parameters").named_children)]
+        return candidates
+
     registrations = {"register", "registerKeyBinding", "addFirst", "addLast",
                      "attachElementBefore", "attachElementAfter", "setScreen"}
-    owning_class = classes.get(owner)
+    owning_class = unique_class(owner)
     startup = next((node for node in owning_class.child_by_field_name("body").named_children
                     if node.type == "method_declaration" and _name(node, raw) == "onInitializeClient"),
                    None) if owning_class is not None else None
     reachable = []
-    pending = [startup] if startup is not None else []
+    registered = []
+    # Queue bodies, not entire classes. Only a constructed, registered UI
+    # object's render lifecycle is admitted from a deferred client hook.
+    pending = [startup.child_by_field_name("body")] if startup is not None else []
     visited = set()
-    while pending:
-        unit = pending.pop()
-        if unit.id in visited:
-            continue
-        visited.add(unit.id)
-        for node in _walk_named(unit):
-            if node.type == "method_invocation":
-                reachable.append(node)
-                pending.extend(methods.get(_name(node, raw), ()))
-            elif node.type == "object_creation_expression":
-                type_node = node.child_by_field_name("type")
-                name = type_node.text.decode().rsplit(".", 1)[-1]
-                if name in classes:
-                    pending.append(classes[name])
+    active_render_methods = {"render", "renderBackground", "extractRenderState",
+                             "init", "tick", "onClose", "removed"}
+
+    def enqueue_class(name):
+        cls = unique_class(name)
+        if cls is None:
+            return
+        for member in cls.child_by_field_name("body").named_children:
+            if (member.type == "constructor_declaration"
+                    or member.type == "method_declaration"
+                    and _name(member, raw) in active_render_methods):
+                pending.append(member.child_by_field_name("body"))
+
+    def enqueue_deferred(argument):
+        for node in reachable_nodes(argument):
+            if node.type == "lambda_expression":
+                pending.append(node.child_by_field_name("body"))
             elif node.type == "method_reference":
                 names = [child.text.decode() for child in node.named_children]
-                if names:
-                    pending.extend(methods.get(names[-1], ()))
-                    if names[0] in classes:
-                        pending.append(classes[names[0]])
-    if not any(_name(node, raw) in registrations for node in reachable):
+                if len(names) >= 2:
+                    if names[-1] == "new":
+                        enqueue_class(names[0])
+                    else:
+                        for method in local_methods(node, names[0], names[-1]):
+                            pending.append(method.child_by_field_name("body"))
+
+    while pending:
+        unit = pending.pop()
+        if unit is None or unit.id in visited:
+            continue
+        visited.add(unit.id)
+        for node in reachable_nodes(unit):
+            if node.type == "method_invocation":
+                name = _name(node, raw)
+                receiver = node.child_by_field_name("object")
+                receiver_text = receiver.text.decode() if receiver is not None else None
+                args = node.child_by_field_name("arguments")
+                arguments = args.named_children if args is not None else ()
+                called = local_methods(node, receiver_text, name, len(arguments))
+                reachable.append(node)
+                for method in called:
+                    pending.append(method.child_by_field_name("body"))
+                if (name in registrations and not called and receiver_text is not None
+                        and receiver_text != "this" and receiver_text not in classes):
+                    registered.append(node)
+                    for argument in arguments:
+                        enqueue_deferred(argument)
+            elif node.type == "object_creation_expression":
+                type_node = node.child_by_field_name("type")
+                if type_node is not None:
+                    enqueue_class(type_node.text.decode().rsplit(".", 1)[-1])
+    if not registered:
         raise ValueError("SOURCE_PRESENTATION_CLIENT_HOOK_REQUIRED")
     if not any(item["record_ref"].startswith("resources_and_ui.displayed_state[") for item in records):
         return
@@ -99,13 +202,18 @@ def _assert_source_presentation(source: str, bindings: Mapping[str, Any]) -> Non
             method = _name(node, raw)
             if method not in {"literal", "translatable", "of", "format", "valueOf", "toString"}:
                 receiver = node.child_by_field_name("object")
-                local = receiver is None or receiver.text.decode() in {"this", *classes}
-                if not local or method not in methods:
+                receiver_text = receiver.text.decode() if receiver is not None else None
+                local = receiver_text in (None, "this") or receiver_text in classes
+                if not local:
                     return True
-                key = ("method", method)
-                return key not in seen and any(
+                arguments = node.child_by_field_name("arguments")
+                called = local_methods(node, receiver_text, method,
+                                       len(arguments.named_children) if arguments else 0)
+                key = ("method", tuple(body.id for body in called))
+                return bool(called) and key not in seen and any(
                     reads_value(result, seen | {key})
-                    for body in methods[method] for statement in _walk_named(body)
+                    for body in called
+                    for statement in reachable_nodes(body.child_by_field_name("body"))
                     if statement.type == "return_statement" for result in statement.named_children
                 )
             node = node.child_by_field_name("arguments")
