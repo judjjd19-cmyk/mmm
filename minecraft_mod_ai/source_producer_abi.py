@@ -400,7 +400,8 @@ def recover_materialized_source(atom, fields, choose, *, prior_plan=None, recove
     if any(row.get("origin") == "new_unverified_game_design" for row in chosen):
         if not any("ref" in row for row in chosen):
             return None
-        recovered = plan_mixed_population(atom, plan, candidates, choose)
+        recovered = plan_mixed_population(atom, plan, candidates, choose,
+                                          recovery=recovery)
         if recovered is None:
             return None
         recovered["recovery"] = {
@@ -1477,6 +1478,10 @@ def verify_connected_storage_consumers(raw, root, storage_outputs, source_consum
             for consumer in source_consumers
         ):
             from .generation_source_recovery import SourceDependencyFailure
-            raise SourceDependencyFailure("SOURCE_STORAGE_CONSUMER_UNCONNECTED",
-                                          atomic_ref=plan["atomic_ref"])
+            raise SourceDependencyFailure(
+                "SOURCE_STORAGE_CONSUMER_UNCONNECTED", atomic_ref=plan["atomic_ref"],
+                detail="Expected lifecycle-ordered consumer "
+                + str(output.get("consumer_atomic_ref") or "(same requirement)")
+                + " to carry " + owner + "." + plan["reader"]
+                + "() into an external effect.")
     verify_storage_access_graph(raw, root, storage_outputs, source_consumers)

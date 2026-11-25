@@ -33,7 +33,9 @@ def source_recovery_for_atom(recovery, atomic_ref):
         if (isinstance(row, dict) and row.get("atomic_ref") == atomic_ref
                 and row.get("code") in _SOURCE_ATOM_FAILURES):
             return {"reason": "approved_source_recovery", "code": row["code"],
-                    "atomic_ref": atomic_ref}
+                    "atomic_ref": atomic_ref,
+                    **({"diagnostic": row["diagnostic"]}
+                       if isinstance(row.get("diagnostic"), str) and row["diagnostic"] else {})}
     return None
 
 
@@ -42,6 +44,9 @@ class SourceDependencyFailure(ValueError):
         self.code = code
         self.path = path
         self.atomic_ref = atomic_ref
+        # This is diagnostic data, not authority to select a different job.
+        # Bound the diagnostic before persisting it or presenting it to the model.
+        self.detail = str(detail)[:2048] if detail is not None else ""
         self.job_id = None
         super().__init__(code + ": " + str(path or atomic_ref or "")
                          + ("; " + str(detail) if detail else ""))
@@ -62,7 +67,8 @@ def failure_record(error):
     if failure is None or not failure.job_id:
         return None
     return {"code": failure.code, "path": failure.path,
-            "atomic_ref": failure.atomic_ref, "job_id": failure.job_id}
+            "atomic_ref": failure.atomic_ref, "job_id": failure.job_id,
+            **({"diagnostic": failure.detail} if failure.detail else {})}
 
 
 def _source_path(value):
@@ -259,6 +265,8 @@ def select_recovery_requests(plan, approved_jobs, failures, project_root):
             "seed_node_id": seed, "failed_node_id": failed_node,
             "source_path": path, "code": code,
             "atomic_ref": failure.get("atomic_ref"),
+            **({"diagnostic": failure["diagnostic"][:2048]}
+               if isinstance(failure.get("diagnostic"), str) and failure["diagnostic"] else {}),
         }
     return list(selected.values())
 
@@ -296,7 +304,9 @@ def load_source_recovery_intents(ledger):
         previous = result.get(job, {})
         history = list(previous.get("atom_failures", ()))
         if row.get("code") in _SOURCE_ATOM_FAILURES:
-            history.append({"atomic_ref": row["atomic_ref"], "code": row["code"]})
+            history.append({"atomic_ref": row["atomic_ref"], "code": row["code"],
+                            **({"diagnostic": row["diagnostic"]}
+                               if isinstance(row.get("diagnostic"), str) and row["diagnostic"] else {})})
         result[job] = {**row, "atom_failures": history}
     return result
 

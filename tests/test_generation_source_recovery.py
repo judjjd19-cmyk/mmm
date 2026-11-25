@@ -149,7 +149,8 @@ def test_member_recovery_is_bound_to_exact_approved_atom_and_keeps_other_failure
     ledger.succeed("producer", {"status": "PASS"})
 
     def request(ref, code):
-        failure = SourceDependencyFailure(code, atomic_ref=ref)
+        failure = SourceDependencyFailure(code, atomic_ref=ref,
+                                          detail="Exact failure for " + ref)
         failure.job_id = "c"
         return select_recovery_requests(plan, [job], {"consumer": failure_record(failure)}, tmp_path)
 
@@ -163,7 +164,23 @@ def test_member_recovery_is_bound_to_exact_approved_atom_and_keeps_other_failure
     assert source_recovery_for_atom(recovery, a)["code"] == "SOURCE_STORAGE_POPULATION_UNRESOLVED"
     assert source_recovery_for_atom(recovery, b)["code"] == "SOURCE_MEMBER_RECOVERY_NO_PROGRESS"
     assert source_recovery_for_atom(recovery, "other") is None
+    assert source_recovery_for_atom(recovery, a)["diagnostic"] == "Exact failure for " + a
+    assert source_recovery_for_atom(recovery, b)["diagnostic"] == "Exact failure for " + b
     ledger.begin("consumer", worker_id="test")
     ledger.fail("consumer", "unresolved")
     assert not invalidate_source_recovery(
         ledger, plan, request(a, "SOURCE_STORAGE_CONSUMER_UNCONNECTED"))
+
+
+def test_source_diagnostic_is_bounded_and_survives_wrapped_failure():
+    from minecraft_mod_ai.generation_source_recovery import source_recovery_for_atom
+    failure = SourceDependencyFailure("SOURCE_MEMBER_PRODUCER_UNRESOLVED",
+                                      atomic_ref="atom", detail="x" * 4000)
+    failure.job_id = "approved"
+    wrapper = RuntimeError("outer")
+    wrapper.__cause__ = failure
+    record = failure_record(wrapper)
+    assert record["job_id"] == "approved"
+    assert len(record["diagnostic"]) == 2048
+    assert source_recovery_for_atom(record, "atom")["diagnostic"] == record["diagnostic"]
+    assert source_recovery_for_atom(record, "different") is None
