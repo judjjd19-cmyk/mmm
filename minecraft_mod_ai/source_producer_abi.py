@@ -830,7 +830,7 @@ def verify_storage_write(body, plan, owner):
     if not _IDENTIFIER.fullmatch(field) or not _IDENTIFIER.fullmatch(owner):
         raise ValueError("SOURCE_STORAGE_OWNER_INVALID")
     methods = {
-        "list": {"add": (1, 2), "addAll": (1, 2), "set": (2,)},
+        "list": {"add": (1, 2), "addAll": (1, 2)},
         "set": {"add": (1,), "addAll": (1,)},
         "map": {"put": (2,), "putAll": (1,), "putIfAbsent": (2,)},
         "map_list": {}, "map_set": {},
@@ -838,6 +838,32 @@ def verify_storage_write(body, plan, owner):
     raw, tree = _parse("class MmmSourceStorage { void f() {\n" + body + "\n} }")
     method = tree.named_children[0].child_by_field_name("body").named_children[0]
     root = method.child_by_field_name("body")
+    def field_reference(node):
+        return (node is not None and node.type in {"identifier", "field_access"}
+                and _without_space(_text(raw, node)) in {field, owner + "." + field})
+
+    def empty_collection(node):
+        # These exact expressions construct no elements. Do not treat the
+        # mere presence of a bulk mutation as evidence of populated storage.
+        if node is None:
+            return False
+        if node.type == "object_creation_expression":
+            args = node.child_by_field_name("arguments")
+            return args is not None and not args.named_children
+        if node.type != "method_invocation":
+            return False
+        receiver = node.child_by_field_name("object")
+        name = node.child_by_field_name("name")
+        args = node.child_by_field_name("arguments")
+        if receiver is None or name is None or args is None or args.named_children:
+            return False
+        return (_text(raw, receiver) in {
+            "java.util.List", "List", "java.util.Set", "Set", "java.util.Map", "Map",
+            "java.util.Collections", "Collections", "java.util.Arrays", "Arrays",
+        } and _text(raw, name) in {
+            "of", "ofEntries", "asList", "emptyList", "emptySet", "emptyMap",
+        })
+
     nodes = [root]
     while nodes:
         node = nodes.pop()
@@ -849,6 +875,42 @@ def verify_storage_write(body, plan, owner):
             name = node.child_by_field_name("name")
             if name is not None and _text(raw, name) == field:
                 raise ValueError("SOURCE_STORAGE_FIELD_SHADOWED: " + field)
+        if field_reference(node):
+            parent = node.parent
+            # The producer's mutable field must never escape through a local
+            # alias, return, callback argument or another object's field.
+            # Fully-qualified occurrences are checked at their parent access.
+            if (node.type == "identifier" and parent is not None
+                    and parent.type == "field_access"
+                    and field_reference(parent)):
+                pass
+            elif (parent is None or parent.type != "method_invocation"
+                  or parent.child_by_field_name("object") != node):
+                raise ValueError("SOURCE_STORAGE_MUTABLE_SLOT_ESCAPE: " + field)
+            else:
+                call_name = parent.child_by_field_name("name")
+                allowed = set(methods) | {"size", "isEmpty", "contains", "containsKey",
+                                           "containsValue"}
+                if plan["kind"] in _NESTED:
+                    allowed.add("computeIfAbsent")
+                if call_name is None or _text(raw, call_name) not in allowed:
+                    name_text = _text(raw, call_name) if call_name is not None else ""
+                    if name_text in {"clear", "remove", "removeAll", "removeIf",
+                                     "retainAll", "replaceAll"}:
+                        raise ValueError("SOURCE_STORAGE_DESTRUCTIVE_WRITE_UNPROVEN: " + field)
+                    raise ValueError("SOURCE_STORAGE_MUTABLE_SLOT_ESCAPE: " + field)
+                if plan["kind"] in _NESTED and _text(raw, call_name) == "computeIfAbsent":
+                    outer = parent.parent
+                    outer_name = outer.child_by_field_name("name") if outer is not None else None
+                    if (outer is None or outer.type != "method_invocation"
+                            or outer.child_by_field_name("object") != parent
+                            or outer_name is None or _text(raw, outer_name) != "add"):
+                        # A nested collection returned from computeIfAbsent
+                        # must not escape into arbitrary mutable aliases.
+                        # Standalone allocation is not a populated output.
+                        if outer is not None and outer.type == "expression_statement":
+                            raise ValueError("SOURCE_STORAGE_OUTPUT_NOT_WRITTEN: " + field)
+                        raise ValueError("SOURCE_STORAGE_MUTABLE_SLOT_ESCAPE: " + field)
         if node.type == "method_invocation":
             receiver = node.child_by_field_name("object")
             name = node.child_by_field_name("name")
@@ -898,6 +960,9 @@ def verify_storage_write(body, plan, owner):
             if (receiver is not None and name is not None and arguments is not None
                     and _text(raw, receiver) in {field, owner + "." + field}
                     and len(arguments.named_children) in methods.get(_text(raw, name), ())):
+                called = _text(raw, name)
+                if called in {"addAll", "putAll"} and empty_collection(arguments.named_children[-1]):
+                    continue
                 return
     raise ValueError("SOURCE_STORAGE_OUTPUT_NOT_WRITTEN: " + field)
 
@@ -985,7 +1050,7 @@ def _consumes_source_output(raw, body, *, owner, plan, consumer_owner):
     """
     from .java_region_parser import _text
     from .host_callback_body import _effect_operation
-    field, reader = plan["field"], plan["reader"]
+    reader = plan["reader"]
 
     def depends(node, aliases):
         if node is None or node.type in {"lambda_expression", "class_body",
@@ -1011,15 +1076,28 @@ def _consumes_source_output(raw, body, *, owner, plan, consumer_owner):
         return any(depends(child, aliases) for child in node.named_children
                    if child not in ignored)
 
+    def external_receiver(node, aliases):
+        from .java_effect_receivers import receiver_base
+        base = receiver_base(node)
+        return (base is not None and base.type not in {
+                    "object_creation_expression", "array_creation_expression",
+                    "lambda_expression", "method_invocation"}
+                and _text(raw, base) not in aliases
+                and _text(raw, base) != "this"
+                and not depends(node, aliases))
+
     def visit(node, aliases, guard=False):
         if node is None:
             return False, True
         kind = node.type
         if kind in {"block", "else_clause"}:
+            before = set(aliases)
             for statement in node.named_children:
                 found, live = visit(statement, aliases, guard)
                 if found or not live:
                     return found, live
+            for name in set(aliases) - before:
+                del aliases[name]
             return False, True
         if kind in {"return_statement", "throw_statement", "break_statement", "continue_statement"}:
             return False, False
@@ -1035,14 +1113,30 @@ def _consumes_source_output(raw, body, *, owner, plan, consumer_owner):
             condition = node.child_by_field_name("condition")
             literal = _text(raw, condition).strip("() \t\r\n") if condition is not None else ""
             controlled = guard or depends(condition, aliases)
+            yes_aliases, no_aliases = dict(aliases), dict(aliases)
             yes = (False, False) if literal == "false" else visit(
-                node.child_by_field_name("consequence"), dict(aliases), controlled)
+                node.child_by_field_name("consequence"), yes_aliases, controlled)
             no = (False, False) if literal == "true" else visit(
-                node.child_by_field_name("alternative"), dict(aliases), controlled)
-            # Do not carry aliases past branch-local reassignments without a
-            # control-flow join proof.
-            aliases.update((name, False) for name in aliases)
-            return yes[0] or no[0], yes[1] or no[1]
+                node.child_by_field_name("alternative"), no_aliases, controlled)
+            live = [state for outcome, state in ((yes, yes_aliases), (no, no_aliases))
+                    if outcome[1]]
+            # Preserve a taint only when every live branch retains it.
+            for name in aliases:
+                aliases[name] = bool(live) and all(state.get(name, False) for state in live)
+            return yes[0] or no[0], bool(live)
+        if kind == "enhanced_for_statement":
+            value = node.child_by_field_name("value")
+            name = node.child_by_field_name("name")
+            if value is None or name is None:
+                return False, True
+            inner = dict(aliases)
+            inner[_text(raw, name)] = depends(value, aliases)
+            found, _ = visit(node.child_by_field_name("body"), inner, guard)
+            # The loop can execute zero times. No alias modified by the loop
+            # becomes a definite source dependency after it.
+            for key in aliases:
+                aliases[key] = aliases[key] and inner.get(key, False)
+            return found, True
         if kind != "expression_statement" or not node.named_children:
             # Unknown control-flow is not a proof; invalidate local aliases.
             if kind not in {"line_comment", "block_comment"}:
@@ -1059,7 +1153,7 @@ def _consumes_source_output(raw, body, *, owner, plan, consumer_owner):
                     return False, True
             if left is not None and left.type == "field_access":
                 receiver = left.child_by_field_name("object")
-                if receiver is not None and _text(raw, receiver) not in aliases:
+                if receiver is not None and external_receiver(receiver, aliases):
                     return (guard or depends(right, aliases)) and _effect_operation(
                         "assign", _text(raw, node)), True
         if expression.type == "method_invocation":
@@ -1067,10 +1161,7 @@ def _consumes_source_output(raw, body, *, owner, plan, consumer_owner):
             name = expression.child_by_field_name("name")
             args = expression.child_by_field_name("arguments")
             if (receiver is not None and name is not None and args is not None
-                    and _text(raw, receiver) not in aliases
-                    and not depends(receiver, aliases)
-                    and receiver.type != "object_creation_expression"
-                    and _text(raw, receiver) != "this"
+                    and external_receiver(receiver, aliases)
                     and _text(raw, name).startswith(("register", "bind", "attach", "add",
                         "put", "set", "write", "store", "persist", "publish", "draw", "install"))
                     and _effect_operation("call", _text(raw, node))):

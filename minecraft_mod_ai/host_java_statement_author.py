@@ -163,9 +163,16 @@ def _executable_effect(source: str, *, source_connection: bool = False) -> bool:
     effect coverage. This is still necessary structural proof, not a playtest.
     """
     from .host_callback_body import _effect_operation
+    from .java_effect_receivers import receiver_base
 
     raw, root = _parse("class MmmEffectFrame { void f() {\n" + source + "\n} }")
     method = root.named_children[0].child_by_field_name("body").named_children[0]
+
+    def local_receiver(node, locally_allocated):
+        base = receiver_base(node)
+        return (base is not None and (base.type in {
+                    "object_creation_expression", "array_creation_expression",
+                } or (base.type == "identifier" and _text(raw, base) in locally_allocated)))
 
     def visit(node, locally_allocated):
         """Return (effect_possible, path_can_continue)."""
@@ -200,9 +207,7 @@ def _executable_effect(source: str, *, source_connection: bool = False) -> bool:
                     continue
                 identifier = _text(raw, name)
                 if (value is not None and
-                        (value.type in {"object_creation_expression", "array_creation_expression"}
-                         or (value.type == "identifier" and
-                             _text(raw, value) in locally_allocated))):
+                        local_receiver(value, locally_allocated)):
                     locally_allocated.add(identifier)
                 else:
                     locally_allocated.discard(identifier)
@@ -239,16 +244,13 @@ def _executable_effect(source: str, *, source_connection: bool = False) -> bool:
                 if left is not None and left.type == "identifier":
                     identifier = _text(raw, left)
                     if (right is not None and
-                            (right.type in {"object_creation_expression", "array_creation_expression"}
-                             or (right.type == "identifier" and
-                                 _text(raw, right) in locally_allocated))):
+                            local_receiver(right, locally_allocated)):
                         locally_allocated.add(identifier)
                     else:
                         locally_allocated.discard(identifier)
             if expression.type == "method_invocation":
                 receiver = expression.child_by_field_name("object")
-                if (receiver is not None and receiver.type == "identifier"
-                        and _text(raw, receiver) in locally_allocated):
+                if local_receiver(receiver, locally_allocated):
                     # If it matters to the game, the new value must still be
                     # passed to an external owner via a separate observable call.
                     return False, True
@@ -261,8 +263,7 @@ def _executable_effect(source: str, *, source_connection: bool = False) -> bool:
                     target = expression.child_by_field_name("left")
                     receiver = (target.child_by_field_name("object")
                                 if target is not None else None)
-                    if (receiver is None or receiver.type != "identifier"
-                            or _text(raw, receiver) not in locally_allocated):
+                    if not local_receiver(receiver, locally_allocated):
                         return True, True
                 else:
                     method = expression.child_by_field_name("name")
@@ -282,7 +283,7 @@ def _executable_effect(source: str, *, source_connection: bool = False) -> bool:
             if (expression.type == "update_expression"
                     and expression.named_children
                     and expression.named_children[0].type in {"field_access", "array_access"}):
-                return True, True
+                return not local_receiver(expression.named_children[0], locally_allocated), True
             return False, True
 
         possible = False

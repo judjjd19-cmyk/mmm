@@ -759,3 +759,46 @@ def test_required_read_is_verified_in_consumer_body_before_publication():
     verify_required_source_reads("External.publish(" + call + ");", frame)
     with pytest.raises(ValueError, match="SOURCE_STORAGE_CONSUMER_UNCONNECTED"):
         verify_required_source_reads("var detached = " + call + "; External.publish(1);", frame)
+
+
+@pytest.mark.parametrize("body", [
+    "FIELD.addAll(java.util.List.of());",
+    "FIELD.addAll(new java.util.ArrayList<>());",
+    "FIELD.set(0, 1);",
+    "FIELD.add(1); var alias = FIELD; alias.clear();",
+    "FIELD.add(1); External.store(FIELD);",
+])
+def test_storage_cannot_claim_empty_or_escaped_population(body):
+    plan = compile_storage(ATOM, "list", storage_types([]), [2])
+    with pytest.raises(ValueError, match="SOURCE_STORAGE_"):
+        verify_storage_write(body.replace("FIELD", plan["field"]), plan, "Owner")
+
+
+@pytest.mark.parametrize("body,expected", [
+    ("for (var value : Producer.READER()) { External.publish(value); }", True),
+    ("var values = Producer.READER(); if (flag) { External.check(); } External.publish(values);", True),
+    ("var values = Producer.READER(); if (flag) { values = Other.read(); } External.publish(values);", False),
+    ("var local = new Container(); local.field.add(Producer.READER());", False),
+    ("var local = new Container(); local.getField().add(Producer.READER());", False),
+    ("new Container().field.add(Producer.READER());", False),
+    ("for (var value : Producer.READER()) { var local = new Container(); local.field.add(value); }", False),
+])
+def test_connected_source_flow_supports_real_iteration_not_detached_mutation(body, expected):
+    from minecraft_mod_ai.java_region_parser import _parse
+    from minecraft_mod_ai.source_producer_abi import _consumes_source_output
+    plan = compile_storage(ATOM, "list", storage_types([]), [2])
+    raw, root = _parse("class Consumer { void run() {"
+                       + body.replace("READER", plan["reader"]) + "} }")
+    method = root.named_children[0].child_by_field_name("body").named_children[0]
+    assert _consumes_source_output(raw, method.child_by_field_name("body"),
+        owner="Producer", plan=plan, consumer_owner="Consumer") is expected
+
+
+def test_effect_proof_rejects_detached_fluent_receiver_chains():
+    from minecraft_mod_ai.host_java_statement_author import _executable_effect
+    for body in ("var local = new Container(); local.field.add(1);",
+                 "var local = new Container(); local.getField().add(1);",
+                 "new Container().field.add(1);",
+                 "var local = new Container(); local.field.count++;"):
+        assert not _executable_effect(body, source_connection=True)
+    assert _executable_effect("External.publish(1);", source_connection=True)
