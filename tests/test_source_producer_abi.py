@@ -773,6 +773,13 @@ def test_storage_cannot_claim_empty_or_escaped_population(body):
 
 @pytest.mark.parametrize("body,expected", [
     ("for (var value : Producer.READER()) { External.publish(value); }", True),
+    ("var values = Producer.READER(); for (int i = 0; i < values.size(); i++) { External.publish(values.get(i)); }", True),
+    ("var values = Producer.READER(); while (!values.isEmpty()) { External.publish(values); break; }", True),
+    ("while (false) { External.publish(Producer.READER()); }", False),
+    ("for (; false;) { External.publish(Producer.READER()); }", False),
+    ("do { External.publish(1); } while (Producer.READER().isEmpty());", False),
+    ("do { External.publish(Producer.READER()); } while (false);", True),
+    ("var values = Producer.READER(); while (flag) { values = Other.read(); } External.publish(values);", False),
     ("var values = Producer.READER(); if (flag) { External.check(); } External.publish(values);", True),
     ("var values = Producer.READER(); if (flag) { values = Other.read(); } External.publish(values);", False),
     ("var local = new Container(); local.field.add(Producer.READER());", False),

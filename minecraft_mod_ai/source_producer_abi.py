@@ -1311,8 +1311,8 @@ def _consumes_source_output(raw, body, *, owner, plan, consumer_owner):
                 if variable.type == "variable_declarator":
                     name = variable.child_by_field_name("name")
                     if name is not None:
-                        aliases[_text(raw, name)] = alias_value(
-                            variable.child_by_field_name("value"), aliases)
+                        value = alias_value(variable.child_by_field_name("value"), aliases)
+                        aliases[_text(raw, name)] = value
             return False, True
         if kind == "if_statement":
             condition = node.child_by_field_name("condition")
@@ -1329,6 +1329,48 @@ def _consumes_source_output(raw, body, *, owner, plan, consumer_owner):
             for name in aliases:
                 aliases[name] = join_alias([state.get(name, (False, False)) for state in live])
             return yes[0] or no[0], bool(live)
+        if kind in {"for_statement", "while_statement", "do_statement"}:
+            # Analyse a reachable iteration, not merely an enhanced-for.
+            # A standard indexed traversal of the produced collection must
+            # be able to carry its values into a real consumer as well.
+            inner = dict(aliases)
+            if kind == "for_statement":
+                for index, child in enumerate(node.children):
+                    if node.field_name_for_child(index) != "init":
+                        continue
+                    if child.type == "local_variable_declaration":
+                        _, live = visit(child, inner, guard)
+                        if not live:
+                            return False, True
+                    elif child.type == "assignment_expression":
+                        left, right = (child.child_by_field_name(key) for key in ("left", "right"))
+                        if left is not None and left.type == "identifier" and _text(raw, left) in inner:
+                            inner[_text(raw, left)] = alias_value(right, inner)
+            condition = node.child_by_field_name("condition")
+            truth = constant_truth(condition)
+            if kind != "do_statement" and truth is False:
+                for key in aliases:
+                    aliases[key] = inner.get(key, (False, False))
+                return False, True
+            initial = dict(inner)
+            # A do-while's condition cannot guard the first body execution.
+            controlled = guard or (kind != "do_statement" and depends(condition, inner))
+            found, _ = visit(node.child_by_field_name("body"), inner, controlled)
+            # The body may execute zero times, or exit early. Only keep
+            # definite dataflow already present on entry and after an
+            # iteration. Updates may change a local's origin afterwards.
+            for key in aliases:
+                aliases[key] = join_alias([initial.get(key, (False, False)),
+                                           inner.get(key, (False, False))])
+            if kind == "for_statement":
+                for index, child in enumerate(node.children):
+                    if node.field_name_for_child(index) != "update":
+                        continue
+                    if child.type == "assignment_expression":
+                        target = child.child_by_field_name("left")
+                        if target is not None and target.type == "identifier" and _text(raw, target) in aliases:
+                            aliases[_text(raw, target)] = (False, False)
+            return found, True
         if kind == "enhanced_for_statement":
             value = node.child_by_field_name("value")
             name = node.child_by_field_name("name")
