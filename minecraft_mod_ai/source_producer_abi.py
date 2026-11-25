@@ -184,7 +184,7 @@ def producer_operation_catalog(atom, fields, symbols, *, atom_api_catalogue=None
         seen.add(row["ref"])
         registered.append({k: row[k] for k in
                            ("ref", "owner", "name", "type", "source_hash")})
-    evidence = (atom_api_catalogue or {}).get(atom["atomic_ref"])
+    evidence = (atom_api_catalogue or {}).get(atom.get("atomic_ref"))
     native = (evidence["target_api"] if evidence is not None else
               inspected_source_record_apis(atom["record"], symbols or {},
                                            record_ref=atom["record_ref"]))
@@ -553,9 +553,9 @@ def plan_source_dependency_graph(router, atoms, prerequisites, *, symbols=None, 
             **catalogue,
         })
         mode = ask(atom, "mode", {"mode": {"type": "string", "enum": modes}}, context)["mode"]
-        if mode == "source_required":
-            raise SourceDependencyFailure("SOURCE_PRODUCER_ABI_UNRESOLVED",
-                                          atomic_ref=atom["atomic_ref"])
+        # An unresolved type-first decision can enter operand-first production
+        # only if the next pass binds an actual native consumer. Keep the
+        # unresolved route explicit; it is not itself a producer receipt.
         planned[atom["atomic_ref"]] = {"mode": mode}
     # An output needs an actual planned endpoint. A same-owner collection
     # cannot consume itself or authorize an invented native operation.
@@ -606,7 +606,7 @@ def source_dependency_order(atoms, graph):
             previous_effect = ref
             continue
         requirement = by_ref[ref]["record"].get("source_requirement_id")
-        if (mode not in _STORAGE and mode not in _NESTED
+        if (mode not in _STORAGE and mode not in _NESTED and mode != "source_required"
                 or target not in by_ref or target == ref or not requirement
                 or by_ref[target]["record"].get("source_requirement_id") != requirement
                 or graph[target].get("mode") != "native_operation"):
@@ -752,7 +752,7 @@ def plan_source_producer(router, unit, prerequisites, *, symbols=None, recovery=
                                                atom_api_catalogue=atom_api_catalogue)
         route = dependency_graph.get(atom["atomic_ref"]) if dependency_graph is not None else None
         if dependency_graph is not None and (not isinstance(route, Mapping)
-                or route.get("mode") not in _MODES or route["mode"] == "source_required"):
+                or route.get("mode") not in _MODES):
             raise SourceDependencyFailure("SOURCE_PRODUCER_ABI_UNRESOLVED",
                                           atomic_ref=atom["atomic_ref"])
         mode = route["mode"] if route is not None else choose(atom, "mode", {"mode": {"type": "string",
@@ -768,6 +768,13 @@ def plan_source_producer(router, unit, prerequisites, *, symbols=None, recovery=
                                                     recovery=recovery_for(atom))
             if recovered is None:
                 raise SourceDependencyFailure("SOURCE_PRODUCER_ABI_UNRESOLVED", atomic_ref=atom["atomic_ref"])
+            if route is not None:
+                target = route.get("consumer_atomic_ref")
+                if (target not in by_ref or by_ref[target] <= by_ref[atom["atomic_ref"]]
+                        or not same_requirement(atom, atom_by_ref[target])
+                        or dependency_graph.get(target, {}).get("mode") != "native_operation"):
+                    raise ValueError("SOURCE_PRODUCER_CONSUMER_ROUTE_INVALID")
+                recovered["consumer_atomic_ref"] = target
             plans.append(recovered)
             methods[atom["method"]] = recovered
             continue
@@ -799,13 +806,12 @@ def plan_source_producer(router, unit, prerequisites, *, symbols=None, recovery=
                 "type": "string", "enum": ["registered_values", "native_operation", "source_required"],
             }}, {"storage": plan, "registered_operands": candidates})["population"]
             if population == "source_required":
-                if route is not None:
-                    raise SourceDependencyFailure("SOURCE_STORAGE_POPULATION_UNRESOLVED",
-                                                  atomic_ref=atom["atomic_ref"])
                 recovered = recover_materialized_source(atom, fields, choose, prior_plan=plan,
                                                         recovery=recovery_for(atom))
                 if recovered is None:
                     raise SourceDependencyFailure("SOURCE_STORAGE_POPULATION_UNRESOLVED", atomic_ref=atom["atomic_ref"])
+                if route is not None:
+                    recovered["consumer_atomic_ref"] = route["consumer_atomic_ref"]
                 plans.append(recovered)
                 methods[atom["method"]] = recovered
                 continue
@@ -837,9 +843,6 @@ def plan_source_producer(router, unit, prerequisites, *, symbols=None, recovery=
                     plan = plan_mixed_population(atom, plan, candidates, choose,
                                                  recovery=recovery_for(atom))
                 elif mode == "source_required":
-                    if route is not None:
-                        raise SourceDependencyFailure("SOURCE_STORAGE_POPULATION_UNRESOLVED",
-                                                      atomic_ref=atom["atomic_ref"])
                     recovered = recover_materialized_source(atom, fields, choose, prior_plan=plan,
                                                         recovery=recovery_for(atom))
                     if recovered is None:

@@ -976,3 +976,45 @@ def test_mixed_nested_scalar_recovery_excludes_exhausted_keys():
                                    recovery={"reason": "scalar recovery"})
     assert [(entry[0]["index"], entry[1]["value"])
             for entry in result["mixed_entries"]] == [(0, False), (0, True), (1, False)]
+
+
+def test_real_graph_routes_operand_first_recovery_to_exact_consumer(monkeypatch):
+    from minecraft_mod_ai import source_producer_abi as abi
+    import minecraft_mod_ai.runtime_registry_projection as projection
+    fields = [{"type": "example.Token", "ref": "example.Tokens#A",
+               "owner": "example.Tokens", "name": "A", "source_hash": "a" * 64}]
+    monkeypatch.setattr(projection, "_fields", lambda _: fields)
+    units = source_platform_units([{"record_ref": "resources_and_ui.assets[0]",
+        "record": {"purpose": "Produce values; publish the result",
+                   "source_requirement_id": "r"}}], side="COMMON")
+    owners = build_source_producer_units(units)
+    producer, consumer = owners[0]["host_source_producer"]["atoms"]
+
+    class Router:
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            payload = json.loads(messages[-1]["content"])
+            props = parameters["properties"]
+            ref = payload["source_atom"]["atomic_ref"]
+            if "mode" in props:
+                return {"mode": "source_required" if ref == producer["atomic_ref"] else "native_operation"}
+            if "consumer_index" in props:
+                return {"consumer_index": 1}
+            assert payload["selected_consumer_contract"]["atomic_ref"] == consumer["atomic_ref"]
+            if "shape" in props:
+                return {"shape": "list"}
+            if "operand" in props:
+                return {"operand": 0}
+            if "count" in props:
+                return {"count": 1}
+            raise AssertionError(data_name)
+
+    router = Router()
+    graph = abi.plan_source_dependency_graph(router, [producer, consumer], [])
+    ordered = abi.source_dependency_order([producer, consumer], graph)
+    declarations = abi.plan_source_producers(router, owners, [], ordered_atoms=ordered,
+                                              dependency_graph=graph)
+    methods = declarations[owners[0]["name"]]["methods"]
+    plan, = [m["host_storage_write"] for m in methods if "host_storage_write" in m]
+    assert plan["consumer_atomic_ref"] == consumer["atomic_ref"]
+    assert plan["registered_writes"] == [plan["field"] + ".add(example.Tokens.A);"]
+    assert plan["recovery"]["runtime_verified"] is False
