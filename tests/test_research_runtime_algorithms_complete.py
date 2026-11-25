@@ -213,3 +213,40 @@ def test_invalid_fabric_mixin_metadata_is_not_absence_of_mixin_errors(tmp_path):
     assert _mixin_failures(root)
     manifest.write_text('{"mixins": {"config": "demo.mixins.json"}}')
     assert "mixins-not-array" in _mixin_failures(root)[0]
+
+
+def test_generated_oracle_checks_named_texture_slots_and_generated_resources(tmp_path):
+    from minecraft_mod_ai.generated_counterexample_tests import _model_failures
+    relative = "src/main/resources/assets/demo/models/item/thing.json"
+    model = tmp_path / relative
+    model.parent.mkdir(parents=True)
+    model.write_text(json.dumps({"textures": {"layer0": "demo:item/thing"}}))
+    assert _model_failures(tmp_path, [relative], {"demo"}) == ["texture:demo:item/thing"]
+    generated = tmp_path / "src/main/generated/assets/demo/textures/item/thing.png"
+    generated.parent.mkdir(parents=True)
+    generated.write_bytes(b"existing")
+    assert _model_failures(tmp_path, [relative], {"demo"}) == []
+    duplicate = tmp_path / "src/main/resources/assets/demo/textures/item/thing.png"
+    duplicate.parent.mkdir(parents=True)
+    duplicate.write_bytes(b"duplicate")
+    assert _model_failures(tmp_path, [relative], {"demo"}) == ["texture:demo:item/thing:multiple-owners"]
+
+
+def test_generated_oracle_cannot_ignore_late_focus_and_mixin_obligations(tmp_path):
+    from minecraft_mod_ai.generated_counterexample_tests import _mixin_failures, _model_failures
+    root = tmp_path / "mod"
+    resources = root / "src/main/resources"
+    resources.mkdir(parents=True)
+    manifest = resources / "fabric.mod.json"
+    names = [f"test-{i}.mixins.json" for i in range(25)]
+    manifest.write_text(json.dumps({"mixins": names}))
+    for name in names[:-1]:
+        (resources / name).write_text("{}")
+    assert _mixin_failures(root) == ["mixin-config:" + names[-1]]
+    focus = [f"src/main/resources/assets/demo/models/item/{i}.json" for i in range(25)]
+    for path in focus[:-1]:
+        model = root / path
+        model.parent.mkdir(parents=True, exist_ok=True)
+        model.write_text("{}")
+    assert _model_failures(root, focus, {"demo"}) == [
+        "model-focus:" + focus[-1] + ":missing-or-symlink"]

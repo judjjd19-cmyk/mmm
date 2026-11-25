@@ -79,6 +79,10 @@ def _project_namespaces(root: Path) -> set[str]:
     for base in (
         root / "src/main/resources/assets",
         root / "src/main/resources/data",
+        root / "src/main/generated/assets",
+        root / "src/main/generated/data",
+        root / "src/client/resources/assets",
+        root / "src/client/resources/data",
     ):
         if base.is_dir():
             values.update(child.name for child in base.iterdir() if child.is_dir())
@@ -106,6 +110,8 @@ def _iter_project_text(root: Path):
         root / "src/main/java",
         root / "src/client/java",
         root / "src/main/resources",
+        root / "src/main/generated",
+        root / "src/client/resources",
     ):
         if not base.is_dir():
             continue
@@ -145,7 +151,7 @@ def _external_identifier_contracts(
         {"identifier": identifier, "oracle_paths": sorted(paths)}
         for identifier, paths in sorted(refs.items())
         if paths
-    ][:24]
+    ]
 
 
 def _resource_target(identifier: str, *, kind: str) -> str | None:
@@ -158,6 +164,33 @@ def _resource_target(identifier: str, *, kind: str) -> str | None:
     if kind == "texture":
         return f"src/main/resources/assets/{namespace}/textures/{value}.png"
     return None
+
+
+def _resource_reference_values(payload):
+    """Retain the owning texture dictionary while descending its named slots."""
+    def walk(value, key="", texture_slots=False):
+        if isinstance(value, Mapping):
+            for raw_key, child in value.items():
+                name = str(raw_key)
+                yield from walk(child, name, texture_slots or key == "textures")
+        elif isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
+            for child in value:
+                yield from walk(child, key, texture_slots)
+        elif isinstance(value, str):
+            kind = ("texture" if texture_slots or key in {"texture", "textures"}
+                    else "model" if key in {"model", "parent"} else None)
+            if kind:
+                yield value, kind
+    yield from walk(payload)
+
+
+def _resource_owner_paths(root, identifier, kind):
+    target = _resource_target(identifier, kind=kind)
+    if target is None:
+        return ()
+    relative = target.removeprefix("src/main/resources/")
+    return tuple(root / prefix / relative for prefix in (
+        "src/main/resources", "src/main/generated", "src/client/resources"))
 
 
 def _unchanged_resource_targets(
@@ -175,37 +208,16 @@ def _unchanged_resource_targets(
         except Exception:
             continue
 
-        def walk(value: Any, key: str = "") -> None:
-            if isinstance(value, Mapping):
-                for raw_key, child in value.items():
-                    walk(child, str(raw_key))
-                return
-            if isinstance(value, Sequence) and not isinstance(
-                value, (str, bytes, bytearray)
-            ):
-                for child in value:
-                    walk(child, key)
-                return
-            if not isinstance(value, str) or ":" not in value:
-                return
+        for value, kind in _resource_reference_values(payload):
             match = _ID.fullmatch(value)
             if match is None or match.group(1) not in namespaces:
-                return
-            kind = (
-                "model"
-                if key in {"model", "parent"}
-                else ("texture" if key in {"texture", "textures"} else "")
-            )
-            target = _resource_target(value, kind=kind) if kind else None
-            if target and target in touched:
-                targets[target] = {
-                    "target": target,
-                    "oracle_path": relative,
-                    "reference": value,
-                }
-
-        walk(payload)
-    return [targets[key] for key in sorted(targets)][:24]
+                continue
+            for path in _resource_owner_paths(root, value, kind):
+                target = path.relative_to(root).as_posix()
+                if target in touched:
+                    targets[target] = {"target": target, "oracle_path": relative,
+                                       "reference": value}
+    return [targets[key] for key in sorted(targets)]
 
 
 def _diagnostic_seed_assertion(
@@ -219,7 +231,7 @@ def _diagnostic_seed_assertion(
     ):
         return None
     clean: list[dict[str, str]] = []
-    for item in diagnostics[:16]:
+    for item in diagnostics:
         if not isinstance(item, Mapping):
             continue
         code = str(item.get("code", "")).strip()[:120]
@@ -260,14 +272,14 @@ def build_generated_test_spec(
                 "kind": "json_parse_focus",
                 "paths": sorted(
                     path for path in focus if path.endswith(".json")
-                )[:24],
+                ),
             }
         )
     assertions.append({"kind": "fabric_entrypoint_resolution"})
     assertions.append({"kind": "mixin_class_resolution"})
     if any("/assets/" in path and path.endswith(".json") for path in focus):
         assertions.append(
-            {"kind": "model_resource_closure", "paths": sorted(focus)[:24]}
+            {"kind": "model_resource_closure", "paths": sorted(focus)}
         )
 
     external_ids = _external_identifier_contracts(
@@ -290,9 +302,9 @@ def build_generated_test_spec(
         "schema_version": _SCHEMA,
         "generator": "host-ab-diff-oracle-v1",
         "same_test_for_both_candidates": True,
-        "focus_paths": sorted(focus)[:24],
-        "project_namespaces": sorted(namespaces)[:16],
-        "assertions": assertions[:16],
+        "focus_paths": sorted(focus),
+        "project_namespaces": sorted(namespaces),
+        "assertions": assertions,
     }
 
 
@@ -353,7 +365,7 @@ def _entrypoint_failures(root: Path) -> list[str]:
             class_name = value.split("::", 1)[0].strip()
             if class_name and class_name not in classes:
                 failures.append(f"entrypoint:{class_name}")
-    return failures[:24]
+    return failures
 
 
 def _mixin_failures(root: Path) -> list[str]:
@@ -371,7 +383,7 @@ def _mixin_failures(root: Path) -> list[str]:
         return ["fabric.mod.json:mixins-not-array"]
     classes = _class_sources(root)
     failures: list[str] = []
-    for item in raw_mixins[:24]:
+    for item in raw_mixins:
         config_name = (
             item
             if isinstance(item, str)
@@ -381,7 +393,11 @@ def _mixin_failures(root: Path) -> list[str]:
             failures.append("mixin-config:missing-name")
             continue
         config_path = root / "src/main/resources" / config_name
-        if not config_path.is_file() or config_path.is_symlink():
+        resource_root = (root / "src/main/resources").resolve()
+        if (not config_path.resolve().is_relative_to(resource_root)
+                or not config_path.is_file() or config_path.is_symlink()
+                or any(parent.is_symlink() for parent in config_path.parents
+                       if parent != root and parent.is_relative_to(root))):
             failures.append(f"mixin-config:{config_name}")
             continue
         try:
@@ -398,12 +414,15 @@ def _mixin_failures(root: Path) -> list[str]:
             if not isinstance(values, (list, tuple)):
                 failures.append(f"mixin-config:{config_name}:{key}-not-array")
                 continue
-            for value in values[:64]:
-                name = str(value).strip()
-                fqcn = f"{package}.{name}" if package and name else name
-                if fqcn and fqcn not in classes:
+            for value in values:
+                if not isinstance(value, str) or not value.strip():
+                    failures.append(f"mixin-config:{config_name}:{key}-invalid-class")
+                    continue
+                name = value.strip()
+                fqcn = f"{package}.{name}" if package else name
+                if fqcn not in classes:
                     failures.append(f"mixin-class:{fqcn}")
-    return failures[:32]
+    return failures
 
 
 def _model_failures(
@@ -411,11 +430,7 @@ def _model_failures(
 ) -> list[str]:
     failures: list[str] = []
 
-    def resolve(identifier: str, kind: str) -> Path | None:
-        target = _resource_target(identifier, kind=kind)
-        return root / target if target else None
-
-    for relative in focus_paths[:24]:
+    for relative in focus_paths:
         if not relative.endswith(".json") or "/assets/" not in relative:
             continue
         path = root / relative
@@ -431,40 +446,23 @@ def _model_failures(
             failures.append(f"model-focus:{relative}:not-object")
             continue
 
-        def walk(value: Any, key: str = "") -> None:
-            if isinstance(value, Mapping):
-                for raw_key, child in value.items():
-                    walk(child, str(raw_key))
-                return
-            if isinstance(value, Sequence) and not isinstance(
-                value, (str, bytes, bytearray)
-            ):
-                for child in value:
-                    walk(child, key)
-                return
-            if not isinstance(value, str) or ":" not in value:
-                return
+        for value, kind in _resource_reference_values(payload):
             match = _ID.fullmatch(value)
             if match is None or match.group(1) not in namespaces:
-                return
-            kind = (
-                "model"
-                if key in {"model", "parent"}
-                else ("texture" if key in {"texture", "textures"} else "")
-            )
-            target = resolve(value, kind) if kind else None
-            if target is not None and not target.is_file():
-                failures.append(f"{kind}:{value}")
-
-        walk(payload)
-    return failures[:32]
+                continue
+            owners = [target for target in _resource_owner_paths(root, value, kind)
+                      if target.is_file() and not target.is_symlink()]
+            if len(owners) != 1:
+                failures.append(f"{kind}:{value}" if not owners
+                                else f"{kind}:{value}:multiple-owners")
+    return failures
 
 
 def _focus_identifiers(
     root: Path, paths: Sequence[str], namespaces: set[str]
 ) -> set[str]:
     result: set[str] = set()
-    for relative in paths[:24]:
+    for relative in paths:
         path = root / relative
         if (
             not path.is_file()
@@ -519,7 +517,7 @@ def _diagnostic_failures(
             ):
                 failures.append(f"original-diagnostic:{code or message[:80]}")
                 break
-    return failures[:16]
+    return failures
 
 
 def run_generated_test_spec(
@@ -631,7 +629,7 @@ def _junit_required_paths(spec: Mapping[str, Any]) -> list[str]:
             for contract in assertion.get("contracts", ()):
                 if isinstance(contract, Mapping) and str(contract.get("target", "")):
                     required.add(str(contract["target"]))
-    return sorted(required)[:24]
+    return sorted(required)
 
 
 def install_generated_junit(
