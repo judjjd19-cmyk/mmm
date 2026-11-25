@@ -149,3 +149,32 @@ def test_corrupt_checkpoint_receipt_is_failed_and_cannot_be_reused(
     assert state == WorkState.FAILED.value
     assert receipt_json is None
     assert receipt_hash is None
+
+
+def test_filtered_task_page_verifies_replacement_rows_after_invalidation(tmp_path):
+    ledger = DurableWorkLedger(tmp_path / "page.sqlite", proposal_hash="sha256:proposal")
+    nodes = tuple(WorkNode(name, "generate:test", "sha256:" + name, (), {})
+                  for name in ("a", "b", "c", "d"))
+    ledger.sync_plan(WorkGraphPlan(schema_version="mmm/production-work-graph-v1",
+                                 proposal_hash="sha256:proposal", graph_hash="sha256:graph",
+                                 module_count=4, nodes=nodes))
+    for node in nodes:
+        ledger.begin(node.node_id)
+        ledger.succeed(node.node_id, {"value": node.node_id})
+    with sqlite3.connect(ledger.path) as connection:
+        connection.execute("UPDATE tasks SET receipt_json = ? WHERE node_id IN ('a','b','c')",
+                           ('{"value":"corrupt"}',))
+    page = ledger.tasks(limit=1, state=WorkState.SUCCEEDED)
+    assert [row["node_id"] for row in page["tasks"]] == ["d"]
+    assert page["next_cursor"] == ""
+    assert all(ledger.task(name)["state"] == WorkState.PENDING.value
+               for name in ("a", "b", "c"))
+
+
+def test_receipt_compatibility_install_does_not_rebind_production_methods():
+    from minecraft_mod_ai import work_graph
+    from minecraft_mod_ai.work_graph_receipt_integrity_contract import install
+
+    original = work_graph.DurableWorkLedger.succeed
+    install(work_graph)
+    assert work_graph.DurableWorkLedger.succeed is original

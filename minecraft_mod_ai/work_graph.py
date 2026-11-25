@@ -493,6 +493,7 @@ class DurableWorkLedger:
     def resume_run(self) -> dict[str, Any]:
         with self._connect() as connection:
             connection.execute('BEGIN IMMEDIATE')
+            self._verify_stored_receipts(connection)
             connection.execute("DELETE FROM metadata WHERE key = 'cancel_requested'")
             connection.execute('\n                UPDATE tasks\n                SET state = ?, error = NULL, updated_at = ?\n                WHERE state = ?\n                ', (WorkState.PENDING.value, time.time(), WorkState.CANCELLED.value))
             connection.execute('\n                UPDATE checkpoints\n                SET state = ?, error = NULL, updated_at = ?\n                WHERE state = ?\n                ', (WorkState.FAILED.value, time.time(), WorkState.CANCELLED.value))
@@ -803,6 +804,8 @@ class DurableWorkLedger:
             payload = json.loads(receipt_json)
         except (json.JSONDecodeError, TypeError) as exc:
             raise WorkGraphError('Stored work receipt is not valid JSON.') from exc
+        if not isinstance(payload, dict):
+            raise WorkGraphError('Stored work receipt must be a JSON object.')
         canonical = canonical_json(payload)
         return 'sha256:' + hashlib.sha256(canonical.encode('utf-8')).hexdigest()
 

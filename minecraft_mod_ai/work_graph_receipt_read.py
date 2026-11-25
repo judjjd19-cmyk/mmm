@@ -69,19 +69,23 @@ def verified_task_row(
 ) -> Sequence[Any]:
     row = _select_task(connection, node_id, error_type=error_type)
     status = _receipt_status(ledger, row)
+    if status not in {"invalid", "legacy"}:
+        return row
+    # Read again under the writer lock. Never invalidate a replacement
+    # receipt that was published after the original unlocked read.
+    if not connection.in_transaction:
+        connection.execute("BEGIN IMMEDIATE")
+    row = _select_task(connection, node_id, error_type=error_type)
+    status = _receipt_status(ledger, row)
     if status == "invalid":
         ledger._invalidate_many(connection, [node_id])
-        connection.commit()
-        return _select_task(connection, node_id, error_type=error_type)
-    if status == "legacy":
+    elif status == "legacy":
         digest = ledger._verified_receipt_digest(row[9])
         connection.execute(
             "UPDATE tasks SET receipt_hash = ? WHERE node_id = ?",
             (digest, node_id),
         )
-        connection.commit()
-        return _select_task(connection, node_id, error_type=error_type)
-    return row
+    return _select_task(connection, node_id, error_type=error_type)
 
 
 def verified_task_page(
@@ -91,34 +95,37 @@ def verified_task_page(
     *,
     reread: Any,
 ) -> Sequence[Sequence[Any]]:
-    """Verify a whole selected page in one pass and reread after invalidation.
+    """Keep filtering until every returned row has actually been verified.
 
-    A task list is a production ownership/repair input, not merely display
-    metadata. Never surface stale semantic observations from a modified receipt.
+    Invalidation changes a filtered page. Its replacement rows must undergo
+    the same integrity and verifier checks before a consumer sees them.
     """
-    corrupted: list[str] = []
-    legacy: list[tuple[str, str]] = []
-    for row in rows:
-        status = _receipt_status(ledger, row)
-        if status == "invalid":
-            corrupted.append(str(row[0]))
-        elif status == "legacy":
-            digest = ledger._verified_receipt_digest(row[9])
-            if digest is not None:
-                legacy.append((digest, str(row[0])))
-    if corrupted:
-        ledger._invalidate_many(connection, corrupted)
-    for digest, node_id in legacy:
-        if node_id not in corrupted:
+    while True:
+        corrupted: list[str] = []
+        legacy: list[tuple[str, str]] = []
+        for row in rows:
+            status = _receipt_status(ledger, row)
+            if status == "invalid":
+                corrupted.append(str(row[0]))
+            elif status == "legacy":
+                digest = ledger._verified_receipt_digest(row[9])
+                if digest is not None:
+                    legacy.append((digest, str(row[0])))
+        if not corrupted and not legacy:
+            return rows
+        if not connection.in_transaction:
+            connection.execute("BEGIN IMMEDIATE")
+            rows = reread()
+            continue
+        if corrupted:
+            ledger._invalidate_many(connection, corrupted)
+        for digest, node_id in legacy:
             connection.execute(
                 "UPDATE tasks SET receipt_hash = ? WHERE node_id = ? "
                 "AND state = 'succeeded'",
                 (digest, node_id),
             )
-    if corrupted or legacy:
-        connection.commit()
-        return reread()
-    return rows
+        rows = reread()
 
 
 def verified_checkpoint_row(
@@ -126,34 +133,40 @@ def verified_checkpoint_row(
     connection: sqlite3.Connection,
     checkpoint_id: str,
 ) -> Sequence[Any] | None:
-    row = connection.execute(
-        "SELECT state, input_hash, receipt_json, receipt_hash, output_hash "
-        "FROM checkpoints WHERE checkpoint_id = ?",
-        (checkpoint_id,),
-    ).fetchone()
-    if row is None or str(row[0]) != "succeeded":
-        return row
-    digest = ledger._verified_receipt_digest(row[2])
-    valid = digest is not None and (
-        str(row[3]) == digest if row[3] else str(row[4] or "") == digest
-    )
-    if not valid:
-        connection.execute(
-            "UPDATE checkpoints SET state = 'failed', receipt_json = NULL, "
-            "receipt_hash = NULL, output_hash = NULL, error = ?, "
-            "updated_at = strftime('%s','now') WHERE checkpoint_id = ? "
-            "AND state = 'succeeded'",
-            ("Stored checkpoint receipt failed integrity verification.", checkpoint_id),
+    def read():
+        return connection.execute(
+            "SELECT state, input_hash, receipt_json, receipt_hash, output_hash "
+            "FROM checkpoints WHERE checkpoint_id = ?",
+            (checkpoint_id,),
+        ).fetchone()
+
+    row = read()
+    while row is not None and str(row[0]) == "succeeded":
+        digest = ledger._verified_receipt_digest(row[2])
+        valid = digest is not None and (
+            str(row[3]) == digest if row[3] else str(row[4] or "") == digest
         )
-        connection.commit()
-        return None
-    if not row[3]:
+        if valid and row[3]:
+            return row
+        if not connection.in_transaction:
+            connection.execute("BEGIN IMMEDIATE")
+            row = read()
+            continue
+        if not valid:
+            connection.execute(
+                "UPDATE checkpoints SET state = 'failed', receipt_json = NULL, "
+                "receipt_hash = NULL, output_hash = NULL, error = ?, "
+                "updated_at = strftime('%s','now') WHERE checkpoint_id = ? "
+                "AND state = 'succeeded'",
+                ("Stored checkpoint receipt failed integrity verification.", checkpoint_id),
+            )
+            return None
         connection.execute(
             "UPDATE checkpoints SET receipt_hash = ? WHERE checkpoint_id = ? "
             "AND state = 'succeeded'",
             (digest, checkpoint_id),
         )
-        connection.commit()
+        row = read()
     return row
 
 
