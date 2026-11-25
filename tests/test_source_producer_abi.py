@@ -118,6 +118,11 @@ def test_storage_planner_has_closed_choices_and_host_owned_names(monkeypatch):
         def generate_structured_data(self, role, messages, *, data_name, parameters):
             payload = json.loads(messages[-1]["content"])
             if "mode" in parameters["properties"]:
+                assert payload["registered_operands"] == [{
+                    "type": "example.Token", "ref": "example.Tokens#A",
+                    "owner": "example.Tokens", "name": "A", "source_hash": "a" * 64,
+                }]
+                assert payload["inspected_native_operations"] == []
                 return {"mode": "list" if payload["source_atom"]["atomic_ref"].endswith("#part0")
                         else "native_operation"}
             if "population" in parameters["properties"]:
@@ -191,3 +196,36 @@ def test_registered_population_uses_only_bound_refs_and_types():
         compile_registered_population(plan, candidates, [[0], [0]])
     with pytest.raises(ValueError, match="SELECTION_INVALID"):
         compile_registered_population(plan, candidates, [[2]])
+
+
+def test_producer_operation_catalog_uses_exact_record_and_verified_native_abi():
+    from minecraft_mod_ai.source_producer_abi import producer_operation_catalog
+    atom = {"record_ref": "resources_and_ui.registries[0]",
+            "record": {"kind": "registry", "purpose": "Register values"}}
+    symbols = {"actual": {"kind": "METHOD", "owner": "net.minecraft.core.Registry",
+               "name": "register", "static": True, "access": 1,
+               "return_type": "java.lang.Object", "parameters": ["java.lang.Object"]},
+               "unrelated": {"kind": "METHOD", "owner": "example.Other",
+               "name": "register", "static": True, "access": 1}}
+    catalogue = producer_operation_catalog(atom, [], symbols)
+    assert [x["symbol_id"] for x in catalogue["inspected_native_operations"]] == ["actual"]
+    assert producer_operation_catalog(
+        {**atom, "record_ref": "resources_and_ui.assets[0]"}, [], symbols
+    )["inspected_native_operations"] == []
+    with pytest.raises(ValueError, match="OPERAND_CATALOGUE_INVALID"):
+        producer_operation_catalog(atom, [{"ref": "fabricated", "type": "example.Token"}], symbols)
+
+
+def test_unresolved_operation_is_not_replaced_with_an_unproven_producer():
+    units = source_platform_units([{"record_ref": "resources_and_ui.assets[0]",
+        "record": {"kind": "data", "purpose": "Produce a value",
+                   "source_requirement_id": "r"}}], side="COMMON")
+    unit = build_source_producer_units(units)[0]
+    class Router:
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            payload = json.loads(messages[-1]["content"])
+            assert payload["registered_operands"] == []
+            assert payload["inspected_native_operations"] == []
+            return {"mode": "source_required"}
+    with pytest.raises(ValueError, match="SOURCE_PRODUCER_ABI_UNRESOLVED"):
+        plan_source_producer(Router(), unit, [], symbols={})

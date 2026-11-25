@@ -136,7 +136,41 @@ def compile_registered_population(plan, candidates, selections):
     return statements
 
 
-def plan_source_producer(router, unit, prerequisites):
+def producer_operation_catalog(atom, fields, symbols):
+    """Carry actual registered values and inspected native signatures to ABI selection.
+
+    The registered catalogue is derived from materialized source, not from
+    the model's proposed Java names. Native signatures use the same
+    record-specific inspection as the subsequent body author.
+    """
+    from .source_platform_member_units import inspected_source_record_apis
+
+    registered = []
+    seen = set()
+    for row in fields:
+        if (not isinstance(row, Mapping)
+                or not isinstance(row.get("ref"), str)
+                or not isinstance(row.get("owner"), str)
+                or not _FQCN.fullmatch(row["owner"])
+                or not isinstance(row.get("name"), str)
+                or not _IDENTIFIER.fullmatch(row["name"])
+                or not isinstance(row.get("type"), str)
+                or not _FQCN.fullmatch(row["type"])
+                or not isinstance(row.get("source_hash"), str)
+                or not re.fullmatch(r"[a-f0-9]{64}", row["source_hash"])
+                or row["ref"] in seen):
+            raise ValueError("SOURCE_PRODUCER_OPERAND_CATALOGUE_INVALID")
+        seen.add(row["ref"])
+        registered.append({k: row[k] for k in
+                           ("ref", "owner", "name", "type", "source_hash")})
+    return {
+        "registered_operands": sorted(registered, key=lambda row: row["ref"]),
+        "inspected_native_operations": inspected_source_record_apis(
+            atom["record"], symbols or {}, record_ref=atom["record_ref"]),
+    }
+
+
+def plan_source_producer(router, unit, prerequisites, *, symbols=None):
     """Plan each original atomic output before any Java declaration/body.
 
     A model selects a concrete executable storage ABI or a native effect.
@@ -184,10 +218,12 @@ def plan_source_producer(router, unit, prerequisites):
         return _validate_native_arguments(result, schema)
 
     for atom in producer["atoms"]:
+        catalogue = producer_operation_catalog(atom, fields, symbols)
         mode = choose(atom, "mode", {"mode": {"type": "string",
                       "enum": list(_MODES)}}, {
                           "storage_shapes": {k: v[0] for k, v in _STORAGE.items()},
                           "available_types": list(enumerate(types)),
+                          **catalogue,
                       })["mode"]
         if mode == "source_required":
             raise ValueError("SOURCE_PRODUCER_ABI_UNRESOLVED: " + atom["atomic_ref"])
@@ -200,7 +236,8 @@ def plan_source_producer(router, unit, prerequisites):
                 "type_index": {"type": "integer", "enum": list(range(len(types)))},
             }, {"storage_kind": mode, "type_slot": index,
                 "selected_type_indices": selected,
-                "available_types": list(enumerate(types))})["type_index"])
+                "available_types": list(enumerate(types)),
+                **catalogue})["type_index"])
         plan = compile_storage(atom, mode, types, selected)
         candidates = registered_population_candidates(plan, fields)
         # When every slot can be populated from real registered values, let
