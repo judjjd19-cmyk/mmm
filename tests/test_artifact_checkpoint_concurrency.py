@@ -338,7 +338,13 @@ def test_generator_sidecar_and_retired_java_are_rolled_back_before_checkpoint(tm
     sidecars = _sidecar_publications(tmp_path, spec)
     authorship = _authored_source_path(tmp_path, spec["target_path"])
     coverage = _coverage_path(tmp_path, "owned-feature")
-    assert set(sidecars) == {legacy, authorship, coverage}
+    from minecraft_mod_ai.source_storage_evidence import storage_evidence_path
+    from minecraft_mod_ai.construction_coverage import _safe_source_evidence_path
+    storage = storage_evidence_path(tmp_path, spec["target_path"])
+    reuse = _safe_source_evidence_path(tmp_path, "construction_runtime_reuse", spec["target_path"])
+    assert set(sidecars) == {legacy, authorship, coverage, storage, reuse}
+    storage.parent.mkdir(parents=True)
+    storage.write_bytes(b"previous producer evidence")
     authorship.parent.mkdir(parents=True)
     authorship.write_bytes(b"previous authorship")
     job = _job("transaction", spec["target_path"])
@@ -350,11 +356,16 @@ def test_generator_sidecar_and_retired_java_are_rolled_back_before_checkpoint(tm
             authorship.write_bytes(b"uncommitted authorship")
             coverage.parent.mkdir(parents=True, exist_ok=True)
             coverage.write_bytes(b"uncommitted coverage")
+            storage.write_bytes(b"uncommitted producer evidence")
+            reuse.parent.mkdir(parents=True)
+            reuse.write_bytes(b"uncommitted reuse evidence")
             raise ValueError("LATE_REJECTION")
     assert not output.exists()
     assert legacy.read_bytes() == b"old compilable client source"
     assert authorship.read_bytes() == b"previous authorship"
     assert not coverage.exists()
+    assert storage.read_bytes() == b"previous producer evidence"
+    assert not reuse.exists()
     assert job.status == "FAILED"
 
 

@@ -259,8 +259,8 @@ def load_candidate(pending, state, direct, *, source_owned_expected=False, spec=
                     "runtime_value_producer_plans",
                     "derived_runtime_source_plans",
                     "source_platform_data_receipts",
-                "source_storage_plans",
-                "source_runtime_reuse_bindings",
+                    "source_storage_plans",
+                    "source_runtime_reuse_bindings",
                     "runtime_producer_preflight",
                 ):
                     state.pop(key, None)
