@@ -59,14 +59,52 @@ def _verified_typed_plan_dispatch_ids(raw, java_class):
     ]
     if len(methods) != 1:
         return None
-    result = set()
-    stack = [methods[0].child_by_field_name("body")]
-    while stack:
-        node = stack.pop()
-        if node is None:
+    method = methods[0]
+    params = method.child_by_field_name("parameters")
+    implementation = method.child_by_field_name("body")
+    if (params is None or implementation is None
+            or not {"public", "static"} <= _modifier_flags(method)):
+        return []
+    parameters = [node for node in params.named_children
+                  if node.type == "formal_parameter"]
+    if len(parameters) != 2:
+        return []
+    selector = parameters[0].child_by_field_name("name")
+    selector_type = parameters[0].child_by_field_name("type")
+    if (selector is None or selector_type is None
+            or _text(raw, selector_type) not in {"String", "java.lang.String"}):
+        return []
+    # The generated dispatcher uses one top-level switch on its actual
+    # function argument. A nested switch over recipe names, or a switch
+    # inside an unrelated lambda, is not another callable action.
+    switches = []
+    for child in implementation.named_children:
+        if child.type not in {"switch_expression", "switch_statement"}:
             continue
-        if node.type == "switch_label":
-            for child in node.named_children:
+        condition = child.child_by_field_name("condition")
+        if condition is None:
+            continue
+        while condition.type == "parenthesized_expression":
+            children = [node for node in condition.named_children
+                        if node.type not in {"line_comment", "block_comment"}]
+            if len(children) != 1:
+                break
+            condition = children[0]
+        if condition.type == "identifier" and _text(raw, condition) == _text(raw, selector):
+            switches.append(child)
+    if len(switches) != 1:
+        return []
+    dispatch = switches[0].child_by_field_name("body")
+    if dispatch is None:
+        return []
+    result = set()
+    for group in dispatch.named_children:
+        if group.type not in {"switch_block_statement_group", "switch_rule"}:
+            continue
+        for label in group.named_children:
+            if label.type != "switch_label":
+                continue
+            for child in label.named_children:
                 if child.type != "string_literal":
                     continue
                 try:
@@ -75,7 +113,6 @@ def _verified_typed_plan_dispatch_ids(raw, java_class):
                     continue
                 if isinstance(literal, str):
                     result.add(literal)
-        stack.extend(node.named_children)
     return sorted(result)
 
 

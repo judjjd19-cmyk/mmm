@@ -254,3 +254,30 @@ public class Visible {
     assert "materialized:example.Visible#internal" not in symbols
     instance = symbols["materialized:example.Visible#instance"]
     assert instance["static"] is False and instance["final"] is False
+
+
+def test_dispatch_action_catalogue_excludes_nested_and_unrelated_switches():
+    code = """package example;
+// MMM:TYPED_PLAN_OWNER
+public final class AuthoredProgram {
+    public static Object invoke(String function, java.util.Map<String,Object> args) {
+        switch ("internal") {
+            case "unrelated": break;
+        }
+        switch (function) {
+            case "actual": {
+                switch ("nested") {
+                    case "not_an_action": return 2;
+                    default: return 1;
+                }
+            }
+            default: throw new IllegalArgumentException();
+        }
+    }
+}
+"""
+    api = java_api_declarations(code, path="src/main/java/example/AuthoredProgram.java")
+    assert api["types"][0]["verified_dispatch_ids"] == ["actual"]
+    wrong = java_api_declarations(code.replace("switch (function)", 'switch ("fixed")'),
+                                  path="src/main/java/example/AuthoredProgram.java")
+    assert wrong["types"][0]["verified_dispatch_ids"] == []
