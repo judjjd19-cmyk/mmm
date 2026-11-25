@@ -562,18 +562,10 @@ class CompleteProductionOrchestrator:
             from .partial_artifact_contract import verified_partial_artifact
 
             failure = generation['partial_failure_report']
-            from .generation_source_recovery import load_source_recovery_intents
-            # Existing progressive JARs are historical snapshots. Their node
-            # lists alone cannot attest the new source generation epoch.
-            # Preserve independently built candidates, never offer a candidate
-            # containing a source-recovery-invalidated node as current proof.
-            invalidated_nodes = {
-                node_id for intent in load_source_recovery_intents(ledger).values()
-                for node_id in intent.get("impacted_node_ids", ())
-            }
+            from .generation_source_recovery import source_recovery_node_epochs
             candidate = (
                 verified_partial_artifact(run_root, mod_id=spec.mod_id,
-                                          excluded_nodes=invalidated_nodes)
+                    node_recovery_epochs=source_recovery_node_epochs(ledger))
                 if not options.source_only else None
             )
             if candidate is None:
@@ -2025,9 +2017,11 @@ class CompleteProductionOrchestrator:
         progressive_builds = None
         if not options.source_only and progressive_builds_enabled():
             try:
+                from .generation_source_recovery import source_recovery_node_epochs
                 progressive_builds = ProgressiveBuildManager(
                     project_root=project_root, run_root=run_root, mod_id=spec.mod_id,
                     persistent_dir=persistent_progressive_dir,
+                    node_recovery_epochs=source_recovery_node_epochs(ledger),
                 )
             except (OSError, ValueError) as exc:
                 # An optional intermediate artifact manager cannot prevent

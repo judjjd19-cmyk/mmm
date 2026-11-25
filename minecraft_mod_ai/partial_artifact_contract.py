@@ -13,6 +13,7 @@ from typing import Any
 
 from .progressive_builds import (
     _best_receipt,
+    candidate_matches_node_epochs,
     _is_sha256_ref,
     _jar_matches_mod_id,
     _sha256,
@@ -21,7 +22,7 @@ from .progressive_builds import (
 
 
 def verified_partial_artifact(
-    run_root: str | Path, *, mod_id: str, excluded_nodes=(),
+    run_root: str | Path, *, mod_id: str, excluded_nodes=(), node_recovery_epochs=None,
 ) -> dict[str, Any] | None:
     root = Path(run_root).expanduser().resolve() / "progressive-builds"
     manifest = root / "index.json"
@@ -50,7 +51,8 @@ def verified_partial_artifact(
                         for item in row["completed_generation_nodes"]
                     )):
                 continue
-            if excluded.intersection(row["completed_generation_nodes"]):
+            if (excluded.intersection(row["completed_generation_nodes"])
+                    or not candidate_matches_node_epochs(row, node_recovery_epochs or {})):
                 continue
             try:
                 path = _unaliased_file_within(
@@ -67,7 +69,7 @@ def verified_partial_artifact(
         best = _best_receipt(valid)
         if best is None:
             return None
-        if not excluded and payload.get("latest_verified_build_only_jar") != best["jar_path"]:
+        if not excluded and not node_recovery_epochs and payload.get("latest_verified_build_only_jar") != best["jar_path"]:
             return None
         return best
     except (OSError, UnicodeError, ValueError, TypeError, KeyError,

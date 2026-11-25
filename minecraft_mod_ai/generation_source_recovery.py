@@ -275,6 +275,18 @@ def _read_attempts(connection, ledger):
     return value["attempts"]
 
 
+def source_recovery_node_epochs(ledger):
+    """A node's identity changes on every approved recovery invalidation."""
+    with ledger._connect() as connection:
+        attempts = _read_attempts(connection, ledger)
+    histories = {}
+    for row in attempts:
+        for node_id in row["impacted_node_ids"]:
+            histories.setdefault(node_id, []).append(row["fingerprint"])
+    return {node: hashlib.sha256(json.dumps(history, separators=(",", ":")).encode()).hexdigest()
+            for node, history in histories.items()}
+
+
 def load_source_recovery_intents(ledger):
     with ledger._connect() as connection:
         rows = _read_attempts(connection, ledger)
