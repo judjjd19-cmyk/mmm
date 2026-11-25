@@ -1229,6 +1229,7 @@ def compile_authored_design(
         package_name=base.spec.package_name, content_modules=content_modules,
         content_jobs=artifact_jobs, runtime_modules=modules,
         platform_work=platform_work,
+        runtime_source_paths=manifest["typed_program"]["dry_compile"]["paths"],
     )
     feature_units = []
     feature_lookup = {module.module_id: module for module in feature_modules}

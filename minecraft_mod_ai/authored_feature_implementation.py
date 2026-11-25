@@ -83,13 +83,48 @@ def _feature_runtime_bindings(plan, bindings, rid, package_name):
         bindings["required_content_source_paths_json"] = json.dumps(list(dict.fromkeys([*required, source_path])), separators=(",", ":"))
 
 
+def _materialized_producer_paths(jobs):
+    """Use actual approved Java targets, even when a job publishes no port."""
+    paths = []
+    for job in jobs:
+        canonical = job.deterministic_inputs.get("_canonical_inputs")
+        if canonical is not None:
+            spec = canonical_specification_input(job.canonical_leaf, canonical)
+            target = spec.get("target_path") if spec.get("language") == "java" else None
+        else:
+            target = getattr(job, "target_path", "")
+        if isinstance(target, str) and target.endswith(".java"):
+            paths.append(target)
+    return tuple(dict.fromkeys(paths))
+
+
+def _typed_runtime_java_paths(runtime_modules, *, package_name, mod_id, rendered_paths=None):
+    # The production lowering already dry-renders the exact typed host.
+    # Direct callers may obtain the same manifest from the actual renderer.
+    if rendered_paths is None:
+        from .typed_plan_production import validate_typed_plan_generation_contract
+        rendered_paths = [
+            path for module in runtime_modules if module.kind == "typed_host"
+            for path in validate_typed_plan_generation_contract(
+                module, package_name=package_name, mod_id=mod_id)["paths"]
+        ]
+    return tuple(dict.fromkeys(path for path in rendered_paths
+                               if isinstance(path, str) and path.endswith(".java")))
+
+
 def compile_request_feature_jobs(
     plan: AuthoredPlan, *, adapter: Any, mod_id: str, package_name: str,
     content_modules: Sequence[Any], content_jobs: Sequence[ArtifactJob],
     runtime_modules: Sequence[Any] = (),
-    platform_work=None,
+    platform_work=None, runtime_source_paths=None,
 ):
     modules, jobs = [], []
+    runtime_java_paths = _typed_runtime_java_paths(
+        runtime_modules, package_name=package_name, mod_id=mod_id,
+        rendered_paths=runtime_source_paths)
+    common_runtime_paths = tuple(path for path in runtime_java_paths
+        if path.startswith("src/main/java/")
+        and not path.endswith("/AuthoredNetworkClient.java"))
     if platform_work is None:
         platform_work = source_platform_work(plan, adapter)
     platform_by_owner = defaultdict(list)
@@ -254,9 +289,7 @@ def compile_request_feature_jobs(
         source_paths = []
         java_producer_paths = []
         producer_ports = []
-        if runtime_modules:
-            source_paths.extend(f"src/main/java/{package_name.replace('.', '/')}/{name}.java"
-                                for name in ("AuthoredProgram", "AuthoredStateModel", "AuthoredHostCapabilities"))
+        source_paths.extend(common_runtime_paths)
         for job in content_jobs:
             if job.owner_module not in module.depends_on:
                 continue
@@ -286,7 +319,7 @@ def compile_request_feature_jobs(
         # Concrete producer paths include generator canonical inputs, whose
         # ArtifactJob.target_path is often intentionally empty.
         bindings["required_content_source_paths_json"] = json.dumps(
-            list(dict.fromkeys([*java_producer_paths, *prior_feature_paths])),
+            list(dict.fromkeys([*common_runtime_paths, *java_producer_paths, *prior_feature_paths])),
             separators=(",", ":"),
         )
         # The same actual files must be visible to read_prerequisite_apis.
@@ -400,6 +433,7 @@ def compile_request_feature_jobs(
         module, job = _compile_presentation_job(
             plan, features, records, producers, runtime_modules, adapter=adapter,
             mod_id=mod_id, package_name=package_name,
+            runtime_java_paths=runtime_java_paths,
         )
         modules.append(module)
         jobs.append(job)
@@ -409,7 +443,7 @@ def compile_request_feature_jobs(
 
 
 def _compile_presentation_job(plan, features, records, producers, runtime_modules, *, adapter,
-                              mod_id, package_name):
+                              mod_id, package_name, runtime_java_paths=()):
     ids = tuple(dict.fromkeys(row.requirement_id for row in records))
     feature = next(feature for feature in features if feature["requirement_id"] == ids[0])
     rid = feature["requirement_id"]
@@ -453,14 +487,14 @@ def _compile_presentation_job(plan, features, records, producers, runtime_module
         "current values as they change. Keep server writes on the authoritative owner. "
         "A planned-text screen, hard-coded values or an unrelated command cannot implement this contract."
     )
-    # This host source is materialized before artifact execution. Make the real
-    # client reader available if the approved network plan emitted one.
-    if runtime_modules:
-        from .typed_plan_production import _typed_network_client_source_path
-
-        bindings["content_dependency_paths_json"] = json.dumps([
-            _typed_network_client_source_path(package_name, adapter.minecraft_version),
-        ])
+    # Ports are not available in every generation shard, and some real
+    # producers publish no ports. Bind their approved source paths as well.
+    # Include only typed-host files the actual renderer has promised.
+    required_paths = list(dict.fromkeys([
+        *runtime_java_paths, *_materialized_producer_paths(producers),
+    ]))
+    bindings["content_dependency_paths_json"] = json.dumps(required_paths, separators=(",", ":"))
+    bindings["required_content_source_paths_json"] = json.dumps(required_paths, separators=(",", ":"))
     job = ArtifactJob(
         job_id=subject + ".implementation", template_id="", owner_module=subject,
         executor_type=ExecutorType.PYTHON_GENERATOR, operation="generate",

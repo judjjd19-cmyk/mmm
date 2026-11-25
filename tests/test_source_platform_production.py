@@ -466,3 +466,29 @@ def test_broad_typed_data_cover_does_not_erase_unmaterialized_source_rows():
     }
     assert ("resources_and_ui.data_resources"
             in fully_routed_source_platform_refs(plan, work))
+
+
+def test_presentation_uses_actual_producer_paths_without_requiring_publication_ports():
+    from minecraft_mod_ai.authored_feature_implementation import _compile_presentation_job
+    from minecraft_mod_ai.artifact_job import ArtifactJob
+    from minecraft_mod_ai.source_platform_work import source_platform_work
+    from minecraft_mod_ai.task_template_catalog import canonical_specification_input
+    plan = _plan()
+    adapter = host_target("26.2")
+    features = plan.request_scope["requirements"]
+    records = [row for row in source_platform_work(plan, adapter, deterministic_kinds=())
+               if row.side == "CLIENT"]
+    producer_path = "src/main/java/test/tank/ActualOwner.java"
+    producer = ArtifactJob("real.owner", "fixture", "actual_owner", target_path=producer_path)
+    runtime_path = "src/main/java/test/tank/AuthoredProgram.java"
+    action_path = "src/client/java/test/tank/AuthoredActionsClient.java"
+    _, job = _compile_presentation_job(
+        plan, features, records, (producer,), (), adapter=adapter, mod_id="tankdemo",
+        package_name="test.tank", runtime_java_paths=(runtime_path, action_path))
+    bindings = canonical_specification_input(job.canonical_leaf,
+        job.deterministic_inputs["_canonical_inputs"])["bindings"]
+    expected = [runtime_path, action_path, producer_path]
+    assert json.loads(bindings["required_content_source_paths_json"]) == expected
+    assert json.loads(bindings["content_dependency_paths_json"]) == expected
+    assert not job.requires
+    assert not any("AuthoredNetworkClient" in path for path in expected)
