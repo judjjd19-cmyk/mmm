@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import math
 import re
+from collections.abc import Mapping
 
 _SCALAR_TYPES = (
     "java.lang.String", "java.lang.Boolean", "java.lang.Integer",
@@ -61,6 +62,8 @@ def compile_mixed_population(plan, candidates, entries):
             raise ValueError("SOURCE_MIXED_ENTRY_ARITY_INVALID")
         args, identities = [], []
         for slot, operand in enumerate(entry):
+            if not isinstance(operand, Mapping):
+                raise ValueError("SOURCE_MIXED_OPERAND_ORIGIN_INVALID")
             kind = plan["types"][slot]
             if operand.get("origin") == "registered":
                 index = operand.get("index")
@@ -111,38 +114,87 @@ def plan_mixed_population(atom, plan, candidates, choose):
     """Perform bounded source-value authoring before Java body generation."""
     if not mixed_population_supported(atom, plan, candidates):
         return None
+    from .source_producer_abi import _NESTED, _selection_catalogue
+    from .generation_source_recovery import SourceDependencyFailure
+
+    def unresolved():
+        return SourceDependencyFailure("SOURCE_STORAGE_POPULATION_UNRESOLVED",
+                                       atomic_ref=atom["atomic_ref"])
+
+    # If the key domain is finite, do not request more distinct keys than
+    # actually exist. A boolean scalar has only two possible values.
+    capacities = [len(page) if page else 2 if kind == "java.lang.Boolean" else 64
+                  for kind, page in zip(plan["types"], candidates, strict=True)]
+    capacity = capacities[0]
+    if plan["kind"] in _NESTED:
+        capacity *= capacities[1]
+    maximum = min(64, capacity)
     count = choose(atom, "source_values_entry_count", {"count": {
-        "type": "integer", "minimum": 1, "maximum": 64}}, {
+        "type": "integer", "minimum": 0, "maximum": maximum}}, {
             "source_work": "produce_typed_collection_values",
-            "storage": plan, "registered_operands": candidates,
+            "storage": plan, "operand_catalogues": _selection_catalogue(candidates),
             "scalar_origin": "new_unverified_game_design",
+            "maximum_entry_count": maximum,
+            "count_contract": "Choose the required number of entries, not maximum capacity. Use 0 when the mapping is unresolved.",
         })["count"]
+    if type(count) is not int or not 1 <= count <= maximum:
+        raise unresolved()
     entries = []
-    for entry in range(count):
-        operands = []
-        for slot, kind in enumerate(plan["types"]):
-            page = candidates[slot]
-            if page:
-                # Registered object identities are never authored as strings.
-                index = choose(atom, f"source_values_{entry}_{slot}_registered",
-                    {"index": {"type": "integer", "enum": list(range(len(page)))}}, {
-                        "storage": plan, "entry": entry, "slot": slot,
-                        "prior_entries": entries, "selected_operands": operands,
-                        "registered_operands": page,
-                    })["index"]
-                operands.append({"origin": "registered", "index": index,
-                                 "ref": page[index]["ref"]})
-            else:
-                value = choose(atom, f"source_values_{entry}_{slot}_scalar",
-                    {"value": scalar_schema(kind)}, {
-                        "source_work": "author_new_design_scalar",
-                        "storage": plan, "entry": entry, "slot": slot,
-                        "prior_entries": entries, "selected_operands": operands,
-                        "source_value_origin": "new_unverified_game_design",
-                    })["value"]
-                scalar_expression(kind, value)
-                operands.append({"origin": "new_unverified_game_design", "value": value})
-        entries.append(operands)
+    slot_names = ["key", "value"][:len(candidates)]
+    slot_schema = {}
+    for name, kind, page in zip(slot_names, plan["types"], candidates, strict=True):
+        slot_schema[name] = ({"type": "integer", "minimum": 0,
+                              "maximum": len(page) - 1} if page else scalar_schema(kind))
+
+    def compact_entry(entry):
+        return {name: operand["index"] if operand["origin"] == "registered" else operand["value"]
+                for name, operand in zip(slot_names, entry, strict=True)}
+
+    # Keep all actual indices/values in the host. Validate the cumulative
+    # collection at every page boundary; never publish an invalid prefix.
+    while len(entries) < count:
+        size = min(4, count - len(entries))
+        schema = {"rows": {"type": "array", "minItems": size, "maxItems": size,
+                           "items": {"type": "object", "properties": slot_schema,
+                                     "required": slot_names, "additionalProperties": False}}}
+        payload = {
+            "storage": plan, "entry_count": count, "page_start": len(entries), "page_size": size,
+            "operand_catalogues": _selection_catalogue(candidates),
+            "accepted_entries": [compact_entry(row) for row in entries],
+            "slot_origins": dict(zip(slot_names, ["registered_index" if page else
+                                "new_unverified_game_design" for page in candidates], strict=True)),
+        }
+        rejected = None
+        for attempt in range(3):
+            answer = choose(atom, f"source_values_page_{len(entries)}_{attempt}", schema,
+                            {**payload, "rejected_page": rejected})["rows"]
+            staged = []
+            try:
+                if not isinstance(answer, list) or len(answer) != size:
+                    raise ValueError("SOURCE_MIXED_PAGE_SIZE_INVALID")
+                for row in answer:
+                    if not isinstance(row, Mapping) or set(row) != set(slot_names):
+                        raise ValueError("SOURCE_MIXED_ENTRY_ARITY_INVALID")
+                    operands = []
+                    for name, kind, page in zip(slot_names, plan["types"], candidates, strict=True):
+                        value = row[name]
+                        if page:
+                            if type(value) is not int or not 0 <= value < len(page):
+                                raise ValueError("SOURCE_MIXED_REGISTERED_INDEX_INVALID")
+                            operands.append({"origin": "registered", "index": value,
+                                             "ref": page[value]["ref"]})
+                        else:
+                            scalar_expression(kind, value)
+                            operands.append({"origin": "new_unverified_game_design", "value": value})
+                    staged.append(operands)
+                compile_mixed_population(plan, candidates, [*entries, *staged])
+            except ValueError as exc:
+                rejected = {"reason": str(exc), "rows": answer}
+                continue
+            entries.extend(staged)
+            break
+        else:
+            raise unresolved()
     result = dict(plan)
     result["mixed_inputs"] = candidates
     result["mixed_entries"] = entries

@@ -111,8 +111,9 @@ def registered_population_candidates(plan, fields):
     """Concrete checked source operands grouped by the actual Java slot type."""
     result = []
     for kind in plan["types"]:
-        candidates = [dict(row) for row in fields
-                      if row.get("type") == kind]
+        candidates = sorted((dict(row) for row in fields
+                             if row.get("type") == kind),
+                            key=lambda row: str(row.get("ref", "")))
         if any(not isinstance(row.get("ref"), str)
                or not isinstance(row.get("owner"), str) or not _FQCN.fullmatch(row["owner"])
                or not isinstance(row.get("name"), str) or not _IDENTIFIER.fullmatch(row["name"])

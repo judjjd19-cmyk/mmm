@@ -484,3 +484,35 @@ def test_registered_page_never_publishes_invalid_rows():
     with pytest.raises(ValueError, match="SOURCE_STORAGE_POPULATION_UNRESOLVED"):
         _select_registered_entries(ATOM, plan, [rows], choose, 2)
     assert len(calls) == 3
+
+
+def test_mixed_pages_validate_duplicate_keys_and_keep_scalar_provenance():
+    from minecraft_mod_ai.source_producer_values import plan_mixed_population
+    from minecraft_mod_ai.source_producer_abi import registered_population_candidates
+    rows = [{"type": "example.Token", "ref": f"example.Tokens#{name}",
+             "owner": "example.Tokens", "name": name, "source_hash": "a" * 64}
+            for name in ("B", "A")]
+    atom = {**ATOM, "source_text": "Associate values",
+            "record": {"source_requirement_id": "r"}}
+    types = storage_types(rows)
+    plan = compile_storage(atom, "map", types, [types.index("example.Token"), 2])
+    candidates = registered_population_candidates(plan, rows)
+    assert [row["name"] for row in candidates[0]] == ["A", "B"]
+    calls = []
+    def choose(atom, action, schema, payload):
+        if "count" in schema:
+            assert schema["count"]["maximum"] == 2
+            return {"count": 2}
+        assert payload["accepted_entries"] == []
+        calls.append(payload)
+        if len(calls) == 1:
+            return {"rows": [{"key": 0, "value": 7}, {"key": 0, "value": 8}]}
+        assert payload["rejected_page"]["reason"] == "SOURCE_MIXED_DUPLICATE_ENTRY"
+        return {"rows": [{"key": 0, "value": 7}, {"key": 1, "value": 8}]}
+    result = plan_mixed_population(atom, plan, candidates, choose)
+    assert result["mixed_writes"] == [
+        plan["field"] + ".put(example.Tokens.A, 7);",
+        plan["field"] + ".put(example.Tokens.B, 8);",
+    ]
+    assert result["mixed_entries"][0][1]["origin"] == "new_unverified_game_design"
+    assert len(calls) == 2
