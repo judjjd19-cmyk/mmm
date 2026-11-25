@@ -202,17 +202,24 @@ def _execute_one(
     base_dir: Any,
 ) -> dict[str, Any]:
     with completion_trace_context(job_id=job.job_id, canonical_leaf=job.canonical_leaf):
-        return execute_checkpointed_job(
-            job,
-            context=context,
-            router=router,
-            registry=registry,
-            base_dir=base_dir,
-            execute=execute_artifact_template,
-            validate_output=lambda receipt: _validate_completed_job(
-                job, receipt, context=context, registry=registry, base_dir=base_dir,
-            ),
-        )
+        try:
+            return execute_checkpointed_job(
+                job,
+                context=context,
+                router=router,
+                registry=registry,
+                base_dir=base_dir,
+                execute=execute_artifact_template,
+                validate_output=lambda receipt: _validate_completed_job(
+                    job, receipt, context=context, registry=registry, base_dir=base_dir,
+                ),
+            )
+        except Exception as exc:
+            from .generation_source_recovery import source_failure
+            failure = source_failure(exc)
+            if failure is not None and failure.job_id is None:
+                failure.job_id = job.job_id
+            raise
 
 
 def _validate_completed_job(

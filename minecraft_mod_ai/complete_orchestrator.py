@@ -530,7 +530,27 @@ class CompleteProductionOrchestrator:
         project_root = run_named_checkpoint(ledger, 'prepare-project', stage='prepare', input_value={'graph_hash': work_plan.graph_hash, 'existing_input_sha256': approved.existing_input_sha256}, action=lambda: self._prepare_project(approved, run_root=run_root, existing_input=existing_input), encode=lambda value: {'project_root': str(value)}, decode=lambda receipt: Path(str(receipt['project_root'])).resolve(), validate_cached=self._valid_project_root)
         self._write_complete_approval(project_root, approved)
         self._succeed_work_node(ledger, 'prepare-project', {'schema_version': 'mmm/work-node-receipt-v1', 'status': 'SUCCEEDED', 'project_root': str(project_root)})
-        generation = self._execute_generation_work(approved=approved, ordered=ordered, work_plan=work_plan, ledger=ledger, project_root=project_root, run_root=run_root, options=options, router=router)
+        from .generation_source_recovery import (
+            select_recovery_requests, invalidate_source_recovery,
+        )
+        generation_options = options
+        while True:
+            generation = self._execute_generation_work(approved=approved, ordered=ordered, work_plan=work_plan, ledger=ledger, project_root=project_root, run_root=run_root, options=generation_options, router=router)
+            failure = generation.get("partial_failure_report") or {}
+            requests = select_recovery_requests(
+                work_plan, parse_artifact_jobs(approved.game_design.get("_artifact_jobs", ())),
+                failure.get("source_dependency_failures", {}), project_root)
+            impacted = invalidate_source_recovery(ledger, work_plan, requests) if requests else ()
+            if not impacted:
+                break
+            print("SOURCE_DEPENDENCY_RECOVERY: " + json.dumps({
+                "impacted_nodes": list(impacted), "requests": requests,
+                "runtime_verified": False,
+            }, ensure_ascii=False), flush=True)
+            router = generation.get("router") or router
+            # Same run and approved graph. Do not retry unrelated stopped
+            # nodes merely because this is an internal recovery attempt.
+            generation_options = replace(options, resume=False)
         mark_post_generation()
         # A failed feature is not a successful mod. However, failures in
         # independent feature nodes must not throw away a real, compiled
@@ -2131,6 +2151,12 @@ class CompleteProductionOrchestrator:
                         verified_sources.update({path: value.removeprefix('sha256:')
                             for path, value in completed.get('_mmm_output_hashes', {}).items()})
                     generation_context['_verified_prerequisite_source_hashes'] = verified_sources
+                    from .generation_source_recovery import load_source_recovery_intents
+                    intents = load_source_recovery_intents(ledger)
+                    generation_context["_source_generation_recovery_by_job"] = {
+                        job.job_id: intents[job.job_id] for job in artifact_jobs_to_run
+                        if job.job_id in intents
+                    }
                     # Establish the actual target before authoring: Java uses its
                     # APIs, while datapack resources use its registry definitions.
                     def _job_requires_target_classpath(job: ArtifactJob) -> bool:
@@ -2427,6 +2453,7 @@ class CompleteProductionOrchestrator:
         review_pool = ThreadPoolExecutor(max_workers=max(1, review_workers), thread_name_prefix='blockbench_review')
         node_futures: dict[str, Future[Any]] = {}
         generation_errors: dict[str, str] = {}
+        source_dependency_failures: dict[str, dict[str, Any]] = {}
         # Read a resume ledger once, then maintain accepted states from actual
         # worker completions. Re-querying every node on every scheduler tick
         # turns a large plan into O(nodes * progress_events) SQLite operations.
@@ -2538,6 +2565,10 @@ class CompleteProductionOrchestrator:
                         # Preserve this node's failure but continue ready,
                         # independent work; failed prerequisites remain blocked.
                         generation_errors[node_id] = error_text
+                        from .generation_source_recovery import failure_record
+                        source_failure = failure_record(exc)
+                        if source_failure is not None:
+                            source_dependency_failures[node_id] = source_failure
                 for node_id in done_ids:
                     state = str(ledger.task(node_id)["state"])
                     if state in {"succeeded", "completed"}:
@@ -2679,6 +2710,11 @@ class CompleteProductionOrchestrator:
                         # Include persisted errors when a resumed run did not
                         # execute the failed node in this scheduler invocation.
                         'errors': failure_errors,
+                        'source_dependency_failures': {
+                            node_id: source_dependency_failures[node_id]
+                            for node_id in sorted(failed_ids)
+                            if node_id in source_dependency_failures
+                        },
                         'independent_completed': sorted(k for k,v in states.items()
                                                         if v in {'succeeded', 'completed'}),
                     }

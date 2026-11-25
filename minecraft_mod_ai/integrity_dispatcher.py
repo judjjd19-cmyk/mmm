@@ -262,6 +262,9 @@ def execute_generator_job(job, *, context, router, port_registry=None, base_dir=
                 target_override=resolved.to_dict()["target"],
             )
             extra_context["construction_context"]["_java_source_capture"] = source_capture
+            recovery = (context.get("_source_generation_recovery_by_job") or {}).get(job.job_id)
+            if recovery is not None:
+                extra_context["construction_context"]["source_generation_recovery"] = recovery
     output = generator(inputs, leaf_id=job.canonical_leaf, router=router, authority=authority, **extra_context)
     source = output[next(p["name"] for p in manifest["outputs"] if p["type"] == "code_fragment")]
     verify_candidate_content(job, resolved, context, spec, source)

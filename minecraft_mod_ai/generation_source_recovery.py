@@ -1,0 +1,212 @@
+"""Owner-bound recovery of approved generation dependencies.
+
+The graph is immutable. Only exact host-originated failures may select an
+existing producer. Invalidation and the durable attempt receipt share one
+SQLite transaction; no unapproved module or foreign source is synthesized.
+"""
+from __future__ import annotations
+
+import json
+import hashlib
+from pathlib import Path, PurePosixPath
+
+
+_META = "source_dependency_recovery_v1"
+
+
+class SourceDependencyFailure(ValueError):
+    def __init__(self, code, *, path=None, atomic_ref=None):
+        self.code = code
+        self.path = path
+        self.atomic_ref = atomic_ref
+        self.job_id = None
+        super().__init__(code + ": " + str(path or atomic_ref or ""))
+
+
+def source_failure(error):
+    seen = set()
+    while error is not None and id(error) not in seen:
+        seen.add(id(error))
+        if isinstance(error, SourceDependencyFailure):
+            return error
+        error = error.__cause__ or error.__context__
+    return None
+
+
+def failure_record(error):
+    failure = source_failure(error)
+    if failure is None or not failure.job_id:
+        return None
+    return {"code": failure.code, "path": failure.path,
+            "atomic_ref": failure.atomic_ref, "job_id": failure.job_id}
+
+
+def _source_path(value):
+    if not isinstance(value, str) or "\\" in value:
+        return None
+    parts = PurePosixPath(value).parts
+    if (len(parts) < 5 or parts[:3] not in {
+            ("src", "main", "java"), ("src", "client", "java")}
+            or ".." in parts or not value.endswith(".java")
+            or PurePosixPath(value).as_posix() != value):
+        return None
+    return value
+
+
+def _approved_java_jobs(jobs):
+    from .implementation_identity import ExecutorType
+    from .task_template_catalog import canonical_specification_input
+    result = {}
+    for job in jobs:
+        if job.executor_type is not ExecutorType.PYTHON_GENERATOR:
+            continue
+        inputs = job.deterministic_inputs.get("_canonical_inputs")
+        if not isinstance(inputs, dict):
+            continue
+        spec = canonical_specification_input(job.canonical_leaf, inputs)
+        path = _source_path(spec.get("target_path"))
+        if path and spec.get("language") == "java" and spec.get("operation") == "CREATE_FILE":
+            result[job.job_id] = (job.owner_module, path)
+    return result
+
+
+def _ancestors(nodes, seed):
+    pending = [seed]
+    found = set()
+    while pending:
+        node = pending.pop()
+        if node in found or node not in nodes:
+            continue
+        found.add(node)
+        pending.extend(nodes[node].dependencies)
+    return found
+
+
+def select_recovery_requests(plan, approved_jobs, failures, project_root):
+    """Resolve exact source paths and job failures against the approved DAG."""
+    nodes = {n.node_id: n for n in plan.nodes}
+    module_nodes = {}
+    for node in plan.nodes:
+        if not node.stage.startswith("generate:"):
+            continue
+        for member in node.payload.get("members", ()):
+            owner = member.get("module_id")
+            if owner in module_nodes:
+                raise ValueError("SOURCE_RECOVERY_MODULE_OWNER_AMBIGUOUS")
+            module_nodes[owner] = node.node_id
+    jobs = _approved_java_jobs(approved_jobs)
+    paths = {}
+    for job_id, (_owner, path) in jobs.items():
+        paths.setdefault(path, []).append(job_id)
+    root = Path(project_root).resolve()
+    selected = {}
+    for failed_node, failure in sorted(failures.items()):
+        if failed_node not in nodes or not nodes[failed_node].stage.startswith("generate:"):
+            continue
+        origin = failure.get("job_id")
+        if origin not in jobs:
+            continue
+        allowed = _ancestors(nodes, failed_node)
+        if module_nodes.get(jobs[origin][0]) not in allowed:
+            continue
+        code = failure.get("code")
+        if code in {"ARTIFACT_REQUIRED_JAVA_SOURCE_NOT_MATERIALIZED",
+                    "ARTIFACT_REQUIRED_SOURCE_NOT_MATERIALIZED",
+                    "ARTIFACT_APPROVED_PRODUCER_SOURCE_MISSING"}:
+            path = _source_path(failure.get("path"))
+            matching = paths.get(path, ())
+            if len(matching) != 1:
+                continue
+            job_id = matching[0]
+            candidate = root / path
+            if (candidate.exists() or candidate.is_symlink()
+                    or any(parent.is_symlink() for parent in candidate.parents
+                           if parent != root and parent.is_relative_to(root))):
+                continue
+        elif code in {"SOURCE_PRODUCER_ABI_UNRESOLVED",
+                      "SOURCE_STORAGE_POPULATION_UNRESOLVED"}:
+            # This is an actual failed producer, not permission to invent an
+            # unknown dependency. Give its own approved source job a fresh
+            # bounded source-production attempt.
+            job_id = origin
+            path = jobs[job_id][1]
+            if not failure.get("atomic_ref"):
+                continue
+        else:
+            continue
+        seed = module_nodes.get(jobs[job_id][0])
+        if seed not in allowed:
+            continue
+        key = hashlib.sha256(json.dumps(
+            [plan.graph_hash, job_id, code, path, failure.get("atomic_ref")],
+            separators=(",", ":"), sort_keys=True).encode()).hexdigest()
+        selected[key] = {
+            "fingerprint": key, "graph_hash": plan.graph_hash,
+            "job_id": job_id, "module_id": jobs[job_id][0],
+            "seed_node_id": seed, "failed_node_id": failed_node,
+            "source_path": path, "code": code,
+            "atomic_ref": failure.get("atomic_ref"),
+        }
+    return list(selected.values())
+
+
+def _read_attempts(connection, ledger):
+    row = connection.execute("SELECT value FROM metadata WHERE key = ?", (_META,)).fetchone()
+    if row is None:
+        return []
+    value = json.loads(row[0])
+    if (not isinstance(value, dict) or value.get("graph_hash") != ledger.graph_hash
+            or not isinstance(value.get("attempts"), list)):
+        raise ValueError("SOURCE_RECOVERY_LEDGER_BINDING_INVALID")
+    return value["attempts"]
+
+
+def load_source_recovery_intents(ledger):
+    with ledger._connect() as connection:
+        rows = _read_attempts(connection, ledger)
+    return {row["job_id"]: row for row in rows}
+
+
+def invalidate_source_recovery(ledger, plan, requests, *, max_attempts=3):
+    """Atomically requeue exact producer roots and their graph descendants."""
+    if plan.graph_hash != ledger.graph_hash:
+        raise ValueError("SOURCE_RECOVERY_GRAPH_MISMATCH")
+    with ledger._connect() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        attempts = _read_attempts(connection, ledger)
+        seen = {row["fingerprint"] for row in attempts}
+        # Only one repair of a given exact source job per approved graph,
+        # plus a global bounded budget. Never churn semantically identical failures.
+        jobs_seen = {row["job_id"] for row in attempts}
+        novel = []
+        for row in requests:
+            if len(attempts) + len(novel) >= max_attempts:
+                break
+            if row["fingerprint"] in seen or row["job_id"] in jobs_seen:
+                continue
+            if row["graph_hash"] != plan.graph_hash:
+                raise ValueError("SOURCE_RECOVERY_REQUEST_GRAPH_MISMATCH")
+            state = connection.execute("SELECT state FROM tasks WHERE node_id = ?",
+                                       (row["failed_node_id"],)).fetchone()
+            if state is None or state[0] != "failed":
+                continue
+            novel.append(row)
+            seen.add(row["fingerprint"])
+            jobs_seen.add(row["job_id"])
+        if not novel:
+            return ()
+        # The orchestrator calls this only after all generation and review
+        # workers have drained. A different live lease must not be revoked.
+        if connection.execute("SELECT 1 FROM tasks WHERE state = 'running' LIMIT 1").fetchone():
+            return ()
+        if connection.execute("SELECT value FROM metadata WHERE key = 'cancel_requested'").fetchone():
+            return ()
+        impacted = ledger._invalidate_many(connection, sorted({r["seed_node_id"] for r in novel}))
+        if not impacted or any(r["failed_node_id"] not in impacted for r in novel):
+            raise ValueError("SOURCE_RECOVERY_DEPENDENCY_CLOSURE_INVALID")
+        attempts.extend({**r, "impacted_node_ids": list(impacted)} for r in novel)
+        connection.execute("INSERT OR REPLACE INTO metadata(key, value) VALUES (?, ?)",
+                           (_META, json.dumps({"graph_hash": plan.graph_hash, "attempts": attempts},
+                                             sort_keys=True, ensure_ascii=False)))
+        connection.commit()
+        return impacted

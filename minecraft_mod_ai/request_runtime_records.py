@@ -134,6 +134,10 @@ def generated_owner_source_context(project_root, spec, *, required_paths=()):
             raise ValueError("RUNTIME_OWNER_SOURCE_PATH_INVALID")
         if not path.is_file() or path.stat().st_size > 512 * 1024:
             if relative in required:
+                if not path.exists():
+                    from .generation_source_recovery import SourceDependencyFailure
+                    raise SourceDependencyFailure(
+                        "ARTIFACT_REQUIRED_JAVA_SOURCE_NOT_MATERIALIZED", path=portable)
                 raise ValueError("ARTIFACT_REQUIRED_JAVA_SOURCE_NOT_MATERIALIZED: " + relative)
             continue  # Only explicitly optional sources may be omitted.
         readable.append((relative, path))
@@ -191,8 +195,11 @@ def verified_graph_java_source_paths(job, *, context, port_registry, project_roo
             if current.is_symlink():
                 raise ValueError("ARTIFACT_REQUIRED_SOURCE_PATH_SYMLINK: " + name)
         resolved = path.resolve()
-        if not resolved.is_relative_to(root) or not resolved.is_file():
+        if not resolved.is_relative_to(root):
             raise ValueError("ARTIFACT_REQUIRED_SOURCE_NOT_MATERIALIZED: " + name)
+        if not resolved.is_file():
+            from .generation_source_recovery import SourceDependencyFailure
+            raise SourceDependencyFailure("ARTIFACT_REQUIRED_SOURCE_NOT_MATERIALIZED", path=relative)
         if resolved.read_text(encoding="utf-8") != source:
             raise ValueError("ARTIFACT_REQUIRED_SOURCE_CONTENT_MISMATCH: " + name)
         paths.append(relative)

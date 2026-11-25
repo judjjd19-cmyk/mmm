@@ -308,6 +308,7 @@ def plan_source_producer(router, unit, prerequisites, *, symbols=None):
     from .fixed_template_generation import _validate_native_arguments
     from .runtime_registry_projection import _fields
     from .source_owned_producers import bind_source_producer_declaration
+    from .generation_source_recovery import SourceDependencyFailure
 
     producer = unit.get("host_source_producer")
     if not isinstance(producer, Mapping):
@@ -357,7 +358,7 @@ def plan_source_producer(router, unit, prerequisites, *, symbols=None):
         if mode == "source_required":
             recovered = recover_materialized_source(atom, fields, choose)
             if recovered is None:
-                raise ValueError("SOURCE_PRODUCER_ABI_UNRESOLVED: " + atom["atomic_ref"])
+                raise SourceDependencyFailure("SOURCE_PRODUCER_ABI_UNRESOLVED", atomic_ref=atom["atomic_ref"])
             plans.append(recovered)
             methods[atom["method"]] = recovered
             continue
@@ -384,7 +385,7 @@ def plan_source_producer(router, unit, prerequisites, *, symbols=None):
             if population == "source_required":
                 recovered = recover_materialized_source(atom, fields, choose, prior_plan=plan)
                 if recovered is None:
-                    raise ValueError("SOURCE_STORAGE_POPULATION_UNRESOLVED: " + atom["atomic_ref"])
+                    raise SourceDependencyFailure("SOURCE_STORAGE_POPULATION_UNRESOLVED", atomic_ref=atom["atomic_ref"])
                 plans.append(recovered)
                 methods[atom["method"]] = recovered
                 continue
@@ -433,7 +434,7 @@ def plan_source_producer(router, unit, prerequisites, *, symbols=None):
                 elif mode == "source_required":
                     recovered = recover_materialized_source(atom, fields, choose, prior_plan=plan)
                     if recovered is None:
-                        raise ValueError("SOURCE_STORAGE_POPULATION_UNRESOLVED: " + atom["atomic_ref"])
+                        raise SourceDependencyFailure("SOURCE_STORAGE_POPULATION_UNRESOLVED", atomic_ref=atom["atomic_ref"])
                     plan = recovered
         plans.append(plan)
         methods[atom["method"]] = plan
