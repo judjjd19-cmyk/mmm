@@ -270,3 +270,40 @@ def test_native_registry_abi_requires_registry_concern_not_asset_label():
         record, symbols, record_ref="resources_and_ui.registries[0]")] == [
             "mc#register"
         ]
+
+
+def test_materialized_data_proof_recompiles_approved_value_and_reserved_members():
+    import hashlib
+    from minecraft_mod_ai.source_platform_data_compiler import (
+        materialize_source_data, source_data_support_members,
+    )
+    value = {"config": ["hello world", 31]}
+    records = [{"record_ref": "resources_and_ui.data_resources[0]", "record": {
+        "kind": "configuration", "purpose": "Approved value",
+        "source_requirement_id": "r", "source_value": value,
+        "source_value_origin": "accepted_design_value",
+        "source_value_sha256": hashlib.sha256(json.dumps(
+            value, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest(),
+    }}]
+    unit = source_platform_units(records, side="COMMON")[0]
+    method = materialize_source_data(None, unit, original_requirement="")["member_source"]
+    support = source_data_support_members()
+    spec = {"side": "COMMON", "bindings": {"request_feature_entrypoint": True,
+        "class_name": "Generic", "source_platform_records_json": json.dumps(records)}}
+    source = ("class Generic { public void onInitialize() { this." + unit["name"]
+              + "(); } " + method + "\n".join(support) + "}")
+    receipt = verify_source_platform_source(source, spec)
+    assert receipt["records"][0]["materialized_data_verified"] is True
+    assert receipt["records"][0]["data_source_sha256"] == records[0]["record"]["source_value_sha256"]
+    variants = [
+        source.replace('"hello world"', '"hello  world"'),
+        source.replace("31L", "32L"),
+        source.replace("return this.__mmmSourceData.get(recordRef);", "return null;"),
+        source[:-1] + "void corrupt() { this.__mmmSourceData.clear(); }}",
+        source.replace("new java.util.LinkedHashMap<>()", "new java.util.HashMap<>()"),
+    ]
+    for changed in variants:
+        assert changed != source
+        with pytest.raises(ValueError, match="SOURCE_PLATFORM_DATA_MATERIALIZATION_UNVERIFIED"):
+            verify_source_platform_source(changed, spec)
+    assert verify_source_platform_source(source.replace("public void onInitialize()", "public  void onInitialize()"), spec)

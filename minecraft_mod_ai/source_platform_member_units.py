@@ -339,6 +339,8 @@ def verify_source_platform_source(source, spec, *, runtime_bindings=None, runtim
     if runtime_bindings is not None:
         from .source_runtime_reuse import verify_runtime_binding_manifest
         verify_runtime_binding_manifest(required, reused, runtime_bindings, runtime_plans)
+    from .source_platform_data_compiler import verify_materialized_source_data
+    verified_data_members = verify_materialized_source_data(raw, body, required)
     proof = []
     admitted_bodies = set()
     storage_outputs = []
@@ -449,37 +451,6 @@ def verify_source_platform_source(source, spec, *, runtime_bindings=None, runtim
                 "SOURCE_PLATFORM_ATOMIC_EFFECT_DUPLICATED: "
                 + unit["source_platform_atomic"]["atomic_ref"])
         admitted_bodies.add(body_identity)
-        from .source_platform_data_compiler import _SOURCE_TABLE, _SOURCE_GETTER
-        if _SOURCE_TABLE in _text(raw, method_body):
-            # A "put" in a random map cannot prove this particular source
-            # record has a producer. Verify the original immutable ref is the
-            # first argument of a materialized host-owned data-table mutation.
-            expected = json.dumps(unit["source_platform_record_ref"])
-            writes = []
-            for statement in method_body.named_children:
-                if statement.type != "expression_statement":
-                    continue
-                for invocation in statement.named_children:
-                    if invocation.type != "method_invocation":
-                        continue
-                    receiver = invocation.child_by_field_name("object")
-                    arguments = invocation.child_by_field_name("arguments")
-                    method_name = invocation.child_by_field_name("name")
-                    params = arguments.named_children if arguments is not None else ()
-                    if (receiver is not None
-                            and _text(raw, receiver) == "this." + _SOURCE_TABLE
-                            and method_name is not None
-                            and _text(raw, method_name) == "put"
-                            and len(params) == 2
-                            and _text(raw, params[0]) == expected
-                            and _text(raw, params[1]) not in {"null", "{}"}):
-                        writes.append(invocation)
-            reader = declarations.get(_SOURCE_GETTER, ())
-            if (len(writes) != 1 or len(reader) != 1
-                    or "this." + _SOURCE_TABLE + ".get(recordRef)"
-                    not in _text(raw, reader[0])):
-                raise ValueError(
-                    "SOURCE_PLATFORM_DATA_MATERIALIZATION_UNVERIFIED: " + name)
         atom = unit["source_platform_atomic"]
         proof.append({
             "record_ref": unit["source_platform_record_ref"],
@@ -492,6 +463,9 @@ def verify_source_platform_source(source, spec, *, runtime_bindings=None, runtim
             "source_present": True,
             "lifecycle_called": True,
             "effect_structurally_present": True,
+            **({"materialized_data_verified": True,
+                "data_source_sha256": unit["source_platform_record"]["source_value_sha256"]}
+               if name in verified_data_members else {}),
             **({"producer_owner": producer_owner,
                 "producer_method": producer_method,
                 "producer_body_checked": True}

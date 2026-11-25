@@ -424,6 +424,13 @@ def execute_artifact_graph(
     if missing_external:
         raise ArtifactGraphError(f"ARTIFACT_GRAPH_MISSING_PRODUCER: {missing_external}")
 
+    # Both the optimized and concurrent paths admit the same approved graph.
+    from .generation_source_recovery import approved_source_job_edges
+    try:
+        source_edges = approved_source_job_edges(ordered_jobs)
+    except ValueError as exc:
+        raise ArtifactGraphError(str(exc)) from exc
+
     if len(ordered_jobs) == 1:
         job = ordered_jobs[0]
         deadline = time.monotonic() + planning_work_unit_timeout_seconds()
@@ -451,11 +458,6 @@ def execute_artifact_graph(
             "ports": {name: port.to_dict() for name, port in registry.all_ports().items()},
         }
 
-    from .generation_source_recovery import approved_source_job_edges
-    try:
-        source_edges = approved_source_job_edges(ordered_jobs)
-    except ValueError as exc:
-        raise ArtifactGraphError(str(exc)) from exc
     order = {job.job_id: index for index, job in enumerate(ordered_jobs)}
     by_id = {job.job_id: job for job in ordered_jobs}
     dependency_ids: dict[str, set[str]] = {}

@@ -53,7 +53,7 @@ def _source_path(value):
     return value
 
 
-def _approved_java_jobs(jobs):
+def _approved_java_jobs(jobs, *, create_only=True):
     from .implementation_identity import ExecutorType
     from .task_template_catalog import canonical_specification_input
     result = {}
@@ -65,7 +65,8 @@ def _approved_java_jobs(jobs):
             continue
         spec = canonical_specification_input(job.canonical_leaf, inputs)
         path = _source_path(spec.get("target_path"))
-        if path and spec.get("language") == "java" and spec.get("operation") == "CREATE_FILE":
+        if (path and spec.get("language") == "java"
+                and (not create_only or spec.get("operation") == "CREATE_FILE")):
             result[job.job_id] = (job.owner_module, path)
     return result
 
@@ -105,6 +106,8 @@ def approved_source_job_edges(jobs):
             raise ValueError("SOURCE_RECOVERY_REQUIRED_PATHS_INVALID")
         for raw in required:
             path = _source_path(raw.replace("\\", "/"))
+            if path is None:
+                raise ValueError("SOURCE_RECOVERY_REQUIRED_PATHS_INVALID: " + raw)
             owners = path_producers.get(path, ())
             if len(owners) > 1:
                 raise ValueError("SOURCE_RECOVERY_PATH_OWNER_AMBIGUOUS: " + raw)
@@ -145,7 +148,21 @@ def select_recovery_requests(plan, approved_jobs, failures, project_root):
             if owner in module_nodes:
                 raise ValueError("SOURCE_RECOVERY_MODULE_OWNER_AMBIGUOUS")
             module_nodes[owner] = node.node_id
+    approved_jobs = tuple(approved_jobs)
     jobs = _approved_java_jobs(approved_jobs)
+    consumers = _approved_java_jobs(approved_jobs, create_only=False)
+    job_edges = approved_source_job_edges(approved_jobs)
+
+    def dependency_closure(job_id):
+        pending = list(job_edges.get(job_id, ()))
+        seen = set()
+        while pending:
+            dependency = pending.pop()
+            if dependency not in seen:
+                seen.add(dependency)
+                pending.extend(job_edges.get(dependency, ()))
+        return seen
+
     paths = {}
     for job_id, (_owner, path) in jobs.items():
         paths.setdefault(path, []).append(job_id)
@@ -155,10 +172,10 @@ def select_recovery_requests(plan, approved_jobs, failures, project_root):
         if failed_node not in nodes or not nodes[failed_node].stage.startswith("generate:"):
             continue
         origin = failure.get("job_id")
-        if origin not in jobs:
+        if origin not in consumers:
             continue
         allowed = _ancestors(nodes, failed_node)
-        if module_nodes.get(jobs[origin][0]) not in allowed:
+        if module_nodes.get(consumers[origin][0]) not in allowed:
             continue
         code = failure.get("code")
         if code in {"ARTIFACT_REQUIRED_JAVA_SOURCE_NOT_MATERIALIZED",
@@ -169,6 +186,14 @@ def select_recovery_requests(plan, approved_jobs, failures, project_root):
             if len(matching) != 1:
                 continue
             job_id = matching[0]
+            # A module ancestor is not authority over every file it owns.
+            # A deleted own checkpoint is self-recovery; otherwise require
+            # a concrete approved job-level dependency on the producer.
+            if code == "ARTIFACT_APPROVED_PRODUCER_SOURCE_MISSING":
+                if job_id != origin:
+                    continue
+            elif job_id not in dependency_closure(origin):
+                continue
             candidate = root / path
             if (candidate.exists() or candidate.is_symlink()
                     or any(parent.is_symlink() for parent in candidate.parents
@@ -180,6 +205,8 @@ def select_recovery_requests(plan, approved_jobs, failures, project_root):
             # unknown dependency. Give its own approved source job a fresh
             # bounded source-production attempt.
             job_id = origin
+            if job_id not in jobs:
+                continue
             path = jobs[job_id][1]
             if not failure.get("atomic_ref"):
                 continue
@@ -219,7 +246,7 @@ def load_source_recovery_intents(ledger):
     return {row["job_id"]: row for row in rows}
 
 
-def invalidate_source_recovery(ledger, plan, requests, *, max_attempts=3):
+def invalidate_source_recovery(ledger, plan, requests, *, max_attempts=None):
     """Atomically requeue exact producer roots and their graph descendants."""
     if plan.graph_hash != ledger.graph_hash:
         raise ValueError("SOURCE_RECOVERY_GRAPH_MISMATCH")
@@ -227,12 +254,13 @@ def invalidate_source_recovery(ledger, plan, requests, *, max_attempts=3):
         connection.execute("BEGIN IMMEDIATE")
         attempts = _read_attempts(connection, ledger)
         seen = {row["fingerprint"] for row in attempts}
-        # Only one repair of a given exact source job per approved graph,
-        # plus a global bounded budget. Never churn semantically identical failures.
+        # One recovery per exact approved source job is a finite graph-owned
+        # bound. Independent source owners must not share an arbitrary retry
+        # quota; callers may impose a smaller explicit operational budget.
         jobs_seen = {row["job_id"] for row in attempts}
         novel = []
         for row in requests:
-            if len(attempts) + len(novel) >= max_attempts:
+            if max_attempts is not None and len(attempts) + len(novel) >= max_attempts:
                 break
             if row["fingerprint"] in seen or row["job_id"] in jobs_seen:
                 continue

@@ -20,9 +20,10 @@ def test_missing_source_requeues_exact_producer_and_consumer(tmp_path, monkeypat
     import minecraft_mod_ai.generation_source_recovery as recovery
     plan = _plan()
     path = "src/main/java/example/Producer.java"
-    monkeypatch.setattr(recovery, "_approved_java_jobs", lambda _: {
+    monkeypatch.setattr(recovery, "_approved_java_jobs", lambda _, **kwargs: {
         "p": ("producer", path), "c": ("consumer", "src/main/java/example/Consumer.java"),
     })
+    monkeypatch.setattr(recovery, "approved_source_job_edges", lambda _: {"p": set(), "c": {"p"}})
     ledger = DurableWorkLedger(tmp_path / "ledger.sqlite3", proposal_hash="proposal", graph_hash="graph")
     ledger.sync_plan(plan)
     ledger.begin("producer", worker_id="test")
@@ -47,9 +48,10 @@ def test_missing_source_requeues_exact_producer_and_consumer(tmp_path, monkeypat
 def test_unapproved_or_present_dependency_is_never_repaired(tmp_path, monkeypatch):
     import minecraft_mod_ai.generation_source_recovery as recovery
     path = "src/main/java/example/Producer.java"
-    monkeypatch.setattr(recovery, "_approved_java_jobs", lambda _: {
+    monkeypatch.setattr(recovery, "_approved_java_jobs", lambda _, **kwargs: {
         "p": ("producer", path), "c": ("consumer", "src/main/java/example/Consumer.java"),
     })
+    monkeypatch.setattr(recovery, "approved_source_job_edges", lambda _: {"p": set(), "c": {"p"}})
     plan = _plan()
     failure = SourceDependencyFailure("ARTIFACT_REQUIRED_JAVA_SOURCE_NOT_MATERIALIZED", path=path)
     failure.job_id = "c"
@@ -76,3 +78,45 @@ def test_explicit_source_path_is_a_real_job_dependency(monkeypatch):
                   "target_path": "src/main/java/example/Consumer.java",
                   "bindings": {"required_content_source_paths_json": '["' + path + '"]'}})
     assert recovery.approved_source_job_edges([c, p]) == {"p": set(), "c": {"p"}}
+
+
+def test_recovery_requires_actual_job_edge_and_accepts_noncreating_consumer(tmp_path, monkeypatch):
+    import minecraft_mod_ai.generation_source_recovery as recovery
+    import minecraft_mod_ai.task_template_catalog as catalog
+    from minecraft_mod_ai.implementation_identity import ExecutorType
+    path = "src/main/java/example/Producer.java"
+    def job(job_id, module, target, operation, required=()):
+        return SimpleNamespace(job_id=job_id, owner_module=module,
+            executor_type=ExecutorType.PYTHON_GENERATOR, canonical_leaf="example",
+            deterministic_inputs={"_canonical_inputs": {"language": "java",
+                "target_path": target, "operation": operation,
+                "bindings": {"required_content_source_paths_json": __import__("json").dumps(required)}}},
+            requires=(), produces=())
+    monkeypatch.setattr(catalog, "canonical_specification_input", lambda leaf, inputs: inputs)
+    producer = job("p", "producer", path, "CREATE_FILE")
+    consumer = job("c", "consumer", "src/main/java/example/Consumer.java",
+                   "INSERT_MEMBER", [path])
+    unrelated = job("c", "consumer", "src/main/java/example/Consumer.java", "INSERT_MEMBER")
+    failure = SourceDependencyFailure("ARTIFACT_REQUIRED_JAVA_SOURCE_NOT_MATERIALIZED", path=path)
+    failure.job_id = "c"
+    failures = {"consumer": failure_record(failure)}
+    assert select_recovery_requests(_plan(), [producer, unrelated], failures, tmp_path) == []
+    result = select_recovery_requests(_plan(), [producer, consumer], failures, tmp_path)
+    assert len(result) == 1 and result[0]["job_id"] == "p"
+
+
+def test_recovery_rejects_own_required_source_before_execution(monkeypatch):
+    import minecraft_mod_ai.generation_source_recovery as recovery
+    import minecraft_mod_ai.task_template_catalog as catalog
+    from minecraft_mod_ai.implementation_identity import ExecutorType
+    import pytest
+    path = "src/main/java/example/Self.java"
+    monkeypatch.setattr(catalog, "canonical_specification_input", lambda leaf, inputs: inputs)
+    job = SimpleNamespace(job_id="self", owner_module="m",
+        executor_type=ExecutorType.PYTHON_GENERATOR, canonical_leaf="example",
+        deterministic_inputs={"_canonical_inputs": {"language": "java",
+            "operation": "CREATE_FILE", "target_path": path,
+            "bindings": {"required_content_source_paths_json": __import__("json").dumps([path])}}},
+        requires=(), produces=())
+    with pytest.raises(ValueError, match="SOURCE_RECOVERY_SELF_DEPENDENCY"):
+        recovery.approved_source_job_edges([job])

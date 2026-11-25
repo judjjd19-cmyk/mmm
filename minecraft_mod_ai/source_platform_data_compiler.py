@@ -543,6 +543,47 @@ def source_data_support_members() -> tuple[str, str]:
     )
 
 
+def verify_materialized_source_data(raw, class_body, units):
+    """Recompile accepted data and verify the complete host-owned Java ABI.
+
+    A matching record key or a non-null expression is not evidence of the
+    approved value. Compare Java tokens (including literal contents), and
+    reject additional access to the reserved mutable backing table.
+    """
+    from .java_region_parser import _name, _text, class_body_token_identity
+
+    expected = {unit["name"]: materialize_source_data(
+        None, unit, original_requirement="")["member_source"]
+        for unit in units if source_data_candidate(unit)}
+    table, getter = source_data_support_members()
+
+    def references_table(node):
+        pending = [node]
+        while pending:
+            current = pending.pop()
+            if current.type == "identifier" and _text(raw, current) == _SOURCE_TABLE:
+                return True
+            pending.extend(current.named_children)
+        return False
+
+    seen = set()
+    allowed = {**expected, _SOURCE_GETTER: getter, _SOURCE_TABLE: table} if expected else {}
+    for node in class_body.named_children:
+        key = _name(node, raw) if node.type == "method_declaration" else None
+        if node.type == "field_declaration" and references_table(node):
+            key = _SOURCE_TABLE
+        if key in allowed:
+            if key in seen or class_body_token_identity(_text(raw, node)) != (
+                    class_body_token_identity(allowed[key])):
+                raise ValueError("SOURCE_PLATFORM_DATA_MATERIALIZATION_UNVERIFIED: " + key)
+            seen.add(key)
+        elif key in {_SOURCE_GETTER, _SOURCE_TABLE} or references_table(node):
+            raise ValueError("SOURCE_PLATFORM_DATA_MATERIALIZATION_UNVERIFIED: reserved table access")
+    if seen != set(allowed):
+        raise ValueError("SOURCE_PLATFORM_DATA_MATERIALIZATION_UNVERIFIED: missing canonical member")
+    return set(expected)
+
+
 __all__ = [
     "source_data_candidate", "select_source_producer",
     "materialize_source_data", "source_data_support_members",
