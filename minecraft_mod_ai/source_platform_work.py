@@ -8,7 +8,7 @@ import json
 import re
 
 from .authored_structured_design import active_concern_records
- from .registered_leaf_binding import is_registered_candidate_artifact, require_registered_leaf_binding
+from .registered_leaf_binding import is_registered_candidate_artifact, require_registered_leaf_binding
 from .resolved_version_context import VersionContextError
 
 
@@ -85,10 +85,10 @@ def source_platform_work(plan, adapter, *, deterministic_kinds=None) -> tuple[So
     if context is None or not plan.request_scope.get("requirements"):
         return ()
     rows = active_concern_records(plan.structured_sections, "resources_and_ui")
-     eligible = _source_feature_ids(plan)
+    eligible = _source_feature_ids(plan)
     if not eligible:
         return ()
-     from .authored_content_contract import materialized_data_resource_indices
+    from .authored_content_contract import materialized_data_resource_indices
     # Do not duplicate a source-hash-bound artifact that already owns this row.
     proven_data = materialized_data_resource_indices(
         rows.get("data_resources", []),
