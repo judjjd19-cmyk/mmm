@@ -112,11 +112,49 @@ def candidate_data(source, diagnostic, state):
     return result
 
 
+_CANDIDATE_STATE_KEYS = (
+    "required_runtime_value_producers",
+    "runtime_value_source_work_graph",
+    "runtime_value_producer_plans",
+    "derived_runtime_source_plans",
+    "source_platform_data_receipts",
+    "source_storage_plans",
+    "source_runtime_reuse_bindings",
+    "runtime_producer_preflight",
+    "program",
+)
+
+
 def load_candidate(pending, state, direct, *, source_owned_expected=False, spec=None):
+    """Restore a candidate as a single transaction; preserve routing separately.
+
+    A rejected candidate may select the host-member strategy for reauthoring,
+    but its partially decoded evidence must never enter the live author.
+    Validation exceptions likewise leave the caller's state unchanged.
+    """
     if not pending:
         return pending
+    staged = {key: value for key, value in state.items()
+              if key not in _CANDIDATE_STATE_KEYS}
+    accepted = _load_candidate(pending, staged, direct,
+                               source_owned_expected=source_owned_expected, spec=spec)
+    if accepted:
+        state.clear()
+        state.update(staged)
+    else:
+        for key in _CANDIDATE_STATE_KEYS:
+            state.pop(key, None)
+        if staged.get("engine") == "host_members" or source_owned_expected:
+            state["engine"] = "host_members"
+    return accepted
+
+
+def _load_candidate(pending, state, direct, *, source_owned_expected=False, spec=None):
     if set(pending) - {"source", "diagnostic", "program_json", "engine", "runtime_value_manifest_json", "runtime_value_work_graph_json", "runtime_value_producer_plans_json", "source_platform_data_receipts_json", "runtime_producer_preflight_json", "derived_runtime_source_plans_json", "source_runtime_reuse_bindings_json", "source_storage_plans_json"} or not {"source", "diagnostic"} <= set(pending):
         raise ValueError("JAVA_HOST_CANDIDATE_INVALID")
+    if source_owned_expected and pending.get("engine") != "host_members":
+        # A fresh host-owned graph cannot inherit an unbound compiler candidate.
+        return {}
     if "engine" in pending:
         if pending["engine"] != "host_members" or "program_json" in pending:
             raise ValueError("JAVA_HOST_CANDIDATE_ENGINE_INVALID")
@@ -229,7 +267,8 @@ def load_candidate(pending, state, direct, *, source_owned_expected=False, spec=
         raw_preflight = pending.get("runtime_producer_preflight_json")
         if raw_graph is None and (
                 source_owned_expected or raw_preflight is not None
-                or bool(manifest)):
+                or bool(manifest)
+                or any(state.get("runtime_value_producer_plans", {}).values())):
             # A nonempty source producer manifest is itself evidence of a
             # dependency graph obligation. Do not rely only on an optional
             # caller flag when replaying an old candidate with no graph.
@@ -285,6 +324,19 @@ def load_candidate(pending, state, direct, *, source_owned_expected=False, spec=
                 preflight, state.get("runtime_value_producer_plans", {}),
                 derived_plans=state.get("derived_runtime_source_plans", {}),
             )
+            # Both independently serialized views must describe exactly the
+            # same source observations. An empty producer list for a behavior
+            # is legal; omitting a real observation or inventing one is not.
+            if any(not isinstance(owner, str) or not isinstance(names, list)
+                   or any(not isinstance(name, str) or not name for name in names)
+                   or len(set(names)) != len(names)
+                   for owner, names in manifest.items()):
+                raise ValueError("SOURCE_RUNTIME_VALUE_CANDIDATE_MANIFEST_INVALID")
+            required = {(owner, name) for owner, names in manifest.items() for name in names}
+            produced = {(job["consumer_behavior_id"], job["source_name"])
+                        for job in preflight["jobs"]}
+            if required != produced:
+                raise ValueError("SOURCE_RUNTIME_VALUE_CANDIDATE_MANIFEST_COVERAGE_DRIFT")
             state["runtime_producer_preflight"] = preflight
     if direct and state.get("engine") == "host_members" and "program_json" in pending:
         # A candidate from the old incremental AST cannot be repaired through

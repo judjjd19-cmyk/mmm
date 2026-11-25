@@ -219,11 +219,40 @@ def test_source_owned_candidate_persists_strategy_choice_across_restart():
     })
     assert stored["engine"] == "host_members"
     state = {}
-    assert load_candidate(stored, state, True)["source"] == "class Source {}"
-    assert state["engine"] == "host_members"
-    assert state["required_runtime_value_producers"] == {"b1": []}
+    # An old routing choice is durable, but a candidate without the
+    # producer-first graph and receipt is not a resumable Java implementation.
+    assert load_candidate(stored, state, True) == {}
+    assert state == {"engine": "host_members"}
     graph = build_host_member_source_graph(rows, {}, _symbols(), [])
     assert graph and graph["tasks"]
+
+    # A complete candidate uses the actual host preflight, even when the
+    # required producer set is empty; no mock receipt or success override.
+    from minecraft_mod_ai.runtime_producer_preflight import preflight_source_runtime_producers
+    amended, preflight = preflight_source_runtime_producers(
+        None, behaviors=rows, selected_events={}, symbols=_symbols(),
+        runtime_bindings={}, source_records=[], verified_state_access=(),
+        inspected_planner=None, source_work_graph=graph, incremental_state={},
+    )
+    stored = candidate_data("class Source {}", "javac error", {
+        "engine": "host_members",
+        "required_runtime_value_producers": {"b1": []},
+        "runtime_value_source_work_graph": amended,
+        "runtime_value_producer_plans": preflight["plans"],
+        "runtime_producer_preflight": preflight["graph"],
+    })
+    assert load_candidate(stored, state, True, source_owned_expected=True)["source"] == "class Source {}"
+    assert state["engine"] == "host_members"
+    assert state["required_runtime_value_producers"] == {"b1": []}
+    assert state["runtime_producer_preflight"] == preflight["graph"]
+
+    import pytest
+    import json
+    before = dict(state)
+    forged = {**stored, "runtime_value_manifest_json": json.dumps({"b1": ["missing"]})}
+    with pytest.raises(ValueError, match="MANIFEST_COVERAGE_DRIFT"):
+        load_candidate(forged, state, True, source_owned_expected=True)
+    assert state == before
 
 
 def test_source_records_do_not_disappear_when_inspected_api_inventory_is_empty():
@@ -359,3 +388,26 @@ def test_source_owned_candidate_never_replays_without_work_graph_and_preflight()
     assert load_candidate(
         altered, {}, True, source_owned_expected=True,
     ) == {}
+
+
+def test_rejected_candidate_never_leaks_partial_receipts_into_reauthoring():
+    import pytest
+    from minecraft_mod_ai.incremental_java_pipeline import candidate_data
+    saved = candidate_data("class Source {}", "javac diagnostic", {
+        "engine": "host_members",
+        "source_runtime_reuse_bindings": {"old": {"value": "unverified"}},
+        "source_storage_plans": {},
+    })
+    state = {"engine": "host_members", "independent": 17,
+             "runtime_value_producer_plans": {"stale": {"value": {}}},
+             "source_runtime_reuse_bindings": {"stale": {}}}
+    assert load_candidate(saved, state, True) == {}
+    assert state == {"engine": "host_members", "independent": 17}
+    invalid = {**saved, "source_storage_plans_json": "[]"}
+    before = dict(state)
+    with pytest.raises(ValueError, match="SOURCE_STORAGE_CANDIDATE_MANIFEST_INVALID"):
+        load_candidate(invalid, state, True)
+    assert state == before
+    assert load_candidate({"source": "class Old {}", "diagnostic": "bad"}, state, True,
+                          source_owned_expected=True) == {}
+    assert state == before
