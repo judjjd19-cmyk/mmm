@@ -1215,6 +1215,33 @@ def compose_first_pass_java(
         unit for unit in source_units
         if not unit.get("host_source_runtime_binding")
     ])
+    # Plan topology before assigning declaration and lifecycle order. The
+    # original worksheet row order is an identity, not a dependency.
+    atom_catalogue = [
+        atom for producer in source_support_units
+        for atom in producer["host_source_producer"]["atoms"]
+    ]
+    dependency_graph = None
+    if host_mode and atom_catalogue:
+        from .source_producer_abi import plan_source_dependency_graph, source_dependency_order
+        dependency_graph = plan_source_dependency_graph(
+            router, atom_catalogue, (construction_context or {}).get(
+                "host_verified_prerequisite_api") or (),
+            symbols=(construction_context or {}).get("symbols") or {},
+            recovery=(construction_context or {}).get("source_generation_recovery"))
+        atom_catalogue = source_dependency_order(atom_catalogue, dependency_graph)
+        positions = {atom["atomic_ref"]: i for i, atom in enumerate(atom_catalogue)}
+        for support in source_support_units:
+            support["host_source_producer"]["atoms"].sort(
+                key=lambda atom: positions[atom["atomic_ref"]])
+        source_support_units.sort(
+            key=lambda support: positions[support["host_source_producer"]["atoms"][0]["atomic_ref"]])
+        # Immutable data has a deterministic initialization and no external
+        # gameplay effect. Initialize it first; runtime aliases are not
+        # lifecycle calls. Order native/storage links by the actual DAG.
+        source_units.sort(key=lambda unit: (
+            0 if source_data_candidate(unit) else 2 if unit.get("host_source_runtime_binding") else 1,
+            positions.get(unit["source_platform_atomic"]["atomic_ref"], 0)))
     units.extend(source_support_units)
     units.extend(source_units)
     source_producer_methods = source_producer_operations(source_support_units)
@@ -1244,21 +1271,6 @@ def compose_first_pass_java(
         state["required_runtime_value_producers"] = normalize_runtime_value_manifest(
             manifest, behaviors)
         state["runtime_value_source_work_graph"] = deepcopy(source_work_graph)
-    # Resolve the complete source dependency topology before any collection
-    # entry selection or Java declaration. A terminal storage-only plan cannot
-    # consume itself, so the role planner must expose real effect endpoints.
-    atom_catalogue = [
-        atom for producer in source_support_units
-        for atom in producer["host_source_producer"]["atoms"]
-    ]
-    dependency_graph = None
-    if host_mode and atom_catalogue:
-        from .source_producer_abi import plan_source_dependency_graph
-        dependency_graph = plan_source_dependency_graph(
-            router, atom_catalogue, (construction_context or {}).get(
-                "host_verified_prerequisite_api") or (),
-            symbols=(construction_context or {}).get("symbols") or {},
-            recovery=(construction_context or {}).get("source_generation_recovery"))
     declarations: list[tuple[dict[str, Any], dict[str, Any]]] = []
     for index, unit in enumerate(units, 1):
         if host_mode:

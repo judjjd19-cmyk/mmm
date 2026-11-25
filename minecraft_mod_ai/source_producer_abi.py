@@ -488,10 +488,11 @@ def _compact_registered_context(context):
 def plan_source_dependency_graph(router, atoms, prerequisites, *, symbols=None, recovery=None):
     """Choose the real effect endpoints before allocating any collection.
 
-    A collection is permitted only when another exact, later obligation
-    has a native-effect route and has been explicitly selected as its
-    consumer. Unsupported source work stays unresolved rather than being
-    turned into an unrelated registered-value table.
+    Worksheet position is not a dependency. First classify all original
+    obligations, then bind collection outputs to native effect endpoints.
+    The host computes the lifecycle order from those exact edges, while
+    retaining native effect order. Unresolved work is never converted into
+    an unrelated registered-value table.
     """
     from .fixed_template_generation import _validate_native_arguments
     from .runtime_registry_projection import _fields
@@ -518,7 +519,7 @@ def plan_source_dependency_graph(router, atoms, prerequisites, *, symbols=None, 
         row = router.generate_structured_data("coder", [
             {"role": "system", "content": (
                 "Plan an executable source obligation. A collection supplies "
-                "data to a later real effect; a native operation performs "
+                "data to another real effect; a native operation performs "
                 "that effect with inspected or materialized APIs. Select "
                 "source_required when neither implements the original duty. "
                 "Use only exact offered IDs; do not invent missing producers.")},
@@ -527,25 +528,25 @@ def plan_source_dependency_graph(router, atoms, prerequisites, *, symbols=None, 
         ], data_name="source_dependency_" + action + "_" + digest, parameters=schema)
         return _validate_native_arguments(row, schema)
 
-    for pos in reversed(range(len(atoms))):
+    def same_owner_candidates(pos):
         atom = atoms[pos]
         req = atom["record"].get("source_requirement_id")
-        candidates = [{"index": i, "atomic_ref": later["atomic_ref"],
-                       "source_text": later["source_text"],
-                       "responsibility": later.get("responsibility", later["source_text"])}
-                      for i, later in enumerate(atoms) if i > pos and req
-                      and later["record"].get("source_requirement_id") == req
-                      and planned[later["atomic_ref"]]["mode"] == "native_operation"]
-        catalogue = producer_operation_catalog(atom, fields, symbols)
+        return [{"index": i, "atomic_ref": row["atomic_ref"],
+                 "source_text": row["source_text"],
+                 "responsibility": row.get("responsibility", row["source_text"])}
+                for i, row in enumerate(atoms) if i != pos and req
+                and row["record"].get("source_requirement_id") == req]
+
+    # Make all role decisions before resolving any producer/consumer edge.
+    # A consumer can occur BEFORE its producer in the original worksheet.
+    for pos, atom in enumerate(atoms):
+        candidates = same_owner_candidates(pos)
         modes = ["native_operation", "source_required"]
         if candidates:
             modes.extend((*_STORAGE, *_NESTED))
+        catalogue = producer_operation_catalog(atom, fields, symbols)
         context = _compact_registered_context({
-            "candidate_effect_consumers": candidates,
-            "same_requirement_obligations": [
-                {"atomic_ref": row["atomic_ref"], "source_text": row["source_text"],
-                 "responsibility": row.get("responsibility", row["source_text"])}
-                for row in atoms if req and row["record"].get("source_requirement_id") == req],
+            "same_requirement_obligations": candidates,
             "available_types": list(enumerate(storage_types(fields))),
             **catalogue,
         })
@@ -553,19 +554,81 @@ def plan_source_dependency_graph(router, atoms, prerequisites, *, symbols=None, 
         if mode == "source_required":
             raise SourceDependencyFailure("SOURCE_PRODUCER_ABI_UNRESOLVED",
                                           atomic_ref=atom["atomic_ref"])
-        route = {"mode": mode}
-        if mode != "native_operation":
-            indices = [row["index"] for row in candidates]
-            chosen = ask(atom, "consumer", {"consumer_index": {
-                "type": "integer", "enum": [-1, *indices]}}, {
-                "collection_kind": mode, "candidate_effect_consumers": candidates,
-            })["consumer_index"]
-            if chosen == -1:
-                raise SourceDependencyFailure("SOURCE_PRODUCER_ABI_UNRESOLVED",
-                                              atomic_ref=atom["atomic_ref"])
-            route["consumer_atomic_ref"] = atoms[chosen]["atomic_ref"]
-        planned[atom["atomic_ref"]] = route
+        planned[atom["atomic_ref"]] = {"mode": mode}
+    # An output needs an actual planned endpoint. A same-owner collection
+    # cannot consume itself or authorize an invented native operation.
+    for pos, atom in enumerate(atoms):
+        route = planned[atom["atomic_ref"]]
+        if route["mode"] == "native_operation":
+            continue
+        candidates = [row for row in same_owner_candidates(pos)
+                      if planned[row["atomic_ref"]]["mode"] == "native_operation"]
+        if not candidates:
+            raise SourceDependencyFailure("SOURCE_PRODUCER_ABI_UNRESOLVED",
+                                          atomic_ref=atom["atomic_ref"])
+        chosen = ask(atom, "consumer", {"consumer_index": {
+            "type": "integer", "enum": [-1, *[row["index"] for row in candidates]]}}, {
+            "collection_kind": route["mode"], "candidate_effect_consumers": candidates,
+        })["consumer_index"]
+        if chosen == -1:
+            raise SourceDependencyFailure("SOURCE_PRODUCER_ABI_UNRESOLVED",
+                                          atomic_ref=atom["atomic_ref"])
+        route["consumer_atomic_ref"] = atoms[chosen]["atomic_ref"]
+    source_dependency_order(atoms, planned)
     return planned
+
+
+def source_dependency_order(atoms, graph):
+    """Stable, exact topological lifecycle order, independent of row order."""
+    import heapq
+    refs = [atom["atomic_ref"] for atom in atoms]
+    if (len(set(refs)) != len(refs) or not isinstance(graph, Mapping)
+            or set(graph) != set(refs)):
+        raise ValueError("SOURCE_PRODUCER_WORK_GRAPH_INVALID")
+    by_ref = dict(zip(refs, atoms, strict=True))
+    positions = {ref: i for i, ref in enumerate(refs)}
+    dependencies = {ref: set() for ref in refs}
+    previous_effect = None
+    for ref in refs:
+        route = graph[ref]
+        if not isinstance(route, Mapping):
+            raise ValueError("SOURCE_PRODUCER_WORK_GRAPH_INVALID")
+        mode = route.get("mode")
+        target = route.get("consumer_atomic_ref")
+        if mode == "native_operation":
+            if target is not None:
+                raise ValueError("SOURCE_PRODUCER_CONSUMER_ROUTE_INVALID")
+            # Do not reorder original externally observable effects.
+            if previous_effect is not None:
+                dependencies[ref].add(previous_effect)
+            previous_effect = ref
+            continue
+        requirement = by_ref[ref]["record"].get("source_requirement_id")
+        if (mode not in _STORAGE and mode not in _NESTED
+                or target not in by_ref or target == ref or not requirement
+                or by_ref[target]["record"].get("source_requirement_id") != requirement
+                or graph[target].get("mode") != "native_operation"):
+            raise ValueError("SOURCE_PRODUCER_CONSUMER_ROUTE_INVALID")
+        dependencies[target].add(ref)
+    consumers = {ref: [] for ref in refs}
+    indegree = {ref: len(deps) for ref, deps in dependencies.items()}
+    for ref, deps in dependencies.items():
+        for dependency in deps:
+            consumers[dependency].append(ref)
+    ready = [(positions[ref], ref) for ref in refs if not indegree[ref]]
+    heapq.heapify(ready)
+    ordered = []
+    while ready:
+        _, ref = heapq.heappop(ready)
+        ordered.append(by_ref[ref])
+        for target in consumers[ref]:
+            indegree[target] -= 1
+            if not indegree[target]:
+                heapq.heappush(ready, (positions[target], target))
+    if len(ordered) != len(refs):
+        raise ValueError("SOURCE_PRODUCER_DEPENDENCY_CYCLE")
+    return ordered
+
 
 
 def plan_source_producer(router, unit, prerequisites, *, symbols=None, recovery=None,

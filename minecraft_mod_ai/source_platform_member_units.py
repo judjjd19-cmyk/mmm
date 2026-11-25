@@ -451,6 +451,8 @@ def verify_source_platform_source(source, spec, *, runtime_bindings=None, runtim
                     from .source_storage_evidence import verify_storage_plan
                     storage_digest = verify_storage_plan(
                         raw, producers[0], storage, storage_plans.get(storage_ref), owner=expected_owner)
+                    if not storage_plans[storage_ref]["plan"].get("consumer_atomic_ref"):
+                        raise ValueError("SOURCE_STORAGE_CONSUMER_ROUTE_REQUIRED: " + storage_ref)
                 storage_outputs.append({
                     "owner": expected_owner, "plan": storage,
                     "index": invocation_order[name],

@@ -723,18 +723,15 @@ def test_effect_endpoints_are_planned_before_any_storage_population():
             atom = payload["source_atom"]["atomic_ref"]
             props = parameters["properties"]
             calls.append((atom, list(props)))
-            if atom == "y":
-                assert props["mode"]["enum"] == ["native_operation", "source_required"]
-                return {"mode": "native_operation"}
             if "mode" in props:
                 assert "map" in props["mode"]["enum"]
-                return {"mode": "map"}
+                return {"mode": "native_operation" if atom == "y" else "map"}
             assert props["consumer_index"]["enum"] == [-1, 1]
             return {"consumer_index": 1}
     graph = plan_source_dependency_graph(Router(), rows, [])
     assert graph == {"y": {"mode": "native_operation"},
                      "x": {"mode": "map", "consumer_atomic_ref": "y"}}
-    assert calls == [("y", ["mode"]), ("x", ["mode"]), ("x", ["consumer_index"])]
+    assert calls == [("x", ["mode"]), ("y", ["mode"]), ("x", ["consumer_index"])]
 
 
 def test_unresolved_terminal_never_enters_collection_population():
@@ -802,3 +799,30 @@ def test_effect_proof_rejects_detached_fluent_receiver_chains():
                  "var local = new Container(); local.field.count++;"):
         assert not _executable_effect(body, source_connection=True)
     assert _executable_effect("External.publish(1);", source_connection=True)
+
+
+def test_source_graph_reorders_producers_not_native_effects():
+    from minecraft_mod_ai.source_producer_abi import source_dependency_order, plan_source_dependency_graph
+    rows = [
+        {"atomic_ref": name, "record_ref": "record", "source_text": purpose,
+         "record": {"source_requirement_id": "r"}}
+        for name, purpose in (("effect", "Publish data"), ("next", "Install another hook"),
+                              ("data", "Define data"))
+    ]
+    class Router:
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            atom = json.loads(messages[-1]["content"])["source_atom"]["atomic_ref"]
+            props = parameters["properties"]
+            if "mode" in props:
+                return {"mode": "list" if atom == "data" else "native_operation"}
+            assert atom == "data"
+            assert props["consumer_index"]["enum"] == [-1, 0, 1]
+            return {"consumer_index": 0}
+    graph = plan_source_dependency_graph(Router(), rows, [])
+    ordered = source_dependency_order(rows, graph)
+    assert [row["atomic_ref"] for row in ordered] == ["data", "effect", "next"]
+    assert rows[0]["atomic_ref"] == "effect"
+    with pytest.raises(ValueError, match="CONSUMER_ROUTE_INVALID"):
+        source_dependency_order(rows, {**graph, "data": {"mode": "list", "consumer_atomic_ref": "data"}})
+    with pytest.raises(ValueError, match="CONSUMER_ROUTE_INVALID"):
+        source_dependency_order(rows, {**graph, "data": {"mode": "list", "consumer_atomic_ref": "absent"}})
