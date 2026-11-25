@@ -485,8 +485,82 @@ def _compact_registered_context(context):
     return projected
 
 
+def plan_source_dependency_graph(router, atoms, prerequisites, *, symbols=None):
+    """Choose the real effect endpoints before allocating any collection.
+
+    A collection is permitted only when another exact, later obligation
+    has a native-effect route and has been explicitly selected as its
+    consumer. Unsupported source work stays unresolved rather than being
+    turned into an unrelated registered-value table.
+    """
+    from .fixed_template_generation import _validate_native_arguments
+    from .runtime_registry_projection import _fields
+    from .generation_source_recovery import SourceDependencyFailure
+    atoms = list(atoms)
+    if len({atom["atomic_ref"] for atom in atoms}) != len(atoms):
+        raise ValueError("SOURCE_PRODUCER_WORK_GRAPH_INVALID")
+    fields = _fields(prerequisites)
+    planned = {}
+
+    def ask(atom, action, properties, context):
+        schema = {"type": "object", "properties": properties,
+                  "required": list(properties), "additionalProperties": False}
+        payload = {"source_atom": atom, **context}
+        digest = hashlib.sha256(json.dumps([payload, schema], sort_keys=True,
+            ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()[:20]
+        row = router.generate_structured_data("coder", [
+            {"role": "system", "content": (
+                "Plan an executable source obligation. A collection supplies "
+                "data to a later real effect; a native operation performs "
+                "that effect with inspected or materialized APIs. Select "
+                "source_required when neither implements the original duty. "
+                "Use only exact offered IDs; do not invent missing producers.")},
+            {"role": "user", "content": json.dumps(payload, ensure_ascii=False,
+                                                 separators=(",", ":"))},
+        ], data_name="source_dependency_" + action + "_" + digest, parameters=schema)
+        return _validate_native_arguments(row, schema)
+
+    for pos in reversed(range(len(atoms))):
+        atom = atoms[pos]
+        req = atom["record"].get("source_requirement_id")
+        candidates = [{"index": i, "atomic_ref": later["atomic_ref"],
+                       "source_text": later["source_text"]}
+                      for i, later in enumerate(atoms) if i > pos and req
+                      and later["record"].get("source_requirement_id") == req
+                      and planned[later["atomic_ref"]]["mode"] == "native_operation"]
+        catalogue = producer_operation_catalog(atom, fields, symbols)
+        modes = ["native_operation", "source_required"]
+        if candidates:
+            modes.extend((*_STORAGE, *_NESTED))
+        context = _compact_registered_context({
+            "candidate_effect_consumers": candidates,
+            "same_requirement_obligations": [
+                {"atomic_ref": row["atomic_ref"], "source_text": row["source_text"]}
+                for row in atoms if req and row["record"].get("source_requirement_id") == req],
+            "available_types": list(enumerate(storage_types(fields))),
+            **catalogue,
+        })
+        mode = ask(atom, "mode", {"mode": {"type": "string", "enum": modes}}, context)["mode"]
+        if mode == "source_required":
+            raise SourceDependencyFailure("SOURCE_PRODUCER_ABI_UNRESOLVED",
+                                          atomic_ref=atom["atomic_ref"])
+        route = {"mode": mode}
+        if mode != "native_operation":
+            indices = [row["index"] for row in candidates]
+            chosen = ask(atom, "consumer", {"consumer_index": {
+                "type": "integer", "enum": [-1, *indices]}}, {
+                "collection_kind": mode, "candidate_effect_consumers": candidates,
+            })["consumer_index"]
+            if chosen == -1:
+                raise SourceDependencyFailure("SOURCE_PRODUCER_ABI_UNRESOLVED",
+                                              atomic_ref=atom["atomic_ref"])
+            route["consumer_atomic_ref"] = atoms[chosen]["atomic_ref"]
+        planned[atom["atomic_ref"]] = route
+    return planned
+
+
 def plan_source_producer(router, unit, prerequisites, *, symbols=None, recovery=None,
-                         prior_outputs=(), source_obligations=()):
+                         prior_outputs=(), source_obligations=(), dependency_graph=None):
     """Plan each original atomic output before any Java declaration/body.
 
     A model selects a concrete executable storage ABI or a native effect.
@@ -591,7 +665,12 @@ def plan_source_producer(router, unit, prerequisites, *, symbols=None, recovery=
 
     for atom in producer["atoms"]:
         catalogue = producer_operation_catalog(atom, fields, symbols)
-        mode = choose(atom, "mode", {"mode": {"type": "string",
+        route = dependency_graph.get(atom["atomic_ref"]) if dependency_graph is not None else None
+        if dependency_graph is not None and (not isinstance(route, Mapping)
+                or route.get("mode") not in _MODES or route["mode"] == "source_required"):
+            raise SourceDependencyFailure("SOURCE_PRODUCER_ABI_UNRESOLVED",
+                                          atomic_ref=atom["atomic_ref"])
+        mode = route["mode"] if route is not None else choose(atom, "mode", {"mode": {"type": "string",
                       "enum": list(_MODES)}}, {
                           "storage_shapes": {**{k: v[0] for k, v in _STORAGE.items()},
                               **{k: "java.util.Map<K," + _STORAGE[v][0] + "<V>>"
@@ -619,6 +698,13 @@ def plan_source_producer(router, unit, prerequisites, *, symbols=None, recovery=
                 "available_types": list(enumerate(types)),
                 **catalogue})["type_index"])
         plan = compile_storage(atom, mode, types, selected)
+        if route is not None:
+            target = route.get("consumer_atomic_ref")
+            if (target not in by_ref or by_ref[target] <= by_ref[atom["atomic_ref"]]
+                    or not same_requirement(atom, atom_by_ref[target])
+                    or dependency_graph.get(target, {}).get("mode") != "native_operation"):
+                raise ValueError("SOURCE_PRODUCER_CONSUMER_ROUTE_INVALID")
+            plan["consumer_atomic_ref"] = target
         candidates = registered_population_candidates(plan, fields)
         # When every slot can be populated from real registered values, let
         # the model choose exact input identities rather than generate Java.
@@ -628,6 +714,9 @@ def plan_source_producer(router, unit, prerequisites, *, symbols=None, recovery=
                 "type": "string", "enum": ["registered_values", "native_operation", "source_required"],
             }}, {"storage": plan, "registered_operands": candidates})["population"]
             if population == "source_required":
+                if route is not None:
+                    raise SourceDependencyFailure("SOURCE_STORAGE_POPULATION_UNRESOLVED",
+                                                  atomic_ref=atom["atomic_ref"])
                 recovered = recover_materialized_source(atom, fields, choose, prior_plan=plan,
                                                         recovery=recovery_for(atom))
                 if recovered is None:
@@ -662,11 +751,16 @@ def plan_source_producer(router, unit, prerequisites, *, symbols=None, recovery=
                 if mode == "typed_design_values":
                     plan = plan_mixed_population(atom, plan, candidates, choose)
                 elif mode == "source_required":
+                    if route is not None:
+                        raise SourceDependencyFailure("SOURCE_STORAGE_POPULATION_UNRESOLVED",
+                                                      atomic_ref=atom["atomic_ref"])
                     recovered = recover_materialized_source(atom, fields, choose, prior_plan=plan,
                                                         recovery=recovery_for(atom))
                     if recovered is None:
                         raise SourceDependencyFailure("SOURCE_STORAGE_POPULATION_UNRESOLVED", atomic_ref=atom["atomic_ref"])
                     plan = recovered
+        if route is not None:
+            plan["consumer_atomic_ref"] = route["consumer_atomic_ref"]
         plans.append(plan)
         methods[atom["method"]] = plan
     parts = bind_source_producer_declaration(unit, {
@@ -1047,6 +1141,23 @@ def verify_storage_access_graph(raw, root, storage_outputs, source_consumers):
         pending.extend(node.named_children)
 
 
+def verify_required_source_reads(body, frame):
+    """Validate the required dataflow while authoring the real consumer."""
+    required = frame.get("host_required_source_readers", ())
+    if not required:
+        return
+    from .java_region_parser import _parse
+    raw, root = _parse("class SourceConsumer { void run() {\n" + body + "\n} }")
+    owner = root.named_children[0]
+    method = owner.child_by_field_name("body").named_children[0]
+    for reader in required:
+        if not _consumes_source_output(
+                raw, method.child_by_field_name("body"), owner=reader["owner"],
+                plan={"reader": reader["name"], "field": reader["field"]},
+                consumer_owner=frame["host_source_producer_owner"]):
+            raise ValueError("SOURCE_STORAGE_CONSUMER_UNCONNECTED: " + reader["atomic_ref"])
+
+
 def verify_connected_storage_consumers(raw, root, storage_outputs, source_consumers):
     """Require an exact, reachable, lifecycle-ordered use of each storage read."""
     for output in storage_outputs:
@@ -1054,6 +1165,8 @@ def verify_connected_storage_consumers(raw, root, storage_outputs, source_consum
         if not any(
             consumer["index"] > index
             and consumer.get("requirement_id") == output.get("requirement_id")
+            and (not output.get("consumer_atomic_ref")
+                 or consumer.get("atomic_ref") == output["consumer_atomic_ref"])
             and _consumes_source_output(
                 raw, consumer["method"].child_by_field_name("body"),
                 owner=owner, plan=plan, consumer_owner=consumer["owner"])

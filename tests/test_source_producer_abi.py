@@ -706,3 +706,56 @@ def test_storage_evidence_reproves_exact_generated_population(tmp_path):
     assert read_source_storage_evidence(tmp_path, path, "original source") == plans
     with pytest.raises(ValueError, match="BINDING_MISMATCH"):
         read_source_storage_evidence(tmp_path, path, "different source")
+
+
+def test_effect_endpoints_are_planned_before_any_storage_population():
+    from minecraft_mod_ai.source_producer_abi import plan_source_dependency_graph
+    rows = [
+        {"atomic_ref": "x", "record_ref": "r", "source_text": "Define values",
+         "record": {"source_requirement_id": "r"}},
+        {"atomic_ref": "y", "record_ref": "r", "source_text": "Install values",
+         "record": {"source_requirement_id": "r"}},
+    ]
+    calls = []
+    class Router:
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            payload = json.loads(messages[-1]["content"])
+            atom = payload["source_atom"]["atomic_ref"]
+            props = parameters["properties"]
+            calls.append((atom, list(props)))
+            if atom == "y":
+                assert props["mode"]["enum"] == ["native_operation", "source_required"]
+                return {"mode": "native_operation"}
+            if "mode" in props:
+                assert "map" in props["mode"]["enum"]
+                return {"mode": "map"}
+            assert props["consumer_index"]["enum"] == [-1, 1]
+            return {"consumer_index": 1}
+    graph = plan_source_dependency_graph(Router(), rows, [])
+    assert graph == {"y": {"mode": "native_operation"},
+                     "x": {"mode": "map", "consumer_atomic_ref": "y"}}
+    assert calls == [("y", ["mode"]), ("x", ["mode"]), ("x", ["consumer_index"])]
+
+
+def test_unresolved_terminal_never_enters_collection_population():
+    from minecraft_mod_ai.source_producer_abi import plan_source_dependency_graph
+    class Router:
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            assert list(parameters["properties"]) == ["mode"]
+            return {"mode": "source_required"}
+    rows = [{"atomic_ref": "x", "record_ref": "r", "source_text": "Unknown effect",
+             "record": {"source_requirement_id": "r"}}]
+    with pytest.raises(ValueError, match="SOURCE_PRODUCER_ABI_UNRESOLVED"):
+        plan_source_dependency_graph(Router(), rows, [])
+
+
+def test_required_read_is_verified_in_consumer_body_before_publication():
+    from minecraft_mod_ai.source_producer_abi import verify_required_source_reads
+    plan = compile_storage(ATOM, "list", storage_types([]), [2])
+    frame = {"host_source_producer_owner": "Consumer",
+             "host_required_source_readers": [{"owner": "Producer",
+                 "name": plan["reader"], "field": plan["field"], "atomic_ref": ATOM["atomic_ref"]}]}
+    call = "Producer." + plan["reader"] + "()"
+    verify_required_source_reads("External.publish(" + call + ");", frame)
+    with pytest.raises(ValueError, match="SOURCE_STORAGE_CONSUMER_UNCONNECTED"):
+        verify_required_source_reads("var detached = " + call + "; External.publish(1);", frame)

@@ -449,6 +449,11 @@ def author_java_callback_statements(
                                      frame["host_source_producer_owner"])
             except ValueError:
                 return False
+        from .source_producer_abi import verify_required_source_reads
+        try:
+            verify_required_source_reads(body, frame)
+        except ValueError:
+            return False
         return True
     # A tiny model often emits the callback's PASS/FAIL result before doing
     # any effect. The host can postpone that terminal statement without

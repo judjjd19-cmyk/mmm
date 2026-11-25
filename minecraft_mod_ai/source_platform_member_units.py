@@ -432,6 +432,7 @@ def verify_source_platform_source(source, spec, *, runtime_bindings=None, runtim
             source_consumers.append({
                 "owner": expected_owner, "method": producers[0],
                 "index": invocation_order[name],
+                "atomic_ref": unit["source_platform_atomic"]["atomic_ref"],
                 "requirement_id": unit["source_platform_record"].get("source_requirement_id"),
             })
             if storage is not None:
@@ -444,6 +445,9 @@ def verify_source_platform_source(source, spec, *, runtime_bindings=None, runtim
                 storage_outputs.append({
                     "owner": expected_owner, "plan": storage,
                     "index": invocation_order[name],
+                    "consumer_atomic_ref": (storage_plans.get(storage_ref, {}).get("plan", {})
+                                            .get("consumer_atomic_ref")
+                                            if storage_plans is not None else None),
                     "requirement_id": unit["source_platform_record"].get("source_requirement_id"),
                 })
         if effect_body is None or not _executable_effect(

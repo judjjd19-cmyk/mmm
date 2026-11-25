@@ -1244,6 +1244,20 @@ def compose_first_pass_java(
         state["required_runtime_value_producers"] = normalize_runtime_value_manifest(
             manifest, behaviors)
         state["runtime_value_source_work_graph"] = deepcopy(source_work_graph)
+    # Resolve the complete source dependency topology before any collection
+    # entry selection or Java declaration. A terminal storage-only plan cannot
+    # consume itself, so the role planner must expose real effect endpoints.
+    atom_catalogue = [
+        atom for producer in source_support_units
+        for atom in producer["host_source_producer"]["atoms"]
+    ]
+    dependency_graph = None
+    if host_mode and atom_catalogue:
+        from .source_producer_abi import plan_source_dependency_graph
+        dependency_graph = plan_source_dependency_graph(
+            router, atom_catalogue, (construction_context or {}).get(
+                "host_verified_prerequisite_api") or (),
+            symbols=(construction_context or {}).get("symbols") or {})
     declarations: list[tuple[dict[str, Any], dict[str, Any]]] = []
     for index, unit in enumerate(units, 1):
         if host_mode:
@@ -1366,16 +1380,13 @@ def compose_first_pass_java(
                 for earlier, declared in declarations if earlier.get("host_source_producer")
                 for method in declared["methods"] if method.get("host_storage_reader")
             ]
-            atom_catalogue = [
-                atom for producer in source_support_units
-                for atom in producer["host_source_producer"]["atoms"]
-            ]
             parts = plan_source_producer(
                 router, unit, (construction_context or {}).get(
                     "host_verified_prerequisite_api") or (),
                 symbols=(construction_context or {}).get("symbols") or {},
                 recovery=(construction_context or {}).get("source_generation_recovery"),
-                prior_outputs=prior_outputs, source_obligations=atom_catalogue)
+                prior_outputs=prior_outputs, source_obligations=atom_catalogue,
+                dependency_graph=dependency_graph)
         else:
             member_schema = metadata_schema(kind, member_name)
             if host_mode and unit.get("host_handler_behavior"):
@@ -1445,6 +1456,8 @@ def compose_first_pass_java(
                     "requirement_id": source_atoms_by_ref[plan["atomic_ref"]]["record"].get(
                         "source_requirement_id"),
                     "java_type": plan["java_type"],
+                    "field": plan["field"],
+                    "consumer_atomic_ref": plan.get("consumer_atomic_ref"),
                 })
 
     if host_mode and construction_context is not None:
@@ -1512,6 +1525,10 @@ def compose_first_pass_java(
                 if source_order[reader["atomic_ref"]] < source_order[producer_atom["atomic_ref"]]
                 and reader["requirement_id"]
                 and reader["requirement_id"] == producer_atom["record"].get("source_requirement_id")
+            ]
+            frame["host_required_source_readers"] = [
+                reader for reader in frame["host_source_readers"]
+                if reader.get("consumer_atomic_ref") == producer_atom["atomic_ref"]
             ]
             if parts.get("host_storage_write"):
                 frame["host_source_storage"] = parts["host_storage_write"]
