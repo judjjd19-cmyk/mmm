@@ -43,7 +43,7 @@ def _producer_index(jobs: list[ArtifactJob]) -> dict[str, str]:
 def _declared_java_source_ports(jobs: list[ArtifactJob]) -> dict[str, str]:
     """Map admitted producer ports to actual Java paths, not guessed class names."""
     from .implementation_identity import ExecutorType
-    from .task_template_catalog import load_template
+    from .task_template_catalog import load_template, canonical_specification_input
 
     paths: dict[str, str] = {}
     for job in jobs:
@@ -62,13 +62,13 @@ def _declared_java_source_ports(jobs: list[ArtifactJob]) -> dict[str, str]:
                 "ARTIFACT_GENERATOR_OUTPUT_PORT_ARITY: " + job.job_id
                 + f" expected={len(manifest['outputs'])} actual={len(job.produces)}"
             )
+        # Published paths must use the same canonical specification authority
+        # as approved_source_job_edges; no separate permissive port reader.
         try:
-            port = next(x["name"] for x in manifest["inputs"]
-                        if x["type"] == "specification")
-            spec = inputs[port]
-        except (KeyError, StopIteration, TypeError):
-            continue
-        if not isinstance(spec, dict) or spec.get("language") != "java":
+            spec = canonical_specification_input(job.canonical_leaf, inputs)
+        except ValueError as exc:
+            raise ArtifactGraphError(str(exc)) from exc
+        if spec.get("language") != "java":
             continue
         for name, output in zip(job.produces, manifest["outputs"], strict=True):
             if output["type"] == "code_fragment":
