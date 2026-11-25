@@ -101,6 +101,9 @@ _PRODUCTION_SMOKE_TESTS = (
     # installs too, not only in the remote CI runner.
     "tests/test_generation_source_recovery.py",
     "tests/test_source_producer_abi.py",
+    "tests/test_incremental_java_producer_route.py",
+    "tests/test_construction_host_member_repair.py",
+    "tests/test_source_platform_data_compiler.py",
 )
 
 
@@ -237,6 +240,7 @@ def run_offline_production_preflight(
     if not batches or tuple(path for batch in batches for path in batch) != test_paths:
         raise RuntimeError("PRODUCTION_OFFLINE_PREFLIGHT_BATCH_COVERAGE_DRIFT")
     passed = skipped = total = 0
+    failures: list[str] = []
     with tempfile.TemporaryDirectory(prefix="mmm-offline-pytest-") as reports_dir:
         for number, batch in enumerate(batches, 1):
             junit = Path(reports_dir) / ("results-" + str(number) + ".xml")
@@ -286,12 +290,17 @@ def run_offline_production_preflight(
             if finished.returncode:
                 summary = _pytest_failure_summary(junit)
                 tail = (finished.stdout + "\n" + finished.stderr)[-1800:]
-                raise RuntimeError(
-                    "PRODUCTION_OFFLINE_TESTS_FAILED: batch="
-                    + str(number) + "/" + str(len(batches))
+                detail = (
+                    "batch=" + str(number) + "/" + str(len(batches))
                     + " exit=" + str(finished.returncode)
                     + "\n" + summary + "\n" + tail
                 )
+                failures.append(detail)
+                print("PRODUCTION_OFFLINE_PREFLIGHT: batch_fail=" + detail, flush=True)
+                # Independent pytest processes do not depend on a preceding
+                # batch's success. Collect all failing modules in this run,
+                # then fail the gate once. A failed batch contributes no PASS.
+                continue
             batch_passed, batch_skipped, batch_total = _verified_pytest_results(junit)
             passed += batch_passed
             skipped += batch_skipped
@@ -303,6 +312,12 @@ def run_offline_production_preflight(
                 + " skipped=" + str(batch_skipped),
                 flush=True,
             )
+    if failures:
+        raise RuntimeError(
+            "PRODUCTION_OFFLINE_TESTS_FAILED: " + failures[0]
+            + ("\n" + "\n".join(failures[1:]) if len(failures) > 1 else "")
+            + "\nfailed_batches=" + str(len(failures)) + "/" + str(len(batches))
+        )
     if passed < 1 or total != passed + skipped:
         raise RuntimeError("PRODUCTION_OFFLINE_PREFLIGHT_UNVERIFIED_TEST_AGGREGATE")
 

@@ -258,3 +258,23 @@ def test_offline_pytest_never_reuses_live_colab_decision_cache(tmp_path, monkeyp
     assert not production_cache.exists()
     # The temporary JUnit directory also owns and cleans the test caches.
     assert all(not cache.exists() for cache in observed)
+
+
+def test_independent_batches_all_run_after_a_failure_without_certifying(tmp_path, capsys):
+    root = _fixture_repo(tmp_path)
+    paths = []
+    for index in range(17):
+        path = root / "tests" / f"test_independent_{index:02d}.py"
+        path.write_text(f"def test_case_{index}():\n    assert {index not in (0, 16)}\n",
+                        encoding="utf-8")
+        paths.append(path.relative_to(root).as_posix())
+    with pytest.raises(RuntimeError, match="PRODUCTION_OFFLINE_TESTS_FAILED") as failure:
+        run_offline_production_preflight(
+            root, test_paths=tuple(paths), timeout_seconds=30)
+    report = str(failure.value)
+    assert "batch=1/3" in report and "batch=3/3" in report
+    assert "test_case_0" in report and "test_case_16" in report
+    assert "failed_batches=2/3" in report
+    output = capsys.readouterr().out
+    assert "batch_pass=2/3" in output
+    assert "status=PASS" not in output
