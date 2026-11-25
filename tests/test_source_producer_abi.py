@@ -516,3 +516,29 @@ def test_mixed_pages_validate_duplicate_keys_and_keep_scalar_provenance():
     ]
     assert result["mixed_entries"][0][1]["origin"] == "new_unverified_game_design"
     assert len(calls) == 2
+
+
+def test_catalogue_compaction_preserves_every_exact_index_and_owner():
+    from minecraft_mod_ai.source_producer_abi import _compact_registered_context
+    rows = [
+        {"index": i * 2, "type": "example.Token", "owner": "example.Tokens",
+         "name": f"VALUE_{i}", "ref": f"example.Tokens#VALUE_{i}", "source_hash": "a" * 64}
+        for i in range(256)
+    ]
+    context = {"registered_operands": rows, "other": "original obligation"}
+    projected = _compact_registered_context(context)
+    members = projected["registered_operands"]["groups"][0]["members"]
+    assert members == [{"index": row["index"], "name": row["name"]} for row in rows]
+    assert projected["registered_operands"]["groups"][0]["owner"] == "example.Tokens"
+    assert projected["other"] == context["other"]
+    assert context["registered_operands"] == rows
+    assert len(json.dumps(projected)) < len(json.dumps(context)) / 3
+
+
+def test_populated_storage_cannot_be_certified_after_destructive_mutation():
+    plan = compile_storage(ATOM, "list", storage_types([]), [2])
+    field = plan["field"]
+    with pytest.raises(ValueError, match="SOURCE_STORAGE_DESTRUCTIVE_WRITE_UNPROVEN"):
+        verify_storage_write(field + ".add(1); " + field + ".clear();", plan, "Owner")
+    with pytest.raises(ValueError, match="SOURCE_STORAGE_DESTRUCTIVE_WRITE_UNPROVEN"):
+        verify_storage_write(field + ".add(1); Owner." + field + ".remove(0);", plan, "Owner")

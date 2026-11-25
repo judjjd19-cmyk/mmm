@@ -422,6 +422,50 @@ def recover_materialized_source(atom, fields, choose, *, prior_plan=None):
     return plan
 
 
+def _compact_registered_context(context):
+    """Losslessly project large catalogues to indexed Java owner/member names.
+
+    The host retains full reference and content-hash identities in the
+    request digest and compiler input. Repeating an owner and source hash
+    for every member is transport overhead, not a new semantic operand.
+    """
+    projected = dict(context)
+
+    def groups(rows):
+        grouped = {}
+        scalars = []
+        for index, row in enumerate(rows):
+            if not isinstance(row, Mapping):
+                return None
+            slot = row.get("index", index)
+            if row.get("origin") == "new_unverified_game_design":
+                scalars.append({"index": slot, "type": row["type"],
+                                "origin": row["origin"]})
+                continue
+            if not all(isinstance(row.get(k), str) for k in
+                       ("owner", "name", "type", "ref", "source_hash")):
+                return None
+            grouped.setdefault((row["owner"], row["type"]), []).append(
+                {"index": slot, "name": row["name"]})
+        return {"groups": [{"owner": owner, "type": kind, "members": members}
+                           for (owner, kind), members in grouped.items()],
+                "scalar_options": scalars, "count": len(rows)}
+
+    for key in ("registered_operands", "operand_options"):
+        rows = projected.get(key)
+        if not isinstance(rows, list) or not rows:
+            continue
+        if all(isinstance(row, list) for row in rows):
+            pages = [groups(row) for row in rows]
+            if all(page is not None for page in pages):
+                projected[key] = {"indexed_slot_catalogues": pages}
+        elif all(isinstance(row, Mapping) for row in rows):
+            page = groups(rows)
+            if page is not None:
+                projected[key] = page
+    return projected
+
+
 def plan_source_producer(router, unit, prerequisites, *, symbols=None):
     """Plan each original atomic output before any Java declaration/body.
 
@@ -453,9 +497,19 @@ def plan_source_producer(router, unit, prerequisites, *, symbols=None):
             "existing_output_contracts": [_output_abi_summary(plan) for plan in plans],
             **context,
         }
+        # Bind the exact full host input BEFORE model-facing compaction.
         digest = hashlib.sha256(json.dumps(
             [payload, schema], ensure_ascii=False, sort_keys=True,
             separators=(",", ":")).encode()).hexdigest()[:20]
+        encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+        if len(encoded.encode("utf-8")) > 12288:
+            payload = _compact_registered_context(payload)
+            # The original source record remains complete in source_record.
+            # Avoid duplicating that same record in the atomic span.
+            if payload["source_atom"].get("record") == payload["source_record"]:
+                payload["source_atom"] = {k: v for k, v in payload["source_atom"].items()
+                                          if k != "record"}
+            encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
         result = router.generate_structured_data(
             "coder", [
                 {"role": "system", "content": (
@@ -466,8 +520,7 @@ def plan_source_producer(router, unit, prerequisites, *, symbols=None):
                     "Use source_required when no supported contract represents "
                     "the original source obligation. No Java source or invented types."
                 )},
-                {"role": "user", "content": json.dumps(
-                    payload, ensure_ascii=False, separators=(",", ":"))},
+                {"role": "user", "content": encoded},
             ], data_name="source_producer_abi_" + action + "_" + digest,
             parameters=schema)
         return _validate_native_arguments(result, schema)
@@ -608,6 +661,19 @@ def verify_storage_write(body, plan, owner):
             name = node.child_by_field_name("name")
             if name is not None and _text(raw, name) == field:
                 raise ValueError("SOURCE_STORAGE_FIELD_SHADOWED: " + field)
+        if node.type == "method_invocation":
+            receiver = node.child_by_field_name("object")
+            name = node.child_by_field_name("name")
+            # Clearing/removing from an allocated slot after a write must not
+            # be certified as a populated source. Native destructive update
+            # semantics need their own explicit state-transition contract.
+            if receiver is not None and name is not None:
+                receiver_text = _without_space(_text(raw, receiver))
+                if (receiver_text in {field, owner + "." + field}
+                        or receiver_text.startswith((field + ".", owner + "." + field + "."))):
+                    if _text(raw, name) in {"clear", "remove", "removeAll", "removeIf",
+                                            "retainAll", "replaceAll"}:
+                        raise ValueError("SOURCE_STORAGE_DESTRUCTIVE_WRITE_UNPROVEN: " + field)
         nodes.extend(node.named_children)
 
     # Conservative effect proof: a direct reachable write is enough for

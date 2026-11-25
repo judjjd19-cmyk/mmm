@@ -1508,11 +1508,19 @@ def compose_first_pass_java(
                         frame["prefix"], frame["suffix"])
                     return
                 if parts["host_storage_write"].get("registered_writes"):
-                    from .source_producer_abi import compile_registered_population, verify_storage_write
+                    from .source_producer_abi import (
+                        compile_registered_population, registered_population_candidates,
+                        verify_storage_write,
+                    )
+                    from .runtime_registry_projection import _fields
                     from .construction_source_repair import validate_generated_java_source
                     plan = parts["host_storage_write"]
+                    live_inputs = registered_population_candidates(plan, _fields(
+                        (construction_context or {}).get("host_verified_prerequisite_api") or ()))
+                    if live_inputs != plan["registered_inputs"]:
+                        raise ValueError("SOURCE_STORAGE_REGISTERED_INPUT_CATALOGUE_DRIFT")
                     statements = compile_registered_population(
-                        plan, plan["registered_inputs"], plan["registered_population"])
+                        plan, live_inputs, plan["registered_population"])
                     if statements != plan["registered_writes"]:
                         raise ValueError("SOURCE_STORAGE_REGISTERED_WRITE_DRIFT")
                     body = "\n".join(statements)
