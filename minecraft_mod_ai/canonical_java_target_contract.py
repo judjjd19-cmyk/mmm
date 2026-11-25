@@ -36,6 +36,8 @@ def _assert_source_presentation(source: str, bindings: Mapping[str, Any]) -> Non
     if not records or "MMM:HOST_26_SCREEN_SHELL" in source:
         raise ValueError("SOURCE_PRESENTATION_IMPLEMENTATION_REQUIRED")
     raw, root = _parse(source)
+    if root.has_error:
+        raise ValueError("SOURCE_PRESENTATION_JAVA_SYNTAX_INVALID")
     nodes = tuple(_walk_named(root))
     owner = bindings["source_presentation_entrypoint"].rsplit(".", 1)[-1]
     classes = defaultdict(list)
@@ -122,63 +124,20 @@ def _assert_source_presentation(source: str, bindings: Mapping[str, Any]) -> Non
     registered = []
     # Queue bodies, not entire classes. Only a constructed, registered UI
     # object's render lifecycle is admitted from a deferred client hook.
-    pending = [startup.child_by_field_name("body")] if startup is not None else []
+    pending = [(startup.child_by_field_name("body"), False)] if startup is not None else []
     visited = set()
     active_render_methods = {"render", "renderBackground", "extractRenderState",
                              "init", "tick", "onClose", "removed"}
 
-    def enqueue_class(name):
+    def enqueue_class(name, *, activated=False):
         cls = unique_class(name)
         if cls is None:
             return
         for member in cls.child_by_field_name("body").named_children:
             if (member.type == "constructor_declaration"
-                    or member.type == "method_declaration"
+                    or activated and member.type == "method_declaration"
                     and _name(member, raw) in active_render_methods):
-                pending.append(member.child_by_field_name("body"))
-
-    def enqueue_deferred(argument):
-        for node in reachable_nodes(argument):
-            if node.type == "lambda_expression":
-                pending.append(node.child_by_field_name("body"))
-            elif node.type == "method_reference":
-                names = [child.text.decode() for child in node.named_children]
-                if len(names) >= 2:
-                    if names[-1] == "new":
-                        enqueue_class(names[0])
-                    else:
-                        for method in local_methods(node, names[0], names[-1]):
-                            pending.append(method.child_by_field_name("body"))
-
-    while pending:
-        unit = pending.pop()
-        if unit is None or unit.id in visited:
-            continue
-        visited.add(unit.id)
-        for node in reachable_nodes(unit):
-            if node.type == "method_invocation":
-                name = _name(node, raw)
-                receiver = node.child_by_field_name("object")
-                receiver_text = receiver.text.decode() if receiver is not None else None
-                args = node.child_by_field_name("arguments")
-                arguments = args.named_children if args is not None else ()
-                called = local_methods(node, receiver_text, name, len(arguments))
-                reachable.append(node)
-                for method in called:
-                    pending.append(method.child_by_field_name("body"))
-                if (name in registrations and not called and receiver_text is not None
-                        and receiver_text != "this" and receiver_text not in classes):
-                    registered.append(node)
-                    for argument in arguments:
-                        enqueue_deferred(argument)
-            elif node.type == "object_creation_expression":
-                type_node = node.child_by_field_name("type")
-                if type_node is not None:
-                    enqueue_class(type_node.text.decode().rsplit(".", 1)[-1])
-    if not registered:
-        raise ValueError("SOURCE_PRESENTATION_CLIENT_HOOK_REQUIRED")
-    if not any(item["record_ref"].startswith("resources_and_ui.displayed_state[") for item in records):
-        return
+                pending.append((member.child_by_field_name("body"), False))
 
     def enclosing_callable(node):
         while node is not None:
@@ -285,9 +244,107 @@ def _assert_source_presentation(source: str, bindings: Mapping[str, Any]) -> Non
                 candidates = [value]
         return candidates
 
+    def activate_value(value, seen=frozenset()):
+        """Follow a published screen/factory value, not incidental allocations."""
+        if value is None or value.id in seen:
+            return
+        seen = seen | {value.id}
+        if value.type == "object_creation_expression":
+            type_node = value.child_by_field_name("type")
+            if type_node is not None:
+                enqueue_class(type_node.text.decode().rsplit(".", 1)[-1], activated=True)
+        elif value.type == "lambda_expression":
+            pending.append((value.child_by_field_name("body"), True))
+        elif value.type == "method_reference":
+            # The constructor token 'new' is anonymous in tree-sitter.
+            pieces = value.text.decode().split("::", 1)
+            if len(pieces) == 2:
+                receiver, method = (piece.strip() for piece in pieces)
+                if method == "new":
+                    enqueue_class(receiver.rsplit(".", 1)[-1], activated=True)
+                else:
+                    for target in local_methods(value, receiver, method):
+                        pending.append((target.child_by_field_name("body"), True))
+        elif value.type in {"identifier", "field_access"}:
+            for definition in reaching_values(value):
+                activate_value(definition, seen)
+        elif value.type == "method_invocation":
+            receiver = value.child_by_field_name("object")
+            args = value.child_by_field_name("arguments")
+            for target in local_methods(value, receiver.text.decode() if receiver else None,
+                                        _name(value, raw), len(args.named_children) if args else 0):
+                pending.append((target.child_by_field_name("body"), True))
+        elif value.type in {"parenthesized_expression", "cast_expression", "ternary_expression"}:
+            if value.type == "ternary_expression":
+                condition = value.child_by_field_name("condition")
+                literal = condition.text.decode().strip("() \\t\\r\\n") if condition else ""
+                if literal != "false":
+                    activate_value(value.child_by_field_name("consequence"), seen)
+                if literal != "true":
+                    activate_value(value.child_by_field_name("alternative"), seen)
+            else:
+                for child in value.named_children:
+                    activate_value(child, seen)
+
+    while pending:
+        unit, factory = pending.pop()
+        if unit is None or (unit.id, factory) in visited:
+            continue
+        visited.add((unit.id, factory))
+        if factory and unit.type != "block":
+            activate_value(unit)
+        for node in reachable_nodes(unit):
+            if factory and node.type == "return_statement":
+                for value in node.named_children:
+                    activate_value(value)
+            if node.type == "method_invocation":
+                name = _name(node, raw)
+                receiver = node.child_by_field_name("object")
+                receiver_text = receiver.text.decode() if receiver is not None else None
+                args = node.child_by_field_name("arguments")
+                arguments = args.named_children if args is not None else ()
+                called = local_methods(node, receiver_text, name, len(arguments))
+                reachable.append(node)
+                for method in called:
+                    pending.append((method.child_by_field_name("body"), False))
+                if (name in registrations and not called and receiver_text is not None
+                        and receiver_text != "this" and receiver_text not in classes):
+                    registered.append(node)
+                    for argument in arguments:
+                        activate_value(argument)
+            elif node.type == "object_creation_expression":
+                type_node = node.child_by_field_name("type")
+                if type_node is not None:
+                    # Its constructor executes, but render/tick do not until
+                    # the actual screen or factory escapes to the client hook.
+                    enqueue_class(type_node.text.decode().rsplit(".", 1)[-1])
+    if not registered:
+        raise ValueError("SOURCE_PRESENTATION_CLIENT_HOOK_REQUIRED")
+    if not any(item["record_ref"].startswith("resources_and_ui.displayed_state[") for item in records):
+        return
+
+    imports = {}
+    for item in root.named_children:
+        if item.type == "import_declaration":
+            match = re.fullmatch(r"import\s+([\w.$]+)\s*;", item.text.decode().strip())
+            if match:
+                name = match.group(1)
+                imports[name.rsplit(".", 1)[-1]] = name
+    jdk_value_owners = {"String", "Integer", "Long", "Double", "Float", "Boolean",
+                        "Byte", "Short", "Character", "Math", "StrictMath",
+                        "System", "Object", "StringBuilder", "StringBuffer"}
+
     def reads_value(node, seen=frozenset()):
         if node is None:
             return False
+        if node.type == "ternary_expression":
+            condition = node.child_by_field_name("condition")
+            literal = condition.text.decode().strip("() \t\r\n") if condition else ""
+            if literal == "true":
+                return reads_value(node.child_by_field_name("consequence"), seen)
+            if literal == "false":
+                return reads_value(node.child_by_field_name("alternative"), seen)
+            return any(reads_value(child, seen) for child in node.named_children)
         if node.type in {"identifier", "field_access"}:
             key = ("value", node.id)
             values = reaching_values(node)
@@ -310,6 +367,22 @@ def _assert_source_presentation(source: str, bindings: Mapping[str, Any]) -> Non
                 if method in {"hashCode", "random", "currentTimeMillis", "nanoTime",
                               "println", "print", "log", "debug"}:
                     return False
+                from .java_effect_receivers import receiver_base
+                base = receiver_base(receiver)
+                if base is not None:
+                    base_name = base.text.decode()
+                    resolved = imports.get(base_name, base_name)
+                    if (resolved.startswith(("java.", "javax."))
+                            or base_name in jdk_value_owners and base_name not in imports):
+                        return reads_value(arguments, seen)
+                    if base.type in {"object_creation_expression", "string_literal",
+                                     "array_creation_expression"}:
+                        return reads_value(arguments, seen)
+                    if base.type == "identifier":
+                        definitions = reaching_values(base)
+                        if definitions:
+                            return (all(reads_value(value, seen) for value in definitions)
+                                    or reads_value(arguments, seen))
                 return True
             called = local_methods(node, receiver_text, method,
                                    len(arguments.named_children) if arguments else 0)

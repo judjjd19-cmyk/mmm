@@ -552,3 +552,35 @@ def test_registry_binding_is_not_discharged_by_a_generic_backend():
     assert "resources_and_ui.registries" in fully_routed_source_platform_refs(plan, work)
     assert "resources_and_ui.registries" not in fully_routed_source_platform_refs(
         plan, tuple(row for row in work if row != registry_work[1]))
+
+
+def test_presentation_does_not_count_detached_screen_or_constant_library_calls():
+    from minecraft_mod_ai.canonical_java_target_contract import assert_canonical_java_target
+    spec = {"side": "CLIENT", "leaf_id": "minecraft/screen/registration",
+            "target_path": "src/client/java/test/ViewOwner.java", "bindings": {
+                "minecraft_version": "26.2", "source_presentation_entrypoint": "test.ViewOwner",
+                "source_platform_records_json": json.dumps([
+                    {"record_ref": "resources_and_ui.displayed_state[0]", "record": {"state": "value"}},
+                ])}}
+    source = """package test;
+public final class ViewOwner implements ClientModInitializer {
+    public void onInitializeClient() { UiRegistry.register(View::new); }
+    private static final class View extends Screen {
+        public void extractRenderState(GuiGraphicsExtractor graphics, int x, int y, float d) {
+            graphics.text(font, Component.literal("Value " + Snapshot.value()), 2, 2, -1, false);
+        }
+    }
+}
+"""
+    assert_canonical_java_target(source, spec)
+    for registration in (
+        "new View(); UiRegistry.register(() -> {});",
+        "UiRegistry.register(() -> { new View(); });",
+    ):
+        with pytest.raises(ValueError, match="SOURCE_PRESENTATION_LIVE_VALUE_REQUIRED"):
+            assert_canonical_java_target(source.replace("UiRegistry.register(View::new);", registration), spec)
+    for expression in ('Integer.parseInt("0")', 'java.lang.Math.abs(-2)',
+                       'new StringBuilder("fixed").length()', 'false ? Snapshot.value() : 0'):
+        with pytest.raises(ValueError, match="SOURCE_PRESENTATION_LIVE_VALUE_REQUIRED"):
+            assert_canonical_java_target(source.replace("Snapshot.value()", "(" + expression + ")"), spec)
+    assert_canonical_java_target(source.replace("Snapshot.value()", "Math.abs(Snapshot.value())"), spec)
