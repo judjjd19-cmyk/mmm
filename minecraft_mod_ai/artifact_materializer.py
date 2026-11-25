@@ -90,15 +90,18 @@ def materialize_whole_file(
     p = _resolve_path(target_path, base_dir)
     data = content.encode("utf-8") if isinstance(content, str) else content
 
-    before_sha: str | None = None
-    if p.is_file():
-        before_sha = _sha256(p.read_bytes())
+    from .project_write_lock import project_path_write_locks
+
+    root = Path(base_dir).resolve() if base_dir is not None else p.absolute().parent
+    relative = p.absolute().relative_to(root).as_posix()
+    with project_path_write_locks(root, (relative,)):
+        p = _resolve_path(target_path, base_dir)
+        before_sha = _sha256(p.read_bytes()) if p.is_file() else None
         if expected_sha256 is not None and before_sha != expected_sha256:
             raise MaterializeError(
                 f"SHA_MISMATCH: Target file {p} sha256 is {before_sha}, expected {expected_sha256}"
             )
-
-    _publish_bytes(p, data)
+        _publish_bytes(p, data)
     after_sha = _sha256(data)
 
     return MaterializeReceipt(
@@ -292,11 +295,29 @@ def materialize_job_output(
     *,
     base_dir: Path | None = None,
 ) -> MaterializeReceipt:
-    """Materialize rendered ArtifactJob output according to its target and anchor."""
-    target_file = job.target_path
-    if not target_file:
-        raise MaterializeError(f"JOB_NO_TARGET: Job {job.job_id} has no target_path")
+    """Fence ownership checks and publication within the same transaction."""
+    from .project_write_lock import project_path_write_locks
 
+    if not job.target_path:
+        raise MaterializeError(f"JOB_NO_TARGET: Job {job.job_id} has no target_path")
+    path = _resolve_path(job.target_path, base_dir).absolute()
+    root = Path(base_dir).resolve() if base_dir is not None else path.parent
+    relative = path.relative_to(root).as_posix()
+    lock_paths = [relative]
+    if base_dir is not None:
+        # Main resources and generated resources are alternate owners of the
+        # same packaged path. Fence both even when neither exists yet.
+        for origin, other in (("src/main/resources/", "src/main/generated/"),
+                              ("src/main/generated/", "src/main/resources/")):
+            if relative.startswith(origin):
+                lock_paths.append(other + relative[len(origin):])
+                break
+    with project_path_write_locks(root, lock_paths):
+        return _materialize_job_output_locked(job, rendered_content, base_dir=base_dir)
+
+
+def _materialize_job_output_locked(job, rendered_content, *, base_dir):
+    target_file = job.target_path
     operation = job.operation
     if operation and operation not in {"CREATE_FILE", "REPLACE_FILE", "JAVA_PATCH", "JSON_OBJECT_MERGE", "JSON_ARRAY_MERGE", "BINARY_WRITE"}:
         raise MaterializeError(f"JOB_OPERATION_UNSUPPORTED: {operation}")
@@ -566,9 +587,13 @@ def ensure_artifact_scaffolding(
             if init_idx != -1:
                 brace_idx = main_text.find("{", init_idx)
                 if brace_idx != -1:
+                    missing_calls = [
+                        call for call in ("ModBlocks.initialize();", "ModItems.initialize();")
+                        if call not in main_text
+                    ]
                     main_text = (
                         main_text[: brace_idx + 1]
-                        + "\n        ModBlocks.initialize();\n        ModItems.initialize();\n        /* MMM:init */"
+                        + "\n        " + "\n        ".join([*missing_calls, "/* MMM:init */"])
                         + main_text[brace_idx + 1 :]
                     )
                     dirty = True

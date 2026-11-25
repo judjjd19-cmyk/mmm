@@ -392,3 +392,57 @@ def test_parallel_json_array_merges_do_not_drop_independent_records(tmp_path: Pa
         f"example:item_{index}" for index in range(40)
     }
     assert all(row.status == "SUCCESS" for row in results)
+
+
+def test_missing_replace_target_does_not_recreate_with_stale_hash(tmp_path):
+    target = tmp_path / "missing.txt"
+    with pytest.raises(MaterializeError, match="SHA_MISMATCH"):
+        materialize_whole_file(target, "replacement", expected_sha256="0" * 64)
+    assert not target.exists()
+
+
+def test_parallel_replacements_cannot_both_claim_the_same_before_hash(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    target = tmp_path / "owned.txt"
+    initial = materialize_whole_file(target, "original", base_dir=tmp_path)
+    def write(value):
+        job = ArtifactJob(value, "test", "owner", "owned.txt",
+                          operation="REPLACE_FILE", expected_sha256=initial.after_sha256)
+        try:
+            return materialize_job_output(job, value, base_dir=tmp_path).status
+        except MaterializeError as exc:
+            assert "SHA_MISMATCH" in str(exc)
+            return "CONFLICT"
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        outcomes = list(workers.map(write, ("first", "second")))
+    assert sorted(outcomes) == ["CONFLICT", "SUCCESS"]
+    assert target.read_text() in {"first", "second"}
+
+
+def test_parallel_alternate_resource_roots_have_one_owner(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    paths = ["src/main/resources/data/demo/recipe/a.json",
+             "src/main/generated/data/demo/recipe/a.json"]
+    def write(path):
+        job = ArtifactJob(path, "test", "owner", path, operation="CREATE_FILE")
+        try:
+            return materialize_job_output(job, "{}", base_dir=tmp_path).status
+        except MaterializeError as exc:
+            assert "RESOURCE_OWNERSHIP_CONFLICT" in str(exc)
+            return "CONFLICT"
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        outcomes = list(workers.map(write, paths))
+    assert sorted(outcomes) == ["CONFLICT", "SUCCESS"]
+    assert sum((tmp_path / path).is_file() for path in paths) == 1
+
+
+def test_scaffold_anchor_migration_preserves_existing_initializer_calls(tmp_path):
+    from minecraft_mod_ai.artifact_materializer import ensure_artifact_scaffolding
+    ensure_artifact_scaffolding(tmp_path, mod_id="demo", package_name="test.demo")
+    main = tmp_path / "src/main/java/test/demo/DemoMod.java"
+    main.write_text(main.read_text().replace("/* MMM:init */", ""))
+    ensure_artifact_scaffolding(tmp_path, mod_id="demo", package_name="test.demo")
+    result = main.read_text()
+    assert result.count("ModBlocks.initialize();") == 1
+    assert result.count("ModItems.initialize();") == 1
+    assert result.count("/* MMM:init */") == 1
