@@ -305,7 +305,8 @@ def verify_source_platform_source(source, spec, *, runtime_bindings=None, runtim
     if init_body is None:
         raise ValueError("SOURCE_PLATFORM_LIFECYCLE_REQUIRED")
     invoked = defaultdict(int)
-    for statement in init_body.named_children:
+    invocation_order = {}
+    for position, statement in enumerate(init_body.named_children):
         # An unconditional exit makes every following statement unreachable,
         # even when it is a syntactically correct helper invocation.
         if statement.type in {"return_statement", "throw_statement"}:
@@ -326,7 +327,9 @@ def verify_source_platform_source(source, spec, *, runtime_bindings=None, runtim
         arguments = node.child_by_field_name("arguments")
         if ((owner is None or _text(raw, owner) == "this")
                 and (arguments is None or not arguments.named_children)):
-            invoked[_name(node, raw)] += 1
+            called = _name(node, raw)
+            invoked[called] += 1
+            invocation_order.setdefault(called, position)
 
     from .source_runtime_reuse import connected_runtime_source_aliases
     reused = connected_runtime_source_aliases(raw, body, invoked)
@@ -340,7 +343,7 @@ def verify_source_platform_source(source, spec, *, runtime_bindings=None, runtim
     admitted_bodies = set()
     storage_outputs = []
     source_consumers = []
-    for source_index, unit in enumerate(required):
+    for unit in required:
         name = unit["name"]
         member = declarations.get(name, ())
         if len(member) != 1:
@@ -419,11 +422,13 @@ def verify_source_platform_source(source, spec, *, runtime_bindings=None, runtim
                 producers[0],
             )
             source_consumers.append({
-                "owner": expected_owner, "method": producers[0], "index": source_index,
+                "owner": expected_owner, "method": producers[0],
+                "index": invocation_order[name],
             })
             if storage is not None:
                 storage_outputs.append({
-                    "owner": expected_owner, "plan": storage, "index": source_index,
+                    "owner": expected_owner, "plan": storage,
+                    "index": invocation_order[name],
                 })
         if effect_body is None or not _executable_effect(
                 _text(raw, effect_body), source_connection=True):

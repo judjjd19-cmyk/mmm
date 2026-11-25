@@ -550,7 +550,13 @@ def verify_materialized_storage(raw, nested, atom, producer_node):
     """
     from .java_region_parser import _text, _name
     field, reader = storage_identity(atom)
+    # Keep the real Java class node distinct from storage-type regex matches.
+    if nested is None or nested.type != "class_declaration":
+        raise ValueError("SOURCE_STORAGE_OWNER_INVALID")
+    owner = _name(nested, raw)
     body = nested.child_by_field_name("body")
+    if not _IDENTIFIER.fullmatch(owner) or body is None:
+        raise ValueError("SOURCE_STORAGE_OWNER_INVALID")
     fields, readers = [], []
     for member in body.named_children:
         if member.type == "field_declaration":
@@ -568,10 +574,10 @@ def verify_materialized_storage(raw, nested, atom, producer_node):
     declared_type = _text(raw, declared.child_by_field_name("type"))
     normalized = _without_space(declared_type)
     match = re.fullmatch(r"(java\.util\.(?:List|Set|Map))<([^<>]+)>", normalized)
-    nested = re.fullmatch(r"java\.util\.Map<([^<>,]+),java\.util\.(List|Set)<([^<>,]+)>>", normalized)
-    if nested is not None:
-        mode = "map_" + nested[2].lower()
-        kinds = (nested[1], nested[3])
+    nested_type_match = re.fullmatch(r"java\.util\.Map<([^<>,]+),java\.util\.(List|Set)<([^<>,]+)>>", normalized)
+    if nested_type_match is not None:
+        mode = "map_" + nested_type_match[2].lower()
+        kinds = (nested_type_match[1], nested_type_match[3])
     elif match is not None:
         mode = {value[0]: key for key, value in _STORAGE.items()}[match[1]]
         kinds = tuple(match[2].split(","))
@@ -595,8 +601,14 @@ def verify_materialized_storage(raw, nested, atom, producer_node):
             or _without_space(_text(raw, getter_body))
                != _without_space("{ return " + reader_expression(plan) + "; }")):
         raise ValueError("SOURCE_STORAGE_OUTPUT_READER_DRIFT: " + field)
+    if (producer_node is None or producer_node.type != "method_declaration"
+            or producer_node.parent != body
+            or _name(producer_node, raw) != atom["method"]):
+        raise ValueError("SOURCE_STORAGE_PRODUCER_OWNER_MISMATCH: " + field)
     producer_body = producer_node.child_by_field_name("body")
-    verify_storage_write(_text(raw, producer_body)[1:-1], plan, _name(nested, raw))
+    if producer_body is None:
+        raise ValueError("SOURCE_STORAGE_PRODUCER_BODY_MISSING: " + field)
+    verify_storage_write(_text(raw, producer_body)[1:-1], plan, owner)
     return plan
 
 

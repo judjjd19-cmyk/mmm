@@ -143,7 +143,14 @@ def test_storage_planner_has_closed_choices_and_host_owned_names(monkeypatch):
     assert plan["registered_writes"] == [plan["field"] + ".add(example.Tokens.A);"]
 
 
-def test_storage_proof_rejects_detached_read_and_accepts_connected_later_effect():
+@pytest.mark.parametrize("mode,indices,write", [
+    ("list", [2], ".add(1);"),
+    ("set", [2], ".add(1);"),
+    ("map", [0, 2], '.put("key", 1);'),
+    ("map_list", [0, 2], '.computeIfAbsent("key", key -> new java.util.ArrayList<>()).add(1);'),
+    ("map_set", [0, 2], '.computeIfAbsent("key", key -> new java.util.LinkedHashSet<>()).add(1);'),
+])
+def test_storage_proof_rejects_detached_read_and_accepts_connected_later_effect(mode, indices, write):
     from minecraft_mod_ai.source_owned_producers import source_producer_owner
     records = [{"record_ref": "resources_and_ui.assets[0]",
         "record": {"kind": "data", "purpose": "Produce values; publish the result",
@@ -152,22 +159,24 @@ def test_storage_proof_rejects_detached_read_and_accepts_connected_later_effect(
     support = build_source_producer_units(units)[0]
     owner = source_producer_owner(records[0]["record_ref"], records[0]["record"])
     first, second = support["host_source_producer"]["atoms"]
-    plan = compile_storage(first, "list", storage_types([]), [2])
+    plan = compile_storage(first, mode, storage_types([]), indices)
     field, reader = plan["field"], plan["reader"]
     links = "\n".join(
         "private void " + u["name"] + "() { " + owner + "." +
         u["host_source_producer_link"]["method"] + "(); }" for u in units)
-    init = " ".join("this." + u["name"] + "();" for u in units)
+    calls = ["this." + u["name"] + "();" for u in units]
     spec = {"side": "COMMON", "bindings": {"request_feature_entrypoint": True,
         "class_name": "Generic", "source_platform_records_json": json.dumps(records)}}
-    def source(effect):
+    def source(effect, *, reversed_order=False, populate=True):
+        init = " ".join(reversed(calls) if reversed_order else calls)
+        producer_write = field + write if populate else ""
         return f"""
         public class Generic {{
             public void onInitialize() {{ {init} }}
             {links}
             private static class {owner} {{
                 private static final {plan["java_type"]} {field} = {plan["initializer"]};
-                private static void {first["method"]}() {{ {field}.add(1); }}
+                private static void {first["method"]}() {{ {producer_write} }}
                 public static {plan["java_type"]} {reader}() {{ return {reader_expression(plan)}; }}
                 private static void {second["method"]}() {{ {effect} }}
             }}
@@ -175,9 +184,13 @@ def test_storage_proof_rejects_detached_read_and_accepts_connected_later_effect(
         """
     with pytest.raises(ValueError, match="SOURCE_STORAGE_CONSUMER_UNCONNECTED"):
         verify_source_platform_source(source('ExternalSource.put("ignored", 1);'), spec)
-    proof = verify_source_platform_source(source('ExternalSource.put("values", ' +
-                                      owner + "." + reader + "());"), spec)
+    effect = 'ExternalSource.put("values", ' + owner + "." + reader + "());"
+    proof = verify_source_platform_source(source(effect), spec)
     assert len(proof["records"]) == 2 and proof["runtime_verified"] is False
+    with pytest.raises(ValueError, match="SOURCE_STORAGE_CONSUMER_UNCONNECTED"):
+        verify_source_platform_source(source(effect, reversed_order=True), spec)
+    with pytest.raises(ValueError, match="SOURCE_STORAGE_OUTPUT_NOT_WRITTEN"):
+        verify_source_platform_source(source(effect, populate=False), spec)
 
 
 def test_registered_population_uses_only_bound_refs_and_types():
