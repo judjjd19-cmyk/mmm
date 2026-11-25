@@ -834,7 +834,8 @@ def plan_source_producer(router, unit, prerequisites, *, symbols=None, recovery=
                 }}, {"storage": plan, "registered_operands": candidates,
                       "scalar_origin": "new_unverified_game_design"})["population"]
                 if mode == "typed_design_values":
-                    plan = plan_mixed_population(atom, plan, candidates, choose)
+                    plan = plan_mixed_population(atom, plan, candidates, choose,
+                                                 recovery=recovery_for(atom))
                 elif mode == "source_required":
                     if route is not None:
                         raise SourceDependencyFailure("SOURCE_STORAGE_POPULATION_UNRESOLVED",

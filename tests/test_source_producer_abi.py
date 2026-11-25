@@ -909,7 +909,7 @@ def test_grouped_source_declarations_follow_global_atom_order(monkeypatch):
         seen.append((atom["atomic_ref"], [plan["atomic_ref"] for _, plan in prior_outputs]))
         if atom["atomic_ref"] == b["atomic_ref"]:
             return {"methods": []}
-        plan = abi.compile_storage(atom, "list", ["java.lang.String"], [0])
+        plan = abi.compile_storage(atom, "list", abi.storage_types([]), [0])
         plan["consumer_atomic_ref"] = b["atomic_ref"]
         return {"methods": [abi.storage_reader(plan)]}
     monkeypatch.setattr(abi, "plan_source_producer", planner)
@@ -919,3 +919,17 @@ def test_grouped_source_declarations_follow_global_atom_order(monkeypatch):
                     (b["atomic_ref"], [a["atomic_ref"], c["atomic_ref"]])]
     assert len(declarations[owners[0]["name"]]["fields"]) == 1
     assert len(declarations[owners[1]["name"]]["fields"]) == 1
+
+
+def test_mixed_population_does_not_replace_registered_slot_with_authored_value():
+    from minecraft_mod_ai.source_producer_values import compile_mixed_population
+    from minecraft_mod_ai.source_producer_abi import registered_population_candidates
+    rows = [{"type": "example.Token", "ref": "materialized:example.Tokens#A",
+             "owner": "example.Tokens", "name": "A", "source_hash": "a" * 64}]
+    types = storage_types(rows)
+    plan = compile_storage(ATOM, "map", types, [types.index("java.lang.String"), types.index("example.Token")])
+    inputs = registered_population_candidates(plan, rows)
+    with pytest.raises(ValueError, match="SOURCE_MIXED_REGISTERED_SLOT_ORIGIN_DRIFT"):
+        compile_mixed_population(plan, inputs, [[
+            {"origin": "new_unverified_game_design", "value": "key"},
+            {"origin": "new_unverified_game_design", "value": "invented"}]])

@@ -53,7 +53,10 @@ def scalar_schema(kind):
 def compile_mixed_population(plan, candidates, entries):
     """Re-derive all Java writes from typed design values or exact registered refs."""
     from .source_producer_abi import _NESTED, _STORAGE
-    if len(candidates) != len(plan["types"]) or not 1 <= len(entries) <= 64:
+    if (len(candidates) != len(plan["types"]) or not 1 <= len(entries) <= 64
+            or not any(candidates) or all(candidates)
+            or any(not page and kind not in _SCALAR_TYPES
+                   for page, kind in zip(candidates, plan["types"], strict=True))):
         raise ValueError("SOURCE_MIXED_POPULATION_INVALID")
     seen = set()
     output = []
@@ -78,6 +81,8 @@ def compile_mixed_population(plan, candidates, entries):
                 args.append(row["owner"] + "." + row["name"])
                 identities.append(("registered", row["ref"]))
             elif operand.get("origin") == "new_unverified_game_design":
+                if candidates[slot]:
+                    raise ValueError("SOURCE_MIXED_REGISTERED_SLOT_ORIGIN_DRIFT")
                 expression = scalar_expression(kind, operand.get("value"))
                 args.append(expression)
                 identities.append(("design", kind, expression))
@@ -103,14 +108,14 @@ def mixed_population_supported(atom, plan, candidates):
     # separate explicit value-definition route owns wholly authored data.
     record = atom.get("record") or {}
     return (bool(record.get("source_requirement_id"))
-            and bool(atom.get("source_text"))
-            and any(candidates)
+            and bool(atom.get("responsibility") or atom.get("source_text"))
+            and any(candidates) and not all(candidates)
             and any(kind in _SCALAR_TYPES for kind in plan["types"])
             and all(bool(page) or kind in _SCALAR_TYPES
                     for kind, page in zip(plan["types"], candidates, strict=True)))
 
 
-def plan_mixed_population(atom, plan, candidates, choose):
+def plan_mixed_population(atom, plan, candidates, choose, *, recovery=None):
     """Perform bounded source-value authoring before Java body generation."""
     if not mixed_population_supported(atom, plan, candidates):
         return None
@@ -150,9 +155,79 @@ def plan_mixed_population(atom, plan, candidates, choose):
         return {name: operand["index"] if operand["origin"] == "registered" else operand["value"]
                 for name, operand in zip(slot_names, entry, strict=True)}
 
-    # Keep all actual indices/values in the host. Validate the cumulative
-    # collection at every page boundary; never publish an invalid prefix.
+    def operand(slot, value):
+        kind, page = plan["types"][slot], candidates[slot]
+        if page:
+            if type(value) is not int or not 0 <= value < len(page):
+                raise ValueError("SOURCE_MIXED_REGISTERED_INDEX_INVALID")
+            return {"origin": "registered", "index": value, "ref": page[value]["ref"]}
+        scalar_expression(kind, value)
+        return {"origin": "new_unverified_game_design", "value": value}
+
+    def slot_identity(slot, value):
+        return (value["index"] if candidates[slot]
+                else scalar_expression(plan["types"][slot], value["value"]))
+
+    def single_entry(rejected):
+        selected = []
+        nested = plan["kind"] in _NESTED
+        for slot, name in enumerate(slot_names):
+            # For a map, key identity is unique; for nested containers,
+            # the pair is unique. An already admitted key can be reused
+            # only when another distinct nested value remains available.
+            forbidden = []
+            if slot == 0 and not nested:
+                forbidden = [slot_identity(0, row[0]) for row in entries]
+            elif slot == 1 and nested:
+                forbidden = [slot_identity(1, row[1]) for row in entries
+                             if slot_identity(0, row[0]) == slot_identity(0, selected[0])]
+            page = candidates[slot]
+            kind = plan["types"][slot]
+            if page:
+                allowed = [index for index in range(len(page)) if index not in forbidden]
+                if not allowed:
+                    raise unresolved()
+                schema = {"value": {"type": "integer", "enum": [-1, *allowed]}}
+            elif kind == "java.lang.Boolean":
+                allowed = [value for value in (False, True)
+                           if scalar_expression(kind, value) not in forbidden]
+                if not allowed:
+                    raise unresolved()
+                schema = {"value": {"type": "boolean", "enum": allowed}}
+            else:
+                schema = {"value": scalar_schema(kind)}
+            for attempt in range(2):
+                answer = choose(atom, f"source_values_entry_{len(entries)}_slot_{slot}_{attempt}",
+                    schema, {"storage": plan, "entry_count": count,
+                             "entry_index": len(entries), "operand_index": slot,
+                             "operand_catalogues": _selection_catalogue(candidates),
+                             "accepted_entries": [compact_entry(row) for row in entries],
+                             "selected_operands": selected,
+                             "forbidden_operand_identities": forbidden,
+                             "page_recovery": rejected})["value"]
+                if page and answer == -1:
+                    raise unresolved()
+                try:
+                    item = operand(slot, answer)
+                    if slot_identity(slot, item) in forbidden:
+                        raise ValueError("SOURCE_MIXED_DUPLICATE_ENTRY")
+                except ValueError as exc:
+                    rejected = {"reason": str(exc), "value": answer}
+                    continue
+                selected.append(item)
+                break
+            else:
+                raise unresolved()
+        compile_mixed_population(plan, candidates, [*entries, selected])
+        return selected
+
+    # A rejected page is never published. Recovery changes the actual
+    # decoding frontier to individual operands and finite admissible domains.
+    scalar_recovery = recovery
     while len(entries) < count:
+        if scalar_recovery is not None:
+            entries.append(single_entry(scalar_recovery))
+            continue
         size = min(4, count - len(entries))
         schema = {"rows": {"type": "array", "minItems": size, "maxItems": size,
                            "items": {"type": "object", "properties": slot_schema,
@@ -165,7 +240,7 @@ def plan_mixed_population(atom, plan, candidates, choose):
                                 "new_unverified_game_design" for page in candidates], strict=True)),
         }
         rejected = None
-        for attempt in range(3):
+        for attempt in range(2):
             answer = choose(atom, f"source_values_page_{len(entries)}_{attempt}", schema,
                             {**payload, "rejected_page": rejected})["rows"]
             staged = []
@@ -175,18 +250,8 @@ def plan_mixed_population(atom, plan, candidates, choose):
                 for row in answer:
                     if not isinstance(row, Mapping) or set(row) != set(slot_names):
                         raise ValueError("SOURCE_MIXED_ENTRY_ARITY_INVALID")
-                    operands = []
-                    for name, kind, page in zip(slot_names, plan["types"], candidates, strict=True):
-                        value = row[name]
-                        if page:
-                            if type(value) is not int or not 0 <= value < len(page):
-                                raise ValueError("SOURCE_MIXED_REGISTERED_INDEX_INVALID")
-                            operands.append({"origin": "registered", "index": value,
-                                             "ref": page[value]["ref"]})
-                        else:
-                            scalar_expression(kind, value)
-                            operands.append({"origin": "new_unverified_game_design", "value": value})
-                    staged.append(operands)
+                    staged.append([operand(slot, row[name])
+                                   for slot, name in enumerate(slot_names)])
                 compile_mixed_population(plan, candidates, [*entries, *staged])
             except ValueError as exc:
                 rejected = {"reason": str(exc), "rows": answer}
@@ -194,7 +259,8 @@ def plan_mixed_population(atom, plan, candidates, choose):
             entries.extend(staged)
             break
         else:
-            raise unresolved()
+            scalar_recovery = {"reason": "mixed_page_selection_failed",
+                               "failed_page_start": len(entries), "rejected_page": rejected}
     result = dict(plan)
     result["mixed_inputs"] = candidates
     result["mixed_entries"] = entries
