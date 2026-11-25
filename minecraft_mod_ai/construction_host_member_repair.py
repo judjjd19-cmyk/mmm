@@ -122,7 +122,7 @@ def repair_compiler_member(router, source: str, diagnostic: str, *,
                            source_platform_side="COMMON",
                            owned_runtime_records="[]",
                            runtime_value_producer_plans=None,
-                           source_data_receipts=()) -> str:
+                           source_data_receipts=(), source_storage_plans=None) -> str:
     from .host_java_imports import host_add_verified_imports
 
     checked_constructor = _javac_constructor_repair(
@@ -161,6 +161,27 @@ def repair_compiler_member(router, source: str, diagnostic: str, *,
     # compiling successfully.
     from .java_region_parser import _text
     member_name = _text(raw, node.child_by_field_name("name"))
+    for entry in (source_storage_plans or {}).values():
+        plan = entry["plan"]
+        if member_name not in {plan["method"], plan["reader"]}:
+            continue
+        from .source_storage_evidence import storage_plan_writes
+        from .source_producer_abi import reader_expression
+        from .java_region_parser import class_body_token_identity, _name
+        if node.parent is None or node.parent.parent is None or (
+                _name(node.parent.parent, raw) != entry["owner"]):
+            raise ValueError("SOURCE_STORAGE_REPAIR_OWNER_DRIFT")
+        writes = (["return " + reader_expression(plan) + ";"] if member_name == plan["reader"]
+                  else storage_plan_writes(plan))
+        if writes is None:
+            break  # Native source body retains its independently checked repair route.
+        restored = frame["prefix"] + "\n".join(writes) + frame["suffix"]
+        if class_body_token_identity(restored) == class_body_token_identity(original):
+            raise ValueError("SOURCE_STORAGE_BACKEND_COMPILER_ERROR: " + member_name)
+        updated = (raw[:node.start_byte] + restored.encode("utf-8")
+                   + raw[node.end_byte:]).decode("utf-8")
+        return host_add_verified_imports(
+            updated, symbols=symbols, owner=owner, target_path=target_path)
     if member_name.startswith("linkSourceRecord"):
         return_type = node.child_by_field_name("type")
         if return_type is not None and _text(raw, return_type) != "void":
@@ -199,6 +220,26 @@ def repair_compiler_member(router, source: str, diagnostic: str, *,
                 updated, symbols=symbols, owner=owner, target_path=target_path)
         if matched:
             raise ValueError("SOURCE_DATA_REPAIR_RECEIPT_INVALID")
+        # If the actual nested producer exists, the link is host-owned and
+        # must call that exact method. It must never turn into model Java.
+        from .source_owned_producers import source_producer_owner, source_producer_method
+        from .java_region_parser import _name
+        expected_owner = source_producer_owner(
+            selected["source_platform_record_ref"], selected["source_platform_record"])
+        expected_method = source_producer_method(selected["source_platform_atomic"])
+        outer = node.parent
+        nested = [n for n in outer.named_children if n.type == "class_declaration"
+                  and _name(n, raw) == expected_owner] if outer is not None else []
+        if nested:
+            if len(nested) != 1:
+                raise ValueError("SOURCE_PLATFORM_PRODUCER_OWNER_DUPLICATED")
+            restored = frame["prefix"] + expected_owner + "." + expected_method + "();" + frame["suffix"]
+            if class_body_token_identity(restored) == class_body_token_identity(original):
+                raise ValueError("SOURCE_PLATFORM_LINK_BACKEND_COMPILER_ERROR: " + member_name)
+            updated = (raw[:node.start_byte] + restored.encode("utf-8")
+                       + raw[node.end_byte:]).decode("utf-8")
+            return host_add_verified_imports(
+                updated, symbols=symbols, owner=owner, target_path=target_path)
         # The first-pass author knows this helper is one exact source record;
         # compiler repair must preserve that identity and its verified owner
         # declarations rather than downgrading it to an arbitrary Java method.

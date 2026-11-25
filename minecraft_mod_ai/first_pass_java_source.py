@@ -1427,12 +1427,16 @@ def compose_first_pass_java(
     source_atoms_by_ref = {atom["atomic_ref"]: atom
                            for atom in source_producer_methods.values()}
     source_readers = []
+    source_storage_plans = {}
     for unit, parts in declarations:
         if not unit.get("host_source_producer"):
             continue
         for method in parts["methods"]:
             plan = method.get("host_storage_reader")
             if plan is not None:
+                if plan["atomic_ref"] in source_storage_plans:
+                    raise ValueError("SOURCE_STORAGE_MANIFEST_DUPLICATE_ATOM")
+                source_storage_plans[plan["atomic_ref"]] = {"owner": unit["name"], "plan": plan}
                 source_readers.append({
                     "owner": unit["name"], "name": method["name"],
                     "signature": declaration_header("method", method["name"], method),
@@ -1442,6 +1446,10 @@ def compose_first_pass_java(
                         "source_requirement_id"),
                     "java_type": plan["java_type"],
                 })
+
+    if host_mode and construction_context is not None:
+        construction_context.setdefault("incremental_state", {})[
+            "source_storage_plans"] = source_storage_plans
 
     finished: list[str] = []
     source_data_receipts: list[dict[str, Any]] = list(source_data_plans.values())

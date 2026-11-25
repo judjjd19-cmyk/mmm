@@ -224,9 +224,11 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                 # original runtime plan checkpoint before accepting source.
                 raw_runtime_bindings = platform_checkpoint.get("runtime_bindings_json", "{}")
                 saved_runtime_bindings = json.loads(raw_runtime_bindings)
+                saved_storage_plans = json.loads(platform_checkpoint.get("storage_plans_json", "{}"))
                 saved_platform = verify_source_platform_source(
                     saved["source"], spec, runtime_bindings=saved_runtime_bindings,
-                    runtime_plans=json.loads(_read_checkpoint(data_proof_path, identifier).get("plans_json", "{}")))
+                    runtime_plans=json.loads(_read_checkpoint(data_proof_path, identifier).get("plans_json", "{}")),
+                    storage_plans=saved_storage_plans)
                 if saved_platform is not None:
                     saved_platform["compilation_verified"] = True
                     previous = platform_checkpoint.get("proof_json")
@@ -299,6 +301,9 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                 from .source_runtime_reuse import save_runtime_reuse_evidence
                 save_runtime_reuse_evidence(root, spec["target_path"], saved["source"],
                                             saved_runtime_bindings, required_plans)
+                if saved_platform is not None:
+                    from .source_storage_evidence import save_source_storage_evidence
+                    save_source_storage_evidence(root, spec["target_path"], saved["source"], saved_storage_plans)
                 source_preflight_path.unlink(missing_ok=True)
                 return saved["source"]
 
@@ -586,7 +591,8 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                     platform_proof = verify_source_platform_source(
                         source, spec,
                         runtime_bindings=incremental_state.get("source_runtime_reuse_bindings", {}),
-                        runtime_plans=incremental_state.get("runtime_value_producer_plans", {}))
+                        runtime_plans=incremental_state.get("runtime_value_producer_plans", {}),
+                        storage_plans=incremental_state.get("source_storage_plans", {}))
                     if platform_proof is not None:
                         platform_proof["compilation_verified"] = True
                     # A compiler-valid edit may still delete a mandatory
@@ -653,6 +659,9 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                     mutation_receipts, ensure_ascii=False, sort_keys=True),
             })
         if platform_proof is not None:
+            from .source_storage_evidence import save_source_storage_evidence
+            storage_plans = incremental_state.get("source_storage_plans", {})
+            save_source_storage_evidence(root, spec["target_path"], source, storage_plans)
             from .source_runtime_reuse import save_runtime_reuse_evidence
             save_runtime_reuse_evidence(
                 root, spec["target_path"], source,
@@ -663,6 +672,8 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                 "runtime_bindings_json": json.dumps(
                     incremental_state.get("source_runtime_reuse_bindings", {}),
                     ensure_ascii=False, sort_keys=True),
+                "storage_plans_json": json.dumps(
+                    storage_plans, ensure_ascii=False, sort_keys=True),
             })
         # Every compiler-valid source, even one with no missing producer,
         # is paired with a hash-bound evidence receipt. No source can inherit
@@ -731,5 +742,7 @@ def _repair_context(spec, context, name, owner, prompt, state_access, behaviors,
                 "incremental_state", {}).get("runtime_value_producer_plans", {}),
             "source_data_receipts": context.get(
                 "incremental_state", {}).get("source_platform_data_receipts", ()),
+            "source_storage_plans": context.get(
+                "incremental_state", {}).get("source_storage_plans", {}),
             "source_platform_side": spec.get("side") or "COMMON",
             "attempt": attempt + 1}

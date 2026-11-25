@@ -243,7 +243,8 @@ def required_source_platform_units(spec, *, host_mode):
     )
 
 
-def verify_source_platform_source(source, spec, *, runtime_bindings=None, runtime_plans=None):
+def verify_source_platform_source(source, spec, *, runtime_bindings=None, runtime_plans=None,
+                                  storage_plans=None):
     """Verify exact assigned source-unit ownership against generated Java AST.
 
     This is source-level structural proof, NOT evidence of Minecraft runtime
@@ -345,6 +346,9 @@ def verify_source_platform_source(source, spec, *, runtime_bindings=None, runtim
     admitted_bodies = set()
     storage_outputs = []
     source_consumers = []
+    if storage_plans is not None and not isinstance(storage_plans, Mapping):
+        raise ValueError("SOURCE_STORAGE_MANIFEST_INVALID")
+    observed_storage = set()
     for unit in required:
         name = unit["name"]
         member = declarations.get(name, ())
@@ -376,6 +380,8 @@ def verify_source_platform_source(source, spec, *, runtime_bindings=None, runtim
         method_body = member[0].child_by_field_name("body")
         effect_body = method_body
         producer_owner = producer_method = None
+        storage_digest = None
+        storage = None
         # The new source-graph compiler builds a real typed producer before
         # linking it from the host lifecycle. The link alone is NOT an effect:
         # traverse its exact target, require the only unconditional statement
@@ -429,6 +435,12 @@ def verify_source_platform_source(source, spec, *, runtime_bindings=None, runtim
                 "requirement_id": unit["source_platform_record"].get("source_requirement_id"),
             })
             if storage is not None:
+                storage_ref = storage["atomic_ref"]
+                observed_storage.add(storage_ref)
+                if storage_plans is not None:
+                    from .source_storage_evidence import verify_storage_plan
+                    storage_digest = verify_storage_plan(
+                        raw, producers[0], storage, storage_plans.get(storage_ref), owner=expected_owner)
                 storage_outputs.append({
                     "owner": expected_owner, "plan": storage,
                     "index": invocation_order[name],
@@ -465,6 +477,8 @@ def verify_source_platform_source(source, spec, *, runtime_bindings=None, runtim
             "source_present": True,
             "lifecycle_called": True,
             "effect_structurally_present": True,
+            **({"storage_output": True} if storage is not None else {}),
+            **({"storage_plan_sha256": storage_digest} if storage_digest else {}),
             **({"materialized_data_verified": True,
                 "data_source_sha256": unit["source_platform_record"]["source_value_sha256"]}
                if name in verified_data_members else {}),
@@ -473,6 +487,8 @@ def verify_source_platform_source(source, spec, *, runtime_bindings=None, runtim
                 "producer_body_checked": True}
                if producer_owner is not None else {}),
         })
+    if storage_plans is not None and set(storage_plans) != observed_storage:
+        raise ValueError("SOURCE_STORAGE_MANIFEST_COVERAGE_DRIFT")
     from .source_producer_abi import verify_connected_storage_consumers
     verify_connected_storage_consumers(raw, root, storage_outputs, source_consumers)
     return {

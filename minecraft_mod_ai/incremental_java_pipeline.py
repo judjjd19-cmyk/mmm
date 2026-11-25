@@ -99,6 +99,10 @@ def candidate_data(source, diagnostic, state):
         if reuse is not None:
             result["source_runtime_reuse_bindings_json"] = json.dumps(
                 reuse, ensure_ascii=False, sort_keys=True)
+        storage_plans = state.get("source_storage_plans")
+        if storage_plans is not None:
+            result["source_storage_plans_json"] = json.dumps(
+                storage_plans, ensure_ascii=False, sort_keys=True)
         source_data = state.get("source_platform_data_receipts")
         if source_data is not None:
             result["source_platform_data_receipts_json"] = json.dumps(
@@ -111,7 +115,7 @@ def candidate_data(source, diagnostic, state):
 def load_candidate(pending, state, direct, *, source_owned_expected=False, spec=None):
     if not pending:
         return pending
-    if set(pending) - {"source", "diagnostic", "program_json", "engine", "runtime_value_manifest_json", "runtime_value_work_graph_json", "runtime_value_producer_plans_json", "source_platform_data_receipts_json", "runtime_producer_preflight_json", "derived_runtime_source_plans_json", "source_runtime_reuse_bindings_json"} or not {"source", "diagnostic"} <= set(pending):
+    if set(pending) - {"source", "diagnostic", "program_json", "engine", "runtime_value_manifest_json", "runtime_value_work_graph_json", "runtime_value_producer_plans_json", "source_platform_data_receipts_json", "runtime_producer_preflight_json", "derived_runtime_source_plans_json", "source_runtime_reuse_bindings_json", "source_storage_plans_json"} or not {"source", "diagnostic"} <= set(pending):
         raise ValueError("JAVA_HOST_CANDIDATE_INVALID")
     if "engine" in pending:
         if pending["engine"] != "host_members" or "program_json" in pending:
@@ -125,6 +129,24 @@ def load_candidate(pending, state, direct, *, source_owned_expected=False, spec=
             if not isinstance(reuse, dict):
                 raise ValueError("SOURCE_RUNTIME_REUSE_CANDIDATE_MANIFEST_INVALID")
             state["source_runtime_reuse_bindings"] = reuse
+        storage_json = pending.get("source_storage_plans_json")
+        if "__mmmSourceSlot" in pending["source"] and not isinstance(storage_json, str):
+            # A Java body without its original typed producer plan cannot be
+            # repaired as arbitrary source. Recreate the original work.
+            return {}
+        if storage_json is not None:
+            if not isinstance(storage_json, str):
+                raise ValueError("SOURCE_STORAGE_CANDIDATE_MANIFEST_INVALID")
+            storage = json.loads(storage_json)
+            if not isinstance(storage, dict):
+                raise ValueError("SOURCE_STORAGE_CANDIDATE_MANIFEST_INVALID")
+            from .source_storage_evidence import storage_plan_writes
+            for ref, entry in storage.items():
+                if (not isinstance(entry, dict) or not isinstance(entry.get("plan"), dict)
+                        or entry["plan"].get("atomic_ref") != ref):
+                    raise ValueError("SOURCE_STORAGE_CANDIDATE_MANIFEST_INVALID")
+                storage_plan_writes(entry["plan"])
+            state["source_storage_plans"] = storage
         source_data_json = pending.get("source_platform_data_receipts_json")
         if "__mmmSourceData" in pending["source"] and not isinstance(source_data_json, str):
             # A legacy checkpoint has Java bytes but no exact typed producer.
@@ -219,6 +241,7 @@ def load_candidate(pending, state, direct, *, source_owned_expected=False, spec=
                 "runtime_value_producer_plans",
                 "derived_runtime_source_plans",
                 "source_platform_data_receipts",
+                "source_storage_plans",
                 "source_runtime_reuse_bindings",
                 "runtime_producer_preflight",
             ):
@@ -236,6 +259,7 @@ def load_candidate(pending, state, direct, *, source_owned_expected=False, spec=
                     "runtime_value_producer_plans",
                     "derived_runtime_source_plans",
                     "source_platform_data_receipts",
+                "source_storage_plans",
                 "source_runtime_reuse_bindings",
                     "runtime_producer_preflight",
                 ):

@@ -672,3 +672,37 @@ def test_storage_access_graph_rejects_foreign_writes_and_early_reads():
         verify(f"{field}.clear();")
     with pytest.raises(ValueError, match="SOURCE_STORAGE_READ_BEFORE_PRODUCTION"):
         verify("", early=f"External.publish(Producer.{reader}());")
+
+
+def test_storage_evidence_reproves_exact_generated_population(tmp_path):
+    from minecraft_mod_ai.source_storage_evidence import (
+        storage_plan_writes, verify_storage_plan, save_source_storage_evidence,
+        read_source_storage_evidence,
+    )
+    from minecraft_mod_ai.source_producer_abi import registered_population_candidates, compile_registered_population
+    from minecraft_mod_ai.java_region_parser import _parse
+
+    rows = [{"type": "example.Token", "owner": "example.Tokens", "name": name,
+             "ref": "example.Tokens#" + name, "source_hash": "a" * 64}
+            for name in ("A", "B")]
+    actual = compile_storage(ATOM, "list", ["example.Token"], [0])
+    candidates = registered_population_candidates(actual, rows)
+    plan = {**actual, "registered_inputs": candidates, "registered_population": [[0]],
+            "registered_writes": compile_registered_population(actual, candidates, [[0]])}
+    entry = {"owner": "Producer", "plan": plan}
+    assert storage_plan_writes(plan) == plan["registered_writes"]
+    def check(body):
+        raw, root = _parse("class Producer { void work() {" + body + "} }")
+        method = root.named_children[0].child_by_field_name("body").named_children[0]
+        return verify_storage_plan(raw, method, actual, entry, owner="Producer")
+    assert len(check(plan["registered_writes"][0])) == 64
+    with pytest.raises(ValueError, match="MATERIALIZED_WRITE_DRIFT"):
+        check(plan["registered_writes"][0].replace("Tokens.A", "Tokens.B"))
+    with pytest.raises(ValueError, match="WRITE_DRIFT"):
+        storage_plan_writes({**plan, "registered_writes": ["forged"]})
+    plans = {ATOM["atomic_ref"]: entry}
+    path = "src/main/java/example/Producer.java"
+    save_source_storage_evidence(tmp_path, path, "original source", plans)
+    assert read_source_storage_evidence(tmp_path, path, "original source") == plans
+    with pytest.raises(ValueError, match="BINDING_MISMATCH"):
+        read_source_storage_evidence(tmp_path, path, "different source")

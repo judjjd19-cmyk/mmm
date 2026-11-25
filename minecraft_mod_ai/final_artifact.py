@@ -1132,6 +1132,15 @@ def build_authored_design_coverage_receipt(
                 # record ledger before accepting even a hash-valid Java artifact.
                 from .source_platform_member_units import verify_source_platform_source
                 platform_proof = verify_source_platform_source(source_text, specification)
+                if platform_proof:
+                    from .source_storage_evidence import (
+                        read_source_storage_evidence, storage_evidence_path,
+                    )
+                    if (any(row.get("storage_output") for row in platform_proof["records"])
+                            or storage_evidence_path(project_root, relative).exists()):
+                        storage_plans = read_source_storage_evidence(project_root, relative, source_text)
+                        verify_source_platform_source(source_text, specification,
+                                                       storage_plans=storage_plans)
                 if platform_proof and any(
                         row.get("typed_runtime_output_connected")
                         for row in platform_proof["records"]):
