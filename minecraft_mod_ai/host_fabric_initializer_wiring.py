@@ -129,21 +129,26 @@ def _already_called_by_loader(root: Path, entrypoints: dict, kind: str,
         can_use_short_name = imported or owner.rpartition(".")[0] == package
         raw, tree = _parse(source)
 
-        def member_calls(node):
-            if node.type == "method_invocation":
-                method_node = node.child_by_field_name("name")
-                receiver_node = node.child_by_field_name("object")
-                if method_node is not None and receiver_node is not None:
-                    actual_method = _text(raw, method_node)
-                    actual_owner = _text(raw, receiver_node)
-                    if (actual_method == method and
-                            (actual_owner == owner
-                             or (can_use_short_name and actual_owner == simple))):
-                        return True
-            return any(member_calls(child) for child in node.named_children)
+        from .java_region_parser import _name, _modifiers
+
+        def exact_call(node):
+            if node.type != "method_invocation":
+                return False
+            method_node = node.child_by_field_name("name")
+            receiver_node = node.child_by_field_name("object")
+            args = node.child_by_field_name("arguments")
+            if method_node is None or receiver_node is None or args is None or args.named_children:
+                return False
+            actual_owner = _text(raw, receiver_node)
+            return (_text(raw, method_node) == method
+                    and (actual_owner == owner or
+                         (can_use_short_name and actual_owner == simple)))
+
+        def nested_call(node):
+            return exact_call(node) or any(nested_call(child) for child in node.named_children)
 
         for node in tree.named_children:
-            if node.type != "class_declaration":
+            if node.type != "class_declaration" or _name(node, raw) != class_name:
                 continue
             body = node.child_by_field_name("body")
             if body is None:
@@ -151,12 +156,37 @@ def _already_called_by_loader(root: Path, entrypoints: dict, kind: str,
             for member in body.named_children:
                 if member.type != "method_declaration":
                     continue
-                name = member.child_by_field_name("name")
+                params = member.child_by_field_name("parameters")
                 method_body = member.child_by_field_name("body")
-                if (name is not None and method_body is not None
-                        and _text(raw, name) == (
+                if (method_body is None or params is None or params.named_children
+                        or "static" in _modifiers(member, raw)
+                        or _name(member, raw) != (
                             "onInitializeClient" if kind == "client" else "onInitialize"
-                        ) and member_calls(method_body)):
+                        )):
+                    continue
+                direct = 0
+                uncertain = False
+                for statement in method_body.named_children:
+                    if statement.type in {"return_statement", "throw_statement"}:
+                        break
+                    if statement.type == "if_statement":
+                        condition = statement.child_by_field_name("condition")
+                        if condition is not None and _text(raw, condition).strip("() \t\r\n") == "false":
+                            alternative = statement.child_by_field_name("alternative")
+                            if alternative is None:
+                                continue
+                    if (statement.type == "expression_statement"
+                            and len(statement.named_children) == 1
+                            and exact_call(statement.named_children[0])):
+                        direct += 1
+                    elif nested_call(statement):
+                        uncertain = True
+                if uncertain or direct > 1:
+                    # An uncertain existing occurrence cannot authorize a
+                    # second registration. Keep the source for explicit
+                    # repair rather than guessing whether the call runs.
+                    raise ValueError("FABRIC_INIT_REGISTRATION_CONTROL_FLOW_UNRESOLVED: " + owner)
+                if direct == 1:
                     return True
     return False
 
@@ -178,7 +208,10 @@ def wire_completed_fabric_java(
     with project_write_lock(root):
         if meta.is_symlink():
             raise ValueError("FABRIC_INIT_METADATA_SYMLINK")
-        data = json.loads(meta.read_text(encoding="utf-8"))
+        from .artifact_materializer import _resolve_path
+        _resolve_path(meta, root)
+        original_metadata = meta.read_bytes()
+        data = json.loads(original_metadata.decode("utf-8"))
         entrypoints = data.get("entrypoints")
         if not isinstance(entrypoints, dict):
             raise ValueError("FABRIC_INIT_METADATA_ENTRYPOINTS_INVALID")
@@ -250,6 +283,7 @@ def wire_completed_fabric_java(
                 if bootstrap_path.exists() and bootstrap_path.read_text(encoding="utf-8") != bootstrap_source:
                     raise ValueError("FABRIC_INIT_BOOTSTRAP_CONFLICT: " + bootstrap_owner)
                 mutations.append((bootstrap_kind, bootstrap_owner, bootstrap_source))
+        new_sources = {}
         for kind, owner, source in mutations:
             collection = entrypoints.setdefault(kind, [])
             if not isinstance(collection, list):
@@ -263,9 +297,14 @@ def wire_completed_fabric_java(
                 filename = owner.rsplit(".", 1)[-1] + ".java"
                 target = root / ("src/client/java" if kind == "client"
                                  else "src/main/java") / Path(*package.split(".")) / filename
-                target.parent.mkdir(parents=True, exist_ok=True)
-                if not target.exists():
-                    target.write_text(source, encoding="utf-8")
+                _resolve_path(target, root)
+                if target.exists():
+                    if not target.is_file() or target.read_text(encoding="utf-8") != source:
+                        raise ValueError("FABRIC_INIT_BOOTSTRAP_CONFLICT: " + owner)
+                else:
+                    previous = new_sources.setdefault(target, source)
+                    if previous != source:
+                        raise ValueError("FABRIC_INIT_BOOTSTRAP_CONFLICT: " + owner)
             if owner not in existing:
                 if source is not None and kind in {"main", "client"}:
                     # Keep the template's canonical main entrypoint first,
@@ -278,7 +317,59 @@ def wire_completed_fabric_java(
                     collection.insert(position, owner)
                 else:
                     collection.append(owner)
-        meta.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        # Validate and prepare the entire update before touching either
+        # Java or metadata. If publication fails after an atomic rename,
+        # roll back every staged path, including the manifest itself.
+        _publish_startup_transaction(
+            meta, original_metadata, new_sources,
+            (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8"),
+        )
         return {"status": "PASS", "wired": [
             {"entrypoint": kind, "owner": owner} for kind, owner, _ in mutations
         ]}
+
+
+def _publish_startup_transaction(meta, original_metadata, new_sources, updated_metadata):
+    from .artifact_materializer import _publish_bytes
+    from uuid import uuid4
+
+    staged = [(path, source.encode("utf-8")) for path, source in new_sources.items()]
+    original_mode = meta.stat().st_mode & 0o777
+    try:
+        for path, data in staged:
+            _publish_bytes(path, data)
+        if updated_metadata != original_metadata:
+            _publish_bytes(meta, updated_metadata)
+    except BaseException as error:
+        failures = []
+        # Restore the manifest first so it cannot reference a removed source.
+        try:
+            if meta.is_symlink() or not meta.is_file():
+                raise ValueError("metadata owner missing or redirected")
+            if meta.read_bytes() != original_metadata:
+                if meta.read_bytes() != updated_metadata:
+                    raise ValueError("unexpected metadata contents")
+                temporary = meta.with_name(f".{meta.name}.{uuid4().hex}.rollback")
+                try:
+                    temporary.write_bytes(original_metadata)
+                    temporary.chmod(original_mode)
+                    temporary.replace(meta)
+                finally:
+                    temporary.unlink(missing_ok=True)
+            if meta.read_bytes() != original_metadata:
+                raise ValueError("metadata rollback differs")
+        except BaseException as exc:
+            failures.append((str(meta), str(exc)))
+        for path, data in reversed(staged):
+            try:
+                if path.exists() or path.is_symlink():
+                    if path.is_symlink() or not path.is_file() or path.read_bytes() != data:
+                        raise ValueError("unexpected bootstrap contents")
+                    path.unlink()
+                if path.exists() or path.is_symlink():
+                    raise ValueError("bootstrap rollback differs")
+            except BaseException as exc:
+                failures.append((str(path), str(exc)))
+        if failures:
+            raise ValueError("FABRIC_INIT_ROLLBACK_UNCERTAIN: " + repr(failures)) from error
+        raise

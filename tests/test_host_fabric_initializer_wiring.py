@@ -324,3 +324,48 @@ def test_graph_receipt_rejects_symlinked_source_even_when_hash_matches(tmp_path)
         _wire_validated_java_startup(
             [job], [receipt], context={"project_root": str(tmp_path)}, base_dir=tmp_path,
         )
+
+
+def test_dead_branch_cannot_discharge_registry_startup(tmp_path):
+    registry, _, _ = _fixture(tmp_path)
+    _write(tmp_path, "src/main/java/proof/ExistingInitializer.java", """package proof;
+import net.fabricmc.api.ModInitializer;
+import proof.generated.Things;
+public final class ExistingInitializer implements ModInitializer {
+    @Override public void onInitialize() { if (false) Things.register(); }
+}""")
+    result = wire_completed_fabric_java(tmp_path, [(registry, "minecraft/entity/registry")])
+    assert any("MmmRegistryBootstrap" in item["owner"] for item in result["wired"])
+
+
+def test_uncertain_registration_does_not_create_duplicate_bootstrap(tmp_path):
+    registry, _, _ = _fixture(tmp_path)
+    _write(tmp_path, "src/main/java/proof/ExistingInitializer.java", """package proof;
+import net.fabricmc.api.ModInitializer;
+import proof.generated.Things;
+public final class ExistingInitializer implements ModInitializer {
+    @Override public void onInitialize() { if (Boolean.getBoolean("enable")) Things.register(); }
+}""")
+    metadata = tmp_path / "src/main/resources/fabric.mod.json"
+    before = metadata.read_bytes()
+    with pytest.raises(ValueError, match="FABRIC_INIT_REGISTRATION_CONTROL_FLOW_UNRESOLVED"):
+        wire_completed_fabric_java(tmp_path, [(registry, "minecraft/entity/registry")])
+    assert metadata.read_bytes() == before
+    assert not list(tmp_path.rglob("MmmRegistryBootstrap*.java"))
+
+
+def test_startup_publication_rolls_back_post_rename_failure(tmp_path, monkeypatch):
+    from minecraft_mod_ai import artifact_materializer
+    registry, _, _ = _fixture(tmp_path)
+    metadata = tmp_path / "src/main/resources/fabric.mod.json"
+    before = metadata.read_bytes()
+    real = artifact_materializer._publish_bytes
+    def fail_after(path, data):
+        real(path, data)
+        if path == metadata:
+            raise OSError("post rename failure")
+    monkeypatch.setattr(artifact_materializer, "_publish_bytes", fail_after)
+    with pytest.raises(OSError, match="post rename failure"):
+        wire_completed_fabric_java(tmp_path, [(registry, "minecraft/entity/registry")])
+    assert metadata.read_bytes() == before
+    assert not list(tmp_path.rglob("MmmRegistryBootstrap*.java"))

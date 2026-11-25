@@ -558,3 +558,29 @@ def test_checkpoint_index_cannot_be_redirected_via_symlink(tmp_path, monkeypatch
             base_dir=project, execute=execute,
         )
     assert called == []
+
+
+def test_checkpoint_fences_alternate_resource_roots_until_rollback_finishes(tmp_path):
+    from minecraft_mod_ai.artifact_job_checkpoint import _locked_artifact_targets
+    first_entered, second_entered, release = Event(), Event(), Event()
+    paths = ("src/main/resources/data/demo/recipe/a.json",
+             "src/main/generated/data/demo/recipe/a.json")
+    def first():
+        with _locked_artifact_targets(tmp_path, "first", paths[0]):
+            first_entered.set()
+            assert release.wait(timeout=3)
+    def second():
+        assert first_entered.wait(timeout=3)
+        with _locked_artifact_targets(tmp_path, "second", paths[1]):
+            second_entered.set()
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        a = workers.submit(first)
+        b = workers.submit(second)
+        try:
+            assert first_entered.wait(timeout=3)
+            assert not second_entered.wait(timeout=0.05)
+        finally:
+            release.set()
+        a.result(timeout=3)
+        b.result(timeout=3)
+    assert second_entered.is_set()

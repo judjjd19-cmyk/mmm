@@ -305,6 +305,14 @@ def _locked_artifact_targets(root, job_id, relative, sidecars=()):
     """
     job_lock, _target_lock = _locks_for(root, job_id, relative)
     owned = {relative}
+    # Alternate resource roots are one logical packaged owner. Hold both
+    # checkpoint locks for the complete transaction, including validation
+    # and rollback, not only for the final filesystem publication.
+    for origin, other in (("src/main/resources/", "src/main/generated/"),
+                          ("src/main/generated/", "src/main/resources/")):
+        if relative.startswith(origin):
+            owned.add(other + relative[len(origin):])
+            break
     for path in sidecars:
         if not path.is_relative_to(root):
             raise ValueError("ARTIFACT_TRANSACTION_SIDECAR_ESCAPE")
