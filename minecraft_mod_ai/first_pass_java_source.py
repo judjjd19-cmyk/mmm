@@ -1277,6 +1277,16 @@ def compose_first_pass_java(
         state["required_runtime_value_producers"] = normalize_runtime_value_manifest(
             manifest, behaviors)
         state["runtime_value_source_work_graph"] = deepcopy(source_work_graph)
+    source_declarations = {}
+    if dependency_graph is not None:
+        from .source_producer_abi import plan_source_producers
+        source_declarations = plan_source_producers(
+            router, source_support_units,
+            (construction_context or {}).get("host_verified_prerequisite_api") or (),
+            ordered_atoms=atom_catalogue, dependency_graph=dependency_graph,
+            symbols=(construction_context or {}).get("symbols") or {},
+            recovery=(construction_context or {}).get("source_generation_recovery"),
+            atom_api_catalogue=atom_api_catalogue)
     declarations: list[tuple[dict[str, Any], dict[str, Any]]] = []
     for index, unit in enumerate(units, 1):
         if host_mode:
@@ -1393,19 +1403,7 @@ def compose_first_pass_java(
                      "parameters": names, "throws": list(event_callback.get("throws") or []),
                      "annotations": []}
         elif host_mode and unit.get("host_source_producer"):
-            from .source_producer_abi import plan_source_producer
-            prior_outputs = [
-                (earlier["name"], method["host_storage_reader"])
-                for earlier, declared in declarations if earlier.get("host_source_producer")
-                for method in declared["methods"] if method.get("host_storage_reader")
-            ]
-            parts = plan_source_producer(
-                router, unit, (construction_context or {}).get(
-                    "host_verified_prerequisite_api") or (),
-                symbols=(construction_context or {}).get("symbols") or {},
-                recovery=(construction_context or {}).get("source_generation_recovery"),
-                prior_outputs=prior_outputs, source_obligations=atom_catalogue,
-                dependency_graph=dependency_graph, atom_api_catalogue=atom_api_catalogue)
+            parts = source_declarations[unit["name"]]
         else:
             member_schema = metadata_schema(kind, member_name)
             if host_mode and unit.get("host_handler_behavior"):

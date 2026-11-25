@@ -702,6 +702,19 @@ def plan_source_producer(router, unit, prerequisites, *, symbols=None, recovery=
             "downstream_source_obligations": later_obligations(atom),
             **context,
         }
+        if dependency_graph is not None:
+            route = dependency_graph[atom["atomic_ref"]]
+            target = route.get("consumer_atomic_ref")
+            if target is not None:
+                consumer = atom_by_ref[target]
+                payload["selected_consumer_contract"] = {
+                    "atomic_ref": target,
+                    "responsibility": consumer.get("responsibility", consumer["source_text"]),
+                    "record": consumer["record"],
+                    "inspected_native_operations": (
+                        (atom_api_catalogue or {}).get(target, {}).get("target_api", ())
+                    ),
+                }
         intent = recovery_for(atom)
         if intent is not None:
             payload["previous_source_failure"] = intent
@@ -845,6 +858,54 @@ def plan_source_producer(router, unit, prerequisites, *, symbols=None, recovery=
             method["host_storage_write"] = methods[method["name"]]
     parts["methods"].extend(storage_reader(plan) for plan in plans)
     return parts
+
+
+def plan_source_producers(router, units, prerequisites, *, ordered_atoms, dependency_graph,
+                          symbols=None, recovery=None, atom_api_catalogue=None):
+    """Materialize ABI plans in atom order, then assemble their owner types."""
+    from .source_owned_producers import bind_source_producer_declaration
+    owners = {}
+    for unit in units:
+        for atom in unit["host_source_producer"]["atoms"]:
+            ref = atom["atomic_ref"]
+            if ref in owners:
+                raise ValueError("SOURCE_PRODUCER_WORK_GRAPH_INVALID")
+            owners[ref] = unit
+    ordered_atoms = list(ordered_atoms)
+    if len(ordered_atoms) != len(owners) or {
+            atom["atomic_ref"] for atom in ordered_atoms} != set(owners):
+        raise ValueError("SOURCE_PRODUCER_WORK_GRAPH_INVALID")
+    plans = {unit["name"]: [] for unit in units}
+    prior_outputs = []
+    for atom in ordered_atoms:
+        unit = owners[atom["atomic_ref"]]
+        scoped = {**unit, "host_source_producer": {
+            **unit["host_source_producer"], "atoms": [atom],
+        }}
+        declared = plan_source_producer(
+            router, scoped, prerequisites, symbols=symbols, recovery=recovery,
+            prior_outputs=prior_outputs, source_obligations=ordered_atoms,
+            dependency_graph=dependency_graph, atom_api_catalogue=atom_api_catalogue)
+        outputs = [method["host_storage_reader"] for method in declared["methods"]
+                   if method.get("host_storage_reader")]
+        for plan in outputs:
+            plans[unit["name"]].append(plan)
+            prior_outputs.append((unit["name"], plan))
+    declarations = {}
+    for unit in units:
+        owned = plans[unit["name"]]
+        by_method = {plan["method"]: plan for plan in owned}
+        parts = bind_source_producer_declaration(unit, {
+            "visibility": "private", "static": True, "superclass": "",
+            "interfaces": [], "constructors": [],
+            "fields": [storage_field(plan) for plan in owned], "methods": [],
+        })
+        for method in parts["methods"]:
+            if method["name"] in by_method:
+                method["host_storage_write"] = by_method[method["name"]]
+        parts["methods"].extend(storage_reader(plan) for plan in owned)
+        declarations[unit["name"]] = parts
+    return declarations
 
 
 def project_owned_members(members, *, owner, signature, readers=(), storage=None):

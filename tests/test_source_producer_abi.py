@@ -876,3 +876,41 @@ def test_reachable_external_mutation_after_branch_remains_visible():
     assert _executable_effect(
         "for (var value : External.values()) { External.publish(value); }",
         source_connection=True)
+
+
+def test_grouped_source_declarations_follow_global_atom_order(monkeypatch):
+    from minecraft_mod_ai import source_producer_abi as abi
+    from minecraft_mod_ai.source_owned_producers import build_source_producer_units
+    from minecraft_mod_ai.source_platform_member_units import source_platform_units
+
+    units = source_platform_units([
+        {"record_ref": "resources_and_ui.assets[0]",
+         "record": {"purpose": "Prepare first; Publish both", "source_requirement_id": "r"}},
+        {"record_ref": "resources_and_ui.assets[1]",
+         "record": {"purpose": "Prepare second", "source_requirement_id": "r"}},
+    ], side="COMMON")
+    owners = build_source_producer_units(units)
+    a, b = owners[0]["host_source_producer"]["atoms"]
+    c, = owners[1]["host_source_producer"]["atoms"]
+    graph = {a["atomic_ref"]: {"mode": "list", "consumer_atomic_ref": b["atomic_ref"]},
+             c["atomic_ref"]: {"mode": "list", "consumer_atomic_ref": b["atomic_ref"]},
+             b["atomic_ref"]: {"mode": "native_operation"}}
+    ordered = abi.source_dependency_order([a, b, c], graph)
+    assert [row["atomic_ref"] for row in ordered] == [
+        a["atomic_ref"], c["atomic_ref"], b["atomic_ref"]]
+    seen = []
+    def planner(router, unit, prerequisites, *, prior_outputs, **kwargs):
+        atom, = unit["host_source_producer"]["atoms"]
+        seen.append((atom["atomic_ref"], [plan["atomic_ref"] for _, plan in prior_outputs]))
+        if atom["atomic_ref"] == b["atomic_ref"]:
+            return {"methods": []}
+        plan = abi.compile_storage(atom, "list", ["java.lang.String"], [0])
+        plan["consumer_atomic_ref"] = b["atomic_ref"]
+        return {"methods": [abi.storage_reader(plan)]}
+    monkeypatch.setattr(abi, "plan_source_producer", planner)
+    declarations = abi.plan_source_producers(None, owners, [], ordered_atoms=ordered,
+                                             dependency_graph=graph)
+    assert seen == [(a["atomic_ref"], []), (c["atomic_ref"], [a["atomic_ref"]]),
+                    (b["atomic_ref"], [a["atomic_ref"], c["atomic_ref"]])]
+    assert len(declarations[owners[0]["name"]]["fields"]) == 1
+    assert len(declarations[owners[1]["name"]]["fields"]) == 1
