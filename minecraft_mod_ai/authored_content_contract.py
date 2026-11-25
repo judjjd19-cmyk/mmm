@@ -476,9 +476,11 @@ def content_owned_refs(
             ):
                 raise ValueError(f"CONTENT_REQUIREMENT_SOURCE_MISMATCH: {ref}")
             rid = requirement.get("requirement_id")
-            if concern in {"assets", "displayed_state"}:
-                # Entity existence cannot prove a texture/model producer or a
-                # live display. Those require their own artifact or source job.
+            if concern in {"assets", "displayed_state", "data_resources"}:
+                # Entity existence cannot prove a texture/model producer, a
+                # live display, or the exact contents of a data resource.
+                # Data-resource ownership was already resolved per row above;
+                # never restore concern-wide coverage from one unrelated fact.
                 continue
             for entity in design.get("_content_entities", ()):
                 if not isinstance(entity, Mapping):

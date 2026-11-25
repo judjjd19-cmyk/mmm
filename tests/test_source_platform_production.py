@@ -513,3 +513,21 @@ def test_presentation_uses_actual_producer_paths_without_requiring_publication_p
     assert json.loads(bindings["content_dependency_paths_json"]) == expected
     assert not job.requires
     assert not any("AuthoredNetworkClient" in path for path in expected)
+
+
+def test_backend_availability_cannot_erase_code_owned_assets_or_live_display():
+    from minecraft_mod_ai.source_platform_work import source_platform_work
+    plan = _plan()
+    claims = {"platform_modules": [
+        {"module_id": "item_claim", "kind": "item",
+         "covers": ["resources_and_ui.assets"]},
+        {"module_id": "gui_claim", "kind": "gui",
+         "covers": ["resources_and_ui.displayed_state"]},
+    ]}
+    plan = replace(plan, typed_plan_ir=claims)
+    work = source_platform_work(
+        plan, host_target("26.2"),
+        deterministic_kinds=("item", "gui", "system-pack:gui-networking"))
+    assigned = {row.record_ref for row in work}
+    assert "resources_and_ui.assets[0]" in assigned
+    assert "resources_and_ui.displayed_state[0]" in assigned

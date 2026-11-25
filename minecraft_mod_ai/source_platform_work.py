@@ -118,12 +118,17 @@ def source_platform_work(plan, adapter, *, deterministic_kinds=None) -> tuple[So
         if concern == "data_resources":
             if len(proven_data) == len(rows[concern]):
                 continue
-        elif ref in covered or any(
+        elif concern == "registries" and (ref in covered or any(
             production_backend_is_supported(kinds, kind)
             and platform_coverable_refs(kind, (ref,))
             for kind in PLATFORM_KINDS
-        ):
+        )):
             continue
+        # Code-owned asset and live display records need an exact executable
+        # source job even if an item/GUI backend exists. A generic capability
+        # or concern-wide covers claim cannot discharge their original duty.
+        # Non-code assets remain assigned to independent resource producers
+        # by the existing asset feasibility gate, never to Java glue.
         for index, row in enumerate(rows[concern]):
             if concern == "data_resources" and index in proven_data:
                 continue
