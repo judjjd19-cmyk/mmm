@@ -194,6 +194,8 @@ class OwnerRPC:
                 self.process.stdin.write(wire + '\n')
                 self.process.stdin.flush()
                 response = self._responses.get(timeout=timeout)
+                if self._closed:
+                    raise OwnerRPCError("Owner process is closed")
                 if isinstance(response, Exception):
                     raise response
                 if response.get('id') != request_id:
@@ -259,7 +261,28 @@ class OwnerRPC:
             if self._closed:
                 return
             self._closed = True
-            self._retire_io()
+            # Wake a request waiting for a response immediately. Kill the
+            # child BEFORE closing stdin: an in-flight pipe write may own
+            # the stream lock while a non-reading child fills its buffer.
+            self._responses.put(OwnerRPCError("Owner process aborted"))
+            try:
+                if self.process.poll() is None:
+                    self._kill_and_wait()
+            finally:
+                # If a descendant inherited a pipe, closing its buffered
+                # stream while a reader is blocked can also hang retirement.
+                # Do not close streams whose reader still owns the lock.
+                self._reader.join(timeout=2)
+                self._errors.join(timeout=2)
+                for stream, reader in (
+                    (self.process.stdout, self._reader),
+                    (self.process.stderr, self._errors),
+                ):
+                    if stream is not None and not reader.is_alive():
+                        try:
+                            stream.close()
+                        except (OSError, ValueError):
+                            pass
 
     def close(self) -> None:
         with self._lock:

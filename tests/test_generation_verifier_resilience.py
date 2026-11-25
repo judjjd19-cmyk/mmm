@@ -271,3 +271,40 @@ def test_generation_verifier_watchdog_aborts_hung_owner(monkeypatch, tmp_path):
     assert result["diagnostics"][0]["code"] == "JDT_DIAGNOSTICS_UNAVAILABLE"
     assert "wall-clock deadline exceeded" in result["diagnostics"][0]["message"]
     assert not hasattr(runtime, "_mmm_generation_java_service")
+
+
+
+def test_generation_watchdog_is_bounded_even_when_abort_hangs(monkeypatch, tmp_path):
+    import threading
+    import time
+
+    from minecraft_mod_ai import generation_verifier_resilience as resilience
+
+    project, _ = _project(tmp_path)
+    release = threading.Event()
+    abort_entered = threading.Event()
+
+    class HangingAbort:
+        def diagnostics(self, *args, **kwargs):
+            release.wait()
+            return {"complete": True, "session_id": "old", "model_id": "old"}
+
+        def abort(self):
+            abort_entered.set()
+            release.wait()
+
+    monkeypatch.setattr(resilience, "host_jdt_startup_timeout_seconds", lambda: 0.05)
+    monkeypatch.setattr(resilience, "_watchdog_grace_seconds", lambda: 0.01)
+    runtime = SimpleNamespace(workspace_root=str(project))
+    try:
+        started = time.monotonic()
+        result = run_generation_verifier(
+            runtime, {"timeout_seconds": 0.02},
+            runtime_module=agent_tool_runtime, java_service_factory=HangingAbort,
+        )
+        assert time.monotonic() - started < 4.0
+        assert abort_entered.is_set()
+        assert result["status"] == "UNAVAILABLE"
+        assert not hasattr(runtime, "_mmm_generation_java_service")
+    finally:
+        release.set()

@@ -101,12 +101,20 @@ def _diagnostics_with_watchdog(
     thread.start()
     wall_clock_budget = float(timeout_seconds) + float(_watchdog_grace_seconds())
     if not completed.wait(wall_clock_budget):
+        # A hung abort implementation must not defeat the watchdog itself.
+        # The expired service is discarded by the caller; its late result
+        # never becomes verification evidence for this or a later request.
         abort = getattr(service, "abort", None)
         if callable(abort):
-            try:
-                abort()
-            except Exception:
-                pass
+            def abort_worker() -> None:
+                try:
+                    abort()
+                except Exception:
+                    pass
+
+            threading.Thread(
+                target=abort_worker, daemon=True, name="mmm-generation-jdt-abort"
+            ).start()
         completed.wait(2.0)
         raise _VerifierWatchdogTimeout(
             f"JDT diagnostics wall-clock deadline exceeded after {wall_clock_budget:.1f}s"

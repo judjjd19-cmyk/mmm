@@ -73,3 +73,40 @@ def test_rpc_malformed_response_fails_closed(tmp_path):
     server.write_text("import sys\nsys.stdin.readline()\nprint('{not json', flush=True)\nsys.stdin.read()\n")
     with OwnerRPC([sys.executable, '-u', str(server)]) as rpc, pytest.raises(OwnerRPCError, match='protocol|JSON'):
         rpc.request('build', {}, timeout=3)
+
+
+
+def test_abort_interrupts_owner_that_never_reads_stdin(tmp_path):
+    import threading
+    import time
+
+    from minecraft_mod_ai.owner_rpc import OwnerRPC, OwnerRPCError
+
+    server = tmp_path / "no_reader.py"
+    server.write_text("import time\ntime.sleep(60)\n")
+    rpc = OwnerRPC([sys.executable, "-u", str(server)])
+    failures = []
+
+    def request():
+        try:
+            rpc.request("build", {"large": "x" * (2 * 1024 * 1024)}, timeout=30)
+        except OwnerRPCError as exc:
+            failures.append(exc)
+
+    worker = threading.Thread(target=request, daemon=True)
+    worker.start()
+    try:
+        time.sleep(0.1)
+        aborter = threading.Thread(target=rpc.abort, daemon=True)
+        aborter.start()
+        aborter.join(timeout=8)
+        worker.join(timeout=8)
+        assert not aborter.is_alive()
+        assert not worker.is_alive()
+        assert failures
+        assert rpc.process.poll() is not None
+        with pytest.raises(OwnerRPCError, match="closed"):
+            rpc.request("build", {}, timeout=1)
+    finally:
+        if rpc.process.poll() is None:
+            rpc.process.kill()
