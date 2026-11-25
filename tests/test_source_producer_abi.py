@@ -586,3 +586,42 @@ def test_repeated_invalid_page_switches_to_decoder_constrained_operands(mode):
     assert len({tuple(row) if nested else row[0] for row in entries}) == 20
     assert len(page_calls) == 2
     assert len(scalar_calls) == 19 * arity
+
+
+def test_approved_recovery_changes_only_failed_atom_inference(monkeypatch):
+    import minecraft_mod_ai.runtime_registry_projection as projection
+    rows = [{"type": "example.Token", "ref": f"example.Tokens#T{i}",
+             "owner": "example.Tokens", "name": f"T{i}", "source_hash": "a" * 64}
+            for i in range(4)]
+    monkeypatch.setattr(projection, "_fields", lambda _: rows)
+    units = source_platform_units([{"record_ref": "resources_and_ui.assets[0]",
+        "record": {"kind": "data", "purpose": "Produce values; publish the result",
+                   "source_requirement_id": "r"}}], side="COMMON")
+    unit = build_source_producer_units(units)[0]
+    atom = unit["host_source_producer"]["atoms"][0]
+    failed = atom["atomic_ref"]
+    intent = {"code": "SOURCE_STORAGE_POPULATION_UNRESOLVED", "atomic_ref": failed}
+    scalar_calls = []
+    class Router:
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            payload = json.loads(messages[-1]["content"])
+            props = parameters["properties"]
+            if payload["source_atom"]["atomic_ref"] != failed:
+                assert "previous_source_failure" not in payload
+                return {"mode": "native_operation"}
+            assert payload["previous_source_failure"]["code"] == intent["code"]
+            if "mode" in props:
+                return {"mode": "source_required"}
+            if "shape" in props:
+                return {"shape": "list"}
+            if "operand" in props:
+                return {"operand": 0}
+            if "count" in props:
+                return {"count": 4}
+            assert "rows" not in props
+            scalar_calls.append(payload)
+            assert payload["page_recovery"]["reason"] == "approved_source_recovery"
+            return {"index": props["index"]["enum"][0]}
+    parts = plan_source_producer(Router(), unit, [], recovery=intent)
+    assert len(parts["methods"][0]["host_storage_write"]["registered_writes"]) == 4
+    assert len(scalar_calls) == 3

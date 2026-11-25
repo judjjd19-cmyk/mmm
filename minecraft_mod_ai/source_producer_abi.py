@@ -232,7 +232,8 @@ def _selection_catalogue(candidates):
     return result
 
 
-def _select_registered_entries(atom, plan, candidates, choose, count, *, initial=()):
+def _select_registered_entries(atom, plan, candidates, choose, count, *, initial=(),
+                               recovery=None):
     """Commit bounded pages of typed operand indices, not a Cartesian sweep.
 
     Keep exact selected indices on the host, validate each page as a
@@ -282,7 +283,9 @@ def _select_registered_entries(atom, plan, candidates, choose, count, *, initial
     # Small scalar work retains the original exact-selection contract.
     # Larger work gets at most four rows per atomic response, with a bounded
     # repair frontier. No single-call response needs to contain a whole table.
-    scalar_recovery = None
+    # A durable owner-bound recovery intent must actually change the
+    # inference frontier, not just the journal identity.
+    scalar_recovery = recovery
     while len(entries) < count:
         remaining = count - len(entries)
         if remaining == 1 or scalar_recovery is not None:
@@ -345,7 +348,7 @@ def _select_registered_entries(atom, plan, candidates, choose, count, *, initial
     return entries
 
 
-def recover_materialized_source(atom, fields, choose, *, prior_plan=None):
+def recover_materialized_source(atom, fields, choose, *, prior_plan=None, recovery=None):
     """Produce a new, operand-first source work order before Java consumers.
 
     The normal route chooses Java types before data. If that route cannot
@@ -423,7 +426,7 @@ def recover_materialized_source(atom, fields, choose, *, prior_plan=None):
     if count == 0:
         return None
     entries = _select_registered_entries(atom, plan, candidates, choose, count,
-                                         initial=(initial,))
+                                         initial=(initial,), recovery=recovery)
     plan["registered_population"] = [list(row) for row in entries]
     plan["registered_inputs"] = candidates
     plan["registered_writes"] = compile_registered_population(
@@ -482,7 +485,7 @@ def _compact_registered_context(context):
     return projected
 
 
-def plan_source_producer(router, unit, prerequisites, *, symbols=None):
+def plan_source_producer(router, unit, prerequisites, *, symbols=None, recovery=None):
     """Plan each original atomic output before any Java declaration/body.
 
     A model selects a concrete executable storage ABI or a native effect.
@@ -504,6 +507,16 @@ def plan_source_producer(router, unit, prerequisites, *, symbols=None):
         raise ValueError("SOURCE_STORAGE_TYPE_CATALOGUE_REQUIRES_DECOMPOSITION")
     plans = []
     methods = {}
+
+    def recovery_for(atom):
+        if (isinstance(recovery, Mapping)
+                and recovery.get("atomic_ref") == atom["atomic_ref"]
+                and recovery.get("code") in {"SOURCE_PRODUCER_ABI_UNRESOLVED",
+                                             "SOURCE_STORAGE_POPULATION_UNRESOLVED"}):
+            return {"reason": "approved_source_recovery", "code": recovery["code"],
+                    "atomic_ref": recovery["atomic_ref"]}
+        return None
+
     def choose(atom, action, props, context):
         schema = {"type": "object", "properties": props,
                   "required": list(props), "additionalProperties": False}
@@ -513,6 +526,9 @@ def plan_source_producer(router, unit, prerequisites, *, symbols=None):
             "existing_output_contracts": [_output_abi_summary(plan) for plan in plans],
             **context,
         }
+        intent = recovery_for(atom)
+        if intent is not None:
+            payload["previous_source_failure"] = intent
         # Bind the exact full host input BEFORE model-facing compaction.
         digest = hashlib.sha256(json.dumps(
             [payload, schema], ensure_ascii=False, sort_keys=True,
@@ -552,7 +568,8 @@ def plan_source_producer(router, unit, prerequisites, *, symbols=None):
                           **catalogue,
                       })["mode"]
         if mode == "source_required":
-            recovered = recover_materialized_source(atom, fields, choose)
+            recovered = recover_materialized_source(atom, fields, choose,
+                                                    recovery=recovery_for(atom))
             if recovered is None:
                 raise SourceDependencyFailure("SOURCE_PRODUCER_ABI_UNRESOLVED", atomic_ref=atom["atomic_ref"])
             plans.append(recovered)
@@ -579,7 +596,8 @@ def plan_source_producer(router, unit, prerequisites, *, symbols=None):
                 "type": "string", "enum": ["registered_values", "native_operation", "source_required"],
             }}, {"storage": plan, "registered_operands": candidates})["population"]
             if population == "source_required":
-                recovered = recover_materialized_source(atom, fields, choose, prior_plan=plan)
+                recovered = recover_materialized_source(atom, fields, choose, prior_plan=plan,
+                                                        recovery=recovery_for(atom))
                 if recovered is None:
                     raise SourceDependencyFailure("SOURCE_STORAGE_POPULATION_UNRESOLVED", atomic_ref=atom["atomic_ref"])
                 plans.append(recovered)
@@ -596,7 +614,8 @@ def plan_source_producer(router, unit, prerequisites, *, symbols=None):
                 if count == 0:
                     raise SourceDependencyFailure("SOURCE_STORAGE_POPULATION_UNRESOLVED",
                                                   atomic_ref=atom["atomic_ref"])
-                entries = _select_registered_entries(atom, plan, candidates, choose, count)
+                entries = _select_registered_entries(atom, plan, candidates, choose, count,
+                                                     recovery=recovery_for(atom))
                 plan["registered_population"] = entries
                 plan["registered_inputs"] = candidates
                 plan["registered_writes"] = compile_registered_population(plan, candidates, entries)
@@ -611,7 +630,8 @@ def plan_source_producer(router, unit, prerequisites, *, symbols=None):
                 if mode == "typed_design_values":
                     plan = plan_mixed_population(atom, plan, candidates, choose)
                 elif mode == "source_required":
-                    recovered = recover_materialized_source(atom, fields, choose, prior_plan=plan)
+                    recovered = recover_materialized_source(atom, fields, choose, prior_plan=plan,
+                                                        recovery=recovery_for(atom))
                     if recovered is None:
                         raise SourceDependencyFailure("SOURCE_STORAGE_POPULATION_UNRESOLVED", atomic_ref=atom["atomic_ref"])
                     plan = recovered

@@ -1364,7 +1364,8 @@ def compose_first_pass_java(
             parts = plan_source_producer(
                 router, unit, (construction_context or {}).get(
                     "host_verified_prerequisite_api") or (),
-                symbols=(construction_context or {}).get("symbols") or {})
+                symbols=(construction_context or {}).get("symbols") or {},
+                recovery=(construction_context or {}).get("source_generation_recovery"))
         else:
             member_schema = metadata_schema(kind, member_name)
             if host_mode and unit.get("host_handler_behavior"):
