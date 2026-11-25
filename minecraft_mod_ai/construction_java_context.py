@@ -316,6 +316,8 @@ def scoped_java_member_messages(
                 storage=frame.get("host_source_storage"))
             if frame.get("host_source_readers"):
                 task["source_reader_contracts"] = list(frame["host_source_readers"])
+            if frame.get("host_required_source_readers"):
+                task["required_source_reader_contracts"] = list(frame["host_required_source_readers"])
             if owner is not None:
                 task["source_platform_producer_owner"] = owner
             if frame.get("host_source_storage") is not None:

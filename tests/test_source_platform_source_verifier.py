@@ -307,3 +307,14 @@ def test_materialized_data_proof_recompiles_approved_value_and_reserved_members(
         with pytest.raises(ValueError, match="SOURCE_PLATFORM_DATA_MATERIALIZATION_UNVERIFIED"):
             verify_source_platform_source(changed, spec)
     assert verify_source_platform_source(source.replace("public void onInitialize()", "public  void onInitialize()"), spec)
+
+
+def test_structured_source_record_without_purpose_has_real_implementation_duty():
+    row = {"record_ref": "authority_and_network.synchronization[0]",
+           "record": {"state": "value", "recipients": ["Observer"],
+                      "trigger": "update", "source_requirement_id": "r"}}
+    atom = source_platform_units([row], side="COMMON")[0]["source_platform_atomic"]
+    assert atom["source_text"] == ""
+    assert atom["start"] == atom["end"] == 0
+    assert json.loads(atom["responsibility"]) == {
+        "state": "value", "recipients": ["Observer"], "trigger": "update"}

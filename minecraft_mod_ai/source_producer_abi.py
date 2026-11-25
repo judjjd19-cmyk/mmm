@@ -485,7 +485,7 @@ def _compact_registered_context(context):
     return projected
 
 
-def plan_source_dependency_graph(router, atoms, prerequisites, *, symbols=None):
+def plan_source_dependency_graph(router, atoms, prerequisites, *, symbols=None, recovery=None):
     """Choose the real effect endpoints before allocating any collection.
 
     A collection is permitted only when another exact, later obligation
@@ -506,6 +506,13 @@ def plan_source_dependency_graph(router, atoms, prerequisites, *, symbols=None):
         schema = {"type": "object", "properties": properties,
                   "required": list(properties), "additionalProperties": False}
         payload = {"source_atom": atom, **context}
+        if (isinstance(recovery, Mapping) and recovery.get("atomic_ref") == atom["atomic_ref"]
+                and recovery.get("code") in {"SOURCE_PRODUCER_ABI_UNRESOLVED",
+                                            "SOURCE_STORAGE_POPULATION_UNRESOLVED",
+                                            "SOURCE_STORAGE_CONSUMER_UNCONNECTED"}):
+            payload["previous_source_failure"] = {
+                "atomic_ref": atom["atomic_ref"], "code": recovery["code"],
+            }
         digest = hashlib.sha256(json.dumps([payload, schema], sort_keys=True,
             ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()[:20]
         row = router.generate_structured_data("coder", [
@@ -524,7 +531,8 @@ def plan_source_dependency_graph(router, atoms, prerequisites, *, symbols=None):
         atom = atoms[pos]
         req = atom["record"].get("source_requirement_id")
         candidates = [{"index": i, "atomic_ref": later["atomic_ref"],
-                       "source_text": later["source_text"]}
+                       "source_text": later["source_text"],
+                       "responsibility": later.get("responsibility", later["source_text"])}
                       for i, later in enumerate(atoms) if i > pos and req
                       and later["record"].get("source_requirement_id") == req
                       and planned[later["atomic_ref"]]["mode"] == "native_operation"]
@@ -535,7 +543,8 @@ def plan_source_dependency_graph(router, atoms, prerequisites, *, symbols=None):
         context = _compact_registered_context({
             "candidate_effect_consumers": candidates,
             "same_requirement_obligations": [
-                {"atomic_ref": row["atomic_ref"], "source_text": row["source_text"]}
+                {"atomic_ref": row["atomic_ref"], "source_text": row["source_text"],
+                 "responsibility": row.get("responsibility", row["source_text"])}
                 for row in atoms if req and row["record"].get("source_requirement_id") == req],
             "available_types": list(enumerate(storage_types(fields))),
             **catalogue,

@@ -190,6 +190,15 @@ def source_platform_units(encoded, *, side):
         for ordinal, (start, end) in enumerate(spans):
             fragment = original_purpose[start:end]
             responsibility = fragment.strip(" ,;\n")
+            if not responsibility:
+                # Some canonical records are structured contracts (e.g. a
+                # state/recipient/trigger tuple), not prose purpose fields.
+                # Keep their exact original record and zero-length prose span;
+                # the implementation task must still receive the actual duty.
+                responsibility = json.dumps(
+                    {key: value for key, value in record.items()
+                     if key != "source_requirement_id"},
+                    ensure_ascii=False, sort_keys=True, separators=(",", ":"))
             unit_id = hashlib.sha256((
                 canonical + ":" + str(start) + ":" + str(end)
             ).encode("utf-8")).hexdigest()[:20]

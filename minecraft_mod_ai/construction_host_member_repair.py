@@ -182,6 +182,75 @@ def repair_compiler_member(router, source: str, diagnostic: str, *,
                    + raw[node.end_byte:]).decode("utf-8")
         return host_add_verified_imports(
             updated, symbols=symbols, owner=owner, target_path=target_path)
+    if member_name.startswith("produceSourcePart"):
+        from .source_platform_member_units import source_platform_units, inspected_source_record_apis
+        from .source_owned_producers import source_producer_method, source_producer_owner
+        from .java_region_parser import _name
+        from .host_java_statement_author import author_java_callback_statements
+        from .source_producer_abi import verify_required_source_reads
+        units = source_platform_units(source_platform_records, side=source_platform_side)
+        matched = [unit for unit in units
+                   if source_producer_method(unit["source_platform_atomic"]) == member_name]
+        if len(matched) != 1:
+            raise ValueError("SOURCE_PLATFORM_REPAIR_RECORD_REQUIRED: " + member_name)
+        selected = matched[0]
+        atom = selected["source_platform_atomic"]
+        expected_owner = source_producer_owner(
+            selected["source_platform_record_ref"], selected["source_platform_record"])
+        if node.parent is None or node.parent.parent is None or (
+                _name(node.parent.parent, raw) != expected_owner):
+            raise ValueError("SOURCE_STORAGE_REPAIR_OWNER_DRIFT")
+        frame["host_single_source_record"] = atom["atomic_ref"]
+        frame["host_source_producer_owner"] = expected_owner
+        frame["host_verified_prerequisite_api"] = list(prerequisite_api)
+        native = inspected_source_record_apis(selected["source_platform_record"], symbols,
+                                             record_ref=selected["source_platform_record_ref"])
+        if native:
+            frame["host_inspected_source_api"] = native
+        members = []
+        required = []
+        for entry in (source_storage_plans or {}).values():
+            plan = entry["plan"]
+            if plan["method"] == member_name:
+                frame["host_source_storage"] = plan
+                members.append({"owner": expected_owner, "kind": "field",
+                                "name": plan["field"],
+                                "signature": "private static final " + plan["java_type"] + " " + plan["field"]})
+            if plan.get("consumer_atomic_ref") == atom["atomic_ref"]:
+                reader = {"owner": entry["owner"], "kind": "method",
+                          "name": plan["reader"], "field": plan["field"],
+                          "atomic_ref": plan["atomic_ref"],
+                          "signature": "public static " + plan["java_type"] + " " + plan["reader"] + "()"}
+                members.append(reader)
+                required.append(reader)
+        frame["host_source_readers"] = required
+        frame["host_required_source_readers"] = required
+        scoped = [{"role": "user", "content": json.dumps({
+            "target_path": target_path, "response_source_frame": frame,
+            "requirement": atom["responsibility"],
+            "source_platform_record": selected["source_platform_record"],
+            "source_platform_record_ref": atom["atomic_ref"],
+            "host_signature": original.split("{", 1)[0].strip(),
+            "declared_member_api": members,
+            "javac_diagnostic": focused_diagnostic,
+            "previous_implementation": original,
+            "inspected_target_api": api_evidence,
+            "materialized_prerequisite_api": list(prerequisite_api),
+        }, ensure_ascii=False, default=str)}]
+        revised = author_java_callback_statements(
+            router, scoped, data_name=f"repair_source_producer_{attempt}_{member_name}",
+            frame=frame, require_effect=True)
+        if revised == original:
+            raise ValueError("SOURCE_PLATFORM_REPAIR_NO_PROGRESS")
+        prefix, suffix = frame["prefix"], frame["suffix"]
+        if not revised.startswith(prefix) or not revised.endswith(suffix):
+            raise ValueError("JAVA_MEMBER_TRANSACTION_SOURCE_FRAME_INVALID")
+        verify_required_source_reads(revised[len(prefix):len(revised)-len(suffix)] if suffix
+                                     else revised[len(prefix):], frame)
+        updated = (raw[:node.start_byte] + revised.encode("utf-8")
+                   + raw[node.end_byte:]).decode("utf-8")
+        return host_add_verified_imports(
+            updated, symbols=symbols, owner=owner, target_path=target_path)
     if member_name.startswith("linkSourceRecord"):
         return_type = node.child_by_field_name("type")
         if return_type is not None and _text(raw, return_type) != "void":

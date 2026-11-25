@@ -1257,7 +1257,8 @@ def compose_first_pass_java(
         dependency_graph = plan_source_dependency_graph(
             router, atom_catalogue, (construction_context or {}).get(
                 "host_verified_prerequisite_api") or (),
-            symbols=(construction_context or {}).get("symbols") or {})
+            symbols=(construction_context or {}).get("symbols") or {},
+            recovery=(construction_context or {}).get("source_generation_recovery"))
     declarations: list[tuple[dict[str, Any], dict[str, Any]]] = []
     for index, unit in enumerate(units, 1):
         if host_mode:

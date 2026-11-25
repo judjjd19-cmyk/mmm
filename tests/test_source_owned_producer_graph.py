@@ -189,7 +189,8 @@ def test_first_pass_emits_checked_producer_owner_before_lifecycle_links(tmp_path
 
         def generate_structured_data(self, role, messages, *, data_name, parameters):
             self.actions.append(data_name)
-            if data_name.startswith("source_producer_abi_mode_"):
+            if data_name.startswith("source_dependency_mode_"):
+                assert "native_operation" in parameters["properties"]["mode"]["enum"]
                 return {"mode": "native_operation"}
             if "_statement_" in data_name:
                 match = re.search(r"_method_(\d+)_statement_(\d+)_try_", data_name)
