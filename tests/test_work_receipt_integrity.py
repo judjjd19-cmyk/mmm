@@ -178,3 +178,31 @@ def test_receipt_compatibility_install_does_not_rebind_production_methods():
     original = work_graph.DurableWorkLedger.succeed
     install(work_graph)
     assert work_graph.DurableWorkLedger.succeed is original
+
+
+def test_fresh_work_evidence_invalidates_dependent_success(tmp_path):
+    from minecraft_mod_ai.complete_orchestrator import CompleteProductionOrchestrator
+
+    ledger = _ledger(tmp_path)
+    mark = CompleteProductionOrchestrator._succeed_work_node
+    mark(ledger, "a", {"value": "first"})
+    mark(ledger, "b", {"value": "dependent"})
+    mark(ledger, "a", {"value": "first"})
+    assert ledger.cached_receipt("b") == {"value": "dependent"}
+    mark(ledger, "a", {"value": "replacement"})
+    assert ledger.cached_receipt("a") == {"value": "replacement"}
+    assert ledger.task("b")["state"] == WorkState.PENDING.value
+    assert ledger.cached_receipt("b") is None
+
+
+def test_fresh_missing_evidence_revokes_previous_success(tmp_path):
+    from minecraft_mod_ai.complete_orchestrator import CompleteProductionOrchestrator
+
+    ledger = _ledger(tmp_path)
+    mark = CompleteProductionOrchestrator._succeed_work_node
+    mark(ledger, "a", {"value": "first"})
+    mark(ledger, "b", {"value": "dependent"})
+    CompleteProductionOrchestrator._require_work_node_input(ledger, "a", "missing")
+    assert ledger.task("a")["state"] == WorkState.INPUT_REQUIRED.value
+    assert ledger.cached_receipt("a") is None
+    assert ledger.task("b")["state"] == WorkState.PENDING.value

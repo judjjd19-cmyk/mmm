@@ -1314,7 +1314,7 @@ class CompleteProductionOrchestrator:
             )
         else:
             unresolved.append('runtime:verification-incomplete')
-            ledger.fail('runtime-playtest', 'Runtime, interaction, and visual evidence are still required.', input_required=True)
+            self._require_work_node_input(ledger, 'runtime-playtest', 'Runtime, interaction, and visual evidence are still required.')
         self._persist_work_evidence(project_root, ledger, work_plan)
         quality_report = self._evaluate_quality(approved=approved, run_root=run_root, project_root=project_root, source_validation=source_report, build_report=build, jar_validation=jar_validation, module_receipts=module_receipts, asset_receipt=asset_receipt, blockbench_receipts=blockbench_receipts, runtime_receipt=runtime_receipt, playtest_receipt=playtest_receipt, visual_receipt=visual_receipt)
         # An authored v1 proposal does not carry the v2 quality contract.
@@ -1775,10 +1775,8 @@ class CompleteProductionOrchestrator:
                 },
             )
         else:
-            ledger.fail(
-                'package-release',
-                'Release quality evidence is incomplete.',
-                input_required=True,
+            self._require_work_node_input(
+                ledger, 'package-release', 'Release quality evidence is incomplete.'
             )
         self._persist_work_evidence(project_root, ledger, work_plan)
         return CompletePipelineResult(schema_version='mmm/complete-pipeline-result-v3', status='VERIFIED' if release_ready else 'BUILT_WITH_UNRESOLVED_GATES', project_root=str(project_root), release_zip=release_zip, jar_path=str(jar_path), complete_proposal_hash=approved.calculate_hash(), source_validation=source_report, build_report=build, jar_validation=jar_validation, module_receipts=tuple(module_receipts), asset_receipt=asset_receipt, blockbench_receipts=tuple(blockbench_receipts), runtime_receipt=runtime_receipt, playtest_receipt=playtest_receipt, visual_receipt=visual_receipt, distribution_receipt=distribution_receipt, unresolved_gates=tuple(sorted(set(unresolved))), release_ready=release_ready, work_graph_hash=work_plan.graph_hash, work_ledger_path=str(ledger.path), run_resumed=run_resumed, quality_report=quality_report, build_bundle_zip=build_bundle_zip)
@@ -1871,7 +1869,7 @@ class CompleteProductionOrchestrator:
             if allow_success and dimension.get('status') == 'PASS':
                 self._succeed_work_node(ledger, node_id, {'schema_version': 'mmm/quality-work-node-receipt-v1', 'status': 'PASS', 'dimension_id': dimension_id, 'receipt_id': dimension.get('receipt_id', ''), 'receipt_sha256': dimension.get('receipt_sha256', '')})
             else:
-                ledger.fail(node_id, str(dimension.get('reason') or 'Quality evidence is missing.'), input_required=True)
+                self._require_work_node_input(ledger, node_id, str(dimension.get('reason') or 'Quality evidence is missing.'))
 
     def _execute_generation_work(self, *, approved: CompleteProposal, ordered: list[ProductionModule], work_plan: WorkGraphPlan, ledger: DurableWorkLedger, project_root: Path, run_root: Path, options: CompleteExecutionOptions, router: ModelRouter | None) -> dict[str, Any]:
         """Execute durable generation nodes with capacity-owned, event-driven lanes."""
@@ -3573,12 +3571,31 @@ class CompleteProductionOrchestrator:
         ledger.raise_if_cancelled()
         current = ledger.task(node_id)
         state = str(current['state'])
+        from .verifier_receipt_truth_contract import _decorate_receipt
+
+        # A fresh checkpoint can produce different evidence for the same plan.
+        # Validate the replacement first, then invalidate dependent results;
+        # a previously succeeded work node is not a perpetual success flag.
+        verified = _decorate_receipt(current, receipt)
         if state == 'succeeded':
-            return
+            if current.get('receipt') == verified:
+                return
+            ledger.invalidate(node_id)
+            state = 'pending'
         if state in {'failed', 'input_required', 'cancelled'}:
             ledger.retry(node_id)
         ledger.begin(node_id, worker_id='complete-orchestrator')
-        ledger.succeed(node_id, receipt)
+        ledger.succeed(node_id, verified)
+
+    @staticmethod
+    def _require_work_node_input(ledger: DurableWorkLedger, node_id: str, reason: str) -> None:
+        ledger.raise_if_cancelled()
+        state = ledger.task(node_id)['state']
+        if state == 'succeeded':
+            ledger.invalidate(node_id)
+        elif state in {'failed', 'cancelled'}:
+            ledger.retry(node_id)
+        ledger.fail(node_id, reason, input_required=True)
 
     @staticmethod
     def _persist_work_evidence(project_root: Path, ledger: DurableWorkLedger, plan: WorkGraphPlan) -> None:
