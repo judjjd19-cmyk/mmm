@@ -1411,6 +1411,21 @@ def compose_first_pass_java(
     for unit, parts in declarations:
         index_declaration(unit["kind"], unit["name"], parts, class_name)
 
+    source_order = {u["source_platform_atomic"]["atomic_ref"]: i
+                    for i, u in enumerate(source_units)}
+    source_readers = []
+    for unit, parts in declarations:
+        if not unit.get("host_source_producer"):
+            continue
+        for method in parts["methods"]:
+            plan = method.get("host_storage_reader")
+            if plan is not None:
+                source_readers.append({
+                    "owner": unit["name"], "name": method["name"],
+                    "signature": declaration_header("method", method["name"], method),
+                    "atomic_ref": plan["atomic_ref"],
+                })
+
     finished: list[str] = []
     source_data_receipts: list[dict[str, Any]] = list(source_data_plans.values())
     def implement(kind, name, parts, *, owner, action, purpose):
@@ -1467,6 +1482,10 @@ def compose_first_pass_java(
             frame["host_single_source_record"] = producer_atom["atomic_ref"]
             frame["host_source_record_payload"] = dict(producer_atom["record"])
             frame["host_source_producer_owner"] = owner
+            frame["host_source_readers"] = [
+                reader for reader in source_readers
+                if source_order[reader["atomic_ref"]] < source_order[producer_atom["atomic_ref"]]
+            ]
             if parts.get("host_storage_write"):
                 frame["host_source_storage"] = parts["host_storage_write"]
                 if parts["host_storage_write"].get("registered_writes"):

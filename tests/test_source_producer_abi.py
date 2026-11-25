@@ -229,3 +229,47 @@ def test_unresolved_operation_is_not_replaced_with_an_unproven_producer():
             return {"mode": "source_required"}
     with pytest.raises(ValueError, match="SOURCE_PRODUCER_ABI_UNRESOLVED"):
         plan_source_producer(Router(), unit, [], symbols={})
+
+
+@pytest.mark.parametrize("mode,inner,operation", [
+    ("map_list", "List", "ArrayList"), ("map_set", "Set", "LinkedHashSet"),
+])
+def test_nested_storage_preserves_types_and_deep_snapshot(tmp_path, mode, inner, operation):
+    plan = compile_storage(ATOM, mode, storage_types([]), [0, 2])
+    assert plan["java_type"] == "java.util.Map<java.lang.String, java.util." + inner + "<java.lang.Integer>>"
+    field, reader = plan["field"], plan["reader"]
+    write = field + '.computeIfAbsent("key", key -> new java.util.' + operation + '<>()).add(1);'
+    verify_storage_write(write, plan, "Nested")
+    with pytest.raises(ValueError, match="OUTPUT_NOT_WRITTEN"):
+        verify_storage_write(field + '.computeIfAbsent("key", key -> new java.util.' + operation + '<>());', plan, "Nested")
+    if not shutil.which("javac") or not shutil.which("java"):
+        pytest.skip("requires JDK")
+    source = f"""
+    public class Nested {{
+        private static final {plan["java_type"]} {field} = {plan["initializer"]};
+        public static {plan["java_type"]} {reader}() {{ return {reader_expression(plan)}; }}
+        public static void main(String[] args) {{
+            {write}
+            var snapshot = {reader}();
+            {field}.get("key").add(2);
+            if (snapshot.get("key").size() != 1 || {reader}().get("key").size() != 2)
+                throw new AssertionError();
+            try {{ snapshot.get("key").clear(); throw new AssertionError(); }}
+            catch (UnsupportedOperationException expected) {{}}
+        }}
+    }}
+    """
+    path = tmp_path / "Nested.java"
+    path.write_text(source, encoding="utf-8")
+    subprocess.run(["javac", str(path)], check=True, capture_output=True, text=True)
+    subprocess.run(["java", "-cp", str(tmp_path), "Nested"], check=True, capture_output=True, text=True)
+
+
+def test_only_explicit_preceding_cross_owner_reader_is_visible():
+    members = [
+        {"owner": "Earlier", "kind": "method", "name": "readSourcePartA", "signature": "List readSourcePartA()"},
+        {"owner": "Later", "kind": "method", "name": "readSourcePartB", "signature": "List readSourcePartB()"},
+        {"owner": "Current", "kind": "method", "name": "run", "signature": "void run()"},
+    ]
+    assert project_owned_members(members, owner="Current", signature="void run()",
+                                 readers=[members[0]]) == [members[0], members[2]]
