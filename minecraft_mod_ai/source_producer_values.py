@@ -178,6 +178,23 @@ def plan_mixed_population(atom, plan, candidates, choose, *, recovery=None):
             forbidden = []
             if slot == 0 and not nested:
                 forbidden = [slot_identity(0, row[0]) for row in entries]
+            elif slot == 0 and nested:
+                # Do not select a key whose finite value domain has already
+                # been completely consumed. Otherwise the subsequent scalar
+                # slot is impossible even while other keys remain available.
+                finite_values = (
+                    len(candidates[1]) if candidates[1] else
+                    2 if plan["types"][1] == "java.lang.Boolean" else None
+                )
+                if finite_values is not None:
+                    by_key = {}
+                    for row in entries:
+                        by_key.setdefault(slot_identity(0, row[0]), set()).add(
+                            slot_identity(1, row[1]))
+                    forbidden = [
+                        key for key, values in by_key.items()
+                        if len(values) >= finite_values
+                    ]
             elif slot == 1 and nested:
                 forbidden = [slot_identity(1, row[1]) for row in entries
                              if slot_identity(0, row[0]) == slot_identity(0, selected[0])]

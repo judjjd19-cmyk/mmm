@@ -941,3 +941,38 @@ def test_mixed_population_does_not_replace_registered_slot_with_authored_value()
         compile_mixed_population(plan, inputs, [[
             {"origin": "new_unverified_game_design", "value": "key"},
             {"origin": "new_unverified_game_design", "value": "invented"}]])
+
+
+def test_mixed_nested_scalar_recovery_excludes_exhausted_keys():
+    from minecraft_mod_ai.source_producer_values import plan_mixed_population
+    from minecraft_mod_ai.source_producer_abi import registered_population_candidates
+    rows = [{"type": "example.Token", "ref": f"example.Tokens#{name}",
+             "owner": "example.Tokens", "name": name, "source_hash": "a" * 64}
+            for name in ("A", "B")]
+    atom = {**ATOM, "source_text": "Associate distinct flags",
+            "record": {"source_requirement_id": "r"}}
+    types = storage_types(rows)
+    plan = compile_storage(atom, "map_set", types,
+                           [types.index("example.Token"), types.index("java.lang.Boolean")])
+    candidates = registered_population_candidates(plan, rows)
+    def choose(atom, action, schema, payload):
+        if "count" in schema:
+            return {"count": 3}
+        assert "value" in schema
+        index, slot = payload["entry_index"], payload["operand_index"]
+        if slot == 0:
+            allowed = schema["value"]["enum"]
+            if index == 2:
+                assert allowed == [-1, 1]
+                assert payload["forbidden_operand_identities"] == [0]
+                return {"value": 1}
+            assert 0 in allowed
+            return {"value": 0}
+        allowed = schema["value"]["enum"]
+        value = index == 1
+        assert value in allowed
+        return {"value": value}
+    result = plan_mixed_population(atom, plan, candidates, choose,
+                                   recovery={"reason": "scalar recovery"})
+    assert [(entry[0]["index"], entry[1]["value"])
+            for entry in result["mixed_entries"]] == [(0, False), (0, True), (1, False)]
