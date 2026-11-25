@@ -372,7 +372,8 @@ def _assert_source_presentation(source: str, bindings: Mapping[str, Any]) -> Non
                 if base is not None:
                     base_name = base.text.decode()
                     resolved = imports.get(base_name, base_name)
-                    if (resolved.startswith(("java.", "javax."))
+                    if (receiver_text.startswith(("java.", "javax."))
+                            or resolved.startswith(("java.", "javax."))
                             or base_name in jdk_value_owners and base_name not in imports):
                         return reads_value(arguments, seen)
                     if base.type in {"object_creation_expression", "string_literal",

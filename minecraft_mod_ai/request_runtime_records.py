@@ -131,11 +131,20 @@ def generated_owner_source_context(project_root, spec, *, required_paths=()):
         raise ValueError("RUNTIME_OWNER_REQUIRED_SOURCE_LIST_INVALID")
     required = {checked_prerequisite_source_path(root, path)[0]
                 for path in (*source_required, *required_paths)}
+    target = spec.get("target_path")
+    target_portable = (checked_prerequisite_source_path(root, target)[0]
+                       if isinstance(target, str) and target else None)
+    common = str(spec.get("side") or "").upper() == "COMMON"
+    if target_portable is not None and target_portable in required:
+        raise ValueError("RUNTIME_OWNER_SOURCE_SELF_DEPENDENCY")
+    if common and any(path.startswith("src/client/java/") for path in required):
+        raise ValueError("RUNTIME_OWNER_COMMON_CLIENT_DEPENDENCY")
     readable = []
     seen = set()
     for relative in (*optional_paths, *source_required, *required_paths):
         portable, path = checked_prerequisite_source_path(root, relative)
-        if portable in seen:
+        if (portable in seen or portable == target_portable
+                or (common and portable.startswith("src/client/java/"))):
             continue
         seen.add(portable)
         if not path.is_file() or path.stat().st_size > 512 * 1024:
@@ -191,22 +200,15 @@ def verified_graph_java_source_paths(job, *, context, port_registry, project_roo
         if not isinstance(source, str) or not source.strip():
             raise ValueError("ARTIFACT_REQUIRED_SOURCE_PORT_INVALID: " + name)
         relative = mapping[name]
-        if not isinstance(relative, str) or not relative.startswith(("src/main/java/", "src/client/java/")):
-            raise ValueError("ARTIFACT_REQUIRED_SOURCE_PATH_INVALID: " + name)
-        path = root / relative
-        # Reject symlink components so we cannot accept a different on-disk owner.
-        current = root
-        for segment in Path(relative).parts:
-            current = current / segment
-            if current.is_symlink():
-                raise ValueError("ARTIFACT_REQUIRED_SOURCE_PATH_SYMLINK: " + name)
-        resolved = path.resolve()
-        if not resolved.is_relative_to(root):
-            raise ValueError("ARTIFACT_REQUIRED_SOURCE_NOT_MATERIALIZED: " + name)
+        try:
+            portable, resolved = checked_prerequisite_source_path(root, relative)
+        except ValueError as exc:
+            raise ValueError("ARTIFACT_REQUIRED_SOURCE_PATH_INVALID: " + name) from exc
         if not resolved.is_file():
             from .generation_source_recovery import SourceDependencyFailure
-            raise SourceDependencyFailure("ARTIFACT_REQUIRED_SOURCE_NOT_MATERIALIZED", path=relative)
-        if resolved.read_text(encoding="utf-8") != source:
+            raise SourceDependencyFailure("ARTIFACT_REQUIRED_SOURCE_NOT_MATERIALIZED", path=portable)
+        # Exact source bytes, including line endings, are part of the port ABI.
+        if resolved.read_bytes() != source.encode("utf-8"):
             raise ValueError("ARTIFACT_REQUIRED_SOURCE_CONTENT_MISMATCH: " + name)
-        paths.append(relative)
+        paths.append(portable)
     return tuple(dict.fromkeys(paths))

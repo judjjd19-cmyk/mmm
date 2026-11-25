@@ -140,3 +140,28 @@ def test_feature_requires_materialized_prior_gui_producer_source(tmp_path):
     assert sources[0]["path"] == relative
     assert "placeSection" in sources[0]["public_declarations"]
     assert sources[0]["authority"] == "materialized_prerequisite_source"
+
+
+def test_graph_port_rejects_path_alias_and_source_byte_drift(tmp_path):
+    job, context, registry, relative = _sources(tmp_path)
+    port = job.requires[0]
+    context["_artifact_java_source_ports"][port] = relative.replace("/generated/", "/generated/../generated/")
+    with pytest.raises(ValueError, match="ARTIFACT_REQUIRED_SOURCE_PATH_INVALID"):
+        verified_graph_java_source_paths(job, context=context, port_registry=registry,
+                                         project_root=tmp_path)
+    context["_artifact_java_source_ports"][port] = relative
+    path = tmp_path / relative
+    path.write_bytes(path.read_bytes().replace(b"\n", b"\r\n"))
+    with pytest.raises(ValueError, match="ARTIFACT_REQUIRED_SOURCE_CONTENT_MISMATCH"):
+        verified_graph_java_source_paths(job, context=context, port_registry=registry,
+                                         project_root=tmp_path)
+
+
+def test_common_source_cannot_read_client_only_or_own_required_source(tmp_path):
+    client = "src/client/java/example/Client.java"
+    target = "src/main/java/example/Common.java"
+    spec = {"side": "COMMON", "target_path": target, "bindings": {}}
+    with pytest.raises(ValueError, match="RUNTIME_OWNER_COMMON_CLIENT_DEPENDENCY"):
+        generated_owner_source_context(tmp_path, spec, required_paths=(client,))
+    with pytest.raises(ValueError, match="RUNTIME_OWNER_SOURCE_SELF_DEPENDENCY"):
+        generated_owner_source_context(tmp_path, spec, required_paths=(target,))
