@@ -1533,6 +1533,12 @@ def compose_first_pass_java(
             frame["host_single_source_record"] = producer_atom["atomic_ref"]
             frame["host_source_record_payload"] = dict(producer_atom["record"])
             frame["host_source_producer_owner"] = owner
+            from .generation_source_recovery import source_recovery_for_atom
+            previous_failure = source_recovery_for_atom(
+                (construction_context or {}).get("source_generation_recovery"),
+                producer_atom["atomic_ref"])
+            if previous_failure is not None:
+                frame["host_previous_source_failure"] = previous_failure
             frame["host_source_readers"] = [
                 reader for reader in source_readers
                 if source_order[reader["atomic_ref"]] < source_order[producer_atom["atomic_ref"]]

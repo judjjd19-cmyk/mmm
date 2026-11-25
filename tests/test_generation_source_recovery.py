@@ -120,3 +120,50 @@ def test_recovery_rejects_own_required_source_before_execution(monkeypatch):
         requires=(), produces=())
     with pytest.raises(ValueError, match="SOURCE_RECOVERY_SELF_DEPENDENCY"):
         recovery.approved_source_job_edges([job])
+
+
+def test_member_recovery_is_bound_to_exact_approved_atom_and_keeps_other_failures(tmp_path, monkeypatch):
+    import json
+    import minecraft_mod_ai.task_template_catalog as catalog
+    from minecraft_mod_ai.implementation_identity import ExecutorType
+    from minecraft_mod_ai.generation_source_recovery import source_recovery_for_atom
+    from minecraft_mod_ai.source_platform_member_units import source_platform_units
+
+    monkeypatch.setattr(catalog, "canonical_specification_input", lambda leaf, inputs: inputs)
+    records = [{"record_ref": "resources_and_ui.assets[0]",
+                "record": {"purpose": "Define the values; Publish the values",
+                           "source_requirement_id": "r", "kind": "data"}}]
+    units = source_platform_units(records, side="COMMON")
+    a, b = [unit["source_platform_atomic"]["atomic_ref"] for unit in units]
+    path = "src/main/java/example/Consumer.java"
+    job = SimpleNamespace(job_id="c", owner_module="consumer",
+        executor_type=ExecutorType.PYTHON_GENERATOR, canonical_leaf="example",
+        deterministic_inputs={"_canonical_inputs": {"language": "java",
+            "operation": "CREATE_FILE", "target_path": path, "side": "COMMON",
+            "bindings": {"source_platform_records_json": json.dumps(records)}}},
+        requires=(), produces=())
+    plan = _plan()
+    ledger = DurableWorkLedger(tmp_path / "ledger.sqlite3", proposal_hash="proposal", graph_hash="graph")
+    ledger.sync_plan(plan)
+    ledger.begin("producer", worker_id="test")
+    ledger.succeed("producer", {"status": "PASS"})
+
+    def request(ref, code):
+        failure = SourceDependencyFailure(code, atomic_ref=ref)
+        failure.job_id = "c"
+        return select_recovery_requests(plan, [job], {"consumer": failure_record(failure)}, tmp_path)
+
+    assert request("invented[0]", "SOURCE_MEMBER_PRODUCER_UNRESOLVED") == []
+    for ref, code in ((a, "SOURCE_STORAGE_POPULATION_UNRESOLVED"),
+                      (b, "SOURCE_MEMBER_RECOVERY_NO_PROGRESS")):
+        ledger.begin("consumer", worker_id="test")
+        ledger.fail("consumer", "unresolved")
+        assert invalidate_source_recovery(ledger, plan, request(ref, code)) == ("consumer",)
+    recovery = load_source_recovery_intents(ledger)["c"]
+    assert source_recovery_for_atom(recovery, a)["code"] == "SOURCE_STORAGE_POPULATION_UNRESOLVED"
+    assert source_recovery_for_atom(recovery, b)["code"] == "SOURCE_MEMBER_RECOVERY_NO_PROGRESS"
+    assert source_recovery_for_atom(recovery, "other") is None
+    ledger.begin("consumer", worker_id="test")
+    ledger.fail("consumer", "unresolved")
+    assert not invalidate_source_recovery(
+        ledger, plan, request(a, "SOURCE_STORAGE_CONSUMER_UNCONNECTED"))

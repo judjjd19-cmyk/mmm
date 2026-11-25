@@ -691,10 +691,13 @@ def author_java_callback_statements(
                 return validate_generated_java_source(
                     source, frame, frame["prefix"], frame["suffix"])
             break
-    raise ValueError(
-        "JAVA_CALLBACK_STATEMENT_PLAN_TOO_LARGE: decompose the assigned "
-        "behavior into separately declared host members instead of silently "
-        "truncating Java output")
+    # The statement count is a transport bound, not a reason to discard
+    # an unfinished source producer or silently accept its partial body.
+    limit = ValueError("JAVA_CALLBACK_STATEMENT_PLAN_TOO_LARGE: "
+                       "the atomic statement transport is exhausted")
+    if frame.get("host_single_source_record"):
+        return recover_invalid_statement(str(limit), limit)
+    raise limit
 
 
 __all__ = ["parse_one_java_statement", "author_java_callback_statements"]

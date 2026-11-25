@@ -13,14 +13,38 @@ from pathlib import Path, PurePosixPath
 
 _META = "source_dependency_recovery_v1"
 
+_SOURCE_ATOM_FAILURES = frozenset({
+    "SOURCE_PRODUCER_ABI_UNRESOLVED",
+    "SOURCE_STORAGE_POPULATION_UNRESOLVED",
+    "SOURCE_STORAGE_CONSUMER_UNCONNECTED",
+    "SOURCE_MEMBER_RECOVERY_NO_PROGRESS",
+    "SOURCE_MEMBER_PRODUCER_UNRESOLVED",
+})
+
+
+def source_recovery_for_atom(recovery, atomic_ref):
+    """Keep the exact previous failure for this atom, not an unrelated job."""
+    if not isinstance(recovery, dict):
+        return None
+    history = recovery.get("atom_failures", [recovery])
+    if not isinstance(history, list):
+        raise ValueError("SOURCE_RECOVERY_HISTORY_INVALID")
+    for row in reversed(history):
+        if (isinstance(row, dict) and row.get("atomic_ref") == atomic_ref
+                and row.get("code") in _SOURCE_ATOM_FAILURES):
+            return {"reason": "approved_source_recovery", "code": row["code"],
+                    "atomic_ref": atomic_ref}
+    return None
+
 
 class SourceDependencyFailure(ValueError):
-    def __init__(self, code, *, path=None, atomic_ref=None):
+    def __init__(self, code, *, path=None, atomic_ref=None, detail=None):
         self.code = code
         self.path = path
         self.atomic_ref = atomic_ref
         self.job_id = None
-        super().__init__(code + ": " + str(path or atomic_ref or ""))
+        super().__init__(code + ": " + str(path or atomic_ref or "")
+                         + ("; " + str(detail) if detail else ""))
 
 
 def source_failure(error):
@@ -42,7 +66,7 @@ def failure_record(error):
 
 
 def _source_path(value):
-    if not isinstance(value, str) or "\\" in value:
+    if not isinstance(value, str) or "\\" in value or "\x00" in value:
         return None
     parts = PurePosixPath(value).parts
     if (len(parts) < 5 or parts[:3] not in {
@@ -150,6 +174,7 @@ def select_recovery_requests(plan, approved_jobs, failures, project_root):
             module_nodes[owner] = node.node_id
     approved_jobs = tuple(approved_jobs)
     jobs = _approved_java_jobs(approved_jobs)
+    job_objects = {job.job_id: job for job in approved_jobs}
     consumers = _approved_java_jobs(approved_jobs, create_only=False)
     job_edges = approved_source_job_edges(approved_jobs)
 
@@ -199,8 +224,7 @@ def select_recovery_requests(plan, approved_jobs, failures, project_root):
                     or any(parent.is_symlink() for parent in candidate.parents
                            if parent != root and parent.is_relative_to(root))):
                 continue
-        elif code in {"SOURCE_PRODUCER_ABI_UNRESOLVED",
-                      "SOURCE_STORAGE_POPULATION_UNRESOLVED"}:
+        elif code in _SOURCE_ATOM_FAILURES:
             # This is an actual failed producer, not permission to invent an
             # unknown dependency. Give its own approved source job a fresh
             # bounded source-production attempt.
@@ -208,7 +232,18 @@ def select_recovery_requests(plan, approved_jobs, failures, project_root):
             if job_id not in jobs:
                 continue
             path = jobs[job_id][1]
-            if not failure.get("atomic_ref"):
+            # Only the original approved worksheet can authorize atom-level
+            # replanning. A string from a compiler/model error is not authority.
+            from .task_template_catalog import canonical_specification_input
+            from .source_platform_member_units import source_platform_units
+            approved = job_objects[job_id]
+            spec = canonical_specification_input(
+                approved.canonical_leaf, approved.deterministic_inputs["_canonical_inputs"])
+            units = source_platform_units(
+                (spec.get("bindings") or {}).get("source_platform_records_json", "[]"),
+                side=spec.get("side") or "COMMON")
+            if failure.get("atomic_ref") not in {
+                    unit["source_platform_atomic"]["atomic_ref"] for unit in units}:
                 continue
         else:
             continue
@@ -243,7 +278,15 @@ def _read_attempts(connection, ledger):
 def load_source_recovery_intents(ledger):
     with ledger._connect() as connection:
         rows = _read_attempts(connection, ledger)
-    return {row["job_id"]: row for row in rows}
+    result = {}
+    for row in rows:
+        job = row["job_id"]
+        previous = result.get(job, {})
+        history = list(previous.get("atom_failures", ()))
+        if row.get("code") in _SOURCE_ATOM_FAILURES:
+            history.append({"atomic_ref": row["atomic_ref"], "code": row["code"]})
+        result[job] = {**row, "atom_failures": history}
+    return result
 
 
 def invalidate_source_recovery(ledger, plan, requests, *, max_attempts=None):
@@ -254,15 +297,20 @@ def invalidate_source_recovery(ledger, plan, requests, *, max_attempts=None):
         connection.execute("BEGIN IMMEDIATE")
         attempts = _read_attempts(connection, ledger)
         seen = {row["fingerprint"] for row in attempts}
-        # One recovery per exact approved source job is a finite graph-owned
-        # bound. Independent source owners must not share an arbitrary retry
-        # quota; callers may impose a smaller explicit operational budget.
-        jobs_seen = {row["job_id"] for row in attempts}
+        # One replan per exact approved atom, not one per entire feature.
+        # Missing-source restoration remains bounded per producer job. No
+        # repeated attempt for the same atom under a different error code.
+        def scope(row):
+            return (row["job_id"], row.get("atomic_ref")
+                    if row.get("code") in _SOURCE_ATOM_FAILURES else None)
+        scopes_seen = {scope(row) for row in attempts}
+        jobs_in_batch = set()
         novel = []
         for row in requests:
             if max_attempts is not None and len(attempts) + len(novel) >= max_attempts:
                 break
-            if row["fingerprint"] in seen or row["job_id"] in jobs_seen:
+            if (row["fingerprint"] in seen or scope(row) in scopes_seen
+                    or row["job_id"] in jobs_in_batch):
                 continue
             if row["graph_hash"] != plan.graph_hash:
                 raise ValueError("SOURCE_RECOVERY_REQUEST_GRAPH_MISMATCH")
@@ -272,7 +320,8 @@ def invalidate_source_recovery(ledger, plan, requests, *, max_attempts=None):
                 continue
             novel.append(row)
             seen.add(row["fingerprint"])
-            jobs_seen.add(row["job_id"])
+            scopes_seen.add(scope(row))
+            jobs_in_batch.add(row["job_id"])
         if not novel:
             return ()
         # The orchestrator calls this only after all generation and review

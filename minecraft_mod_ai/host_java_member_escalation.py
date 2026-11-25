@@ -168,11 +168,11 @@ def recover_complete_source_member(
                 if not isinstance(previous, str):
                     previous = ""
                 if previous in rejected:
-                    raise ValueError(
-                        "SOURCE_MEMBER_RECOVERY_NO_PROGRESS: repeated "
-                        "invalid complete body for " +
-                        str(frame.get("host_single_source_record") or data_name)
-                    ) from exc
+                    from .generation_source_recovery import SourceDependencyFailure
+                    raise SourceDependencyFailure(
+                        "SOURCE_MEMBER_RECOVERY_NO_PROGRESS",
+                        atomic_ref=frame.get("host_single_source_record"),
+                        detail=str(exc)) from exc
                 rejected.add(previous)
                 correction = {
                     "validation_error": str(exc),
@@ -181,11 +181,11 @@ def recover_complete_source_member(
                     "attempt": attempt + 1,
                 }
                 if attempt == 2:
-                    raise ValueError(
-                        "SOURCE_MEMBER_PRODUCER_UNRESOLVED: "
-                        + str(frame.get("host_single_source_record") or data_name)
-                        + "; last_validator=" + str(exc)
-                    ) from exc
+                    from .generation_source_recovery import SourceDependencyFailure
+                    raise SourceDependencyFailure(
+                        "SOURCE_MEMBER_PRODUCER_UNRESOLVED",
+                        atomic_ref=frame.get("host_single_source_record"),
+                        detail="last_validator=" + str(exc)) from exc
                 continue
             return raw, value
         raise AssertionError("unreachable: bounded member inference")

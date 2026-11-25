@@ -507,13 +507,10 @@ def plan_source_dependency_graph(router, atoms, prerequisites, *, symbols=None, 
         schema = {"type": "object", "properties": properties,
                   "required": list(properties), "additionalProperties": False}
         payload = {"source_atom": atom, **context}
-        if (isinstance(recovery, Mapping) and recovery.get("atomic_ref") == atom["atomic_ref"]
-                and recovery.get("code") in {"SOURCE_PRODUCER_ABI_UNRESOLVED",
-                                            "SOURCE_STORAGE_POPULATION_UNRESOLVED",
-                                            "SOURCE_STORAGE_CONSUMER_UNCONNECTED"}):
-            payload["previous_source_failure"] = {
-                "atomic_ref": atom["atomic_ref"], "code": recovery["code"],
-            }
+        from .generation_source_recovery import source_recovery_for_atom
+        intent = source_recovery_for_atom(recovery, atom["atomic_ref"])
+        if intent is not None:
+            payload["previous_source_failure"] = intent
         digest = hashlib.sha256(json.dumps([payload, schema], sort_keys=True,
             ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()[:20]
         row = router.generate_structured_data("coder", [
@@ -686,13 +683,8 @@ def plan_source_producer(router, unit, prerequisites, *, symbols=None, recovery=
                 for row in obligation_rows[current + 1:] if same_requirement(atom, row)]
 
     def recovery_for(atom):
-        if (isinstance(recovery, Mapping)
-                and recovery.get("atomic_ref") == atom["atomic_ref"]
-                and recovery.get("code") in {"SOURCE_PRODUCER_ABI_UNRESOLVED",
-                                             "SOURCE_STORAGE_POPULATION_UNRESOLVED"}):
-            return {"reason": "approved_source_recovery", "code": recovery["code"],
-                    "atomic_ref": recovery["atomic_ref"]}
-        return None
+        from .generation_source_recovery import source_recovery_for_atom
+        return source_recovery_for_atom(recovery, atom["atomic_ref"])
 
     def choose(atom, action, props, context):
         schema = {"type": "object", "properties": props,
@@ -1335,5 +1327,7 @@ def verify_connected_storage_consumers(raw, root, storage_outputs, source_consum
                 owner=owner, plan=plan, consumer_owner=consumer["owner"])
             for consumer in source_consumers
         ):
-            raise ValueError("SOURCE_STORAGE_CONSUMER_UNCONNECTED: " + plan["atomic_ref"])
+            from .generation_source_recovery import SourceDependencyFailure
+            raise SourceDependencyFailure("SOURCE_STORAGE_CONSUMER_UNCONNECTED",
+                                          atomic_ref=plan["atomic_ref"])
     verify_storage_access_graph(raw, root, storage_outputs, source_consumers)
