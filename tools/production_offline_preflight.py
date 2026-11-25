@@ -97,6 +97,10 @@ _PRODUCTION_SMOKE_TESTS = (
     "tests/test_request_action_repair.py",
     "tests/test_feature_source_owned_dispatch.py",
     "tests/test_generated_java_source_handoff.py",
+    # The new producer recovery and ABI contracts must run on fresh Colab
+    # installs too, not only in the remote CI runner.
+    "tests/test_generation_source_recovery.py",
+    "tests/test_source_producer_abi.py",
 )
 
 

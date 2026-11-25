@@ -195,7 +195,38 @@ def test_observed_feedback_changes_generator_input_instead_of_reusing_cache():
     construction = (source / "construction_generation.py").read_text(encoding="utf-8")
     journal = (source / "construction_journal.py").read_text(encoding="utf-8")
     assert '"runtime_repair_feedback_sha256": digest(repair_feedback)' in checkpoint
-    assert "repair_feedback is None and target_changed" in checkpoint
+    from minecraft_mod_ai.artifact_job_checkpoint import _can_refresh_generator_validation
+    inputs = {
+        "is_generator": True, "repair_feedback": None, "source_recovery": None,
+        "target_changed": True, "sources_match": True, "dependencies_match": True,
+        "compatible_input": True, "language": "java", "java_classpath": ["target.jar"],
+    }
+    assert _can_refresh_generator_validation(**inputs) is True
+    assert _can_refresh_generator_validation(
+        **{**inputs, "repair_feedback": {"observation": "failed"}}) is False
+    assert _can_refresh_generator_validation(
+        **{**inputs, "source_recovery": {"job_id": "producer"}}) is False
+    assert _can_refresh_generator_validation(
+        **{**inputs, "repair_feedback": {}, "source_recovery": {}}) is False
+    for flag in ("is_generator", "target_changed", "sources_match",
+                 "dependencies_match", "compatible_input"):
+        assert _can_refresh_generator_validation(**{**inputs, flag: False}) is False
+    assert _can_refresh_generator_validation(**{**inputs, "java_classpath": []}) is False
+    assert _can_refresh_generator_validation(
+        **{**inputs, "language": "json", "java_classpath": []}) is True
+    # The actual checkpoint execution must call the same tested decision.
+    import ast
+    tree = ast.parse(checkpoint)
+    assert any(
+        isinstance(node, ast.Assign)
+        and any(isinstance(target, ast.Name) and target.id == "validation_refresh"
+                for target in node.targets)
+        and isinstance(node.value, ast.Call)
+        and isinstance(node.value.func, ast.Name)
+        and node.value.func.id == "_can_refresh_generator_validation"
+        and {"repair_feedback", "source_recovery"} <= {kw.arg for kw in node.value.keywords}
+        for node in ast.walk(tree)
+    )
     assert 'extra_context["runtime_repair_feedback"] = repair_feedback' in dispatcher
     assert "runtime_repair_feedback_sha256" in construction
     assert "_ObservedFailureRouter(router, observed)" in journal

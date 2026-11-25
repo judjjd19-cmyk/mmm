@@ -452,7 +452,10 @@ def execute_artifact_graph(
         }
 
     from .generation_source_recovery import approved_source_job_edges
-    source_edges = approved_source_job_edges(ordered_jobs)
+    try:
+        source_edges = approved_source_job_edges(ordered_jobs)
+    except ValueError as exc:
+        raise ArtifactGraphError(str(exc)) from exc
     order = {job.job_id: index for index, job in enumerate(ordered_jobs)}
     by_id = {job.job_id: job for job in ordered_jobs}
     dependency_ids: dict[str, set[str]] = {}

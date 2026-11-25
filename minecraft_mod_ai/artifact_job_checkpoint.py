@@ -365,6 +365,21 @@ def _rollback_uncommitted_artifact(target, job, registry, baseline_ports, sideca
         raise
 
 
+def _can_refresh_generator_validation(*, is_generator, repair_feedback, source_recovery,
+                                      target_changed, sources_match, dependencies_match,
+                                      compatible_input, language, java_classpath):
+    """A validation-only refresh may not consume an explicit regeneration intent.
+
+    A changed runtime observation or source-production recovery changes the
+    authoring input, even if the consumed files and target classpath are equal.
+    """
+    return bool(
+        is_generator and repair_feedback is None and source_recovery is None
+        and target_changed and sources_match and dependencies_match
+        and compatible_input and (language != "java" or java_classpath)
+    )
+
+
 def execute_checkpointed_job(job, *, context, router, registry, base_dir, execute, validate_output=None):
     raise_if_model_execution_cancelled()
     from .artifact_template_runner import prepare_artifact_template, template_approval_inputs
@@ -563,10 +578,14 @@ def execute_checkpointed_job(job, *, context, router, registry, base_dir, execut
             # An updated compile classpath can contain the project's own new
             # build/classes. Revalidate the candidate before asking a model
             # to rewrite it when the consumed sources and ports are identical.
-            validation_refresh = (is_generator and repair_feedback is None and source_recovery is None and target_changed and sources_match
-                                  and prior.get('dependency_hashes') == dependencies
-                                  and (legacy_input_matches or prior.get('input_schema') == _INPUT_SCHEMA)
-                                  and (spec['language'] != 'java' or context.get('java_classpath')))
+            validation_refresh = _can_refresh_generator_validation(
+                is_generator=is_generator, repair_feedback=repair_feedback,
+                source_recovery=source_recovery, target_changed=target_changed,
+                sources_match=sources_match,
+                dependencies_match=prior.get('dependency_hashes') == dependencies,
+                compatible_input=legacy_input_matches or prior.get('input_schema') == _INPUT_SCHEMA,
+                language=spec['language'], java_classpath=context.get('java_classpath'),
+            )
             refreshing = ((target_changed and not legacy_input_matches and not validation_refresh)
                           or prior.get('implementation_fingerprint') != implementation_fingerprint)
             reusable = prior['receipt']
