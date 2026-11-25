@@ -408,6 +408,12 @@ def test_large_recovery_uses_declared_cardinality_and_small_next_atom_context(mo
                 return {"operand": 0}
             if "count" in props:
                 return {"count": requested_count}
+            if "rows" in props:
+                used = {tuple(row) for row in payload["accepted_entries"]}
+                available = [(k, v) for k in range(20) for v in range(20)
+                             if (k, v) not in used]
+                return {"rows": [{"key": k, "value": v}
+                                 for k, v in available[:payload["page_size"]]]}
             if "index" in props:
                 return {"index": props["index"]["enum"][0]}
             raise AssertionError(data_name)
@@ -415,7 +421,9 @@ def test_large_recovery_uses_declared_cardinality_and_small_next_atom_context(mo
     plan = parts["methods"][0]["host_storage_write"]
     assert len(plan["registered_writes"]) == requested_count
     assert len({tuple(row) for row in plan["registered_population"]}) == requested_count
-    assert len(actions) == 5 + 2 * (requested_count - 1) + 1
+    remaining = requested_count - 1
+    pages, remainder = divmod(remaining, 4)
+    assert len(actions) == 6 + pages + (2 if remainder == 1 else bool(remainder))
     assert max(sizes) < 20000
 
 
@@ -442,3 +450,37 @@ def test_recovery_zero_cardinality_cannot_publish_seed(monkeypatch):
             raise AssertionError("Unresolved mapping must not select entries")
     with pytest.raises(ValueError, match="SOURCE_PRODUCER_ABI_UNRESOLVED"):
         plan_source_producer(Router(), unit, [])
+
+
+def test_registered_page_duplicate_is_rejected_before_advancing():
+    from minecraft_mod_ai.source_producer_abi import _select_registered_entries
+    rows = [{"type": "example.Token", "ref": f"example.Tokens#{name}",
+             "owner": "example.Tokens", "name": name, "source_hash": "a" * 64}
+            for name in ("A", "B", "C", "D")]
+    plan = compile_storage(ATOM, "list", ["example.Token"], [0])
+    calls = []
+    def choose(atom, action, schema, payload):
+        calls.append(payload)
+        assert payload["accepted_entries"] == []
+        if len(calls) == 1:
+            return {"rows": [{"key": 0}, {"key": 0}, {"key": 1}, {"key": 2}]}
+        assert payload["rejected_page"]["reason"] == "invalid_or_duplicate_operand_indices"
+        return {"rows": [{"key": i} for i in range(4)]}
+    assert _select_registered_entries(ATOM, plan, [rows], choose, 4) == [[0], [1], [2], [3]]
+    assert len(calls) == 2
+
+
+def test_registered_page_never_publishes_invalid_rows():
+    from minecraft_mod_ai.source_producer_abi import _select_registered_entries
+    rows = [{"type": "example.Token", "ref": f"example.Tokens#{name}",
+             "owner": "example.Tokens", "name": name, "source_hash": "a" * 64}
+            for name in ("A", "B")]
+    plan = compile_storage(ATOM, "list", ["example.Token"], [0])
+    calls = []
+    def choose(atom, action, schema, payload):
+        calls.append(payload)
+        assert payload["accepted_entries"] == []
+        return {"rows": [{"key": 0}, {"key": 2}]}
+    with pytest.raises(ValueError, match="SOURCE_STORAGE_POPULATION_UNRESOLVED"):
+        _select_registered_entries(ATOM, plan, [rows], choose, 2)
+    assert len(calls) == 3

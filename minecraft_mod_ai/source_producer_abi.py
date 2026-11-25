@@ -218,11 +218,24 @@ def _registered_entry_capacity(plan, candidates):
     return min(256, capacity)
 
 
-def _select_registered_entries(atom, plan, candidates, choose, count, *, initial=()):
-    """Select actual slot IDs without materializing a Cartesian product.
+def _selection_catalogue(candidates):
+    """Group exact indices by owner/type. Source hashes stay on the host."""
+    result = []
+    for page in candidates:
+        groups = {}
+        for index, row in enumerate(page):
+            groups.setdefault((row["owner"], row["type"]), []).append(
+                {"index": index, "name": row["name"]})
+        result.append([{"owner": owner, "type": kind, "members": members}
+                       for (owner, kind), members in groups.items()])
+    return result
 
-    Exact accepted indices are sufficient to prevent repeated keys/pairs.
-    Each slot sees only its own inspected catalogue, not every possible pair.
+
+def _select_registered_entries(atom, plan, candidates, choose, count, *, initial=()):
+    """Commit bounded pages of typed operand indices, not a Cartesian sweep.
+
+    Keep exact selected indices on the host, validate each page as a
+    transaction, and never advance a page after an invalid model response.
     """
     maximum = _registered_entry_capacity(plan, candidates)
     if type(count) is not int or not len(initial) <= count <= maximum or count < 1:
@@ -232,7 +245,8 @@ def _select_registered_entries(atom, plan, candidates, choose, count, *, initial
     used = {tuple(row) if nested else row[0] for row in entries}
     if len(used) != len(entries):
         raise ValueError("SOURCE_STORAGE_REGISTERED_KEY_DUPLICATE")
-    for entry in range(len(entries), count):
+
+    def single_entry():
         selected = []
         for pos, page in enumerate(candidates):
             if nested:
@@ -242,17 +256,75 @@ def _select_registered_entries(atom, plan, candidates, choose, count, *, initial
                            [i for i in range(len(page)) if (selected[0], i) not in used])
             else:
                 allowed = [i for i in range(len(page)) if pos != 0 or i not in used]
-            index = choose(atom, "entry_" + str(entry) + "_operand_" + str(pos),
+            index = choose(atom, "entry_" + str(len(entries)) + "_operand_" + str(pos),
                 {"index": {"type": "integer", "enum": allowed}},
-                {"storage": plan, "entry_index": entry, "operand_index": pos,
+                {"storage": plan, "entry_index": len(entries), "operand_index": pos,
                  "intended_entry_count": count,
                  "registered_operands": [dict(index=i, **page[i]) for i in allowed],
                  "accepted_entries": entries, "selected_operands": selected})["index"]
             if type(index) is not int or index not in allowed:
                 raise ValueError("SOURCE_STORAGE_REGISTERED_OPERAND_SELECTION_INVALID")
             selected.append(index)
-        used.add(tuple(selected) if nested else selected[0])
-        entries.append(selected)
+        return selected
+
+    # Small scalar work retains the original exact-selection contract.
+    # Larger work gets at most four rows per atomic response, with a bounded
+    # repair frontier. No single-call response needs to contain a whole table.
+    while len(entries) < count:
+        remaining = count - len(entries)
+        if remaining == 1:
+            row = single_entry()
+            used.add(tuple(row) if nested else row[0])
+            entries.append(row)
+            continue
+        size = min(4, remaining)
+        props = {"key": {"type": "integer", "minimum": 0,
+                         "maximum": len(candidates[0]) - 1}}
+        if len(candidates) == 2:
+            props["value"] = {"type": "integer", "minimum": 0,
+                              "maximum": len(candidates[1]) - 1}
+        schema = {"rows": {"type": "array", "minItems": size, "maxItems": size,
+                           "items": {"type": "object", "properties": props,
+                                     "required": list(props), "additionalProperties": False}}}
+        # Only exact indices and compact owner/member declarations are needed.
+        # The decoder cannot create an unregistered field or change its type.
+        context = {"storage": plan, "intended_entry_count": count,
+                   "page_start": len(entries), "page_size": size,
+                   "operand_catalogues": _selection_catalogue(candidates),
+                   "accepted_entries": entries,
+                   "row_contract": "Each row contains a key/element index and, when required, a value index. Select only source-required entries. Do not repeat keys (or identical pairs in nested maps)."}
+        rejected = None
+        for attempt in range(3):
+            answer = choose(atom, f"entry_page_{len(entries)}_{attempt}", schema,
+                            {**context, "rejected_page": rejected})["rows"]
+            if not isinstance(answer, list) or len(answer) != size:
+                rejected = {"reason": "wrong_page_size"}
+                continue
+            staged = []
+            staged_keys = set()
+            for row in answer:
+                if not isinstance(row, Mapping) or set(row) != set(props):
+                    break
+                indices = [row[key] for key in props]
+                if any(type(i) is not int or not 0 <= i < len(candidates[pos])
+                       for pos, i in enumerate(indices)):
+                    break
+                identity = tuple(indices) if nested else indices[0]
+                if identity in used or identity in staged_keys:
+                    break
+                staged.append(indices)
+                staged_keys.add(identity)
+            if len(staged) != size:
+                rejected = {"reason": "invalid_or_duplicate_operand_indices", "rows": answer}
+                continue
+            # No partially admitted page can leak into the next model call.
+            entries.extend(staged)
+            used.update(staged_keys)
+            break
+        else:
+            from .generation_source_recovery import SourceDependencyFailure
+            raise SourceDependencyFailure("SOURCE_STORAGE_POPULATION_UNRESOLVED",
+                                          atomic_ref=atom["atomic_ref"])
     return entries
 
 
