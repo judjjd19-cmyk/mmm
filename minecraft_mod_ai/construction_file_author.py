@@ -376,6 +376,25 @@ def source_atom_api_catalogue(context, router, atoms, *, target_path, owner):
         # nominated symbols. Only static methods are checked by the early
         # native arity gate; javac checks all other call forms.
         evidence["target_api"] = nominated
+        # Search returns a ranked subset, not a complete overload family.
+        # The host arity gate must see all actual overloads of a nominated
+        # static member, including inherited overloads and varargs.
+        families = {(row["owner"], row["name"]) for row in nominated
+                    if row.get("kind") == "METHOD" and row.get("static") is True}
+        validation_api = []
+        for declared_owner, name in sorted(families):
+            for _, row in members._member_options(declared_owner):
+                if (row.get("kind") != "METHOD" or row.get("static") is not True
+                        or row.get("name") != name):
+                    continue
+                validation_api.append({
+                    "kind": "METHOD", "owner": declared_owner, "name": name,
+                    "parameters": prompt_symbol_record(row)["parameters"],
+                    "static": True, "varargs": bool(row.get("varargs")),
+                    "simple_owner_ambiguous": len(members.simple.get(
+                        declared_owner.rsplit(".", 1)[-1], ())) != 1,
+                })
+        evidence["native_validation_api"] = validation_api
         result[atom["atomic_ref"]] = evidence
     return result
 

@@ -1607,7 +1607,8 @@ def compose_first_pass_java(
             if atom_evidence is None:
                 atom_evidence = {"target_api": native_apis, "class_members": [],
                                  "typed_input_producers": []}
-            frame["host_inspected_source_api"] = atom_evidence["target_api"]
+            frame["host_inspected_source_api"] = atom_evidence.get(
+                "native_validation_api", atom_evidence["target_api"])
             current = {
                 "target_path": task["target_path"],
                 "class": class_name,

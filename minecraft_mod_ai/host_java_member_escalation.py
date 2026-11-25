@@ -32,6 +32,7 @@ def validate_inspected_native_calls(source: str, evidence: Sequence[Mapping]) ->
     from .java_region_parser import _parse, _text
 
     methods: dict[tuple[str, str], set[int]] = defaultdict(set)
+    variable_arity: dict[tuple[str, str], set[int]] = defaultdict(set)
     aliases: dict[str, set[str]] = defaultdict(set)
     for method in evidence or ():
         if (not isinstance(method, Mapping)
@@ -43,8 +44,15 @@ def validate_inspected_native_calls(source: str, evidence: Sequence[Mapping]) ->
         if (not isinstance(owner, str) or not isinstance(name, str)
                 or not isinstance(parameters, list)):
             continue
-        methods[(owner, name)].add(len(parameters))
+        key = (owner, name)
+        methods[key].add(len(parameters))
+        if method.get("varargs") is True and parameters:
+            variable_arity[key].add(len(parameters) - 1)
         aliases[owner.rsplit(".", 1)[-1]].add(owner)
+        # A complete target index may have several classes sharing a simple
+        # name. A ranked subset is not authority to resolve that ambiguity.
+        if method.get("simple_owner_ambiguous") is True:
+            aliases[owner.rsplit(".", 1)[-1]].add("")
     if not methods:
         return
 
@@ -61,10 +69,12 @@ def validate_inspected_native_calls(source: str, evidence: Sequence[Mapping]) ->
                 if owner not in {key[0] for key in methods}:
                     matching = aliases.get(owner, ())
                     owner = next(iter(matching)) if len(matching) == 1 else ""
-                allowed = methods.get((owner, _text(raw, name)))
+                key = (owner, _text(raw, name))
+                allowed = methods.get(key)
                 if allowed is not None:
                     actual = len(arguments.named_children) if arguments else 0
-                    if actual not in allowed:
+                    if actual not in allowed and not any(
+                            actual >= minimum for minimum in variable_arity.get(key, ())):
                         raise ValueError(
                             "SOURCE_NATIVE_API_ARITY_MISMATCH: "
                             + owner + "." + _text(raw, name)

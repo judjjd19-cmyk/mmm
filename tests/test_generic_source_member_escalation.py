@@ -360,3 +360,16 @@ def test_recovery_retains_source_evidence_without_duplicate_api_catalogues():
     assert "inspected_native_apis" not in tail
     assert "verified_prerequisite_apis" not in tail
     assert tail["source_record_ref"] == frame["host_single_source_record"]
+
+
+def test_native_arity_checks_variable_arguments_and_ambiguous_simple_owners():
+    from minecraft_mod_ai.host_java_member_escalation import validate_inspected_native_calls
+    methods = [{"kind": "METHOD", "owner": "example.Registry", "name": "register",
+                "parameters": ["java.lang.String", "java.lang.Object[]"],
+                "static": True, "varargs": True, "simple_owner_ambiguous": True}]
+    for body in ('example.Registry.register("x");',
+                 'example.Registry.register("x", a, b, c);',
+                 'Registry.register();'):
+        validate_inspected_native_calls("void source() {" + body + "}", methods)
+    with pytest.raises(ValueError, match="SOURCE_NATIVE_API_ARITY_MISMATCH"):
+        validate_inspected_native_calls("void source() { example.Registry.register(); }", methods)
