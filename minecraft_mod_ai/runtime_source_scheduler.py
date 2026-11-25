@@ -38,7 +38,7 @@ def execute_source_work_dag(
     acknowledged unless its actual output and dependency identities are bound.
     Unresolved work propagates as a blocking error with the pending DAG intact.
     """
-    if graph.get("schema_version") != "mmm/runtime-source-work-v1":
+    if not isinstance(graph, Mapping) or graph.get("schema_version") != "mmm/runtime-source-work-v1":
         raise ValueError("SOURCE_WORK_GRAPH_SCHEMA_INVALID")
     tasks = graph.get("tasks")
     if not isinstance(tasks, list) or not tasks:
@@ -47,6 +47,9 @@ def execute_source_work_dag(
     saved = accepted if accepted is not None else {}
     if not isinstance(saved, Mapping):
         raise ValueError("SOURCE_WORK_ACCEPTED_RECEIPTS_INVALID")
+    # Validate the complete work order before invoking any executor. A late
+    # invalid dependency or orphan checkpoint must not leave earlier model
+    # work or producer side effects partially executed.
     seen: set[str] = set()
     for task in tasks:
         if not isinstance(task, Mapping):
@@ -55,12 +58,17 @@ def execute_source_work_dag(
         kind = task.get("kind")
         deps = task.get("depends_on")
         if (not isinstance(identity, str) or not identity
-                or identity in seen or not isinstance(kind, str)
+                or identity in seen or not isinstance(kind, str) or not kind
                 or not isinstance(deps, list) or any(
                     not isinstance(dep, str) or dep not in seen for dep in deps
-                )):
+                ) or len(set(deps)) != len(deps)):
             raise ValueError("SOURCE_WORK_DEPENDENCY_CYCLE_OR_UNKNOWN")
         seen.add(identity)
+    if set(saved) - seen:
+        raise ValueError("SOURCE_WORK_ACCEPTED_TASK_UNKNOWN")
+
+    for task in tasks:
+        identity, kind, deps = task["id"], task["kind"], task["depends_on"]
         digest = hashlib.sha256(json.dumps({
             "task": task, "graph_source": {
                 key: graph.get(key) for key in (
@@ -115,8 +123,6 @@ def execute_source_work_dag(
                 default=str).encode()).hexdigest(),
             "status": status, "runtime_verified": False,
         }
-    if set(saved) - seen:
-        raise ValueError("SOURCE_WORK_ACCEPTED_TASK_UNKNOWN")
     return {
         "schema": "mmm/runtime-source-execution-v1",
         "graph": deepcopy(dict(graph)),
@@ -145,6 +151,26 @@ def verify_runtime_source_execution_receipt(plan: Mapping[str, Any], *,
             or graph.get("behavior_id") != behavior_id
             or graph.get("source_name") != source_name):
         raise ValueError("SOURCE_WORK_EXECUTION_OWNER_DRIFT")
+
+    # This receipt is not a generic DAG. A runtime value must travel through
+    # the exact occurrence -> producer -> consumer chain for this owner.
+    # Self-consistent hashes of a detached terminal task cannot prove it.
+    from .runtime_source_graph import pending_runtime_source_work
+    expected_graph = pending_runtime_source_work(
+        {"behavior_id": behavior_id, "requirement_id": graph.get("source_requirement_id"),
+         "source_quote": graph.get("original_source_quote")},
+        source_name, required_java_type=graph.get("required_java_type"),
+        binding=graph.get("binding"), inspected_callback=(), source_record_refs=(),
+    )
+    if graph.get("tasks") != expected_graph["tasks"] or graph.get("runtime_verified") is not False:
+        raise ValueError("SOURCE_WORK_EXECUTION_GRAPH_DRIFT")
+    producer, consumer = (row["id"] for row in expected_graph["tasks"][1:])
+    producer_result = receipts.get(producer)
+    consumer_result = receipts.get(consumer)
+    if (not isinstance(producer_result, Mapping)
+            or not isinstance(consumer_result, Mapping)
+            or producer_result.get("result") != consumer_result.get("result")):
+        raise ValueError("SOURCE_WORK_EXECUTION_CONSUMER_DRIFT")
 
     def do_not_run(task, dependencies):
         raise SourceWorkExecutionBlocked(task["id"], "REPLAY_SOURCE_RECEIPT_INVALID")
