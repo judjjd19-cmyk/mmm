@@ -213,10 +213,18 @@ def test_host_data_repair_restores_immutable_source_without_coder_java():
     from minecraft_mod_ai.source_platform_member_units import source_platform_units
 
     source_ref = "resources_and_ui.data_resources[9]"
-    row = {"record_ref": source_ref, "record": {"kind": "arbitrary_data"}}
+    import hashlib
+    from minecraft_mod_ai.source_platform_data_compiler import materialize_source_data
+    value = ["x"]
+    row = {"record_ref": source_ref, "record": {"kind": "arbitrary_data",
+           "purpose": "Provide approved data", "source_requirement_id": "r",
+           "source_value": value, "source_value_origin": "accepted_design_value",
+           "source_value_sha256": hashlib.sha256(json.dumps(
+               value, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()}}
     unit = source_platform_units([row], side="COMMON")[0]
     method = unit["name"]
-    statement = 'this.__mmmSourceData.put("' + source_ref + '", java.util.List.of("x"));'
+    receipt = materialize_source_data(None, unit, original_requirement="")
+    statement = receipt["statement"]
     wrong = (
         "package example;\n"
         "public class Demo {\n"
@@ -235,7 +243,7 @@ def test_host_data_repair_restores_immutable_source_without_coder_java():
         filename="Demo.java", target_path="src/main/java/example/Demo.java",
         symbols={}, owner="example.Demo", api_evidence={}, attempt=1,
         source_platform_records=json.dumps([row]),
-        source_data_receipts=[{"source_record_ref": source_ref, "statement": statement}],
+        source_data_receipts=[receipt],
     )
     assert statement in source
     assert 'System.out.println("unrelated")' not in source
@@ -246,6 +254,5 @@ def test_host_data_repair_restores_immutable_source_without_coder_java():
             filename="Demo.java", target_path="src/main/java/example/Demo.java",
             symbols={}, owner="example.Demo", api_evidence={}, attempt=2,
             source_platform_records=json.dumps([row]),
-            source_data_receipts=[{"source_record_ref": source_ref,
-                                   "statement": statement}],
+            source_data_receipts=[receipt],
         )

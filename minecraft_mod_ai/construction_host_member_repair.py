@@ -175,24 +175,21 @@ def repair_compiler_member(router, source: str, diagnostic: str, *,
         if selected is None:
             raise ValueError(
                 "SOURCE_PLATFORM_REPAIR_RECORD_REQUIRED: " + member_name)
+        from .source_platform_data_compiler import source_data_candidate, materialize_source_data
+        from .java_region_parser import class_body_token_identity
         matched = [
             receipt for receipt in source_data_receipts
             if isinstance(receipt, dict)
             and receipt.get("source_record_ref") == selected["source_platform_record_ref"]
         ]
-        if len(matched) > 1:
-            raise ValueError("SOURCE_DATA_REPAIR_RECEIPT_DUPLICATE: " + member_name)
-        if matched:
-            # The data implementation was already lowered from a typed JSON
-            # producer. A Java repair model cannot replace its meaning with an
-            # unrelated call. Restore only the host-owned exact statement;
-            # persistent javac errors belong to the generic backend itself.
-            statement = matched[0].get("statement")
-            if not isinstance(statement, str) or not statement.startswith(
-                    "this.__mmmSourceData.put("):
+        if source_data_candidate(selected):
+            # Only the approved source record owns the data; a stale or
+            # forged checkpoint receipt cannot replace it during repair.
+            canonical = materialize_source_data(None, selected, original_requirement="")
+            if matched and matched != [canonical]:
                 raise ValueError("SOURCE_DATA_REPAIR_RECEIPT_INVALID")
-            restored = frame["prefix"] + statement + frame["suffix"]
-            if restored == original:
+            restored = frame["prefix"] + canonical["statement"] + frame["suffix"]
+            if class_body_token_identity(restored) == class_body_token_identity(original):
                 raise ValueError(
                     "SOURCE_DATA_BACKEND_COMPILER_ERROR: host-generated "
                     "producer failed javac; do not regenerate it as free-form Java")
@@ -200,6 +197,8 @@ def repair_compiler_member(router, source: str, diagnostic: str, *,
                        + raw[node.end_byte:]).decode("utf-8")
             return host_add_verified_imports(
                 updated, symbols=symbols, owner=owner, target_path=target_path)
+        if matched:
+            raise ValueError("SOURCE_DATA_REPAIR_RECEIPT_INVALID")
         # The first-pass author knows this helper is one exact source record;
         # compiler repair must preserve that identity and its verified owner
         # declarations rather than downgrading it to an arbitrary Java method.

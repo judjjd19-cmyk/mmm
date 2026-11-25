@@ -108,7 +108,7 @@ def candidate_data(source, diagnostic, state):
     return result
 
 
-def load_candidate(pending, state, direct, *, source_owned_expected=False):
+def load_candidate(pending, state, direct, *, source_owned_expected=False, spec=None):
     if not pending:
         return pending
     if set(pending) - {"source", "diagnostic", "program_json", "engine", "runtime_value_manifest_json", "runtime_value_work_graph_json", "runtime_value_producer_plans_json", "source_platform_data_receipts_json", "runtime_producer_preflight_json", "derived_runtime_source_plans_json", "source_runtime_reuse_bindings_json"} or not {"source", "diagnostic"} <= set(pending):
@@ -137,25 +137,36 @@ def load_candidate(pending, state, direct, *, source_owned_expected=False):
                 data_rows = json.loads(source_data_json)
             except (TypeError, ValueError) as exc:
                 raise ValueError("SOURCE_DATA_CANDIDATE_RECEIPT_INVALID") from exc
-            if (not isinstance(data_rows, list)
-                    or ("__mmmSourceData" in pending["source"] and not data_rows)):
+            if not isinstance(data_rows, list):
                 raise ValueError("SOURCE_DATA_CANDIDATE_RECEIPT_INVALID")
-            seen = set()
-            for row in data_rows:
-                if (not isinstance(row, dict)
-                        or not isinstance(row.get("source_record_ref"), str)
-                        or not isinstance(row.get("statement"), str)
-                        or row["source_record_ref"] in seen
-                        or not row["statement"].startswith(
-                            "this.__mmmSourceData.put("
-                            + json.dumps(row["source_record_ref"]) + ", "
-                        )
-                        or row["statement"] not in pending["source"]
-                        or row.get("provenance") != "authored_configuration_unverified"
-                        or row.get("runtime_verified") is not False):
+            # A receipt is not authority to re-create the original value.
+            # Re-derive the expected receipt from the current approved spec.
+            # Legacy candidates without their source contract must re-author.
+            if spec is None and data_rows:
+                return {}
+            from .source_platform_member_units import required_source_platform_units
+            from .source_platform_data_compiler import (
+                materialize_source_data, source_data_candidate,
+                verify_materialized_source_data,
+            )
+            from .java_region_parser import _parse, _name
+            units = required_source_platform_units(spec or {}, host_mode=True)
+            expected = [materialize_source_data(None, unit, original_requirement="")
+                        for unit in units if source_data_candidate(unit)]
+            if data_rows != expected:
+                raise ValueError("SOURCE_DATA_CANDIDATE_RECEIPT_UNVERIFIED")
+            if expected or "__mmmSourceData" in pending["source"]:
+                raw, tree = _parse(pending["source"])
+                owner = (spec or {}).get("bindings", {}).get("class_name")
+                classes = [node for node in tree.named_children
+                           if node.type == "class_declaration" and _name(node, raw) == owner]
+                if len(classes) != 1:
                     raise ValueError("SOURCE_DATA_CANDIDATE_RECEIPT_UNVERIFIED")
-                seen.add(row["source_record_ref"])
-            state["source_platform_data_receipts"] = data_rows
+                try:
+                    verify_materialized_source_data(raw, classes[0].child_by_field_name("body"), units)
+                except ValueError as exc:
+                    raise ValueError("SOURCE_DATA_CANDIDATE_RECEIPT_UNVERIFIED") from exc
+            state["source_platform_data_receipts"] = expected
         if not isinstance(pending.get("runtime_value_manifest_json"), str):
             # A source-owned candidate from before producer manifests must be
             # authored again. It cannot prove a deleted or missing producer.

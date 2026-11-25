@@ -399,6 +399,7 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
             pending = load_candidate(
                 pending, incremental_state, direct_feature,
                 source_owned_expected=bool(context.get("host_source_owned")),
+                spec=spec,
             )
             if pending:
                 # A candidate is work in progress, never a successful receipt.

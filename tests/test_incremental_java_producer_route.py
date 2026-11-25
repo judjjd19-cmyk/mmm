@@ -300,36 +300,45 @@ def test_source_data_candidate_replay_preserves_exact_host_producer_receipts():
     import pytest
     from minecraft_mod_ai.incremental_java_pipeline import candidate_data, load_candidate
 
-    ref = "resources_and_ui.data_resources[9]"
-    statement = 'this.__mmmSourceData.put("' + ref + '", java.util.List.of("x"));'
-    source = (
-        "class GenericOwner { private void linkSourceRecord9() { "
-        + statement + " } }"
+    import hashlib
+    from minecraft_mod_ai.source_platform_member_units import source_platform_units
+    from minecraft_mod_ai.source_platform_data_compiler import (
+        materialize_source_data, source_data_support_members,
     )
-    receipt = {"source_record_ref": ref, "statement": statement,
-               "data_source_sha256": "f" * 64,
-               "java_type": "java.util.List",
-               "provenance": "authored_configuration_unverified",
-               "runtime_verified": False}
+    ref = "resources_and_ui.data_resources[9]"
+    value = ["x"]
+    records = [{"record_ref": ref, "record": {
+        "kind": "configuration", "purpose": "Provide approved data",
+        "source_requirement_id": "r", "source_value": value,
+        "source_value_origin": "accepted_design_value",
+        "source_value_sha256": hashlib.sha256(json.dumps(
+            value, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest(),
+    }}]
+    spec = {"side": "COMMON", "bindings": {"request_feature_entrypoint": True,
+            "class_name": "GenericOwner", "source_platform_records_json": json.dumps(records)}}
+    unit = source_platform_units(records, side="COMMON")[0]
+    receipt = materialize_source_data(None, unit, original_requirement="")
+    source = "class GenericOwner { " + receipt["member_source"] + "\n".join(source_data_support_members()) + "}"
     state = {"engine": "host_members", "required_runtime_value_producers": {},
              "source_platform_data_receipts": [receipt]}
     saved = candidate_data(source, "java diagnostic", state)
-    assert "source_platform_data_receipts_json" in saved
     restored = {}
-    assert load_candidate(saved, restored, True)["source"] == source
+    assert load_candidate(saved, restored, True, spec=spec)["source"] == source
     assert restored["source_platform_data_receipts"] == [receipt]
+    assert load_candidate(saved, {}, True) == {}
     stale = {key: value for key, value in saved.items()
              if key != "source_platform_data_receipts_json"}
-    assert load_candidate(stale, {}, True) == {}
-    modified = {**saved, "source": source.replace('java.util.List.of("x")',
-                                                    'java.util.List.of("other")')}
+    assert load_candidate(stale, {}, True, spec=spec) == {}
+    modified = {**saved, "source": source.replace('"x"', '"other"')}
     with pytest.raises(ValueError, match="SOURCE_DATA_CANDIDATE_RECEIPT_UNVERIFIED"):
-        load_candidate(modified, {}, True)
-    forged = {**saved, "source_platform_data_receipts_json": json.dumps([
-        {**receipt, "source_record_ref": "resources_and_ui.data_resources[1]"},
-    ])}
+        load_candidate(modified, {}, True, spec=spec)
+    # Even if both Java bytes and the receipt are changed together, the
+    # original approved source value remains the authority.
+    forged_receipt = {k: v.replace('"x"', '"other"') if isinstance(v, str) else v
+                      for k, v in receipt.items()}
+    forged = {**modified, "source_platform_data_receipts_json": json.dumps([forged_receipt])}
     with pytest.raises(ValueError, match="SOURCE_DATA_CANDIDATE_RECEIPT_UNVERIFIED"):
-        load_candidate(forged, {}, True)
+        load_candidate(forged, {}, True, spec=spec)
 
 
 def test_source_owned_candidate_never_replays_without_work_graph_and_preflight():
