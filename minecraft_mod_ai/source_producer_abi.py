@@ -485,7 +485,8 @@ def _compact_registered_context(context):
     return projected
 
 
-def plan_source_producer(router, unit, prerequisites, *, symbols=None, recovery=None):
+def plan_source_producer(router, unit, prerequisites, *, symbols=None, recovery=None,
+                         prior_outputs=(), source_obligations=()):
     """Plan each original atomic output before any Java declaration/body.
 
     A model selects a concrete executable storage ABI or a native effect.
@@ -507,6 +508,36 @@ def plan_source_producer(router, unit, prerequisites, *, symbols=None, recovery=
         raise ValueError("SOURCE_STORAGE_TYPE_CATALOGUE_REQUIRES_DECOMPOSITION")
     plans = []
     methods = {}
+    # Record order is host-owned. The complete same-requirement work graph,
+    # not only an isolated clause, determines which output has a consumer.
+    atoms = producer["atoms"]
+    obligation_rows = list(source_obligations) or atoms
+    by_ref = {row["atomic_ref"]: i for i, row in enumerate(obligation_rows)}
+    if len(by_ref) != len(obligation_rows) or any(atom["atomic_ref"] not in by_ref for atom in atoms):
+        raise ValueError("SOURCE_PRODUCER_WORK_GRAPH_INVALID")
+    atom_by_ref = {row["atomic_ref"]: row for row in obligation_rows}
+
+    def same_requirement(left, right):
+        owner = left["record"].get("source_requirement_id")
+        return bool(owner and owner == right["record"].get("source_requirement_id"))
+
+    def output_summary(plan, owner):
+        original = atom_by_ref[plan["atomic_ref"]]
+        return {**_output_abi_summary(plan), "owner": owner,
+                "source_definition": original["source_text"],
+                "source_requirement_id": original["record"].get("source_requirement_id")}
+
+    def earlier_outputs(atom):
+        current = by_ref[atom["atomic_ref"]]
+        return [output_summary(plan, owner) for owner, plan in
+                [*prior_outputs, *((unit["name"], plan) for plan in plans)]
+                if plan["atomic_ref"] in by_ref and by_ref[plan["atomic_ref"]] < current
+                and same_requirement(atom, atom_by_ref[plan["atomic_ref"]])]
+
+    def later_obligations(atom):
+        current = by_ref[atom["atomic_ref"]]
+        return [{"atomic_ref": row["atomic_ref"], "source_text": row["source_text"]}
+                for row in obligation_rows[current + 1:] if same_requirement(atom, row)]
 
     def recovery_for(atom):
         if (isinstance(recovery, Mapping)
@@ -523,7 +554,8 @@ def plan_source_producer(router, unit, prerequisites, *, symbols=None, recovery=
         payload = {
             "protocol": "mmm/typed-source-producer-v1",
             "source_record": producer["record"], "source_atom": atom,
-            "existing_output_contracts": [_output_abi_summary(plan) for plan in plans],
+            "existing_output_contracts": earlier_outputs(atom),
+            "downstream_source_obligations": later_obligations(atom),
             **context,
         }
         intent = recovery_for(atom)
@@ -650,20 +682,37 @@ def plan_source_producer(router, unit, prerequisites, *, symbols=None, recovery=
     return parts
 
 
-def project_owned_members(members, *, owner, signature, readers=()):
-    """Preserve owned data and exact, earlier producer reader ABIs."""
+def project_owned_members(members, *, owner, signature, readers=(), storage=None):
+    """Only the current writer may access its mutable storage field.
+
+    All other owned storage crosses an exact earlier immutable reader ABI,
+    including when two distinct producer methods share the same Java class.
+    """
     allowed = {(r["owner"], r["name"], r["signature"]) for r in readers}
-    return [
-        item for item in members if isinstance(item, Mapping)
-        and ((str(item.get("signature") or "") == signature
-              and (not owner or item.get("owner") == owner))
-             or (isinstance(owner, str) and owner and item.get("owner") == owner
-                 and (item.get("kind") == "field" or
-                      (item.get("kind") == "method" and
-                       str(item.get("name") or "").startswith(_READER_PREFIX))))
-             or (item.get("kind") == "method"
-                 and (item.get("owner"), item.get("name"), item.get("signature")) in allowed))
-    ]
+    field = storage.get("field") if isinstance(storage, Mapping) else None
+    result = []
+    for item in members:
+        if not isinstance(item, Mapping):
+            continue
+        name = str(item.get("name") or "")
+        kind = item.get("kind")
+        same_owner = bool(owner and item.get("owner") == owner)
+        if kind == "field" and name.startswith(_FIELD_PREFIX):
+            if same_owner and name == field:
+                result.append(item)
+            continue
+        if kind == "method" and re.fullmatch(_READER_PREFIX + r"[a-f0-9]{20}", name):
+            if (item.get("owner"), name, item.get("signature")) in allowed:
+                result.append(item)
+            continue
+        if ((str(item.get("signature") or "") == signature
+             and (not owner or same_owner))
+                or (same_owner and (kind == "field" or
+                     (kind == "method" and name.startswith(_READER_PREFIX))))
+                or (kind == "method" and
+                    (item.get("owner"), name, item.get("signature")) in allowed)):
+            result.append(item)
+    return result
 
 
 def verify_storage_write(body, plan, owner):
@@ -850,12 +899,6 @@ def _consumes_source_output(raw, body, *, owner, plan, consumer_owner):
                     and ((receiver is not None and _text(raw, receiver) == owner)
                          or (receiver is None and consumer_owner == owner))):
                 return True
-        if node.type == "field_access":
-            obj = node.child_by_field_name("object")
-            name = node.child_by_field_name("field")
-            if (consumer_owner == owner and obj is not None and name is not None
-                    and _text(raw, obj) == owner and _text(raw, name) == field):
-                return True
         # Method/field identifiers are names, not variable uses.
         ignored = []
         if node.type == "method_invocation":
@@ -934,15 +977,87 @@ def _consumes_source_output(raw, body, *, owner, plan, consumer_owner):
     return visit(body, {})[0]
 
 
+def verify_storage_access_graph(raw, root, storage_outputs, source_consumers):
+    """Independently enforce single-writer storage and initialization ordering.
+
+    Java private nested fields are accessible to sibling nested types, so
+    javac alone cannot protect producer ownership. Inspect the complete AST,
+    not only the method which happened to satisfy the connected-read check.
+    """
+    from .java_region_parser import _name, _text
+
+    def ancestor_member(node):
+        current = node
+        while current is not None:
+            if current.type in {"method_declaration", "field_declaration",
+                                "constructor_declaration", "static_initializer"}:
+                return current
+            current = current.parent
+        return None
+
+    def owner_of(member):
+        current = member.parent if member is not None else None
+        while current is not None:
+            if current.type == "class_declaration":
+                return _name(current, raw)
+            current = current.parent
+        return None
+
+    fields = {output["plan"]["field"]: output for output in storage_outputs}
+    readers = {output["plan"]["reader"]: output for output in storage_outputs}
+    if len(fields) != len(storage_outputs) or len(readers) != len(storage_outputs):
+        raise ValueError("SOURCE_STORAGE_OUTPUT_ID_COLLISION")
+    execution = {(_name(row["method"], raw), row["owner"]): row
+                 for row in source_consumers}
+    pending = [root]
+    while pending:
+        node = pending.pop()
+        if node.type == "identifier":
+            name = _text(raw, node)
+            if name.startswith(_FIELD_PREFIX):
+                output = fields.get(name)
+                member = ancestor_member(node)
+                if output is None or member is None or owner_of(member) != output["owner"]:
+                    raise ValueError("SOURCE_STORAGE_FOREIGN_FIELD_ACCESS: " + name)
+                plan = output["plan"]
+                if member.type == "field_declaration":
+                    # Only the declaration of this exact field may mention it.
+                    if node.parent.type != "variable_declarator" or node.parent.child_by_field_name("name") != node:
+                        raise ValueError("SOURCE_STORAGE_FOREIGN_FIELD_ACCESS: " + name)
+                elif (member.type != "method_declaration"
+                      or _name(member, raw) not in {plan["method"], plan["reader"]}):
+                    raise ValueError("SOURCE_STORAGE_FOREIGN_FIELD_ACCESS: " + name)
+        if node.type == "method_invocation":
+            name_node = node.child_by_field_name("name")
+            name = _text(raw, name_node) if name_node is not None else ""
+            if name in readers:
+                output = readers[name]
+                member = ancestor_member(node)
+                receiver = node.child_by_field_name("object")
+                actual_owner = owner_of(member)
+                if (receiver is not None and _text(raw, receiver) != output["owner"]) or (
+                        receiver is None and actual_owner != output["owner"]):
+                    raise ValueError("SOURCE_STORAGE_READER_OWNER_MISMATCH: " + name)
+                if member is not None and member.type == "method_declaration":
+                    consumer = execution.get((_name(member, raw), actual_owner))
+                    if consumer is not None and consumer["index"] <= output["index"]:
+                        raise ValueError("SOURCE_STORAGE_READ_BEFORE_PRODUCTION: " + name)
+                elif member is not None:
+                    raise ValueError("SOURCE_STORAGE_READ_BEFORE_PRODUCTION: " + name)
+        pending.extend(node.named_children)
+
+
 def verify_connected_storage_consumers(raw, root, storage_outputs, source_consumers):
     """Require an exact, reachable, lifecycle-ordered use of each storage read."""
     for output in storage_outputs:
         owner, plan, index = output["owner"], output["plan"], output["index"]
         if not any(
             consumer["index"] > index
+            and consumer.get("requirement_id") == output.get("requirement_id")
             and _consumes_source_output(
                 raw, consumer["method"].child_by_field_name("body"),
                 owner=owner, plan=plan, consumer_owner=consumer["owner"])
             for consumer in source_consumers
         ):
             raise ValueError("SOURCE_STORAGE_CONSUMER_UNCONNECTED: " + plan["atomic_ref"])
+    verify_storage_access_graph(raw, root, storage_outputs, source_consumers)

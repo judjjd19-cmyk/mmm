@@ -625,3 +625,50 @@ def test_approved_recovery_changes_only_failed_atom_inference(monkeypatch):
     parts = plan_source_producer(Router(), unit, [], recovery=intent)
     assert len(parts["methods"][0]["host_storage_write"]["registered_writes"]) == 4
     assert len(scalar_calls) == 3
+
+
+def test_same_owner_storage_is_not_a_shared_mutable_field():
+    own = compile_storage(ATOM, "list", storage_types([]), [2])
+    other = compile_storage({**ATOM, "method": "produceSourcePartfedcba9876543210fedc",
+                             "atomic_ref": "records[1]"}, "list", storage_types([]), [2])
+    members = [
+        {"owner": "Owner", "kind": "field", "name": p["field"], "signature": p["field"]}
+        for p in (own, other)
+    ] + [
+        {"owner": "Owner", "kind": "method", "name": p["reader"], "signature": p["reader"] + "()"}
+        for p in (own, other)
+    ]
+    assert project_owned_members(members, owner="Owner", signature="void work()",
+                                 readers=[members[2]], storage=other) == [members[1], members[2]]
+    assert project_owned_members(members, owner="Owner", signature="void work()") == []
+
+
+def test_storage_access_graph_rejects_foreign_writes_and_early_reads():
+    from minecraft_mod_ai.java_region_parser import _parse
+    from minecraft_mod_ai.source_producer_abi import verify_storage_access_graph
+    plan = compile_storage(ATOM, "list", storage_types([]), [2])
+    field, reader, writer = plan["field"], plan["reader"], plan["method"]
+    def verify(extra, *, early=""):
+        raw, root = _parse(f"""
+        class Outer {{
+            static class Producer {{
+                private static final {plan["java_type"]} {field} = {plan["initializer"]};
+                static void {writer}() {{ {early} {field}.add(1); }}
+                static {plan["java_type"]} {reader}() {{ return {reader_expression(plan)}; }}
+                static void later() {{ {extra} }}
+            }}
+        }}
+        """)
+        outer = root.named_children[0]
+        nested = outer.child_by_field_name("body").named_children[0]
+        methods = [m for m in nested.child_by_field_name("body").named_children
+                   if m.type == "method_declaration"]
+        outputs = [{"owner": "Producer", "plan": plan, "index": 0}]
+        consumers = [{"owner": "Producer", "method": methods[0], "index": 0},
+                     {"owner": "Producer", "method": methods[2], "index": 1}]
+        verify_storage_access_graph(raw, root, outputs, consumers)
+    verify(f"External.publish(Producer.{reader}());")
+    with pytest.raises(ValueError, match="SOURCE_STORAGE_FOREIGN_FIELD_ACCESS"):
+        verify(f"{field}.clear();")
+    with pytest.raises(ValueError, match="SOURCE_STORAGE_READ_BEFORE_PRODUCTION"):
+        verify("", early=f"External.publish(Producer.{reader}());")

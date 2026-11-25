@@ -312,7 +312,10 @@ def scoped_java_member_messages(
             owner = frame.get("host_source_producer_owner")
             task["declared_member_api"] = project_owned_members(
                 source_members, owner=owner, signature=signature,
-                readers=frame.get("host_source_readers", ()))
+                readers=frame.get("host_source_readers", ()),
+                storage=frame.get("host_source_storage"))
+            if frame.get("host_source_readers"):
+                task["source_reader_contracts"] = list(frame["host_source_readers"])
             if owner is not None:
                 task["source_platform_producer_owner"] = owner
             if frame.get("host_source_storage") is not None:

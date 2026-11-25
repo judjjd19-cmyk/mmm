@@ -1361,11 +1361,21 @@ def compose_first_pass_java(
                      "annotations": []}
         elif host_mode and unit.get("host_source_producer"):
             from .source_producer_abi import plan_source_producer
+            prior_outputs = [
+                (earlier["name"], method["host_storage_reader"])
+                for earlier, declared in declarations if earlier.get("host_source_producer")
+                for method in declared["methods"] if method.get("host_storage_reader")
+            ]
+            atom_catalogue = [
+                atom for producer in source_support_units
+                for atom in producer["host_source_producer"]["atoms"]
+            ]
             parts = plan_source_producer(
                 router, unit, (construction_context or {}).get(
                     "host_verified_prerequisite_api") or (),
                 symbols=(construction_context or {}).get("symbols") or {},
-                recovery=(construction_context or {}).get("source_generation_recovery"))
+                recovery=(construction_context or {}).get("source_generation_recovery"),
+                prior_outputs=prior_outputs, source_obligations=atom_catalogue)
         else:
             member_schema = metadata_schema(kind, member_name)
             if host_mode and unit.get("host_handler_behavior"):
@@ -1414,6 +1424,8 @@ def compose_first_pass_java(
 
     source_order = {u["source_platform_atomic"]["atomic_ref"]: i
                     for i, u in enumerate(source_units)}
+    source_atoms_by_ref = {atom["atomic_ref"]: atom
+                           for atom in source_producer_methods.values()}
     source_readers = []
     for unit, parts in declarations:
         if not unit.get("host_source_producer"):
@@ -1425,6 +1437,10 @@ def compose_first_pass_java(
                     "owner": unit["name"], "name": method["name"],
                     "signature": declaration_header("method", method["name"], method),
                     "atomic_ref": plan["atomic_ref"],
+                    "source_definition": source_atoms_by_ref[plan["atomic_ref"]]["source_text"],
+                    "requirement_id": source_atoms_by_ref[plan["atomic_ref"]]["record"].get(
+                        "source_requirement_id"),
+                    "java_type": plan["java_type"],
                 })
 
     finished: list[str] = []
@@ -1486,6 +1502,8 @@ def compose_first_pass_java(
             frame["host_source_readers"] = [
                 reader for reader in source_readers
                 if source_order[reader["atomic_ref"]] < source_order[producer_atom["atomic_ref"]]
+                and reader["requirement_id"]
+                and reader["requirement_id"] == producer_atom["record"].get("source_requirement_id")
             ]
             if parts.get("host_storage_write"):
                 frame["host_source_storage"] = parts["host_storage_write"]

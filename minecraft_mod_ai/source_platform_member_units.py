@@ -426,11 +426,13 @@ def verify_source_platform_source(source, spec, *, runtime_bindings=None, runtim
             source_consumers.append({
                 "owner": expected_owner, "method": producers[0],
                 "index": invocation_order[name],
+                "requirement_id": unit["source_platform_record"].get("source_requirement_id"),
             })
             if storage is not None:
                 storage_outputs.append({
                     "owner": expected_owner, "plan": storage,
                     "index": invocation_order[name],
+                    "requirement_id": unit["source_platform_record"].get("source_requirement_id"),
                 })
         if effect_body is None or not _executable_effect(
                 _text(raw, effect_body), source_connection=True):
