@@ -12,6 +12,7 @@ from collections.abc import Mapping, Sequence
 import hashlib
 import json
 import marshal
+import re
 from typing import Any
 
 
@@ -97,7 +98,8 @@ def _commands_passed(build: Mapping[str, Any]) -> bool:
     return bool(builds) and all(_command_is_full_gradle_build(item) for item in builds)
 
 
-def _validation_evidence(stage: str, node_id: str, receipt: Mapping[str, Any]) -> dict[str, Any]:
+def _validation_evidence(stage: str, node_id: str, receipt: Mapping[str, Any],
+                         *, payload: Mapping[str, Any]) -> dict[str, Any]:
     status = str(receipt.get("status") or "").strip().upper()
     if status != "PASS" and not (stage == "validate:runtime" and status == "NOT_REQUIRED"):
         raise VerifierReceiptTruthError(
@@ -134,39 +136,69 @@ def _validation_evidence(stage: str, node_id: str, receipt: Mapping[str, Any]) -
             "receipt_sha256": receipt_sha,
         }
     if stage == "validate:runtime":
+        required = payload.get("external_runtime_required")
+        if type(required) is not bool:
+            raise VerifierReceiptTruthError(
+                "VERIFIER_RECEIPT_MISSING: exact external-runtime policy required."
+            )
         if status == "NOT_REQUIRED":
+            if required:
+                raise VerifierReceiptTruthError(
+                    "VERIFIER_RECEIPT_MISSING: required external runtime cannot be skipped."
+                )
             return {"verifier": "runtime_policy", "status": "NOT_REQUIRED"}
-        runtime = _mapping(receipt.get("runtime"))
-        playtest = _mapping(receipt.get("playtest"))
-        visual = _mapping(receipt.get("visual"))
-        server = _mapping(runtime.get("server"))
-        client = _mapping(runtime.get("client"))
-        if server.get("server_running") is not True:
+        managed = receipt.get("managed_server_gametest")
+        if not required and isinstance(managed, Mapping):
+            # This is real server-side registration/recipe GameTest evidence,
+            # NOT evidence of an external client, visual review or Mineflayer.
+            digest_keys = ("source_sha256", "report_sha256", "artifact_sha256")
+            content, recipes = managed.get("content"), managed.get("recipes")
+            if (managed.get("schema_version") != "mmm/managed-content-gametest-runtime-v1"
+                    or managed.get("status") != "PASS"
+                    or managed.get("runtime_kind") != "live_minecraft_server_gametest"
+                    or not isinstance(managed.get("mod_id"), str)
+                    or not re.fullmatch(r"[a-z][a-z0-9_]{1,63}", managed["mod_id"])
+                    or any(not isinstance(managed.get(k), str)
+                           or not re.fullmatch(r"sha256:[a-f0-9]{64}", managed[k])
+                           for k in digest_keys)
+                    or managed["artifact_sha256"] != receipt.get("artifact_sha256")
+                    or managed["report_sha256"] != receipt.get("gametest_report_sha256")
+                    or not isinstance(content, list) or not content
+                    or any(not isinstance(row, list) or len(row) != 2
+                           or not isinstance(row[0], str)
+                           or not re.fullmatch(r"[a-z][a-z0-9_]{1,63}", row[0])
+                           or row[1] not in {"item", "block"} for row in content)
+                    or not isinstance(recipes, list)
+                    or any(not isinstance(name, str)
+                           or not re.fullmatch(r"[a-z][a-z0-9_]{1,63}", name)
+                           for name in recipes)):
+                raise VerifierReceiptTruthError(
+                    "VERIFIER_RECEIPT_MISSING: managed GameTest needs exact source, report and artifact evidence."
+                )
+            return {"verifier": "managed_server_gametest", **{
+                k: managed[k] for k in (*digest_keys, "mod_id", "content", "recipes")
+            }}
+        from .complete_runtime_evidence import runtime_verification_passed
+        runtime = receipt.get("runtime")
+        playtest = receipt.get("playtest")
+        visual = receipt.get("visual")
+        expected = payload.get("acceptance_tests", [])
+        if (not isinstance(expected, list) or any(not isinstance(x, str) for x in expected)
+                or not runtime_verification_passed(
+                    required=True, runtime_receipt=runtime, playtest_receipt=playtest,
+                    visual_receipt=visual, expected_acceptance_tests=expected)):
             raise VerifierReceiptTruthError(
-                "VERIFIER_RECEIPT_MISSING: runtime PASS requires a running verified server."
-            )
-        if client and client.get("client_running") is not True:
-            raise VerifierReceiptTruthError(
-                "VERIFIER_RECEIPT_MISSING: runtime client receipt is present but not running."
-            )
-        if (
-            playtest.get("status") != "PASS"
-            or int(playtest.get("interaction_count") or 0) <= 0
-            or int(playtest.get("assertion_count") or 0) <= 0
-        ):
-            raise VerifierReceiptTruthError(
-                "VERIFIER_RECEIPT_MISSING: runtime PASS requires an executed assertion-bearing playtest."
-            )
-        if visual.get("status") != "PASS":
-            raise VerifierReceiptTruthError(
-                "VERIFIER_RECEIPT_MISSING: runtime PASS requires visual verification when declared complete."
+                "VERIFIER_RECEIPT_MISSING: runtime PASS requires native assertion-bearing playtest and visual evidence for the same artifact."
             )
         return {
             "verifier": "runtime_playtest_visual",
+            "artifact_sha256": runtime["artifact_sha256"],
             "server_running": True,
-            "client_verified": bool(client),
-            "interaction_count": int(playtest.get("interaction_count") or 0),
-            "assertion_count": int(playtest.get("assertion_count") or 0),
+            "client_verified": True,
+            "interaction_count": playtest["interaction_count"],
+            "assertion_count": playtest["assertion_count"],
+            "playtest_sha256": _canonical_hash(playtest),
+            "visual_sha256": _canonical_hash(visual),
         }
     raise VerifierReceiptTruthError(
         f"VERIFIER_RECEIPT_UNSUPPORTED_STAGE: no verifier truth contract for {stage!r}."
@@ -247,6 +279,7 @@ def _verifier_implementation_hash(verifier: str) -> str:
         "quality_contract",
         "runtime_policy",
         "runtime_playtest_visual",
+        "managed_server_gametest",
     }:
         function = _validation_evidence
     elif verifier == "gradle_and_final_artifact":
@@ -267,11 +300,12 @@ def _verifier_implementation_hash(verifier: str) -> str:
     )
 
 
-def _stage_evidence(stage: str, node_id: str, receipt: Mapping[str, Any]) -> dict[str, Any]:
+def _stage_evidence(stage: str, node_id: str, receipt: Mapping[str, Any],
+                    *, payload: Mapping[str, Any]) -> dict[str, Any]:
     if stage.startswith("generate:"):
         return {"completion_scope": "phase_only", "verifier": None}
     if stage.startswith("validate:"):
-        return {"completion_scope": "verified_stage", **_validation_evidence(stage, node_id, receipt)}
+        return {"completion_scope": "verified_stage", **_validation_evidence(stage, node_id, receipt, payload=payload)}
     if stage == "build":
         return {"completion_scope": "verified_stage", **_build_evidence(node_id, receipt)}
     if stage.startswith("package"):
@@ -283,7 +317,10 @@ def _completion_evidence(row: Mapping[str, Any], receipt: Mapping[str, Any]) -> 
     node_id = str(row.get("node_id") or "")
     stage = str(row.get("stage") or "")
     input_hash = str(row.get("input_hash") or "")
-    evidence = _stage_evidence(stage, node_id, receipt)
+    payload = row.get("payload", {})
+    if not isinstance(payload, Mapping):
+        raise VerifierReceiptTruthError("VERIFIER_CONFIG_INVALID: payload must be an object.")
+    evidence = _stage_evidence(stage, node_id, receipt, payload=payload)
     result = {
         "schema_version": _EVIDENCE_SCHEMA,
         "node_id": node_id,
@@ -293,13 +330,6 @@ def _completion_evidence(row: Mapping[str, Any], receipt: Mapping[str, Any]) -> 
     }
     verifier = evidence.get("verifier")
     if verifier:
-        payload = row.get("payload")
-        if payload is None:
-            payload = {}
-        if not isinstance(payload, Mapping):
-            raise VerifierReceiptTruthError(
-                f"VERIFIER_CONFIG_INVALID: work node {node_id!r} payload must be an object."
-            )
         result.update(
             {
                 "verifier_input_hash": input_hash,

@@ -434,3 +434,33 @@ def test_build_ledger_rejects_failed_sibling_and_mismatched_jar_identity():
 def test_mandatory_validation_cannot_be_marked_not_required(stage, receipt):
     with pytest.raises(VerifierReceiptTruthError, match="VERIFIER_RECEIPT_STATUS_INVALID"):
         _decorate_receipt(_row(stage), {**receipt, "status": "NOT_REQUIRED"})
+
+
+def test_managed_server_runtime_and_required_external_runtime_are_distinct():
+    managed = {
+        "schema_version": "mmm/managed-content-gametest-runtime-v1",
+        "runtime_kind": "live_minecraft_server_gametest",
+        "status": "PASS", "mod_id": "demo_mod",
+        "content": [["demo_item", "item"]], "recipes": [],
+        "source_sha256": "sha256:" + "a" * 64,
+        "report_sha256": "sha256:" + "b" * 64,
+        "artifact_sha256": "sha256:" + "c" * 64,
+    }
+    receipt = {"status": "PASS", "managed_server_gametest": managed,
+               "artifact_sha256": managed["artifact_sha256"],
+               "gametest_report_sha256": managed["report_sha256"]}
+    optional = _row("validate:runtime", "runtime-playtest",
+                    payload={"external_runtime_required": False})
+    required = _row("validate:runtime", "runtime-playtest",
+                    payload={"external_runtime_required": True})
+    proof = _decorate_receipt(optional, receipt)["_mmm_completion_evidence"]
+    assert proof["verifier"] == "managed_server_gametest"
+    assert "client_verified" not in proof
+    with pytest.raises(VerifierReceiptTruthError, match="VERIFIER_RECEIPT_MISSING"):
+        _decorate_receipt(required, receipt)
+    with pytest.raises(VerifierReceiptTruthError, match="VERIFIER_RECEIPT_MISSING"):
+        _decorate_receipt(required, {"status": "NOT_REQUIRED"})
+    with pytest.raises(VerifierReceiptTruthError, match="VERIFIER_RECEIPT_MISSING"):
+        _decorate_receipt(optional, {**receipt, "gametest_report_sha256": "sha256:" + "d" * 64})
+    assert _decorate_receipt(optional, {"status": "NOT_REQUIRED"})[
+        "_mmm_completion_evidence"]["verifier"] == "runtime_policy"

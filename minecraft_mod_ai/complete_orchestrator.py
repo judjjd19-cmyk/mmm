@@ -1264,6 +1264,13 @@ class CompleteProductionOrchestrator:
                 gametest_passed=self._gametest_receipt_passed(build, spec),
             ) if options.run_gametest else None
         )
+        if managed_game_test_runtime is not None:
+            if managed_game_test_runtime.get('report_sha256') != build.get('gametest_report_sha256'):
+                raise CompleteProductionError('Managed GameTest report changed after build attestation.')
+            managed_game_test_runtime = {
+                **managed_game_test_runtime,
+                'artifact_sha256': str(artifact_receipt['sha256']),
+            }
         runtime_verified = _runtime_verification_passed(
             required=approved.external_runtime_required,
             runtime_receipt=runtime_receipt,
@@ -1301,6 +1308,8 @@ class CompleteProductionOrchestrator:
                  'runtime': runtime_receipt,
                  'playtest': playtest_receipt,
                  'managed_server_gametest': managed_game_test_runtime,
+                 'artifact_sha256': str(artifact_receipt['sha256']),
+                 'gametest_report_sha256': build.get('gametest_report_sha256'),
                  'visual': visual_receipt},
             )
         else:
