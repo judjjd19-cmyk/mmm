@@ -1180,7 +1180,7 @@ def _consumes_source_output(raw, body, *, owner, plan, consumer_owner):
                                         "method_declaration", "class_declaration"}:
             return False
         if node.type == "identifier":
-            return aliases.get(_text(raw, node), False)
+            return aliases.get(_text(raw, node), (False, False))[0]
         if node.type == "method_invocation":
             name = node.child_by_field_name("name")
             receiver = node.child_by_field_name("object")
@@ -1188,7 +1188,8 @@ def _consumes_source_output(raw, body, *, owner, plan, consumer_owner):
             if (name is not None and _text(raw, name) == reader
                     and args is not None and not args.named_children
                     and ((receiver is not None and _text(raw, receiver) == owner)
-                         or (receiver is None and consumer_owner == owner))):
+                         or (receiver is None and consumer_owner == owner))
+                    and owner not in aliases):
                 return True
         # Method/field identifiers are names, not variable uses.
         ignored = []
@@ -1202,12 +1203,36 @@ def _consumes_source_output(raw, body, *, owner, plan, consumer_owner):
     def external_receiver(node, aliases):
         from .java_effect_receivers import receiver_base
         base = receiver_base(node)
-        return (base is not None and base.type not in {
-                    "object_creation_expression", "array_creation_expression",
-                    "lambda_expression", "method_invocation"}
-                and _text(raw, base) not in aliases
-                and _text(raw, base) != "this"
-                and not depends(node, aliases))
+        if (base is None or base.type in {"object_creation_expression",
+                "array_creation_expression", "lambda_expression", "method_invocation"}
+                or _text(raw, base) == "this" or depends(node, aliases)):
+            return False
+        identity = _text(raw, base)
+        if identity in aliases:
+            return aliases[identity][1]
+        return base.type in {"identifier", "field_access"}
+
+    def external_origin(node, aliases):
+        if node is None or depends(node, aliases):
+            return False
+        # Preserve definite receiver identities across local aliases.
+        # A method result may be a fresh container, so do not infer that
+        # it owns an external effect just from the method's name.
+        if node.type in {"identifier", "field_access", "array_access"}:
+            return external_receiver(node, aliases)
+        if node.type in {"parenthesized_expression", "cast_expression"}:
+            value = (node.child_by_field_name("value")
+                     if node.type == "cast_expression" else
+                     node.named_children[0] if len(node.named_children) == 1 else None)
+            return external_origin(value, aliases)
+        return False
+
+    def alias_value(node, aliases):
+        return depends(node, aliases), external_origin(node, aliases)
+
+    def join_alias(values):
+        return (bool(values) and all(value[0] for value in values),
+                bool(values) and all(value[1] for value in values))
 
     def visit(node, aliases, guard=False):
         if node is None:
@@ -1229,7 +1254,7 @@ def _consumes_source_output(raw, body, *, owner, plan, consumer_owner):
                 if variable.type == "variable_declarator":
                     name = variable.child_by_field_name("name")
                     if name is not None:
-                        aliases[_text(raw, name)] = depends(
+                        aliases[_text(raw, name)] = alias_value(
                             variable.child_by_field_name("value"), aliases)
             return False, True
         if kind == "if_statement":
@@ -1245,7 +1270,7 @@ def _consumes_source_output(raw, body, *, owner, plan, consumer_owner):
                     if outcome[1]]
             # Preserve a taint only when every live branch retains it.
             for name in aliases:
-                aliases[name] = bool(live) and all(state.get(name, False) for state in live)
+                aliases[name] = join_alias([state.get(name, (False, False)) for state in live])
             return yes[0] or no[0], bool(live)
         if kind == "enhanced_for_statement":
             value = node.child_by_field_name("value")
@@ -1253,17 +1278,17 @@ def _consumes_source_output(raw, body, *, owner, plan, consumer_owner):
             if value is None or name is None:
                 return False, True
             inner = dict(aliases)
-            inner[_text(raw, name)] = depends(value, aliases)
+            inner[_text(raw, name)] = (depends(value, aliases), False)
             found, _ = visit(node.child_by_field_name("body"), inner, guard)
             # The loop can execute zero times. No alias modified by the loop
             # becomes a definite source dependency after it.
             for key in aliases:
-                aliases[key] = aliases[key] and inner.get(key, False)
+                aliases[key] = join_alias([aliases[key], inner.get(key, (False, False))])
             return found, True
         if kind != "expression_statement" or not node.named_children:
             # Unknown control-flow is not a proof; invalidate local aliases.
             if kind not in {"line_comment", "block_comment"}:
-                aliases.update((name, False) for name in aliases)
+                aliases.update((name, (False, False)) for name in aliases)
             return False, True
         expression = node.named_children[0]
         if expression.type == "assignment_expression":
@@ -1272,10 +1297,10 @@ def _consumes_source_output(raw, body, *, owner, plan, consumer_owner):
             if left is not None and left.type == "identifier":
                 name = _text(raw, left)
                 if name in aliases:
-                    aliases[name] = depends(right, aliases)
+                    aliases[name] = alias_value(right, aliases)
                     return False, True
-            if left is not None and left.type == "field_access":
-                receiver = left.child_by_field_name("object")
+            if left is not None and left.type in {"field_access", "array_access"}:
+                receiver = left.child_by_field_name("object" if left.type == "field_access" else "array")
                 if receiver is not None and external_receiver(receiver, aliases):
                     return (guard or depends(right, aliases)) and _effect_operation(
                         "assign", _text(raw, node)), True
