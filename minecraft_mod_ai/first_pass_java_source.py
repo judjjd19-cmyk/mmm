@@ -1469,7 +1469,7 @@ def compose_first_pass_java(
                     "owner": unit["name"], "name": method["name"],
                     "signature": declaration_header("method", method["name"], method),
                     "atomic_ref": plan["atomic_ref"],
-                    "source_definition": source_atoms_by_ref[plan["atomic_ref"]]["source_text"],
+                    "source_definition": source_atoms_by_ref[plan["atomic_ref"]]["responsibility"],
                     "requirement_id": source_atoms_by_ref[plan["atomic_ref"]]["record"].get(
                         "source_requirement_id"),
                     "java_type": plan["java_type"],
@@ -1616,6 +1616,10 @@ def compose_first_pass_java(
                 "member_role": "source_owned_producer",
                 "source_platform_record": producer_atom["record"],
                 "source_platform_record_ref": producer_atom["atomic_ref"],
+                "source_platform_atomic": {
+                    key: producer_atom[key] for key in
+                    ("record_ref", "atomic_ref", "source_text", "responsibility")
+                },
                 "source_platform_producer_owner": owner,
                 "source_storage_contract": frame.get("host_source_storage"),
                 "host_signature": declaration_header(kind, name, parts),

@@ -762,4 +762,10 @@ def _repair_context(spec, context, name, owner, prompt, state_access, behaviors,
             "source_storage_plans": context.get(
                 "incremental_state", {}).get("source_storage_plans", {}),
             "source_platform_side": spec.get("side") or "COMMON",
+            "source_api_context": {
+                "symbols": context.get("symbols") or {},
+                "source_pages": context.get("source_pages", {}),
+                "authoring_contract": context.get("authoring_contract", {}),
+            },
+            "source_recovery": context.get("source_generation_recovery"),
             "attempt": attempt + 1}

@@ -122,7 +122,8 @@ def repair_compiler_member(router, source: str, diagnostic: str, *,
                            source_platform_side="COMMON",
                            owned_runtime_records="[]",
                            runtime_value_producer_plans=None,
-                           source_data_receipts=(), source_storage_plans=None) -> str:
+                           source_data_receipts=(), source_storage_plans=None,
+                           source_api_context=None, source_recovery=None) -> str:
     from .host_java_imports import host_add_verified_imports
 
     checked_constructor = _javac_constructor_repair(
@@ -203,12 +204,32 @@ def repair_compiler_member(router, source: str, diagnostic: str, *,
         frame["host_single_source_record"] = atom["atomic_ref"]
         frame["host_source_producer_owner"] = expected_owner
         frame["host_verified_prerequisite_api"] = list(prerequisite_api)
-        native = inspected_source_record_apis(selected["source_platform_record"], symbols,
-                                             record_ref=selected["source_platform_record_ref"])
-        if native:
-            frame["host_inspected_source_api"] = native
-        members = []
+        frame["host_source_record_payload"] = dict(selected["source_platform_record"])
+        frame["host_source_atomic_contract"] = dict(atom)
+        from .generation_source_recovery import source_recovery_for_atom, SourceDependencyFailure
+        previous_failure = source_recovery_for_atom(source_recovery, atom["atomic_ref"])
+        if previous_failure is not None:
+            frame["host_previous_source_failure"] = previous_failure
+        # Rebuild the original atom-specific API evidence against the current
+        # classpath, not the broad feature search or a family-only subset.
+        from .construction_file_author import source_atom_api_catalogue
+        scoped_atom = {**atom, "record": selected["source_platform_record"],
+                       "method": member_name}
+        atom_evidence = source_atom_api_catalogue(
+            source_api_context or {"symbols": symbols, "source_pages": {}},
+            router, [scoped_atom], target_path=target_path, owner=owner,
+        ).get(atom["atomic_ref"])
+        if atom_evidence is None:
+            native = inspected_source_record_apis(selected["source_platform_record"], symbols,
+                                                 record_ref=selected["source_platform_record_ref"])
+            atom_evidence = {**api_evidence,
+                             "target_api": [*native, *api_evidence.get("target_api", ())]}
+        frame["host_inspected_source_api"] = atom_evidence.get(
+            "native_validation_api", atom_evidence.get("target_api", ()))
+        members = [{"owner": expected_owner, "kind": "method",
+                    "name": member_name, "signature": original.split("{", 1)[0].strip()}]
         required = []
+        atoms_by_ref = {unit["source_platform_atomic"]["atomic_ref"]: unit for unit in units}
         for entry in (source_storage_plans or {}).values():
             plan = entry["plan"]
             if plan["method"] == member_name:
@@ -217,9 +238,17 @@ def repair_compiler_member(router, source: str, diagnostic: str, *,
                                 "name": plan["field"],
                                 "signature": "private static final " + plan["java_type"] + " " + plan["field"]})
             if plan.get("consumer_atomic_ref") == atom["atomic_ref"]:
+                producer = atoms_by_ref.get(plan["atomic_ref"])
+                if producer is None:
+                    raise ValueError("SOURCE_STORAGE_REPAIR_RECORD_MISSING")
+                producer_atom = producer["source_platform_atomic"]
                 reader = {"owner": entry["owner"], "kind": "method",
                           "name": plan["reader"], "field": plan["field"],
                           "atomic_ref": plan["atomic_ref"],
+                          "source_definition": producer_atom["responsibility"],
+                          "requirement_id": producer["source_platform_record"].get("source_requirement_id"),
+                          "java_type": plan["java_type"],
+                          "consumer_atomic_ref": atom["atomic_ref"],
                           "signature": "public static " + plan["java_type"] + " " + plan["reader"] + "()"}
                 members.append(reader)
                 required.append(reader)
@@ -230,18 +259,23 @@ def repair_compiler_member(router, source: str, diagnostic: str, *,
             "requirement": atom["responsibility"],
             "source_platform_record": selected["source_platform_record"],
             "source_platform_record_ref": atom["atomic_ref"],
+            "source_platform_atomic": atom,
+            "source_platform_producer_owner": expected_owner,
             "host_signature": original.split("{", 1)[0].strip(),
             "declared_member_api": members,
             "javac_diagnostic": focused_diagnostic,
             "previous_implementation": original,
-            "inspected_target_api": api_evidence,
+            "inspected_target_api": atom_evidence,
             "materialized_prerequisite_api": list(prerequisite_api),
         }, ensure_ascii=False, default=str)}]
         revised = author_java_callback_statements(
             router, scoped, data_name=f"repair_source_producer_{attempt}_{member_name}",
             frame=frame, require_effect=True)
-        if revised == original:
-            raise ValueError("SOURCE_PLATFORM_REPAIR_NO_PROGRESS")
+        from .java_region_parser import class_body_token_identity
+        if class_body_token_identity(revised) == class_body_token_identity(original):
+            raise SourceDependencyFailure("SOURCE_MEMBER_RECOVERY_NO_PROGRESS",
+                                          atomic_ref=atom["atomic_ref"],
+                                          detail=focused_diagnostic)
         prefix, suffix = frame["prefix"], frame["suffix"]
         if not revised.startswith(prefix) or not revised.endswith(suffix):
             raise ValueError("JAVA_MEMBER_TRANSACTION_SOURCE_FRAME_INVALID")
