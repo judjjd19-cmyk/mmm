@@ -578,14 +578,19 @@ def execute_checkpointed_job(job, *, context, router, registry, base_dir, execut
             # An updated compile classpath can contain the project's own new
             # build/classes. Revalidate the candidate before asking a model
             # to rewrite it when the consumed sources and ports are identical.
-            validation_refresh = _can_refresh_generator_validation(
-                is_generator=is_generator, repair_feedback=repair_feedback,
-                source_recovery=source_recovery, target_changed=target_changed,
-                sources_match=sources_match,
-                dependencies_match=prior.get('dependency_hashes') == dependencies,
-                compatible_input=legacy_input_matches or prior.get('input_schema') == _INPUT_SCHEMA,
-                language=spec['language'], java_classpath=context.get('java_classpath'),
-            )
+            # Template jobs have no generator specification. Keep the
+            # original short-circuit boundary before evaluating ANY generator
+            # argument, not only inside the refresh-decision helper.
+            validation_refresh = False
+            if is_generator:
+                validation_refresh = _can_refresh_generator_validation(
+                    is_generator=is_generator, repair_feedback=repair_feedback,
+                    source_recovery=source_recovery, target_changed=target_changed,
+                    sources_match=sources_match,
+                    dependencies_match=prior.get('dependency_hashes') == dependencies,
+                    compatible_input=legacy_input_matches or prior.get('input_schema') == _INPUT_SCHEMA,
+                    language=spec['language'], java_classpath=context.get('java_classpath'),
+                )
             refreshing = ((target_changed and not legacy_input_matches and not validation_refresh)
                           or prior.get('implementation_fingerprint') != implementation_fingerprint)
             reusable = prior['receipt']

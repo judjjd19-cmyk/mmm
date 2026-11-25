@@ -164,6 +164,14 @@ def test_checkpoint_reuse_does_not_reexecute_target(tmp_path, monkeypatch):
         "minecraft_mod_ai.artifact_job_checkpoint.load_template",
         lambda _template_id: {"schema": "test"},
     )
+
+    def reject_generator_refresh(**_kwargs):
+        pytest.fail("template checkpoint entered generator-only refresh")
+
+    monkeypatch.setattr(
+        "minecraft_mod_ai.artifact_job_checkpoint._can_refresh_generator_validation",
+        reject_generator_refresh,
+    )
     calls = 0
 
     def execute(job, *, base_dir, **_kwargs):
