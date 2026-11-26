@@ -1605,6 +1605,10 @@ def compose_first_pass_java(
             frame["host_single_source_record"] = reference
             frame["host_source_record_payload"] = dict(record)
             frame["host_source_producer_owner"] = owner
+            frame["host_source_auxiliary"] = True
+            frame["host_inspected_source_api"] = [
+                row for atom in support["host_source_producer"]["atoms"]
+                for row in atom_api_catalogue.get(atom["atomic_ref"], {}).get("native_validation_api", ())]
             # Source helpers have their own fixed signatures and are not
             # effect receipts. Their implementations remain subject to the
             # same parser, state-ownership gate and full project compiler.
@@ -1701,6 +1705,11 @@ def compose_first_pass_java(
             frame["host_single_source_record"] = producer_atom["atomic_ref"]
             frame["host_source_record_payload"] = dict(producer_atom["record"])
             frame["host_source_producer_owner"] = owner
+            owner_parts = next(parts for unit, parts in declarations if unit["name"] == owner)
+            frame["host_completed_owner_auxiliaries"] = [
+                child["source"] for child in owner_parts["methods"]
+                if child.get("host_source_auxiliary") and not child.get("host_source_sync_callback")
+                and "source" in child]
             from .source_platform_member_units import source_sync_read_contracts
             scoped_reads = source_sync_read_contracts(
                 producer_atom["record"], producer_atom["record_ref"],

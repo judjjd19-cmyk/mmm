@@ -242,42 +242,76 @@ def source_owner_member_api(raw, nested):
     return rows
 
 
-def verify_source_owner_effect(raw, nested, producer):
-    """Follow owner-local effect helpers and reject circular or empty effects.
+def source_owner_auxiliary_sources(raw, nested):
+    """Only real, parsed, private static helper implementations are evidence."""
+    from .java_region_parser import _name, _text, _modifiers
+    return [_text(raw, node) for node in nested.child_by_field_name("body").named_children
+            if node.type == "method_declaration"
+            and {"private", "static"} <= _modifiers(node, raw)
+            and not _name(node, raw).startswith((
+                "produceSourcePart", "readSourcePart", "syncSourcePart", "__mmmSyncSeen"))]
 
-    This is still structural source proof; it is not a gameplay receipt.
-    """
-    from .java_region_parser import _name, _text
+
+def _owner_effect_resolver(raw, nested):
+    from .java_region_parser import _name, _text, _modifiers
     from .host_java_statement_author import _executable_effect
 
     owner = _name(nested, raw)
-    body = nested.child_by_field_name("body")
     methods = {}
-    for child in body.named_children:
+    for child in nested.child_by_field_name("body").named_children:
         if child.type != "method_declaration":
             continue
         parameters = child.child_by_field_name("parameters")
         key = (_name(child, raw), len(parameters.named_children))
         methods.setdefault(key, []).append(child)
 
-    def checked(method, active):
-        member_body = method.child_by_field_name("body")
-        if member_body is None or method.start_byte in active:
+    def resolve(receiver, name, arity, active=frozenset()):
+        if receiver not in (None, "this", owner):
+            return None
+        candidates = methods.get((name, arity), ())
+        if not candidates:
+            # In an owned static source member, an unqualified invocation
+            # cannot be a proven external effect. It must resolve locally.
             return False
-        active = active | {method.start_byte}
+        if (len(candidates) != 1 or name.startswith((
+                "produceSourcePart", "readSourcePart", "syncSourcePart"))):
+            return False
+        method = candidates[0]
+        if (method.start_byte in active
+                or not {"private", "static"} <= _modifiers(method, raw)):
+            return False
+        member_body = method.child_by_field_name("body")
+        if member_body is None:
+            return False
+        return _executable_effect(
+            _text(raw, member_body), source_connection=True,
+            owned_method_effect=lambda r, n, a: resolve(r, n, a, active | {method.start_byte}))
 
-        def resolve(receiver, name, arity):
-            if receiver not in (None, "this", owner):
-                return None
-            candidates = methods.get((name, arity), ())
-            if not candidates:
-                return False if receiver == owner else None
-            # Other source atoms must prove their own effect independently.
-            if name.startswith(("produceSourcePart", "readSourcePart")):
-                return False
-            return len(candidates) == 1 and checked(candidates[0], active)
+    return resolve
 
-        return _executable_effect(_text(raw, member_body), source_connection=True,
-                                  owned_method_effect=resolve)
 
-    return checked(producer, set())
+def frame_source_owner_effect(frame):
+    """Reconstruct the exact same effect proof used after source assembly.
+
+    The completed helper bodies are host data, not model-selected effect flags.
+    This also binds journal replay to the source bytes that justified the call.
+    """
+    from .java_region_parser import _parse
+    owner = frame.get("host_source_producer_owner")
+    if not owner:
+        return None
+    helpers = frame.get("host_completed_owner_auxiliaries")
+    if helpers is None:
+        return None
+    raw, root = _parse("class " + owner + " {\n" + "\n".join(helpers) + "\n}")
+    return _owner_effect_resolver(raw, root.named_children[0])
+
+
+def verify_source_owner_effect(raw, nested, producer):
+    """Follow owner-local effect helpers; never accept circular or empty effects."""
+    from .java_region_parser import _text
+    from .host_java_statement_author import _executable_effect
+    body = producer.child_by_field_name("body")
+    return body is not None and _executable_effect(
+        _text(raw, body), source_connection=True,
+        owned_method_effect=_owner_effect_resolver(raw, nested))

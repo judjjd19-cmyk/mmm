@@ -485,6 +485,8 @@ def author_java_callback_statements(
     ]
     statements: list[str] = []
     statement_identities: set[tuple] = set()
+    from .source_owned_producers import frame_source_owner_effect
+    owned_effect = frame_source_owner_effect(frame)
     def has_required_effect(body: str) -> bool:
         if frame.get("host_source_sync_callback"):
             from .source_sync_callback import validate_sync_callback_body
@@ -494,7 +496,8 @@ def author_java_callback_statements(
                 return False
             return True
         if not _executable_effect(
-                body, source_connection=bool(frame.get("host_single_source_record"))):
+                body, source_connection=bool(frame.get("host_single_source_record")),
+                owned_method_effect=owned_effect):
             return False
         if frame.get("host_source_storage") is not None:
             from .source_producer_abi import verify_storage_write

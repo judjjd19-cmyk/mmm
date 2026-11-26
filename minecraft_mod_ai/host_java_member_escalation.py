@@ -280,6 +280,7 @@ def validate_complete_source_member(raw: Any, frame: Mapping[str, Any],
         validate_behavior_state_provenance, validate_host_state_access,
     )
 
+    from .source_owned_producers import frame_source_owner_effect
     response = _validate_native_arguments(raw, _MEMBER_SCHEMA)
     response = _unwrap_exact_source_member(response, frame)
     body = response["implementation"]
@@ -289,7 +290,8 @@ def validate_complete_source_member(raw: Any, frame: Mapping[str, Any],
         from .source_sync_callback import validate_sync_callback_body
         validate_sync_callback_body(body, frame)
     elif require_effect and not _executable_effect(
-            body, source_connection=bool(frame.get("host_single_source_record"))):
+            body, source_connection=bool(frame.get("host_single_source_record")),
+            owned_method_effect=frame_source_owner_effect(frame)):
         raise ValueError("JAVA_MEMBER_RECOVERY_EFFECT_REQUIRED")
     if frame.get("host_source_storage") is not None:
         from .source_producer_abi import verify_storage_write

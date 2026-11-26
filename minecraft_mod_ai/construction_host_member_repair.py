@@ -238,7 +238,8 @@ def repair_compiler_member(router, source: str, diagnostic: str, *,
                              "target_api": [*native, *api_evidence.get("target_api", ())]}
         frame["host_inspected_source_api"] = atom_evidence.get(
             "native_validation_api", atom_evidence.get("target_api", ()))
-        from .source_owned_producers import source_owner_member_api
+        from .source_owned_producers import source_owner_member_api, source_owner_auxiliary_sources
+        frame["host_completed_owner_auxiliaries"] = source_owner_auxiliary_sources(raw, node.parent.parent)
         members = source_owner_member_api(raw, node.parent.parent)
         required = []
         atoms_by_ref = {unit["source_platform_atomic"]["atomic_ref"]: unit for unit in units}
@@ -315,6 +316,7 @@ def repair_compiler_member(router, source: str, diagnostic: str, *,
         frame["host_single_source_record"] = reference
         frame["host_source_record_payload"] = dict(record)
         frame["host_source_producer_owner"] = _name(nested, raw)
+        frame["host_source_auxiliary"] = True
         frame["host_verified_prerequisite_api"] = list(prerequisite_api)
         scoped_reads = source_sync_read_contracts(record, reference, frame.get("host_state_access") or ())
         if scoped_reads is not None:
@@ -331,7 +333,8 @@ def repair_compiler_member(router, source: str, diagnostic: str, *,
                                      for row in evidence.get("target_api", ())],
                      "class_members": [row for evidence in catalogue.values()
                                        for row in evidence.get("class_members", ())]}
-        frame["host_inspected_source_api"] = inspected["target_api"]
+        frame["host_inspected_source_api"] = [row for evidence in catalogue.values()
+                                              for row in evidence.get("native_validation_api", ())]
         members = source_owner_member_api(raw, nested)
         from .source_sync_callback import sync_callback_name
         sync_atoms = [atom for atom in scoped_atoms if sync_callback_name(atom) == member_name]
@@ -364,6 +367,7 @@ def repair_compiler_member(router, source: str, diagnostic: str, *,
             sync_plan = (source_sync_plans or {}).get(ref)
             if sync_plan is not None:
                 frame["host_state_access"] = sync_plan["state_reads"]
+                frame["host_sync_state_names"] = sync_plan["work"]["state_names"]
                 from .source_sync_callback import install_sync_value_frame
                 sync_value_locals = install_sync_value_frame(frame, sync_plan["value_sources"])
         scoped = scoped_java_member_messages([{"role": "user", "content": json.dumps({

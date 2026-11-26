@@ -142,6 +142,13 @@ def validate_generated_java_source(result, frame: Mapping, prefix: str, suffix: 
         validate_behavior_state_provenance(
             result, contracts, frame.get("host_behavior_contract"),
         )
+        if frame.get("host_source_auxiliary"):
+            from .host_java_statement_author import _validate_verified_prerequisite_calls
+            from .host_java_member_escalation import validate_inspected_native_calls
+            _validate_verified_prerequisite_calls(
+                result, frame.get("host_verified_prerequisite_api", ()),
+                source_connection=True)
+            validate_inspected_native_calls(result, frame.get("host_inspected_source_api", ()))
     except ValueError as error:
         error.failed_source = result
         raise
@@ -192,6 +199,9 @@ def focused_java_correction_messages(
         "host_signature", "declared_member_api", "declaration_metadata",
         "verified_event_callback", "callback_input_api", "implementation_requirements",
         "side", "target_path", "host_state_work_order_scope",
+        "source_platform_record", "source_platform_record_ref", "source_platform_atomic",
+        "source_operation_work", "source_reader_contracts", "required_source_reader_contracts",
+        "source_platform_producer_owner", "source_storage_contract",
     )
     task = {key: selected[key] for key in selected_fields if key in selected}
     task.update({

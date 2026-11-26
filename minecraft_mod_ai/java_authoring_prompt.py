@@ -193,7 +193,7 @@ def java_body_messages(messages, frame, *, focus=False):
     if not any(view.get("host_java_authoring") for view in views):
         return messages
     context = _merge(views)
-    names = _state_names(context)
+    names = _state_names(context) | set(frame.get("host_sync_state_names", ()))
     task = {key: context[key] for key in _BODY if key in context}
     task.update(_runtime_binding_view(context, names))
     task["immutable_signature"] = {key: frame[key] for key in ("kind", "prefix", "suffix")}
