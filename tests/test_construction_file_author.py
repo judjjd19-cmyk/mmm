@@ -92,91 +92,10 @@ def create(module, context, source_spec, router):
         package='demo',name='ModUnit',owner='demo.ModUnit')
 
 
-def test_file_source_compiles_and_checkpoints(monkeypatch,tmp_path):
-    module, context, spec, observations = load_author(monkeypatch, tmp_path)
-    router = Router([GOOD])
-    result = create(module,context,spec,router)
-    assert result == GOOD
-    assert [s[0] for s in observations] == ['parsed','compiled','coverage']
-    assert len(list((tmp_path/'.mmm'/'construction_files').glob('*.json'))) == 1
-    assert router.calls[0][2] == {'enable_tools':False, 'force_non_thinking':True}
-    router2 = Router([])
-    assert create(module, context, spec, router2) == GOOD
-    assert not router2.calls
-
-
-def test_compiler_diagnostic_repairs_full_file(monkeypatch,tmp_path):
-    module, context, spec, observations = load_author(monkeypatch, tmp_path)
-    router = Router([BAD,GOOD])
-    assert create(module,context,spec,router) == GOOD
-    assert len(router.calls) == 2
-    correction = json.loads(router.calls[1][1][-1]['content'])
-    assert correction['previous_source'] == BAD
-    assert 'cannot find symbol' in correction['error']
-    failure_records = list((tmp_path/'.mmm'/'construction_file_failures').glob('*.json'))
-    assert len(failure_records) == 1
-    assert json.loads(failure_records[0].read_text())['source'] == BAD
-
-
-def test_repeated_same_bad_source_fails_without_success_receipt(monkeypatch,tmp_path):
-    module, context, spec, _ = load_author(monkeypatch, tmp_path)
-    router = Router([BAD,BAD])
-    with pytest.raises(module.ConstructionFileError, match='NO_SOURCE_PROGRESS'):
-        create(module,context,spec,router)
-    assert not list((tmp_path/'.mmm'/'construction_files').glob('*.json'))
-
-
 def test_wrong_package_never_accepted(monkeypatch,tmp_path):
     module, context, spec, _ = load_author(monkeypatch, tmp_path)
     with pytest.raises(module.ConstructionFileError, match='PACKAGE_MISMATCH'):
         module._check_identity(GOOD.replace('package demo','package wrong'),'demo','ModUnit')
-
-
-def test_legacy_ir_not_automatic_default():
-    path = Path(__file__).resolve().parents[1] / 'minecraft_mod_ai' / 'construction_generation.py'
-    # This source is only present after applying the patch against MMM.
-    if not path.exists():
-        pytest.skip('Integration entrypoint is supplied by the unified patch')
-    code = path.read_text()
-    assert 'MMM_LEGACY_TYPED_IR' in code
-    assert 'MMM_LEGACY_FILE_AUTHOR' in code
-    assert 'compose_host_java_source as author' in code
-    assert 'legacy_automatic_fallback' in code
-
-
-def test_feature_registrations_are_preserved_during_full_file_repair(monkeypatch,tmp_path):
-    module, context, spec, observations = load_author(monkeypatch, tmp_path)
-    behavior_id = 'alien-spawn.test'
-    register = 'registerBehavior'+hashlib.sha256(behavior_id.encode()).hexdigest()[:20]
-    spec['bindings'] = {'request_feature_entrypoint': True,
-                        'construction_behaviors_json':json.dumps([{'behavior_id':behavior_id,
-                              'intent':'spawn alien', 'effects':'alien appears'}])}
-    feature = (f'package demo;\npublic class ModUnit implements net.fabricmc.api.ModInitializer {{\n'
-               f' private void {register}() {{ System.out.println("registered"); }}\n'
-               f' public void onInitialize() {{ this.{register}(); }}\n}}\n')
-    missing = feature.replace(f'this.{register}();', 'System.out.println("wrong");')
-    router = Router([missing, feature])
-    out = module.compose_complete_source(router,spec,context,package='demo',name='ModUnit',
-        owner='demo.ModUnit',behaviors=[{'behavior_id':behavior_id,'intent':'spawn alien'}])
-    assert out == feature
-    prompt = json.loads(router.calls[0][1][1]['content'])
-    assert prompt['required_registrations'][0]['method_name'] == register
-    assert len(router.calls) == 2
-
-
-def test_materialized_prerequisite_source_included_in_prompt(monkeypatch,tmp_path):
-    module, context, spec, observations = load_author(monkeypatch,tmp_path)
-    sibling = tmp_path/'src/main/java/demo/Helper.java'
-    sibling.parent.mkdir(parents=True)
-    sibling.write_text('package demo; public final class Helper {}', encoding='utf-8')
-    router = Router([GOOD])
-    create_args = {'package':'demo','name':'ModUnit','owner':'demo.ModUnit',
-                   'source_context':[{'path':'src/main/java/demo/Helper.java'}]}
-    result = module.compose_complete_source(router,spec,context,**create_args)
-    assert result == GOOD
-    prompt = json.loads(router.calls[0][1][1]['content'])
-    assert prompt['materialized_project_source'][0]['path'].endswith('Helper.java')
-    assert 'final class Helper' in prompt['materialized_project_source'][0]['code']
 
 
 def test_registration_comment_and_string_cannot_satisfy_contract(monkeypatch, tmp_path):
@@ -195,28 +114,6 @@ def test_registration_comment_and_string_cannot_satisfy_contract(monkeypatch, tm
         f'public void onInitialize() {{ /* this.{registrar}(); */ }}\n}}')
     with pytest.raises(module.ConstructionFileError, match='BEHAVIOR_REGISTRATION_MISSING'):
         module._check_entrypoint(wrong_call, spec)
-
-
-def test_existing_checkpoint_with_changed_dependency_is_repaired(monkeypatch, tmp_path):
-    module, context, spec, observations = load_author(monkeypatch, tmp_path)
-    assert create(module, context, spec, Router([GOOD])) == GOOD
-    # Existing checkpoint now fails symbol verification (dependent source changed).
-    # The author must not pretend checkpoint acceptance; it should pass the old
-    # source and the new diagnostic back to the model for repair.
-    newer = GOOD.replace('System.out.println("ok")', 'System.err.println("repaired")')
-    def verifier(source, **kwargs):
-        if source == GOOD:
-            raise ValueError('JAVA_PROJECT_ANALYSIS_FAILED: dependency changed')
-        observations.append(('compiled-new',source))
-    monkeypatch.setattr(sys.modules['minecraft_mod_ai.construction_project_compile'],
-                        'verify_java_source_with_dependencies', verifier)
-    router = Router([newer])
-    assert create(module, context, spec, router) == newer
-    assert len(router.calls) == 1
-    repair = json.loads(router.calls[0][1][2]['content'])
-    assert repair['previous_source'] == GOOD
-    assert 'dependency changed' in repair['error']
-    assert create(module, context, spec, Router([])) == newer
 
 
 def test_identity_not_satisfied_by_comments(monkeypatch, tmp_path):
@@ -680,3 +577,33 @@ def test_registry_author_prompt_scopes_feature_goal_to_leaf(monkeypatch, tmp_pat
     assert prompt['requirement'] == context['authoring_contract']['responsibility']
     assert prompt['original_feature_goal'] == spec['requirement']
     assert prompt['construction_requirements']['canonical_leaf'] == 'minecraft/entity/registry'
+
+def test_legacy_route_flags_cannot_select_raw_author(monkeypatch):
+    path = Path(__file__).resolve().parents[1] / "minecraft_mod_ai" / "construction_generation.py"
+    code = path.read_text()
+    assert "MMM_LEGACY_TYPED_IR" not in code
+    assert "MMM_LEGACY_FILE_AUTHOR" not in code
+    assert "compose_host_java_source(" in code
+    assert "compose_complete_source(" not in code
+    assert "compose_feature(" not in code
+
+
+def test_historical_file_entrypoint_delegates_exact_contract(monkeypatch, tmp_path):
+    module, context, spec, _ = load_author(monkeypatch, tmp_path)
+    calls = []
+    replacement = types.ModuleType("minecraft_mod_ai.construction_host_source")
+    def typed(router, actual_spec, actual_context, **kwargs):
+        calls.append((router, actual_spec, actual_context, kwargs))
+        return GOOD
+    replacement.compose_host_java_source = typed
+    monkeypatch.setitem(sys.modules, replacement.__name__, replacement)
+    router = Router([])
+    behaviors = [{"behavior_id": "b", "intent": "register"}]
+    sources = [{"path": "src/main/java/demo/Other.java"}]
+    assert module.compose_complete_source(
+        router, spec, context, package="demo", name="ModUnit", owner="demo.ModUnit",
+        behaviors=behaviors, source_context=sources) == GOOD
+    assert calls == [(router, spec, context, {"package": "demo", "name": "ModUnit",
+        "owner": "demo.ModUnit", "behaviors": behaviors, "source_context": sources})]
+    assert router.calls == []
+    assert not (tmp_path / ".mmm" / "construction_files").exists()

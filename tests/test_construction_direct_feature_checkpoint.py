@@ -1,106 +1,34 @@
-"""A whole feature is resumable only after exact-target Java symbol validation."""
-from __future__ import annotations
-
+"""Historical feature entrypoint cannot re-enable raw Java generation."""
 import pytest
 
 from minecraft_mod_ai import construction_direct_writer as writer
-from minecraft_mod_ai import javac_bridge
-from minecraft_mod_ai import compiled_feature_patch
+from minecraft_mod_ai import construction_host_source
 
 
-def _context(tmp_path):
-    return {
-        "project_root": str(tmp_path),
-        "target": {"minecraft_version": "26.2", "loader": "fabric", "java_version": 25},
-        "java_classpath": ["/pinned/target-26.2.jar"],
-        "namespace": "mojang",
-        "prerequisite_hashes": {},
-        "authoring_contract": {},
-        "symbols": {},
-        "source_pages": {},
-    }
+def test_retired_direct_mode_is_never_eligible():
+    assert not writer.eligible({"request_feature_entrypoint": True}, {},
+                               [{"behavior_id": "b", "intent": "register"}])
 
 
-def _inputs():
-    return (
-        {"target_path": "src/main/java/dev/demo/DemoMod.java"},
-        [{"behavior_id": "register_alien",
-          "source_quote": "register alien",
-          "intent": "Register the alien entity",
-          "effects": "Alien exists in the server entity registry",
-          "trigger": "startup"}],
-    )
-
-
-def _stubs(monkeypatch):
-    class Index:
-        def __init__(self, *_args, **_kwargs):
-            pass
-        def include_source(self, *_args, **_kwargs):
-            pass
-
-    monkeypatch.setattr(writer, "ConstructionEvidenceIndex", Index)
-    monkeypatch.setattr(writer, "_evidence",
-                        lambda *_args: {"target_api": [], "source": []})
-    monkeypatch.setattr(writer, "_parse", lambda *_args: None)
-    monkeypatch.setattr(compiled_feature_patch, "replay_compiled_repair",
-                        lambda _root, _path, source: source)
-
-
-def test_invalid_entire_feature_never_enters_checkpoint(tmp_path, monkeypatch):
-    _stubs(monkeypatch)
-    monkeypatch.setattr(javac_bridge, "analyze_java",
-                        lambda *_args, **_kwargs: (_ for _ in ()).throw(
-                            ValueError("JAVA_ANALYSIS_FAILED: MissingAlienClass")))
-
+def test_direct_entrypoint_routes_to_checked_host_compiler(tmp_path, monkeypatch):
+    old = tmp_path / ".mmm" / "construction_direct"
+    old.mkdir(parents=True)
+    (old / "old.json").write_text('{"members":{"b":"unsafe old source"}}')
     class Router:
-        calls = 0
-        def generate_java_source(self, _role, _messages, *, source_frame, **_kwargs):
-            self.calls += 1
-            return (source_frame["prefix"] +
-                    "new MissingAlienClass();" +
-                    source_frame["suffix"])
-
-    spec, behaviors = _inputs()
-    with pytest.raises(ValueError, match="CONSTRUCTION_DIRECT_FEATURE_TARGET_SYMBOL_INVALID"):
-        writer.compose_feature(
-            Router(), spec, _context(tmp_path), behaviors,
-            package="dev.demo", name="DemoMod", owner="dev.demo.DemoMod",
-        )
-    assert list((tmp_path / ".mmm" / "construction_direct").glob("*.json")) == []
-
-
-def test_validated_feature_can_resume_without_new_inference(tmp_path, monkeypatch):
-    _stubs(monkeypatch)
-    compile_calls = []
-    def verified(source, **kwargs):
-        compile_calls.append((source, kwargs))
-        return []
-    monkeypatch.setattr(javac_bridge, "analyze_java", verified)
-
-    class Router:
-        calls = 0
-        def generate_java_source(self, _role, _messages, *, source_frame, **_kwargs):
-            self.calls += 1
-            return source_frame["prefix"] + "System.out.println(42);" + source_frame["suffix"]
-
+        def generate_java_source(self, *args, **kwargs):
+            pytest.fail("retired raw author was called")
     router = Router()
-    spec, behaviors = _inputs()
-    ctx = _context(tmp_path)
-    result = writer.compose_feature(router, spec, ctx, behaviors,
-                                    package="dev.demo", name="DemoMod",
-                                    owner="dev.demo.DemoMod")
-    assert router.calls == 1
-    assert "System.out.println(42);" in result
-    assert len(compile_calls) == 1
-    assert compile_calls[0][1]["classpath"] == ["/pinned/target-26.2.jar"]
-    assert compile_calls[0][1]["java_version"] == "25"
-    receipts = list((tmp_path / ".mmm" / "construction_direct").glob("*.json"))
-    assert len(receipts) == 1
-
-    again = writer.compose_feature(router, spec, ctx, behaviors,
-                                   package="dev.demo", name="DemoMod",
-                                   owner="dev.demo.DemoMod")
-    assert again == result
-    assert router.calls == 1
-    assert len(compile_calls) == 2  # Old bytes must be rechecked on every resume
+    spec = {"target_path": "src/main/java/demo/Feature.java"}
+    context = {"project_root": str(tmp_path)}
+    behavior = [{"behavior_id": "b", "intent": "register"}]
+    sources = [{"path": "src/main/java/demo/Other.java"}]
+    calls = []
+    def host(actual_router, actual_spec, actual_context, **kwargs):
+        calls.append((actual_router, actual_spec, actual_context, kwargs))
+        return "checked host output"
+    monkeypatch.setattr(construction_host_source, "compose_host_java_source", host)
+    assert writer.compose_feature(router, spec, context, behavior, package="demo",
+        name="Feature", owner="demo.Feature", source_context=sources) == "checked host output"
+    assert calls == [(router, spec, context, {"package": "demo", "name": "Feature",
+        "owner": "demo.Feature", "behaviors": behavior, "source_context": sources})]
+    assert (old / "old.json").read_text() == '{"members":{"b":"unsafe old source"}}'

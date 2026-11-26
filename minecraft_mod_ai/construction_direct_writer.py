@@ -1,8 +1,4 @@
-"""Checkpointed one-method-at-a-time Java authoring for independent features.
-
-The direct path never replaces a persistent-state plan or certifies gameplay.
-The existing typed-IR implementation continues to own those cases.
-"""
+"""Shared atomic checkpoint storage and inspected construction evidence."""
 from __future__ import annotations
 
 import hashlib
@@ -60,19 +56,8 @@ def _digest(value):
 
 
 def eligible(bindings, context, behaviors):
-    """Never bypass retained typed effects or state ownership."""
-    if not bindings.get("request_feature_entrypoint") or not behaviors:
-        return False
-    if any(behavior.get("state_reads") or behavior.get("state_writes")
-           or behavior.get("source_status", "grounded") != "grounded"
-           for behavior in behaviors):
-        return False
-    if json.loads(bindings.get("owned_runtime_records_json") or "[]"):
-        return False
-    retained = json.loads(bindings.get("retained_typed_behavior_json") or "{}")
-    if any(retained.get(key) for key in ("functions", "event_bindings", "ui_owned_records")):
-        return False
-    return True
+    """The retired independent raw-source author is never selectable."""
+    return False
 
 
 def _read_checkpoint(path, identity):
@@ -302,176 +287,10 @@ def _evidence(index, intent, source_pages, *, source_effect=False):
     return result
 
 
-def compose_feature(router, spec, context, behaviors, *, package, name, owner):
-    """Write independently owned complete Java methods and preserve each accepted one."""
-    root = Path(context["project_root"]).resolve()
-    identity = _digest({
-        "spec": spec, "owner": owner, "behaviors": behaviors,
-        "target": context["target"],
-        "namespace": context.get("namespace", ""),
-        "prerequisites": context["prerequisite_hashes"],
-        "contract": context.get("authoring_contract", {}),
-        "implementation": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
-    })
-    checkpoint = root / ".mmm" / "construction_direct" / (identity + ".json")
-    with _claim_checkpoint(checkpoint):
-        return _compose_claimed(router, spec, context, behaviors, package, name,
-                                owner, root, checkpoint, identity)
-
-
-def _compose_claimed(router, spec, context, behaviors, package, name, owner,
-                     root, checkpoint, identity):
-    target = context['target']
-    if not isinstance(target, dict):
-        raise ValueError('CONSTRUCTION_DIRECT_TARGET_INVALID')
-    target_version = str(target.get('minecraft_version') or '').strip()
-    target_loader = str(target.get('loader') or '').strip().casefold()
-    if not target_version or target_loader != 'fabric':
-        raise ValueError('CONSTRUCTION_DIRECT_TARGET_UNSUPPORTED')
-    saved = _read_checkpoint(checkpoint, identity)
-    expected = {str(row["behavior_id"]) for row in behaviors}
-    if set(saved) - expected:
-        raise ValueError("CONSTRUCTION_DIRECT_CHECKPOINT_UNKNOWN_MEMBER")
-    # Never accept duplicate logical behaviors under different dictionary keys.
-    if len(expected) != len(behaviors):
-        raise ValueError("CONSTRUCTION_DIRECT_BEHAVIOR_DUPLICATE")
-    symbols = dict(context["symbols"])
-    sources = context.get("source_pages", {})
-    index = ConstructionEvidenceIndex(symbols, sources, router,
-        target_path=spec["target_path"], owner=owner,
-        authoring_contract=context.get("authoring_contract", {}))
-    metadata = {"visibility": "private", "static": False, "final": False,
-                "return_type": "void", "parameters": [], "throws": [],
-                "annotations": [], "type_parameters": ""}
-    completed = []
-    for behavior in behaviors:
-        behavior_id = str(behavior["behavior_id"])
-        method = "registerBehavior" + hashlib.sha256(
-            behavior_id.encode("utf-8")).hexdigest()[:20]
-        frame = declaration_frame("method", method, metadata)
-        evidence = _evidence(index, " ".join((
-            str(behavior["intent"]), str(behavior.get("effects", "")),
-            str(behavior.get("trigger", "")))), sources)
-        task = {
-            "owner": owner, "method": method, "original_source": behavior["source_quote"],
-            "intent": behavior["intent"], "trigger": behavior.get("trigger", ""),
-            "effects": behavior["effects"], "target_api_and_source": evidence,
-            "authoring_contract": context.get("authoring_contract", {}),
-            "feature_work_order": context.get("feature_work_order"),
-            "feature_work_order_sha256": context.get("feature_work_order_sha256"),
-            # Preserve the full accepted work in the checkpoint; send a
-            # repository-map-like compact member catalogue to the small model.
-            "accepted_member_catalogue": [
-                {"method": item["method"], "source_sha256": hashlib.sha256(
-                    item["source"].encode("utf-8")).hexdigest()}
-                for item in completed],
-            "previous_relevant_member_sources": completed[-2:],
-            "response_source_frame": frame,
-        }
-        messages = [
-            {"role": "system", "content": (
-                f"Implement exactly one independently owned Fabric {target_version} behavior "
-                "as a Java method body. Return JSON with one implementation string; "
-                "the host supplies its signature and outer braces. Use real inspected APIs "
-                "from target_api_and_source and exact prerequisite code, not "
-                "imagined imports or APIs. Do not add another member, package, "
-                "class or unrelated effects. The resulting method must implement "
-                "the original feature, not TODO, empty, or unsupported code. "
-                "Source evidence marked rendered_sibling_not_yet_target_compiled "
-                "is local work, not proof of API availability.")
-            },
-            {"role": "user", "content": json.dumps(task, ensure_ascii=False, default=str)},
-        ]
-        member = None
-        # Previously accepted complete members are resumed exactly. For one
-        # invalid candidate, allow one diagnostic-guided correction, never an
-        # unbounded planner or sampler loop.
-        attempts = 1 if behavior_id in saved else 2
-        for attempt in range(attempts):
-            candidate = None
-            try:
-                candidate = (saved[behavior_id] if behavior_id in saved else
-                             router.generate_java_source(
-                                 "coder", messages,
-                                 data_name="construction_direct_" + behavior_id[:60],
-                                 source_frame=frame))
-                if (not isinstance(candidate, str)
-                        or not candidate.startswith(frame["prefix"])
-                        or not candidate.endswith(frame["suffix"])):
-                    raise ValueError("CONSTRUCTION_DIRECT_SIGNATURE_INVALID")
-                body = candidate[len(frame["prefix"]):-len(frame["suffix"])].strip()
-                if not body or body in {"return;", ";"} or re.search(
-                        r"\b(?:TODO|FIXME|UnsupportedOperationException)\b", body):
-                    raise ValueError("CONSTRUCTION_DIRECT_BODY_INCOMPLETE")
-                member = render_declaration("method", method,
-                                            {**metadata, "source": candidate}, owner=name)
-                break
-            except ValueError as error:
-                from .construction_source_repair import preserve_failed_java, java_correction_message
-                candidate = preserve_failed_java(error, candidate, kind="method", name=method,
-                                                 owner=name, phase="direct_feature")
-                if behavior_id in saved or attempt + 1 >= attempts:
-                    raise
-                messages.append(java_correction_message(error, candidate, frame, feature=True))
-        if member is None:
-            raise ValueError("CONSTRUCTION_DIRECT_BODY_NOT_VALIDATED")
-        if behavior_id not in saved:
-            # Draft state lives only inside this construction attempt. Do not
-            # publish it as a reusable checkpoint until the COMPLETE owner
-            # source has passed the exact target's Java compiler.
-            saved[behavior_id] = member
-        print("CONSTRUCTION_MEMBER_PROGRESS: " + json.dumps({
-            "owner_symbol": owner + "#" + method + "()",
-            "rendered_java_bytes": len(member.encode("utf-8")),
-            "checkpointed": True, "target_compiled": False,
-            "author_route": "direct_java",
-        }, ensure_ascii=False), flush=True)
-        completed.append({"method": method, "source": member})
-        # Source evidence is retrievable by later independent behaviors, but
-        # never promoted to a compiled/installable API declaration.
-        ref = "direct-accepted:" + hashlib.sha256(behavior_id.encode()).hexdigest()[:20]
-        index.include_source(ref, [{
-            "kind": "accepted_java_member", "owner": owner,
-            "signature": method + "()", "code": member,
-            "source_sha256": hashlib.sha256(member.encode("utf-8")).hexdigest(),
-            "authority": "rendered_sibling_not_yet_target_compiled",
-        }])
-        sources[ref] = [{
-            "signature": method + "()", "code": member,
-            "source_sha256": hashlib.sha256(member.encode("utf-8")).hexdigest(),
-            "authority": "rendered_sibling_not_yet_target_compiled",
-        }]
-    lifecycle = "\n".join(
-        "this." + row["method"] + "();" for row in completed
+def compose_feature(router, spec, context, behaviors, *, package, name, owner, source_context=()):
+    """Historical import name; never author independent raw Java bodies."""
+    from .construction_host_source import compose_host_java_source
+    return compose_host_java_source(
+        router, spec, context, package=package, name=name, owner=owner,
+        behaviors=behaviors, source_context=source_context,
     )
-    members = "\n\n".join(row["source"] for row in completed)
-    source = ("package " + package + ";\n\npublic final class " + name
-              + " implements net.fabricmc.api.ModInitializer {\n"
-              + members + "\n@Override\npublic void onInitialize() {\n"
-              + lifecycle + "\n}\n}\n")
-    from .compiled_feature_patch import replay_compiled_repair
-    source = replay_compiled_repair(root, spec["target_path"], source)
-    _parse(source)
-    if not context.get("java_classpath"):
-        raise ValueError("CONSTRUCTION_DIRECT_TARGET_CLASSPATH_REQUIRED")
-    from .javac_bridge import analyze_java
-    try:
-        analyze_java(
-            source, classpath=context["java_classpath"],
-            java_version=str(context["target"]["java_version"]),
-            filename=name + ".java",
-        )
-    except (ValueError, OSError, RuntimeError) as exc:
-        raise ValueError(
-            "CONSTRUCTION_DIRECT_FEATURE_TARGET_SYMBOL_INVALID: " + str(exc)[:2400]
-        ) from exc
-    if context.get("verify_source"):
-        context["verify_source"](source, spec["target_path"])
-    # An interrupted or rejected whole-feature candidate never becomes a
-    # checkpoint, even when an individual method's immutable frame was valid.
-    if saved and set(saved) - set(_read_checkpoint(checkpoint, identity)):
-        _save_checkpoint(checkpoint, identity, saved)
-    from .construction_coverage import record_authored_source_calls
-    record_authored_source_calls(
-        root, spec["target_path"], source, source_kind="direct")
-    return source
