@@ -67,7 +67,7 @@ def source_sync_read_contracts(record, record_ref, contracts):
         return None
     allowed = {"readState_" + name for name in sync["state_names"]}
     return [{**row, "methods": [method for method in row.get("methods", ())
-                                if method.get("name") in allowed]}
+                                if isinstance(method, Mapping) and method.get("name") in allowed]}
             for row in contracts if isinstance(row, Mapping) and row.get("owner")]
 
 
