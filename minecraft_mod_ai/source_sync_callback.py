@@ -17,7 +17,9 @@ def sync_callback_name(atom):
         str(atom["atomic_ref"]).encode("utf-8")).hexdigest()[:20]
 
 
-def plan_sync_callback(router, atom, candidates, *, state_contracts=()):
+def plan_sync_callback(router, atom, candidates, *, state_contracts=(), symbols=None,
+                       target_path="src/main/java/", owner=""):
+
     from .source_platform_member_units import structured_source_sync, source_sync_read_contracts
     from .host_behavior_event_binding import select_behavior_callback
     from .generation_source_recovery import SourceDependencyFailure
@@ -40,10 +42,60 @@ def plan_sync_callback(router, atom, candidates, *, state_contracts=()):
         "state_reads": record["state_names"],
         "state_writes": [],
     }
+    reads = source_sync_read_contracts(atom["record"], atom["record_ref"], state_contracts) or []
+    from .host_typed_state_access import verified_state_accessor_symbols
+    from .host_callback_state_context import callback_state_owner_conflicts, _identity
+    from .construction_file_api_evidence import FileAPIEvidence
+    from .first_pass_java_declarations import callback_parameter_metadata
+    owners = {}
+    for contract in reads:
+        for name, scope in contract.get("state_owners", {}).items():
+            if name not in record["state_names"]:
+                continue
+            if name in owners and owners[name] != scope:
+                raise SourceDependencyFailure("SOURCE_SYNC_STATE_OWNER_AMBIGUOUS",
+                                              atomic_ref=atom["atomic_ref"], detail=name)
+            owners[name] = scope
+    api = FileAPIEvidence(symbols or {}, target_path=target_path, owner=owner)
+    offered = [candidate for candidate in offered
+               if not callback_state_owner_conflicts(candidate, behavior, owners, api)]
+    if not offered:
+        raise SourceDependencyFailure("SOURCE_SYNC_CALLBACK_STATE_OWNER_UNREACHABLE",
+                                      atomic_ref=atom["atomic_ref"])
     event = select_behavior_callback(router, behavior, offered)
+    inputs = [(row["type"], row["name"]) for row in callback_parameter_metadata(event)]
+    bound_reads = {}
+    available = verified_state_accessor_symbols(reads)
+    for name in record["state_names"]:
+        candidates = [row for row in available.values() if row.get("kind") == "METHOD"
+                      and row.get("name") == "readState_" + name]
+        if not candidates:
+            continue
+        scope = owners.get(name)
+        for member in candidates:
+            if scope in {"server", "global", "system"} and not member["parameters"]:
+                expression = member["owner"] + "." + member["name"] + "()"
+            elif scope in {"world", "dimension", "player"} and member["parameters"] == ["java.util.Map"]:
+                context = _identity(api, inputs, scope)
+                if context is None:
+                    continue
+                receiver, getter = context
+                expression = (member["owner"] + "." + member["name"] + "(java.util.Map.of("
+                              + json.dumps(scope) + ", (" + receiver + ")." + getter + "))")
+            else:
+                continue
+            if name in bound_reads:
+                raise SourceDependencyFailure("SOURCE_SYNC_STATE_READER_AMBIGUOUS",
+                                              atomic_ref=atom["atomic_ref"], detail=name)
+            bound_reads[name] = {"expression": expression, "java_type": member["return_type"],
+                                 "scope": scope}
+        if scope is not None and name not in bound_reads:
+            raise SourceDependencyFailure("SOURCE_SYNC_STATE_READER_UNREACHABLE",
+                                          atomic_ref=atom["atomic_ref"], detail=name)
     return {"atom": atom, "event": event, "method": sync_callback_name(atom),
-            "work": record, "state_reads": source_sync_read_contracts(
-                atom["record"], atom["record_ref"], state_contracts) or []}
+            "work": record, "state_reads": reads, "bound_state_reads": bound_reads,
+            "unbound_state_names": [name for name in record["state_names"]
+                                    if name not in bound_reads]}
 
 
 def sync_callback_parts(plan):

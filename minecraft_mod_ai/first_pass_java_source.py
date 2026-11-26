@@ -1304,7 +1304,9 @@ def compose_first_pass_java(
                         continue
                     plan = plan_sync_callback(
                         router, atom, candidates,
-                        state_contracts=(construction_context or {}).get("host_state_access") or ())
+                        state_contracts=(construction_context or {}).get("host_state_access") or (),
+                        symbols=(construction_context or {}).get("symbols") or {},
+                        target_path=task["target_path"], owner=package_name + "." + class_name)
                     sync_callbacks[atom["atomic_ref"]] = plan
                     source_declarations[support["name"]]["methods"].append(sync_callback_parts(plan))
     if host_mode and construction_context is not None:
@@ -1649,7 +1651,9 @@ def compose_first_pass_java(
                 current["source_operation_work"] = {**sync_plan["work"],
                     "event": sync_plan["event"],
                     "callback_inputs": parts["parameters"],
-                    "contract": "Implement the original trigger and transfer the live state to each original recipient. Registration is already host-owned."}
+                    "bound_state_reads": sync_plan["bound_state_reads"],
+                    "unbound_state_names": sync_plan["unbound_state_names"],
+                    "contract": "Implement the original trigger and transfer the live state to each original recipient. Registration is already host-owned. Use the exact bound read expressions for declared state; missing values must come from materialized source producers, never a fabricated scalar."}
                 from .host_java_statement_author import author_java_callback_statements
                 result = author_java_callback_statements(
                     router, [*focused, {"role": "user", "content": json.dumps(

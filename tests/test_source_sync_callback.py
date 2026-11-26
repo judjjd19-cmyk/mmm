@@ -88,3 +88,29 @@ def test_storage_graph_consumes_deferred_callback_not_registration():
     verify_connected_storage_consumers(raw, root, outputs, [row])
     with pytest.raises(ValueError, match="SOURCE_STORAGE_CONSUMER_UNCONNECTED"):
         verify_connected_storage_consumers(raw, root, outputs, [{**row, "method": methods["register"]}])
+
+
+def test_sync_rejects_callback_without_required_state_owner():
+    from minecraft_mod_ai.generation_source_recovery import SourceDependencyFailure
+    contracts = [{"owner": "example.State", "state_owners": {"score": "world"},
+                  "methods": [{"name": "readState_score",
+                               "signature": "public static int readState_score(java.util.Map<String,Object> context);"}]}]
+    class Router:
+        def generate_structured_data(self, *args, **kwargs):
+            raise AssertionError("Unreachable state owner must not reach event selection")
+    with pytest.raises(SourceDependencyFailure, match="SOURCE_SYNC_CALLBACK_STATE_OWNER_UNREACHABLE"):
+        plan_sync_callback(Router(), ATOM, [EVENT], state_contracts=contracts)
+
+
+def test_sync_binds_global_state_to_real_no_argument_reader():
+    contracts = [{"owner": "example.State", "state_owners": {"score": "server"},
+                  "methods": [{"name": "readState_score",
+                               "signature": "public static int readState_score();"},
+                              {"name": "readState_score",
+                               "signature": "public static int readState_score(java.util.Map<String,Object> context);"}]}]
+    class Router:
+        def generate_structured_data(self, *args, **kwargs):
+            return {"event_binding": EVENT["event_id"]}
+    plan = plan_sync_callback(Router(), ATOM, [EVENT], state_contracts=contracts)
+    assert plan["bound_state_reads"]["score"]["expression"] == "example.State.readState_score()"
+    assert plan["unbound_state_names"] == []
