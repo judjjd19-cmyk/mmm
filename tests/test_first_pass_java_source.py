@@ -47,22 +47,12 @@ class RecordingJavaRouter:
         # centralized model transport budget owns those limits.
         properties = parameters["properties"]
         assert parameters["additionalProperties"] is False
-        if data_name.startswith("submit_java_construction_plan_"):
-            page = data_name.removeprefix("submit_java_construction_plan_")
-            if page == "imports_count":
-                return {"count": len(self.imports)}
-            if page == "units_count":
-                return {"count": len(self.units)}
-            match = re.fullmatch(r"imports_(\d+)", page)
-            if match:
-                return {"value": self.imports[int(match.group(1)) - 1]}
-            match = re.fullmatch(r"units_(\d+)_value_(kind|name|purpose)", page)
-            if match:
-                return {match.group(2): self.units[int(match.group(1)) - 1][match.group(2)]}
-            if page == "superclass":
-                return {"superclass": self.superclass}
-            if page == "interfaces":
-                return {"interfaces": self.interfaces}
+        from java_plan_fixture import plan_page_response
+        plan = plan_page_response(data_name, parameters, units=self.units,
+                                  imports=self.imports, superclass=self.superclass,
+                                  interfaces=self.interfaces)
+        if plan is not None:
+            return plan
         if data_name == "submit_java_declaration_1":
             assert "name" not in properties
             assert "body" not in properties
@@ -122,7 +112,9 @@ def test_inspected_target_evidence_reaches_every_authoring_stage(stage):
     assert "onInitializeClient" in source
 
 
-def test_first_pass_builds_complete_java_from_typed_metadata_and_fixed_source():
+@pytest.mark.parametrize("grouped", [False, True])
+def test_first_pass_builds_complete_java_from_typed_metadata_and_fixed_source(monkeypatch, grouped):
+    monkeypatch.setenv("MMM_PROGRESSIVE_BUILDS", "1" if grouped else "0")
     router = RecordingJavaRouter()
     assert can_compose_first_pass_java(SPEC)
     source = compose_first_pass_java(router, SPEC, [], source_context=())
@@ -130,16 +122,21 @@ def test_first_pass_builds_complete_java_from_typed_metadata_and_fixed_source():
     assert source.count("public boolean isReady() {") == 1
     assert source.count("return true;") == 1
     assert source.rstrip().endswith("}")
-    assert _data_names(router) == [
+    expected = [
         "submit_java_construction_plan_imports_count",
-        "submit_java_construction_plan_superclass",
-        "submit_java_construction_plan_interfaces",
+        *(["submit_java_construction_plan_scalar_superclass_interfaces"] if grouped else [
+            "submit_java_construction_plan_superclass",
+            "submit_java_construction_plan_interfaces",
+        ]),
         "submit_java_construction_plan_units_count",
-        "submit_java_construction_plan_units_1_value_kind",
-        "submit_java_construction_plan_units_1_value_name",
-        "submit_java_construction_plan_units_1_value_purpose",
+        *(["submit_java_construction_plan_units_1_value_scalar_kind_name_purpose"] if grouped else [
+            "submit_java_construction_plan_units_1_value_kind",
+            "submit_java_construction_plan_units_1_value_name",
+            "submit_java_construction_plan_units_1_value_purpose",
+        ]),
         "submit_java_declaration_1",
     ]
+    assert _data_names(router) == expected
     assert _source_names(router) == ["submit_java_implementation_1"]
     assert router.source_calls[0][1]["prefix"] == "public boolean isReady() {\n"
 
@@ -253,8 +250,8 @@ def test_client_entrypoint_is_host_owned_and_not_redeclared_by_model():
         "submit_java_implementation_1",
         "submit_java_entrypoint_source",
     ]
-    assert "submit_java_construction_plan_superclass" not in _data_names(router)
-    assert "submit_java_construction_plan_interfaces" not in _data_names(router)
+    assert not any("superclass" in name or "interfaces" in name
+                   for name in _data_names(router) if name.startswith("submit_java_construction_plan_"))
 
 
 @pytest.mark.parametrize("plain_header", [False, True])
@@ -559,12 +556,6 @@ def test_plain_registry_owner_header_cannot_be_model_invented():
             if data_name == "submit_java_construction_plan_count":
                 self.data_calls.append((data_name, parameters))
                 return {"count": 1}
-            prefix = "submit_java_construction_plan_1_value_"
-            if data_name.startswith(prefix):
-                self.data_calls.append((data_name, parameters))
-                field = data_name[len(prefix):]
-                return {field: {"kind": "method", "name": "isReady",
-                                "purpose": "Expose readiness"}[field]}
             return super().generate_structured_data(
                 role, messages, data_name=data_name, parameters=parameters)
 
@@ -585,8 +576,8 @@ def test_plain_registry_owner_header_cannot_be_model_invented():
     assert "public class Gate {" in source
     assert "implements net.minecraft.world.entity.EntityType" not in source
     assert "extends java.lang.Object" not in source
-    assert "submit_java_construction_plan_interfaces" not in _data_names(router)
-    assert "submit_java_construction_plan_superclass" not in _data_names(router)
+    assert not any("superclass" in name or "interfaces" in name
+                   for name in _data_names(router) if name.startswith("submit_java_construction_plan_"))
     assert "return true;" in source
 
 
@@ -733,3 +724,21 @@ def test_host_source_data_record_generates_real_java_reader_not_model_statements
     assert not any(name.startswith(("materialize_source_data_",
                                    "select_source_producer_"))
                    for name, _ in router.data_calls)
+
+
+def test_grouped_plan_rejects_missing_required_field_before_java(monkeypatch):
+    monkeypatch.setenv("MMM_PROGRESSIVE_BUILDS", "1")
+
+    class IncompleteRouter(RecordingJavaRouter):
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            result = super().generate_structured_data(
+                role, messages, data_name=data_name, parameters=parameters)
+            if data_name == "submit_java_construction_plan_scalar_superclass_interfaces":
+                del result["interfaces"]
+            return result
+
+    router = IncompleteRouter()
+    with pytest.raises(ValueError):
+        compose_first_pass_java(router, SPEC, [])
+    assert not router.source_calls
+    assert "submit_java_declaration_1" not in _data_names(router)

@@ -51,11 +51,10 @@ class SourceCoder:
         self.body_tasks = []
 
     def generate_structured_data(self, role, messages, *, data_name, parameters):
-        if data_name == "submit_java_construction_plan_count":
-            return {"count": len(self.units)}
-        match = re.fullmatch(r"submit_java_construction_plan_(\d+)_value_(kind|name|purpose)", data_name)
-        if match:
-            return {match[2]: self.units[int(match[1]) - 1][match[2]]}
+        from java_plan_fixture import plan_page_response
+        plan = plan_page_response(data_name, parameters, units=self.units)
+        if plan is not None:
+            return plan
         if data_name == "submit_java_declaration_1":
             return {"visibility": "private", "static": False, "final": True,
                     "type": "java.util.Set<String>"}

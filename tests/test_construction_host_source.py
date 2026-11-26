@@ -24,19 +24,12 @@ class Router:
         if self.forbidden:
             raise AssertionError("Accepted compilation unit must be checkpointed")
         self.calls.append(data_name)
-        field = next(iter(parameters["properties"]))
-        if data_name.endswith("_count"):
-            return {"count": 1 if "units" in data_name else 0}
-        if field == "superclass":
-            return {"superclass": ""}
-        if field == "interfaces":
-            return {"interfaces": ""}
-        if data_name.endswith("_value_kind"):
-            return {"kind": "method"}
-        if data_name.endswith("_value_name"):
-            return {"name": "ready"}
-        if data_name.endswith("_value_purpose"):
-            return {"purpose": "Return readiness"}
+        from java_plan_fixture import plan_page_response
+        plan = plan_page_response(data_name, parameters, units=[
+            {"kind": "method", "name": "ready", "purpose": "Return readiness"},
+        ])
+        if plan is not None:
+            return plan
         if data_name == "submit_java_declaration_1":
             return {
                 "visibility": "public", "static": False,
