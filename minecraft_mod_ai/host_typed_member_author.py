@@ -299,11 +299,11 @@ class HostTypedMemberCompiler:
         roots = set()
         selected_rows = []
         for payload in payloads:
-            for label in ("inspected_target_api", "inspected_api"):
+            for label in ("inspected_target_api", "inspected_api", "api_evidence"):
                 evidence = payload.get(label) or {}
                 if not isinstance(evidence, Mapping):
                     continue
-                for group in ("target_api", "class_members", "typed_input_producers"):
+                for group in ("target_api", "selected_target_api", "class_members", "typed_input_producers"):
                     for row in evidence.get(group, ()) or ():
                         if isinstance(row, Mapping) and isinstance(row.get("owner"), str):
                             roots.add(row["owner"])
@@ -393,14 +393,15 @@ class HostTypedMemberCompiler:
         if frame.get("host_required_source_readers") and not frame.get("host_source_sync_callback") and not frame.get("host_source_storage"):
             from .source_consumer_inputs import source_input_bindings
             frame["host_source_input_bindings"] = source_input_bindings(frame["host_required_source_readers"])
-        messages = list(scoped_java_member_messages(messages, frame))
+        original_messages = list(messages)
+        messages = list(scoped_java_member_messages(original_messages, frame))
         record = frame.get("host_single_source_record")
         intent = str(purpose or "").strip()
         if not intent:
             raise ValueError("CONSTRUCTION_TYPED_MEMBER_PURPOSE_REQUIRED")
         if frame.get("host_source_atomic_contract"):
             intent = frame["host_source_atomic_contract"].get("responsibility") or intent
-        diagnostics = [row["javac_diagnostic"] for row in _payloads(messages) if row.get("javac_diagnostic")]
+        diagnostics = [row["javac_diagnostic"] for row in _payloads(original_messages) if row.get("javac_diagnostic")]
         if diagnostics:
             intent += "\nRepair actual compiler diagnostic: " + str(diagnostics[-1])[:1500]
         if frame.get("host_previous_source_failure"):
@@ -408,7 +409,7 @@ class HostTypedMemberCompiler:
         last = None
         for expanded in (False, True):
             symbols, key, prelude = self.scope(
-                messages, frame, owner=owner, declarations=declarations,
+                original_messages, frame, owner=owner, declarations=declarations,
                 class_headers=class_headers, expanded=expanded)
             task = ConstructionTask(
                 task_id="host_member_" + _hash([self.path, key, data_name, frame])[:20],
@@ -446,7 +447,7 @@ class HostTypedMemberCompiler:
                 scoped_router = _DecisionBudget(base_router)
                 context = {
                     "symbols": symbols, "source_pages": {},
-                    "authoring_contract": {**self.contract,
+                    "authoring_contract": {**{k: v for k, v in self.contract.items() if k != "binding_pages"},
                         "responsibility": intent, "typed_member_only": True},
                     "owned_runtime_records": ([frame["host_source_record_payload"]]
                         if frame.get("host_source_record_payload") else []),
@@ -480,3 +481,30 @@ class HostTypedMemberCompiler:
             raise SourceDependencyFailure("SOURCE_MEMBER_PRODUCER_UNRESOLVED",
                 atomic_ref=record, detail=str(last)) from last
         raise last
+
+
+def parsed_member_inventory(source):
+    """Reconstruct only declarations present in the actual failed source."""
+    from .java_region_parser import _parse, _name, _node_contracts
+    raw, tree = _parse(source)
+    rows, headers = [], {}
+    kinds = {"class_declaration", "interface_declaration", "record_declaration", "enum_declaration"}
+    def walk(node):
+        owner = _name(node, raw)
+        body = node.child_by_field_name("body")
+        if not owner or body is None or owner in headers:
+            raise ValueError("CONSTRUCTION_TYPED_LOCAL_OWNER_AMBIGUOUS")
+        headers[owner] = {"declaration": raw[node.start_byte:body.start_byte].decode("utf-8").strip()}
+        for child in body.named_children:
+            if child.type in kinds:
+                walk(child)
+                continue
+            for member in _node_contracts(child, raw):
+                if member.get("kind") not in {"method", "constructor", "field"}:
+                    continue
+                rows.append({"owner": owner, "kind": member["kind"],
+                    "name": member["symbol"], "signature": member["declaration"]})
+    for child in tree.named_children:
+        if child.type in kinds:
+            walk(child)
+    return rows, headers

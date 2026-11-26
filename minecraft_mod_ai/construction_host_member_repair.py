@@ -124,7 +124,8 @@ def repair_compiler_member(router, source: str, diagnostic: str, *,
                            runtime_value_producer_plans=None,
                            source_data_receipts=(), source_storage_plans=None,
                            source_api_context=None, source_recovery=None,
-                           source_sync_plans=None) -> str:
+                           source_sync_plans=None, typed_source_members=False,
+                           original_requirement="") -> str:
     from .host_java_imports import host_add_verified_imports
 
     checked_constructor = _javac_constructor_repair(
@@ -139,6 +140,26 @@ def repair_compiler_member(router, source: str, diagnostic: str, *,
         frame["host_state_access"] = list(state_access)
     focused_diagnostic = _first_compiler_error(
         diagnostic, filename=filename)
+    def reauthor(member_messages, *, data_name, frame, purpose, require_effect=False, legacy_statement=False):
+        if typed_source_members:
+            from .host_typed_member_author import HostTypedMemberCompiler, parsed_member_inventory
+            from .java_region_parser import _name
+            declarations, headers = parsed_member_inventory(source)
+            compiler = HostTypedMemberCompiler(
+                symbols, outer_owner=owner, target_path=target_path,
+                prerequisites=prerequisite_api, state_contracts=state_access,
+                source_pages=(source_api_context or {}).get("source_pages", {}),
+                authoring_contract=(source_api_context or {}).get("authoring_contract", {}))
+            return compiler.author(router, member_messages, data_name=data_name,
+                frame=frame, owner=_name(node.parent.parent, raw), purpose=purpose,
+                declarations=declarations, class_headers=headers,
+                require_effect=require_effect, rejected_source=original)
+        if legacy_statement:
+            from .host_java_statement_author import author_java_callback_statements
+            return author_java_callback_statements(router, member_messages, data_name=data_name,
+                frame=frame, require_effect=require_effect)
+        return router.generate_java_source("coder", member_messages, data_name=data_name, source_frame=frame)
+
     from .host_callback_repair import repair_callback_body
     callback_repair = repair_callback_body(
         router, raw=raw, node=node, original=original, frame=frame,
@@ -281,9 +302,8 @@ def repair_compiler_member(router, source: str, diagnostic: str, *,
             "inspected_target_api": atom_evidence,
             "materialized_prerequisite_api": list(prerequisite_api),
         }, ensure_ascii=False, default=str)}]
-        revised = author_java_callback_statements(
-            router, scoped, data_name=f"repair_source_producer_{attempt}_{member_name}",
-            frame=frame, require_effect=True)
+        revised = reauthor(scoped, data_name=f"repair_source_producer_{attempt}_{member_name}",
+            frame=frame, purpose=atom["responsibility"], require_effect=True, legacy_statement=True)
         from .java_region_parser import class_body_token_identity
         if class_body_token_identity(revised) == class_body_token_identity(original):
             raise SourceDependencyFailure("SOURCE_MEMBER_RECOVERY_NO_PROGRESS",
@@ -385,9 +405,9 @@ def repair_compiler_member(router, source: str, diagnostic: str, *,
             "javac_diagnostic": focused_diagnostic, "previous_implementation": original,
             "inspected_target_api": inspected, "materialized_prerequisite_api": list(prerequisite_api),
         }, ensure_ascii=False, default=str)}], frame)
-        revised = router.generate_java_source(
-            "coder", scoped, data_name=f"repair_source_auxiliary_{attempt}_{member_name}",
-            source_frame=frame)
+        revised = reauthor(scoped, data_name=f"repair_source_auxiliary_{attempt}_{member_name}",
+            frame=frame, purpose=json.dumps(record, ensure_ascii=False, default=str),
+            require_effect=bool(sync_atoms))
         revised = validate_generated_java_source(revised, frame, frame["prefix"], frame["suffix"])
         from .source_sync_callback import sync_callback_name, validate_sync_callback_body
         if any(sync_callback_name(atom) == member_name for atom in scoped_atoms):
@@ -473,10 +493,8 @@ def repair_compiler_member(router, source: str, diagnostic: str, *,
             "host_declared_neighbor_signatures": _host_declared_neighbor_signatures(
                 source, selected_name=original.split("{", 1)[0].strip()),
         }, ensure_ascii=False, default=str)}]
-        revised = author_java_callback_statements(
-            router, scoped,
-            data_name=f"repair_platform_record_{attempt}_{member_name}",
-            frame=frame, require_effect=True)
+        revised = reauthor(scoped, data_name=f"repair_platform_record_{attempt}_{member_name}",
+            frame=frame, purpose=selected["purpose"], require_effect=True, legacy_statement=True)
         if revised == original:
             raise ValueError("SOURCE_PLATFORM_REPAIR_NO_PROGRESS")
         updated = (raw[:node.start_byte] + revised.encode("utf-8")
@@ -511,12 +529,9 @@ def repair_compiler_member(router, source: str, diagnostic: str, *,
     }]
     fingerprint = hashlib.sha256(
         (original + diagnostic).encode("utf-8")).hexdigest()[:16]
-    revised = router.generate_java_source(
-        "coder", messages,
-        data_name=f"repair_compiler_member_{attempt}_{fingerprint}",
-        source_frame=frame,
-    )
-    if revised == original:
+    revised = reauthor(messages, data_name=f"repair_compiler_member_{attempt}_{fingerprint}",
+        frame=frame, purpose=original_requirement or "Preserve the member contract and address the compiler diagnostic")
+    if revised == original and not typed_source_members:
         # The decoder just repeated the invalid member byte-for-byte. A
         # second identical request cannot make compiler progress. Issue one
         # DIFFERENT focused request with the exact javac error and immutable

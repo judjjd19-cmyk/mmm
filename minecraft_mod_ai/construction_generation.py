@@ -545,29 +545,12 @@ def compose(router, spec, *, source_context=(), construction_context=None,
     # recreates its signature or removes other pending behavior owners.
     authoring_order = sorted(body_jobs, key=lambda job: job[0].owner_symbol != preferred_body)
     rendered = {}
-    from .construction_member_direct_author import eligible_method, compose_method
+    # The production author must not bypass the typed graph for a supposedly
+    # easy member. Every authored member uses the same checked operation IR.
     for member_task, options in authoring_order:
-        direct_candidate = eligible_method(member_task, symbols, context, **options)
-        nodes = ()
-        if direct_candidate:
-            try:
-                # The direct route is fast only when its *real* classpath types
-                # resolve. A syntactically valid invented API is not accepted.
-                rendered[member_task.owner_symbol] = compose_method(
-                    router, member_task, context, owner_name=name)
-                member_invocations[member_task.owner_symbol] = set()
-            except ValueError as exc:
-                from .construction_source_repair import report_recoverable_direct_failure
-                if not report_recoverable_direct_failure(member_task.owner_symbol, exc):
-                    raise
-                direct_candidate = False
-        if not direct_candidate:
-            # The fallback is not free-form Java regeneration. Every operation
-            # is selected from inspected signatures and validated for input
-            # types before the host renders source from the typed IR.
-            nodes = author_one(member_task, **options)
-            render_task_java(member_task, nodes, symbols)
-            rendered[member_task.owner_symbol] = render_task_member(member_task, nodes, symbols)
+        nodes = author_one(member_task, **options)
+        render_task_java(member_task, nodes, symbols)
+        rendered[member_task.owner_symbol] = render_task_member(member_task, nodes, symbols)
         print('CONSTRUCTION_MEMBER_PROGRESS: ' + json.dumps({
             'owner_symbol': member_task.owner_symbol,
             'accepted_operation_count': len(nodes),
