@@ -429,6 +429,7 @@ class HostTypedMemberCompiler:
             for field in ("source_quote", "requirement", "trigger", "effects",
                           "assigned_behavior", "source_obligations", "host_source_atomic_contract",
                           "source_authoring_work", "source_cross_side_delivery",
+                          "source_storage_contract",
                           "host_presentation_recipients", "host_presentation_recipient"):
                 if field in payload and field not in semantic:
                     semantic[field] = payload[field]

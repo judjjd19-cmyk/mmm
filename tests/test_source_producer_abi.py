@@ -1259,3 +1259,50 @@ def test_rejected_storage_classification_opens_checked_work_not_fake_producer(sh
     assert work["required_source_text"] == "first"
     assert "consumer_atomic_ref" not in graph["first"]
     assert len(source_dependency_order(atoms, graph)) == 2
+
+
+@pytest.mark.parametrize("case", ["unresolved_shape", "zero_entries", "approved_recovery"])
+def test_population_failure_preserves_exact_reader_for_checked_typed_body(monkeypatch, case):
+    from minecraft_mod_ai import source_producer_abi as abi
+    import minecraft_mod_ai.runtime_registry_projection as projection
+    fields = [{"type": "example.Token", "ref": "example.Tokens#A",
+               "owner": "example.Tokens", "name": "A", "source_hash": "a" * 64}]
+    monkeypatch.setattr(projection, "_fields", lambda _: fields)
+    units = source_platform_units([{"record_ref": "resources_and_ui.assets[0]",
+        "record": {"kind": "data", "purpose": "Produce values; publish the result",
+                   "source_requirement_id": "r"}}], side="COMMON")
+    owners = build_source_producer_units(units)
+    producer, consumer = owners[0]["host_source_producer"]["atoms"]
+    graph = {producer["atomic_ref"]: {"mode": "list", "consumer_atomic_ref": consumer["atomic_ref"]},
+             consumer["atomic_ref"]: {"mode": "authored_operation"}}
+    symbols = {"example.Token": {"kind": "CLASS", "owner": "example.Token", "access": 1}}
+    calls = []
+    class Router:
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            props = parameters["properties"]
+            payload = json.loads(messages[-1]["content"])
+            calls.append(tuple(props))
+            if "type_index" in props:
+                return {"type_index": next(i for i, t in payload["available_types"] if t == "example.Token")}
+            if "population" in props:
+                return {"population": "registered_values" if case == "zero_entries" else "source_required"}
+            if "count" in props:
+                return {"count": 0}
+            if "shape" in props:
+                return {"shape": "unresolved"}
+            raise AssertionError(data_name)
+    recovery = ({"code": "SOURCE_STORAGE_POPULATION_UNRESOLVED", "atomic_ref": producer["atomic_ref"]}
+                if case == "approved_recovery" else None)
+    parts = abi.plan_source_producers(Router(), owners, [], ordered_atoms=[producer, consumer],
+        dependency_graph=graph, symbols=symbols, recovery=recovery)
+    methods = parts[owners[0]["name"]]["methods"]
+    plan, = [method["host_storage_write"] for method in methods if "host_storage_write" in method]
+    assert plan["java_type"] == "java.util.List<example.Token>"
+    assert plan["consumer_atomic_ref"] == consumer["atomic_ref"]
+    assert plan["population_authoring_work"]["runtime_verified"] is False
+    assert not {"registered_writes", "mixed_writes", "registered_population"} & set(plan)
+    with pytest.raises(ValueError, match="SOURCE_STORAGE_"):
+        verify_storage_write("return;", plan, owners[0]["name"])
+    verify_storage_write(plan["field"] + ".add(example.Tokens.A);", plan, owners[0]["name"])
+    if case == "approved_recovery":
+        assert calls == [("type_index",)]

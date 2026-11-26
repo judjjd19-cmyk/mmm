@@ -944,57 +944,94 @@ def plan_source_producer(router, unit, prerequisites, *, symbols=None, recovery=
                     or dependency_graph.get(target, {}).get("mode") not in _EFFECT_MODES):
                 raise ValueError("SOURCE_PRODUCER_CONSUMER_ROUTE_INVALID")
             plan["consumer_atomic_ref"] = target
-        candidates = registered_population_candidates(plan, fields)
-        # When every slot can be populated from real registered values, let
-        # the model choose exact input identities rather than generate Java.
-        # Arbitrary runtime-derived/literal inputs retain native source work.
-        if all(candidates) and all(len(page) <= 256 for page in candidates):
-            population = choose(atom, "population", {"population": {
-                "type": "string", "enum": ["registered_values", "native_operation", "source_required"],
-            }}, {"storage": plan, "registered_operands": candidates})["population"]
-            if population == "source_required":
-                recovered = recover_materialized_source(atom, fields, choose, prior_plan=plan,
-                                                        recovery=recovery_for(atom))
-                if recovered is None:
-                    raise SourceDependencyFailure("SOURCE_STORAGE_POPULATION_UNRESOLVED", atomic_ref=atom["atomic_ref"])
-                if route is not None:
-                    recovered["consumer_atomic_ref"] = route["consumer_atomic_ref"]
-                plans.append(recovered)
-                methods[atom["method"]] = recovered
-                continue
-            if population == "registered_values":
-                maximum = _registered_entry_capacity(plan, candidates)
-                count = choose(atom, "entry_count", {"count": {
-                    "type": "integer", "enum": list(range(maximum + 1)),
-                }}, {"storage": plan, "registered_operands": candidates,
-                     "maximum_entry_count": maximum,
-                     "count_contract": "Choose only the entries required by the source obligation, not the capacity. Use 0 if no actual mapping can be determined.",
-                })["count"]
-                if count == 0:
-                    raise SourceDependencyFailure("SOURCE_STORAGE_POPULATION_UNRESOLVED",
-                                                  atomic_ref=atom["atomic_ref"])
-                entries = _select_registered_entries(atom, plan, candidates, choose, count,
-                                                     recovery=recovery_for(atom))
-                plan["registered_population"] = entries
-                plan["registered_inputs"] = candidates
-                plan["registered_writes"] = compile_registered_population(plan, candidates, entries)
-        elif not all(candidates):
-            from .source_producer_values import mixed_population_supported, plan_mixed_population
-            if mixed_population_supported(atom, plan, candidates):
-                mode = choose(atom, "mixed_population", {"population": {
-                    "type": "string",
-                    "enum": ["typed_design_values", "native_operation", "source_required"],
-                }}, {"storage": plan, "registered_operands": candidates,
-                      "scalar_origin": "new_unverified_game_design"})["population"]
-                if mode == "typed_design_values":
-                    plan = plan_mixed_population(atom, plan, candidates, choose,
-                                                 recovery=recovery_for(atom))
-                elif mode == "source_required":
-                    recovered = recover_materialized_source(atom, fields, choose, prior_plan=plan,
-                                                        recovery=recovery_for(atom))
-                    if recovered is None:
-                        raise SourceDependencyFailure("SOURCE_STORAGE_POPULATION_UNRESOLVED", atomic_ref=atom["atomic_ref"])
-                    plan = recovered
+        # Storage ABI and the selected consumer are already fixed. A failed
+        # catalogue population is a new checked implementation task, not a
+        # reason to invent entries, discard the reader, or abort this graph.
+        # This route is allowed only in actual host graph production with an
+        # inspected target inventory. Isolated/legacy callers still fail closed.
+        can_author_population = (route is not None and
+            bool(plan.get("consumer_atomic_ref")) and
+            any(isinstance(row, Mapping) and row.get("kind") == "CLASS"
+                and row.get("provenance") != "construction_plan"
+                for row in (symbols or {}).values()))
+        typed_plan = {**plan}
+
+        def checked_population_work(failure):
+            if (not can_author_population or
+                    failure.code != "SOURCE_STORAGE_POPULATION_UNRESOLVED" or
+                    failure.atomic_ref != atom["atomic_ref"]):
+                raise failure
+            # No registered/mixed entry list or write receipt survives the
+            # failed attempt. The ordinary typed member compiler must emit
+            # real writes to this exact field, and storage/consumer proof and
+            # javac must still pass before publication.
+            return {**typed_plan, "population_authoring_work": {
+                "atomic_ref": atom["atomic_ref"],
+                "required_source_text": atom["source_text"],
+                "reason": failure.code,
+                "consumer_atomic_ref": typed_plan["consumer_atomic_ref"],
+                "runtime_verified": False,
+            }}
+
+        previous = recovery_for(atom)
+        if can_author_population and previous and previous["code"] == "SOURCE_STORAGE_POPULATION_UNRESOLVED":
+            plan = checked_population_work(SourceDependencyFailure(
+                "SOURCE_STORAGE_POPULATION_UNRESOLVED", atomic_ref=atom["atomic_ref"]))
+        else:
+            try:
+                candidates = registered_population_candidates(plan, fields)
+                # When every slot can be populated from real registered values, let
+                # the model choose exact input identities rather than generate Java.
+                # Arbitrary runtime-derived/literal inputs retain native source work.
+                if all(candidates) and all(len(page) <= 256 for page in candidates):
+                    population = choose(atom, "population", {"population": {
+                        "type": "string", "enum": ["registered_values", "native_operation", "source_required"],
+                    }}, {"storage": plan, "registered_operands": candidates})["population"]
+                    if population == "source_required":
+                        recovered = recover_materialized_source(atom, fields, choose, prior_plan=plan,
+                                                                recovery=recovery_for(atom))
+                        if recovered is None:
+                            raise SourceDependencyFailure("SOURCE_STORAGE_POPULATION_UNRESOLVED", atomic_ref=atom["atomic_ref"])
+                        if route is not None:
+                            recovered["consumer_atomic_ref"] = route["consumer_atomic_ref"]
+                        plans.append(recovered)
+                        methods[atom["method"]] = recovered
+                        continue
+                    if population == "registered_values":
+                        maximum = _registered_entry_capacity(plan, candidates)
+                        count = choose(atom, "entry_count", {"count": {
+                            "type": "integer", "enum": list(range(maximum + 1)),
+                        }}, {"storage": plan, "registered_operands": candidates,
+                             "maximum_entry_count": maximum,
+                             "count_contract": "Choose only the entries required by the source obligation, not the capacity. Use 0 if no actual mapping can be determined.",
+                        })["count"]
+                        if count == 0:
+                            raise SourceDependencyFailure("SOURCE_STORAGE_POPULATION_UNRESOLVED",
+                                                          atomic_ref=atom["atomic_ref"])
+                        entries = _select_registered_entries(atom, plan, candidates, choose, count,
+                                                             recovery=recovery_for(atom))
+                        plan["registered_population"] = entries
+                        plan["registered_inputs"] = candidates
+                        plan["registered_writes"] = compile_registered_population(plan, candidates, entries)
+                elif not all(candidates):
+                    from .source_producer_values import mixed_population_supported, plan_mixed_population
+                    if mixed_population_supported(atom, plan, candidates):
+                        mode = choose(atom, "mixed_population", {"population": {
+                            "type": "string",
+                            "enum": ["typed_design_values", "native_operation", "source_required"],
+                        }}, {"storage": plan, "registered_operands": candidates,
+                              "scalar_origin": "new_unverified_game_design"})["population"]
+                        if mode == "typed_design_values":
+                            plan = plan_mixed_population(atom, plan, candidates, choose,
+                                                         recovery=recovery_for(atom))
+                        elif mode == "source_required":
+                            recovered = recover_materialized_source(atom, fields, choose, prior_plan=plan,
+                                                                recovery=recovery_for(atom))
+                            if recovered is None:
+                                raise SourceDependencyFailure("SOURCE_STORAGE_POPULATION_UNRESOLVED", atomic_ref=atom["atomic_ref"])
+                            plan = recovered
+            except SourceDependencyFailure as failure:
+                plan = checked_population_work(failure)
         if route is not None:
             plan["consumer_atomic_ref"] = route["consumer_atomic_ref"]
         plans.append(plan)
