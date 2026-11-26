@@ -1307,6 +1307,9 @@ def compose_first_pass_java(
                         state_contracts=(construction_context or {}).get("host_state_access") or ())
                     sync_callbacks[atom["atomic_ref"]] = plan
                     source_declarations[support["name"]]["methods"].append(sync_callback_parts(plan))
+    if host_mode and construction_context is not None:
+        construction_context.setdefault("incremental_state", {})[
+            "source_sync_callback_plans"] = sync_callbacks
     declarations: list[tuple[dict[str, Any], dict[str, Any]]] = []
     for index, unit in enumerate(units, 1):
         if host_mode:

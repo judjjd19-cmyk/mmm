@@ -58,7 +58,7 @@ def sync_callback_parts(plan):
 
 def sync_registration(owner, plan):
     event = plan["event"]
-    return (event["event_owner"] + "." + event["event_field"] +
+    return (event["event_owner"].replace("$", ".") + "." + event["event_field"] +
             ".register(" + owner + "::" + plan["method"] + ");")
 
 
@@ -90,7 +90,7 @@ def validate_sync_callback_body(body, frame):
             raise ValueError("SOURCE_SYNC_STATE_NOT_DELIVERED: " + name)
 
 
-def verify_sync_binding(raw, nested, producer, atom):
+def verify_sync_binding(raw, nested, producer, atom, *, state_contracts=(), expected_plan=None):
     """Re-prove the lifecycle connection and actual callback from Java source."""
     from .java_region_parser import _name, _text, _modifiers
     owner = _name(nested, raw)
@@ -119,6 +119,20 @@ def verify_sync_binding(raw, nested, producer, atom):
     callback = methods[0].child_by_field_name("body")
     if callback is None:
         raise ValueError("SOURCE_SYNC_CALLBACK_MISSING")
-    validate_sync_callback_body(_text(raw, callback), {})
+    if expected_plan is not None:
+        from .first_pass_java_declarations import callback_parameter_metadata
+        from .java_region_parser import _node_contracts
+        event = expected_plan["event"]
+        if (expected_plan.get("atom", {}).get("atomic_ref") != atom["atomic_ref"]
+                or expected_plan.get("method") != expected
+                or _text(raw, receiver) != event["event_owner"].replace("$", ".") + "." + event["event_field"]):
+            raise ValueError("SOURCE_SYNC_EVENT_PLAN_DRIFT")
+        metadata = _node_contracts(methods[0], raw)[0]
+        if metadata.get("return_type") != "void" or metadata.get("parameters") != callback_parameter_metadata(event):
+            raise ValueError("SOURCE_SYNC_CALLBACK_ABI_DRIFT")
+    from .source_platform_member_units import source_sync_read_contracts
+    reads = source_sync_read_contracts(atom.get("record"), atom.get("record_ref"), state_contracts)
+    validate_sync_callback_body(_text(raw, callback), {
+        "host_state_access": reads or (), "host_source_producer_owner": owner})
     return {"callback": expected, "registration": _text(raw, receiver),
             "transfer_structurally_present": True, "runtime_verified": False}

@@ -1139,7 +1139,11 @@ def build_authored_design_coverage_receipt(
                     storage_plans = read_source_storage_evidence(project_root, relative, source_text)
                     runtime_bindings, runtime_plans = read_runtime_reuse_evidence(
                         project_root, relative, source_text)
-                    if storage_plans:
+                    source_rows = json.loads(specification["bindings"]["source_platform_records_json"])
+                    has_sync = any(str(row.get("record_ref", "")).startswith(
+                        "authority_and_network.synchronization[") for row in source_rows)
+                    state_contracts = ()
+                    if storage_plans or has_sync:
                         from .artifact_job import parse_artifact_jobs
                         from .artifact_graph_executor import _declared_java_source_ports, ArtifactGraphError
                         from .request_runtime_records import generated_owner_source_context
@@ -1152,16 +1156,23 @@ def build_authored_design_coverage_receipt(
                                                if port in port_paths)
                         source_context = generated_owner_source_context(
                             project_root, specification, required_paths=required_paths)
-                        verify_storage_prerequisite_inputs(
-                            storage_plans, read_prerequisite_apis(
-                                {"project_root": project_root}, target_path=relative,
-                                source_context=source_context))
+                        live_prerequisites = read_prerequisite_apis(
+                            {"project_root": project_root}, target_path=relative,
+                            source_context=source_context)
+                        if storage_plans:
+                            verify_storage_prerequisite_inputs(storage_plans, live_prerequisites)
+                        if has_sync:
+                            from .host_typed_state_access import state_access_contract
+                            from .host_callback_state_context import state_owners
+                            state_section = json.loads(specification["bindings"].get("shared_state_contract_json") or "{}")
+                            state_contracts = state_access_contract(
+                                live_prerequisites, state_owners=state_owners(state_section))
                     # Both manifests are checked together, including empty
                     # manifests. Removing a producer and its evidence cannot
                     # authorize an alternate unplanned implementation.
                     verify_source_platform_source(source_text, specification,
                         storage_plans=storage_plans, runtime_bindings=runtime_bindings,
-                        runtime_plans=runtime_plans)
+                        runtime_plans=runtime_plans, state_contracts=state_contracts)
                 authorship = json.loads(_authored_source_path(project_root, relative).read_text(encoding='utf-8'))
                 coverage = json.loads(_coverage_path(project_root, requirements[0]).read_text(encoding='utf-8'))
                 source_sha = hashlib.sha256(source.read_bytes()).hexdigest()

@@ -231,10 +231,19 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                     verify_storage_prerequisite_inputs(
                         saved_storage_plans, read_prerequisite_apis(
                             context, target_path=spec["target_path"], source_context=source_context))
+                from .host_prerequisite_api import read_prerequisite_apis
+                from .host_typed_state_access import state_access_contract
+                from .host_callback_state_context import state_owners
+                saved_state_section = json.loads(spec.get("bindings", {}).get("shared_state_contract_json") or "{}")
+                saved_state_contracts = state_access_contract(
+                    read_prerequisite_apis(context, target_path=spec["target_path"], source_context=source_context),
+                    state_owners=state_owners(saved_state_section))
+                saved_sync_plans = json.loads(platform_checkpoint.get("sync_plans_json", "{}"))
                 saved_platform = verify_source_platform_source(
                     saved["source"], spec, runtime_bindings=saved_runtime_bindings,
                     runtime_plans=json.loads(_read_checkpoint(data_proof_path, identifier).get("plans_json", "{}")),
-                    storage_plans=saved_storage_plans)
+                    storage_plans=saved_storage_plans, state_contracts=saved_state_contracts,
+                    sync_plans=saved_sync_plans)
                 if saved_platform is not None:
                     saved_platform["compilation_verified"] = True
                     previous = platform_checkpoint.get("proof_json")
@@ -609,7 +618,9 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                         source, spec,
                         runtime_bindings=incremental_state.get("source_runtime_reuse_bindings", {}),
                         runtime_plans=incremental_state.get("runtime_value_producer_plans", {}),
-                        storage_plans=incremental_state.get("source_storage_plans", {}))
+                        storage_plans=incremental_state.get("source_storage_plans", {}),
+                        state_contracts=state_access,
+                        sync_plans=incremental_state.get("source_sync_callback_plans", {}))
                     if platform_proof is not None:
                         platform_proof["compilation_verified"] = True
                     # A compiler-valid edit may still delete a mandatory
@@ -691,6 +702,8 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                     ensure_ascii=False, sort_keys=True),
                 "storage_plans_json": json.dumps(
                     storage_plans, ensure_ascii=False, sort_keys=True),
+                "sync_plans_json": json.dumps(incremental_state.get("source_sync_callback_plans", {}),
+                    ensure_ascii=False, sort_keys=True),
             })
         # Every compiler-valid source, even one with no missing producer,
         # is paired with a hash-bound evidence receipt. No source can inherit
@@ -766,6 +779,7 @@ def _repair_context(spec, context, name, owner, prompt, state_access, behaviors,
                 "symbols": context.get("symbols") or {},
                 "source_pages": context.get("source_pages", {}),
                 "authoring_contract": context.get("authoring_contract", {}),
+                "host_state_access": state_access,
             },
             "source_recovery": context.get("source_generation_recovery"),
             "attempt": attempt + 1}

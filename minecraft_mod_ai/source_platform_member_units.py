@@ -314,7 +314,7 @@ def required_source_platform_units(spec, *, host_mode):
 
 
 def verify_source_platform_source(source, spec, *, runtime_bindings=None, runtime_plans=None,
-                                  storage_plans=None):
+                                  storage_plans=None, state_contracts=(), sync_plans=None):
     """Verify exact assigned source-unit ownership against generated Java AST.
 
     This is source-level structural proof, NOT evidence of Minecraft runtime
@@ -419,6 +419,7 @@ def verify_source_platform_source(source, spec, *, runtime_bindings=None, runtim
     if storage_plans is not None and not isinstance(storage_plans, Mapping):
         raise ValueError("SOURCE_STORAGE_MANIFEST_INVALID")
     observed_storage = set()
+    observed_sync = set()
     for unit in required:
         name = unit["name"]
         member = declarations.get(name, ())
@@ -527,7 +528,14 @@ def verify_source_platform_source(source, spec, *, runtime_bindings=None, runtim
             if producer_owner is None:
                 raise ValueError("SOURCE_SYNC_CALLBACK_OWNER_REQUIRED: " + name)
             from .source_sync_callback import verify_sync_binding
-            sync_proof = verify_sync_binding(raw, nested[0], producers[0], unit["source_platform_atomic"])
+            sync_atom = {**unit["source_platform_atomic"], "record": unit["source_platform_record"]}
+            reference = sync_atom["atomic_ref"]
+            if sync_plans is not None and reference not in sync_plans:
+                raise ValueError("SOURCE_SYNC_CALLBACK_PLAN_MISSING: " + reference)
+            sync_proof = verify_sync_binding(
+                raw, nested[0], producers[0], sync_atom, state_contracts=state_contracts,
+                expected_plan=sync_plans.get(reference) if sync_plans is not None else None)
+            observed_sync.add(reference)
         if producer_owner is not None:
             from .source_owned_producers import verify_source_owner_effect
             has_effect = verify_source_owner_effect(raw, nested[0], producers[0])
@@ -577,6 +585,8 @@ def verify_source_platform_source(source, spec, *, runtime_bindings=None, runtim
         })
     if storage_plans is not None and set(storage_plans) != observed_storage:
         raise ValueError("SOURCE_STORAGE_MANIFEST_COVERAGE_DRIFT")
+    if sync_plans is not None and set(sync_plans) != observed_sync:
+        raise ValueError("SOURCE_SYNC_CALLBACK_MANIFEST_COVERAGE_DRIFT")
     from .source_producer_abi import verify_connected_storage_consumers
     verify_connected_storage_consumers(raw, root, storage_outputs, source_consumers)
     return {
