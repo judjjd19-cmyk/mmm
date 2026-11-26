@@ -128,10 +128,11 @@ def _evidence(index, intent, source_pages, *, source_effect=False):
         # classpath infrastructure. Continue on the existing indexed frontier
         # with a bounded search, preserving exact symbol identities.
         current = page
-        for _ in range(8 if source_effect else 1):
+        maximum_pages = 8 if source_effect else 1
+        for page_number in range(maximum_pages):
             yield from current["matches"]
             offset = current.get("next_offset")
-            if type(offset) is not int:
+            if page_number + 1 == maximum_pages or type(offset) is not int:
                 break
             current = index.page(goal, offset)
 

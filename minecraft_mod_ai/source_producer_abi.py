@@ -508,6 +508,15 @@ def plan_source_dependency_graph(router, atoms, prerequisites, *, symbols=None, 
         raise ValueError("SOURCE_PRODUCER_WORK_GRAPH_INVALID")
     fields = _fields(prerequisites)
     planned = {}
+    catalogues = {}
+    role_votes = {}
+
+    def catalogue_for(atom):
+        ref = atom["atomic_ref"]
+        if ref not in catalogues:
+            catalogues[ref] = producer_operation_catalog(
+                atom, fields, symbols, atom_api_catalogue=atom_api_catalogue)
+        return catalogues[ref]
 
     def ask(atom, action, properties, context):
         schema = {"type": "object", "properties": properties,
@@ -556,8 +565,7 @@ def plan_source_dependency_graph(router, atoms, prerequisites, *, symbols=None, 
             planned[atom["atomic_ref"]] = {"mode": "authored_operation"}
             continue
         candidates = same_owner_candidates(pos)
-        catalogue = producer_operation_catalog(atom, fields, symbols,
-                                               atom_api_catalogue=atom_api_catalogue)
+        catalogue = catalogue_for(atom)
         modes = ["native_operation", "source_required"]
         if any(row.get("kind") in {"METHOD", "CONSTRUCTOR"}
                for row in catalogue["inspected_native_operations"]):
@@ -592,12 +600,15 @@ def plan_source_dependency_graph(router, atoms, prerequisites, *, symbols=None, 
         # A standalone work item can also require new Java. It is not
         # necessarily a missing collection merely because it lacks peers.
         group = [ref, *(row["atomic_ref"] for row in peers)]
-        if any(initial_modes[key] == "native_operation" for key in group):
-            continue
-        catalogue = producer_operation_catalog(
-            atom, fields, symbols, atom_api_catalogue=atom_api_catalogue)
+        catalogue = catalogue_for(atom)
         callable_members = [row for row in catalogue["inspected_native_operations"]
                             if row.get("kind") in {"METHOD", "CONSTRUCTOR"}]
+        # An existing effect does not mean every other obligation is a
+        # collection. A separate inspected operation may require its own
+        # authored effect. Without callable evidence the existing consumer
+        # route is still available and cannot invent a new endpoint.
+        if any(initial_modes[key] in _EFFECT_MODES for key in group) and not callable_members:
+            continue
         # A materialized value alone is not a callable effect. Offer a new
         # effect route only with real callable evidence; an actual producer
         # may still require a typed sibling output.
@@ -626,6 +637,7 @@ def plan_source_dependency_graph(router, atoms, prerequisites, *, symbols=None, 
         # An unresolved vote is NOT a producer receipt: it can advance only
         # through explicit selection of a real consumer and the subsequent
         # independently checked operand-first production.
+        role_votes[ref] = role
         if role == "author_effect":
             planned[ref] = {"mode": "authored_operation"}
     # An output needs an actual planned endpoint. A same-owner collection
@@ -644,14 +656,14 @@ def plan_source_dependency_graph(router, atoms, prerequisites, *, symbols=None, 
         # consumer. A selected edge does not certify any value or effect.
         consumers = [
             {**row, "mode": planned[row["atomic_ref"]]["mode"],
-             "inspected_native_operations": producer_operation_catalog(
-                 atoms[row["index"]], fields, symbols,
-                 atom_api_catalogue=atom_api_catalogue)["inspected_native_operations"]}
+             "inspected_native_operations": catalogue_for(
+                 atoms[row["index"]])["inspected_native_operations"]}
             for row in candidates
         ]
         chosen = ask(atom, "consumer", {"consumer_index": {
             "type": "integer", "enum": [-1, *[row["index"] for row in candidates]]}}, {
             "collection_kind": route["mode"], "candidate_effect_consumers": consumers,
+            "previous_work_role": role_votes.get(atom["atomic_ref"]),
             "consumer_contract": (
                 "Select only an effect that actually consumes this original obligation's "
                 "owned output. A new authored effect is an unimplemented work order, "

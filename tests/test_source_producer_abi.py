@@ -1166,3 +1166,21 @@ def test_unresolved_role_cannot_publish_without_semantic_consumer_selection():
             return {"consumer_index": -1}
     with pytest.raises(ValueError, match="SOURCE_PRODUCER_ABI_UNRESOLVED"):
         plan_source_dependency_graph(Router(), rows, [], atom_api_catalogue=evidence)
+
+
+def test_existing_native_effect_does_not_force_independent_source_to_storage():
+    from minecraft_mod_ai.source_producer_abi import plan_source_dependency_graph
+    rows = [{"atomic_ref": ref, "record_ref": ref, "source_text": ref,
+             "record": {"source_requirement_id": "r"}} for ref in ("first", "second")]
+    evidence = {ref: {"target_api": [{"kind": "METHOD", "owner": "example.Sink",
+                                     "name": "publish"}]} for ref in ("first", "second")}
+    class Router:
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            props = parameters["properties"]
+            ref = json.loads(messages[-1]["content"])["source_atom"]["atomic_ref"]
+            if "mode" in props:
+                return {"mode": "native_operation" if ref == "first" else "source_required"}
+            assert ref == "second" and "role" in props
+            return {"role": "author_effect"}
+    assert plan_source_dependency_graph(Router(), rows, [], atom_api_catalogue=evidence) == {
+        "first": {"mode": "native_operation"}, "second": {"mode": "authored_operation"}}
