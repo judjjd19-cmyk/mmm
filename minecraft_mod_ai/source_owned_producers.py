@@ -218,3 +218,66 @@ def merge_source_owner_auxiliaries(unit, base, authored):
     from .first_pass_java_declarations import validate_declaration_metadata
     validate_declaration_metadata("class", unit["name"], result, owner="MmmSourceOwner")
     return result
+
+
+def source_owner_member_api(raw, nested):
+    """Read the actual candidate owner's ABI, not other owners' declarations."""
+    from .java_region_parser import _name, _node_contracts
+
+    owner = _name(nested, raw)
+    body = nested.child_by_field_name("body")
+    rows = []
+    for child in body.named_children if body is not None else ():
+        for member in _node_contracts(child, raw):
+            if member["kind"] not in {"method", "field"}:
+                continue
+            name = member["symbol"]
+            auxiliary = (member["visibility"] == "private"
+                         and member["static"]
+                         and not name.startswith(("produceSourcePart", "readSourcePart",
+                                                 "__mmmSourceSlot")))
+            rows.append({"owner": owner, "name": name, "kind": member["kind"],
+                         "signature": member["declaration"],
+                         **({"source_owner_auxiliary": True} if auxiliary else {})})
+    return rows
+
+
+def verify_source_owner_effect(raw, nested, producer):
+    """Follow owner-local effect helpers and reject circular or empty effects.
+
+    This is still structural source proof; it is not a gameplay receipt.
+    """
+    from .java_region_parser import _name, _text
+    from .host_java_statement_author import _executable_effect
+
+    owner = _name(nested, raw)
+    body = nested.child_by_field_name("body")
+    methods = {}
+    for child in body.named_children:
+        if child.type != "method_declaration":
+            continue
+        parameters = child.child_by_field_name("parameters")
+        key = (_name(child, raw), len(parameters.named_children))
+        methods.setdefault(key, []).append(child)
+
+    def checked(method, active):
+        member_body = method.child_by_field_name("body")
+        if member_body is None or method.start_byte in active:
+            return False
+        active = active | {method.start_byte}
+
+        def resolve(receiver, name, arity):
+            if receiver not in (None, "this", owner):
+                return None
+            candidates = methods.get((name, arity), ())
+            if not candidates:
+                return False if receiver == owner else None
+            # Other source atoms must prove their own effect independently.
+            if name.startswith(("produceSourcePart", "readSourcePart")):
+                return False
+            return len(candidates) == 1 and checked(candidates[0], active)
+
+        return _executable_effect(_text(raw, member_body), source_connection=True,
+                                  owned_method_effect=resolve)
+
+    return checked(producer, set())

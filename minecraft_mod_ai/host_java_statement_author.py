@@ -155,7 +155,8 @@ def _top_level_terminates_method(fragment: str) -> bool:
     }
 
 
-def _executable_effect(source: str, *, source_connection: bool = False) -> bool:
+def _executable_effect(source: str, *, source_connection: bool = False,
+                       owned_method_effect=None) -> bool:
     """Require an external mutation on a syntactically reachable path.
 
     Traversal is in statement order: a direct return/throw makes subsequent
@@ -268,6 +269,17 @@ def _executable_effect(source: str, *, source_connection: bool = False) -> bool:
                         locally_allocated.discard(identifier)
             if expression.type == "method_invocation":
                 receiver = expression.child_by_field_name("object")
+                if owned_method_effect is not None:
+                    method = expression.child_by_field_name("name")
+                    args = expression.child_by_field_name("arguments")
+                    # A call to an owner-local helper has an effect only if
+                    # its actual implementation has a reachable effect.
+                    resolved = owned_method_effect(
+                        _text(raw, receiver) if receiver is not None else None,
+                        _text(raw, method) if method is not None else "",
+                        len(args.named_children) if args is not None else 0)
+                    if resolved is not None:
+                        return resolved, True
                 if local_receiver(receiver, locally_allocated):
                     # If it matters to the game, the new value must still be
                     # passed to an external owner via a separate observable call.

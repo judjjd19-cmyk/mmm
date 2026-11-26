@@ -522,8 +522,13 @@ def verify_source_platform_source(source, spec, *, runtime_bindings=None, runtim
                                             if storage_plans is not None else None),
                     "requirement_id": unit["source_platform_record"].get("source_requirement_id"),
                 })
-        if effect_body is None or not _executable_effect(
-                _text(raw, effect_body), source_connection=True):
+        if producer_owner is not None:
+            from .source_owned_producers import verify_source_owner_effect
+            has_effect = verify_source_owner_effect(raw, nested[0], producers[0])
+        else:
+            has_effect = effect_body is not None and _executable_effect(
+                _text(raw, effect_body), source_connection=True)
+        if not has_effect:
             raise ValueError("SOURCE_PLATFORM_REQUIRED_MEMBER_NO_EFFECT: " + name)
         # Different source obligations cannot be proved by identical cloned
         # effects. Compare syntax-tree leaf tokens (excluding formatting).

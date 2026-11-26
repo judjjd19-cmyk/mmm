@@ -232,8 +232,8 @@ def repair_compiler_member(router, source: str, diagnostic: str, *,
                              "target_api": [*native, *api_evidence.get("target_api", ())]}
         frame["host_inspected_source_api"] = atom_evidence.get(
             "native_validation_api", atom_evidence.get("target_api", ()))
-        members = [{"owner": expected_owner, "kind": "method",
-                    "name": member_name, "signature": original.split("{", 1)[0].strip()}]
+        from .source_owned_producers import source_owner_member_api
+        members = source_owner_member_api(raw, node.parent.parent)
         required = []
         atoms_by_ref = {unit["source_platform_atomic"]["atomic_ref"]: unit for unit in units}
         for entry in (source_storage_plans or {}).values():
@@ -291,6 +291,60 @@ def repair_compiler_member(router, source: str, diagnostic: str, *,
                    + raw[node.end_byte:]).decode("utf-8")
         return host_add_verified_imports(
             updated, symbols=symbols, owner=owner, target_path=target_path)
+    # New private static source helpers remain bound to the same original
+    # source record during javac repair. Do not expose other source owners or
+    # broaden state permissions just because the helper is not an atom.
+    from .source_owned_producers import source_owner_member_api, source_producer_owner
+    from .java_region_parser import _name, _modifiers
+    nested = node.parent.parent if node.parent is not None else None
+    if nested is not None and nested.type == "class_declaration" and _name(nested, raw).startswith("MmmSourceProducer"):
+        from .source_platform_member_units import source_platform_units, source_sync_read_contracts
+        units = source_platform_units(source_platform_records, side=source_platform_side)
+        matched = [u for u in units if source_producer_owner(
+            u["source_platform_record_ref"], u["source_platform_record"]) == _name(nested, raw)]
+        if not matched or not {"private", "static"} <= _modifiers(node, raw):
+            raise ValueError("SOURCE_OWNER_AUXILIARY_REPAIR_UNBOUND: " + member_name)
+        selected = matched[0]
+        record, reference = selected["source_platform_record"], selected["source_platform_record_ref"]
+        frame["host_single_source_record"] = reference
+        frame["host_source_record_payload"] = dict(record)
+        frame["host_source_producer_owner"] = _name(nested, raw)
+        frame["host_verified_prerequisite_api"] = list(prerequisite_api)
+        scoped_reads = source_sync_read_contracts(record, reference, frame.get("host_state_access") or ())
+        if scoped_reads is not None:
+            frame["host_state_access"] = scoped_reads
+        from .construction_file_author import source_atom_api_catalogue
+        from .construction_source_repair import validate_generated_java_source
+        from .construction_java_context import scoped_java_member_messages
+        scoped_atoms = [{**u["source_platform_atomic"], "record": record,
+                         "method": member_name} for u in matched]
+        catalogue = source_atom_api_catalogue(
+            source_api_context or {"symbols": symbols, "source_pages": {}},
+            router, scoped_atoms, target_path=target_path, owner=owner)
+        inspected = {"target_api": [row for evidence in catalogue.values()
+                                     for row in evidence.get("target_api", ())],
+                     "class_members": [row for evidence in catalogue.values()
+                                       for row in evidence.get("class_members", ())]}
+        frame["host_inspected_source_api"] = inspected["target_api"]
+        scoped = scoped_java_member_messages([{"role": "user", "content": json.dumps({
+            "target_path": target_path, "response_source_frame": frame,
+            "source_platform_record": record, "source_platform_record_ref": reference,
+            "member_role": "source_owned_auxiliary",
+            "source_platform_producer_owner": frame["host_source_producer_owner"],
+            "host_signature": original.split("{", 1)[0].strip(),
+            "declared_member_api": source_owner_member_api(raw, nested),
+            "javac_diagnostic": focused_diagnostic, "previous_implementation": original,
+            "inspected_target_api": inspected, "materialized_prerequisite_api": list(prerequisite_api),
+        }, ensure_ascii=False, default=str)}], frame)
+        revised = router.generate_java_source(
+            "coder", scoped, data_name=f"repair_source_auxiliary_{attempt}_{member_name}",
+            source_frame=frame)
+        revised = validate_generated_java_source(revised, frame, frame["prefix"], frame["suffix"])
+        if revised == original:
+            raise ValueError("SOURCE_OWNER_AUXILIARY_REPAIR_NO_PROGRESS: " + member_name)
+        updated = (raw[:node.start_byte] + revised.encode("utf-8") +
+                   raw[node.end_byte:]).decode("utf-8")
+        return host_add_verified_imports(updated, symbols=symbols, owner=owner, target_path=target_path)
     if member_name.startswith("linkSourceRecord"):
         return_type = node.child_by_field_name("type")
         if return_type is not None and _text(raw, return_type) != "void":
