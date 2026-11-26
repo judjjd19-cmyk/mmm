@@ -738,6 +738,11 @@ def _typed_sync_recipient_scope(
         recipients = ("owner",)
 
     if recipients == ("owner",):
+        if owner in {"world", "dimension", "team", "custom_team"}:
+            # An owner-only snapshot is addressed to the authenticated
+            # recipient's actual membership, never an arbitrary team/world.
+            # The renderer must establish that scope before any read.
+            return "owner"
         if owner != "player":
             if owner in {"server", "system", "global"}:
                 raise ValueError(
@@ -911,6 +916,7 @@ def _network_policy_files(
             if name in requested
         }
     fields = list(field_types)
+    field_scopes = {name: str(declared[name]["owner"]).strip() for name in fields}
 
     interval = int(config["sync_interval_ticks"])
     max_bytes = int(config["max_payload_bytes"])
@@ -922,11 +928,14 @@ def _network_policy_files(
             package_name=package_name,
             mod_id=mod_id,
             field_types=field_types,
+            field_scopes=field_scopes,
             interval=interval,
             max_bytes=max_bytes,
             ui_deliveries=ui_deliveries,
         )
 
+    if set(field_scopes.values()) & {"world", "dimension", "team", "custom_team"}:
+        raise ValueError("TYPED_NETWORK_SYNC_OWNER_UNSUPPORTED: scoped transport requires Minecraft 26.x")
     if ui_deliveries:
         raise ValueError("SOURCE_UI_DELIVERY_TARGET_UNSUPPORTED")
     write_lines: list[str] = []

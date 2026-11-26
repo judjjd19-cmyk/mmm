@@ -813,3 +813,36 @@ def test_source_only_sync_does_not_invent_state_variable():
     assert "clientboundStateTransportEnabled()" in next(iter(files.values()))
     with pytest.raises(ValueError, match="STATE_REQUIRED"):
         _network_policy_files(**args, synchronization_records=None)
+
+
+def test_mojang_scoped_transport_reads_only_authenticated_recipient_membership():
+    from minecraft_mod_ai.typed_plan_production import _network_policy_files
+    variables = [
+        {"name": name, "owner": owner, "type": kind, "default": value,
+         "unit": "value", "domain": "value"}
+        for name, owner, kind, value in [
+            ("world_points", "world", "int", "0"),
+            ("team_points", "team", "int", "0"),
+            ("custom_points", "custom_team", "int", "0"),
+            ("custom_team_id", "player", "string", ""),
+            ("private_value", "player", "string", "private"),
+        ]
+    ]
+    section = {"specification": {"variables": variables, "invariants": [],
+        "transitions": [], "updates": [], "initialization": [], "cleanup": [],
+        "concurrency": [], "inapplicable_concerns": []}, "constraint_evidence_refs": []}
+    files = _network_policy_files(package_name="proof", mod_id="proofmod",
+        state_section=section, minecraft_version="26.2",
+        config={"__covers": ["authority_and_network.synchronization"],
+                "sync_interval_ticks": 20, "max_payload_bytes": 4096},
+        synchronization_records=[{"state": name, "recipients": ["owner"], "trigger": "change"}
+            for name in ("world_points", "team_points", "custom_points")])
+    source = files["src/main/java/proof/AuthoredNetworkSync.java"]
+    assert 'player.level().dimension().identifier().toString()' in source
+    assert 'player.getTeam()' in source
+    assert 'getState("custom_team_id", context)' in source
+    for scope, name in [("world", "world_points"), ("team", "team_points"), ("custom_team", "custom_points")]:
+        assert source.index('if (context.containsKey("' + scope + '"))') < source.index('getState("' + name + '", context)')
+    assert 'payload.add("custom_team_id"' not in source
+    assert 'getState("private_value"' not in source
+    assert "ServerPlayNetworking.send(player," in source

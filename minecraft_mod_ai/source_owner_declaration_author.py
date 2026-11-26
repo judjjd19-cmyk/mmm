@@ -312,4 +312,25 @@ def author_source_owner_declarations(router, unit, base, *, authored_atoms,
                                  "signature": declaration_header(kind, lowered["name"], lowered)})
         return result, validate(result)
 
-    return _transaction(router, prompt, data_name + "_validated_owner", schema, validate, infer)
+    try:
+        return _transaction(router, prompt, data_name + "_validated_owner", schema, validate, infer)
+    except Exception as exc:
+        from .llama_finish_reason_contract import CONTEXT_PRESSURE, completion_boundary_error
+        boundary = completion_boundary_error(exc)
+        if boundary is None or boundary.kind != CONTEXT_PRESSURE or len(work) <= 1:
+            raise
+        # Split the original work units, not the required Java signature.
+        # Each half receives the exact immutable source obligations and
+        # declarations from the preceding half. Return nothing until both
+        # halves have passed the ordinary declaration and owner validators.
+        atoms = [item["atom"] for item in work]
+        middle = len(atoms) // 2
+        common = dict(atom_api_catalogue=atom_api_catalogue, inventory=inventory,
+                      state_plans=state_plans, source_inputs=source_inputs,
+                      original_requirement=original_requirement)
+        left = author_source_owner_declarations(
+            router, unit, base, authored_atoms=atoms[:middle],
+            data_name=data_name + "_left", **common)
+        return author_source_owner_declarations(
+            router, unit, left, authored_atoms=atoms[middle:],
+            data_name=data_name + "_right", **common)

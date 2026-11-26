@@ -19,8 +19,14 @@ def render_mojang_network_policy_files(
     interval: int,
     max_bytes: int,
     ui_deliveries: Mapping[str, dict] | None = None,
+    field_scopes: Mapping[str, str] | None = None,
 ) -> dict[str, str]:
     ui_deliveries = ui_deliveries or {}
+    # Existing direct callers can only use the old player/global context.
+    scopes = dict(field_scopes) if field_scopes is not None else {name: "player" for name in field_types}
+    if set(scopes) != set(field_types) or set(scopes.values()) - {
+            "player", "server", "system", "global", "world", "dimension", "team", "custom_team"}:
+        raise ValueError("TYPED_NETWORK_FIELD_SCOPE_INVALID")
     if (not field_types and not ui_deliveries) or interval < 1 or max_bytes < 1:
         raise ValueError("TYPED_MOJANG_NETWORK_CONFIG_INVALID")
     if set(field_types) & {"__mmm_ui_route", "__mmm_ui_values"}:
@@ -31,6 +37,21 @@ def render_mojang_network_policy_files(
     identifier = f"{mod_id}:typed_state_sync"
     write_lines = []
     guards = []
+    scoped = set(scopes.values()) & {"world", "dimension", "team", "custom_team"}
+    context_lines = ['        Map<String, Object> context = Map.of("player", player.getUUID().toString());']
+    if scoped:
+        context_lines = ['        Map<String, Object> context = new java.util.HashMap<>();',
+                         '        context.put("player", player.getUUID().toString());']
+        for scope in sorted(scoped & {"world", "dimension"}):
+            context_lines.append('        context.put(' + json.dumps(scope) + ', player.level().dimension().identifier().toString());')
+        if "team" in scoped:
+            context_lines.extend(['        var team = player.getTeam();',
+                                  '        if (team != null) context.put("team", team.getName());'])
+        if "custom_team" in scoped:
+            context_lines.extend([
+                '        Object membership = AuthoredStateModel.getState("custom_team_id", context);',
+                '        if (membership instanceof String teamId && !teamId.isBlank()) context.put("custom_team", teamId);',
+            ])
     for name, kind in field_types.items():
         lit = json.dumps(name, ensure_ascii=True)
         condition = {
@@ -44,12 +65,19 @@ def render_mojang_network_policy_files(
         }.get(kind)
         if condition is None:
             raise ValueError(f"TYPED_NETWORK_STATE_TYPE_INVALID: {name!r} -> {kind!r}")
-        write_lines.extend([
+        lines = [
             f"        value = AuthoredStateModel.getState({lit}, context);",
             f"        if (value != null && accepted({lit}, value)) {{",
             f"            payload.add({lit}, GSON.toJsonTree(value));",
             "        }",
-        ])
+        ]
+        if scopes[name] in scoped:
+            # Omitting an inaccessible field clears its old client value:
+            # the client replaces its complete snapshot on every packet.
+            write_lines.extend(["        if (context.containsKey(" + json.dumps(scopes[name]) + ")) {",
+                                *["    " + line for line in lines], "        }"])
+        else:
+            write_lines.extend(lines)
         guards.append(f"            case {lit} -> {condition};")
 
     payload = f"""package {package_name};
@@ -118,9 +146,11 @@ public final class AuthoredNetworkSync {{
 
     private static void sync(ServerPlayer player) {{
         JsonObject payload = new JsonObject();
-        Map<String, Object> context = Map.of("player", player.getUUID().toString());
-        Object value;
-{chr(10).join(write_lines)}
+        synchronized (AuthoredStateModel.class) {{
+{chr(10).join("    " + line for line in context_lines)}
+            Object value;
+{chr(10).join("    " + line for line in write_lines)}
+        }}
         String encoded = GSON.toJson(payload);
         if (encoded.getBytes(StandardCharsets.UTF_8).length > MAX_PAYLOAD_BYTES) {{
             throw new IllegalStateException("Typed synchronization payload exceeds configured bound");

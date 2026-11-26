@@ -90,3 +90,29 @@ def test_source_metadata_projection_preserves_actual_owner_and_page():
     assert task["fixed_members"] == [{"name": "real"}]
     assert task["current_fields"] == ["name", "return_type"]
     assert task["metadata_correction"]["error"] == "bad type"
+
+
+def test_context_overflow_splits_owner_work_at_atom_boundary_and_retains_signatures():
+    from minecraft_mod_ai.llama_finish_reason_contract import CONTEXT_PRESSURE, LlamaCompletionBoundaryError
+    atom, unit, base = fixture()
+    other = {**atom, "atomic_ref": "r[1]", "responsibility": "consume result"}
+    unit["host_source_producer"]["atoms"].append(other)
+    calls = []
+    class Router:
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            task = json.loads(messages[1]["content"])
+            refs = [item["atom"]["atomic_ref"] for item in task["source_work"]]
+            calls.append((refs, data_name))
+            if len(refs) > 1:
+                raise LlamaCompletionBoundaryError("measured capacity", kind=CONTEXT_PRESSURE)
+            if refs == ["r[1]"]:
+                assert "produceResult" in [row["name"] for row in task["fixed_members"]]
+            if data_name.endswith("_counts"):
+                return {"field_count": 0, "method_count": 1}
+            return method(name="produceResult" if refs == ["r[0]"] else "consumeResult")
+    result = author_source_owner_declarations(Router(), unit, base,
+        authored_atoms=[atom, other], atom_api_catalogue={}, inventory=inventory(),
+        data_name="split_owner")
+    assert [row["name"] for row in result["methods"]] == ["produceResult", "consumeResult"]
+    assert base["methods"] == []
+    assert calls[0][0] == ["r[0]", "r[1]"]
