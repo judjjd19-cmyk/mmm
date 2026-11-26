@@ -348,7 +348,12 @@ def _assert_source_presentation(source: str, bindings: Mapping[str, Any]) -> Non
             raise ValueError("SOURCE_PRESENTATION_PARTITION_SIDE_MISMATCH")
         plan = {key: value for key, value in partition.items() if key != "side"}
         validate_partition(item["record"], plan)
-        split_live |= "COMMON_CLIENT" in plan["routes"]
+        read_bindings = plan.get("read_bindings")
+        if read_bindings is None:
+            split_live |= "COMMON_CLIENT" in plan["routes"]
+        else:
+            split_live |= any(atom["mode"] in {"snapshot", "unresolved"}
+                              for atom in read_bindings["atoms"].values())
     if not split_live and not any(item["record_ref"].startswith(
             "resources_and_ui.displayed_state[") for item in records):
         return

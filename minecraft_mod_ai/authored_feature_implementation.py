@@ -269,8 +269,8 @@ def compile_request_feature_jobs(
                 residual, ensure_ascii=False, separators=(",", ":"))
         common_refs = {row.record_ref for row in common_records}
         cross_side = {key: route for key, route in routes.items()
-                      if route.get("source_cross_side_atom") is not None
-                      and route["record_ref"] in common_refs}
+                      if any(recipient["presentation_ref"] in common_refs
+                             for recipient in route["recipients"])}
         if cross_side:
             bindings["source_cross_side_delivery_json"] = json.dumps(
                 cross_side, ensure_ascii=False, separators=(",", ":"))

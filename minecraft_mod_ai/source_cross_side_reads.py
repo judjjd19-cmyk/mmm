@@ -161,6 +161,9 @@ def cross_side_ui_routes(sections, partitions, recipient_bindings, existing):
     candidates = _ui_candidates(sections, partitions)
     sync_rows = active_concern_records(sections, "authority_and_network").get("synchronization", ())
     named = {}
+    for route in existing.values():
+        for recipient in route["recipients"]:
+            named.setdefault(recipient["presentation_ref"], set()).add(recipient["recipient"])
     for i, row in enumerate(sync_rows):
         ref = f"authority_and_network.synchronization[{i}]"
         if ref not in recipient_bindings:

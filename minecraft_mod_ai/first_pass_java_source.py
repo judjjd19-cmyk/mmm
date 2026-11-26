@@ -381,6 +381,10 @@ def compose_first_pass_java(
         "implementation_requirements": spec.get("bindings", {}).get("java_implementation_requirements", ""),
     }
     bindings = task["bindings"]
+    from .source_presentation_units import required_presentation_recipient_units
+    recipient_units = required_presentation_recipient_units(spec) if host_mode else []
+    recipient_by_name = {unit["name"]: unit for unit in recipient_units}
+    task["host_presentation_recipient_units"] = recipient_units
     if host_mode:
         if bindings.get("request_feature_entrypoint") and not behaviors:
             raise ValueError("JAVA_HOST_BEHAVIOR_COVERAGE_MISSING")
@@ -471,6 +475,8 @@ def compose_first_pass_java(
                 "initialization method are already owned by the host. Plan only needed "
                 "supporting members; do not plan a second lifecycle method. The host "
                 + support_plan_instruction(direct_feature)
+                + "Host presentation recipient classes are already allocated. "
+                "Do not duplicate them; plan only other necessary supporting members. "
                 + "Plan only real necessary supporting members, at most ten; "
                 "each planned unit is one complete declaration with one coherent "
                 "responsibility. No code in the plan units."
@@ -891,7 +897,7 @@ def compose_first_pass_java(
                     "source_producer_checkpoint_identity") or ""),
             )
         )
-    units = []
+    units = [dict(unit) for unit in recipient_units]
     callback_values = {}
     value_producers = {}
     clock_histories = {}
@@ -1623,6 +1629,9 @@ def compose_first_pass_java(
             )
         )
         frame = declaration_frame(kind, name, parts, allow_uninitialized=allow_uninitialized)
+        recipient_unit = recipient_by_name.get(owner)
+        if recipient_unit:
+            frame["host_presentation_recipient"] = recipient_unit["host_presentation_recipient"]
         if host_mode and (construction_context or {}).get("host_state_access"):
             frame["host_state_access"] = construction_context["host_state_access"]
         if host_mode:
@@ -1875,6 +1884,10 @@ def compose_first_pass_java(
                 },
                 "source_platform_producer_owner": owner,
                 "source_authoring_work": producer_atom.get("authoring_work"),
+                "host_presentation_recipients": [
+                    unit for unit in recipient_units
+                    if unit["host_presentation_recipient"]["presentation_ref"] == producer_atom["record_ref"]
+                ],
                 "source_cross_side_delivery": [
                     route for route in json.loads(bindings.get(
                         "source_cross_side_delivery_json") or "{}").values()
@@ -2103,6 +2116,8 @@ def compose_first_pass_java(
                 if item["name"] == selected_host_unit.get("host_behavior_handler")
             ), None),
             "current_unit_purpose": purpose,
+            "host_presentation_recipient": (
+                recipient_unit["host_presentation_recipient"] if recipient_unit else None),
             "bound_runtime_values": runtime_inputs,
             "host_value_transition": selected_host_unit.get("host_value_transition"),
             "assigned_behavior": owned_behavior,
@@ -2334,7 +2349,8 @@ def compose_first_pass_java(
                 "response_source_frame": frame,
                 "complete_members": finished[-6:]}, ensure_ascii=False, default=str)},
         ]
-        if host_mode and bindings.get("request_feature_entrypoint"):
+        if host_mode and (bindings.get("request_feature_entrypoint")
+                          or (bindings.get("source_presentation_entrypoint") and source_units)):
             calls = [
                 unit["name"] for unit in units if unit.get("source_platform_record")
                 and not unit.get("host_source_runtime_binding")
