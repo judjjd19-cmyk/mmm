@@ -554,8 +554,8 @@ def _author_new_checked_producer(
 ) -> dict[str, Any]:
     """Bounded leaf-code authoring backend for a previously absent producer.
 
-    The model authors ONE expression, not a class, a map of claimed sources or
-    an arbitrary Java file. Host checks every invoked runtime method against
+    The model chooses typed operations and operand IDs, never Java text.
+    Host checks every invoked runtime method against
     the inspected callback receiver ABI. The *real* Java compiler checks the
     final return type and source after the member is emitted. No expression
     without a live proven dependency can satisfy a missing producer.
@@ -595,10 +595,9 @@ def _author_new_checked_producer(
     schema = {
         "type": "object",
         "properties": {
-            "expression": {"type": "string", "minLength": 1, "maxLength": 2048},
             "java_type": {"type": "string", "enum": allowed_types},
         },
-        "required": ["expression", "java_type"],
+        "required": ["java_type"],
         "additionalProperties": False,
     }
     evidence = {
@@ -804,22 +803,29 @@ def _author_new_checked_producer(
             evidence, ensure_ascii=False, sort_keys=True, default=str)},
     ]
     from .construction_journal import JournaledConstructionRouter
-    if isinstance(router, JournaledConstructionRouter):
-        response = router.generate_validated_structured_data(
-            "coder", messages,
-            data_name="runtime_producer_atom_" + task_id,
-            parameters=schema,
-            validate=lambda value: (
-                verify_expression(_validate_native_arguments(value, schema))
-                and value),
-        )
+    def checked_type(value):
+        return _validate_native_arguments(value, schema)["java_type"]
+    if len(allowed_types) == 1:
+        kind = allowed_types[0]
+    elif isinstance(router, JournaledConstructionRouter):
+        kind = router.generate_validated_structured_data(
+            "coder", messages, data_name="runtime_producer_type_" + task_id,
+            parameters=schema, validate=checked_type)
     else:
-        response = router.generate_structured_data(
-            "coder", messages,
-            data_name="runtime_producer_atom_" + task_id,
-            parameters=schema,
-        )
-    return verify_expression(_validate_native_arguments(response, schema))
+        kind = checked_type(router.generate_structured_data(
+            "coder", messages, data_name="runtime_producer_type_" + task_id,
+            parameters=schema))
+    from .host_typed_callback import compile_standalone_value
+    expression = compile_standalone_value(
+        router, messages, symbols=symbols, parameters=params,
+        java_type=kind, data_name="runtime_producer_graph_" + task_id,
+        purpose="Produce the live value " + str(graph.get("source_name") or "")
+                + " using the original requirement: " + str(graph.get("original_source_quote") or ""),
+        validate=lambda expression: verify_expression(
+            {"expression": expression, "java_type": kind}),
+        target_path=graph.get("target_path"),
+    )
+    return verify_expression({"expression": expression, "java_type": kind})
 
 
 def execute_missing_runtime_producer(

@@ -33,13 +33,13 @@ def _result_fields(event, symbols):
                    and assignable(row.get("return_type"))})
 
 
-def select_callback_results(router, event, symbols):
+def select_callback_results(router, event, symbols, *, target_path=None):
     """Select semantic result values separately from gameplay implementations.
 
     Types and public constant fields come from the inspected classpath. No
     guessed PASS/SUCCESS names are injected into generated Java. Callbacks
-    without constants can use a checked expression; javac remains the type
-    authority. Void callbacks do not need any result inference.
+    without constants use the typed operation graph; javac remains the final
+    type authority. Void callbacks do not need any result inference.
     """
     type_name = event["return_type"]
     if event.get("provenance") == "host_source_ui_action":
@@ -52,8 +52,7 @@ def select_callback_results(router, event, symbols):
     if type_name == "void":
         return {}
     choices = ["false", "true"] if type_name == "boolean" else _result_fields(event, symbols)
-    expression_schema = ({"type": "string", "enum": choices} if choices else
-                         {"type": "string", "minLength": 1, "maxLength": 2048})
+    expression_schema = {"type": "string", "enum": choices}
     schema = {"type": "object", "properties": {"expression": expression_schema},
               "required": ["expression"], "additionalProperties": False}
     selected = {}
@@ -66,12 +65,23 @@ def select_callback_results(router, event, symbols):
                 "handled means its actual effects have executed. Preserve this callback's "
                 "listener chaining semantics; use null only when its API specifies null "
                 "as the pass-through result. Do not use a result as a gameplay effect. "
-                "Return one expression, without return keyword or semicolon.")},
+                "Select a verified value or typed operation; never write Java source.")},
             {"role": "user", "content": json.dumps({
                 "verified_callback": event, "branch": branch,
                 "verified_result_values": choices, "selected_results": selected,
             }, ensure_ascii=False)},
         ]
+
+        if not choices:
+            from .first_pass_java_declarations import callback_parameter_metadata
+            from .host_typed_callback import compile_standalone_value
+            selected[branch] = compile_standalone_value(
+                router, messages, symbols=symbols,
+                parameters=callback_parameter_metadata(event), java_type=type_name,
+                data_name="select_callback_result_graph_" + branch,
+                purpose="Return the correct " + branch + " value of the inspected callback without applying gameplay effects.",
+                validate=parse_expression, target_path=target_path)
+            continue
 
         def checked_result(response):
             # A syntactically valid JSON model output is not a valid Java

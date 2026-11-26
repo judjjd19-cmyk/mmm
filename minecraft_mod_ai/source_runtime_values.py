@@ -73,14 +73,6 @@ _KIND_SCHEMA = {
     "required": ["source_kind"],
     "additionalProperties": False,
 }
-_LIVE_SCHEMA = {
-    "type": "object",
-    "properties": {
-        "expression": {"type": "string", "minLength": 1, "maxLength": 2048},
-    },
-    "required": ["expression"],
-    "additionalProperties": False,
-}
 
 def _materialize_paged_runtime_configuration(
         router, config_task, *, request_id, source_name, required_java_type):
@@ -989,19 +981,13 @@ def plan_runtime_value(
                 source_name=source_name, required_java_type=required_java_type)
 
     else:
-        value_plan = _request(
-            router, _LIVE_SCHEMA, evidence,
-            name="runtime_value_live_" + request_id,
-            instruction=(
-                "Write exactly ONE Java value expression read from the actual "
-                "checked callback receiver. Its getter/field names must "
-                "demonstrably identify the requested source value. Do not use "
-                "constants, guesses, logging, event registration, mutations, "
-                "invented state accessors or a boolean condition as a stand-in "
-                "for a map/list/data value. The host supplies 'return'."
-            ),
-            lower=lambda row: _live_value(
-                row["expression"], source_name, callback_params, symbols, required_java_type),
+        from .runtime_source_scheduler import _author_new_checked_producer
+        value_plan = _author_new_checked_producer(
+            router, {"behavior_id": behavior_id, "source_name": source_name,
+                     "original_source_quote": behavior.get("source_quote") or "",
+                     "compiler_diagnostic": compiler_diagnostic or "",
+                     "rejected_source_expression": (prior_plan or {}).get("expression", "")},
+            callback_params, symbols, required_java_type,
         )
     return {
         **value_plan,

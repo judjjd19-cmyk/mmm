@@ -168,3 +168,28 @@ class CallbackTypedBackend:
             graph_validator=_effect_graph, source_validator=lower,
             validation_identity="callback-effect-v1:" + str(receipt))
         return lower(source)
+
+def compile_standalone_value(router, messages, *, symbols, parameters, java_type,
+                             data_name, purpose, validate=None, target_path=None):
+    """Compile a static typed value view of the real callback ABI.
+
+    No synthetic receiver is usable in the emitted expression. The actual
+    consumer supplies exactly the inspected parameters and return type.
+    """
+    from .host_typed_member_author import HostTypedMemberCompiler
+    from .java_operation_ir import identifier
+    params = [{"name": identifier(p["name"]), "type": p["type"]}
+              for p in parameters]
+    if not target_path:
+        client = any((symbols.get(p["type"], {}).get("side") == "CLIENT"
+                      or p["type"].startswith("net.minecraft.client.")) for p in params)
+        target_path = "src/" + ("client" if client else "main") + "/java/MmmTypedValue.java"
+    owner = "mmm.synthetic.MmmTypedValue"
+    compiler = HostTypedMemberCompiler(symbols, outer_owner=owner, target_path=target_path)
+    frame = {"kind": "method",
+             "prefix": "private static " + java_type + " mmmValue("
+                       + ", ".join(p["type"] + " " + p["name"] for p in params) + ") {\n",
+             "suffix": "\n}"}
+    return CallbackTypedBackend(compiler, owner="MmmTypedValue").value(
+        router, messages, data_name=data_name, frame=frame,
+        java_type=java_type, purpose=purpose, validate=validate)

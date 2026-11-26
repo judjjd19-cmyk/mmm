@@ -1946,6 +1946,7 @@ def compose_first_pass_java(
             inputs = [param["name"] for param in parts["parameters"]]
             results = select_callback_results(
                 router, unit_event, (construction_context or {}).get("symbols") or {},
+                target_path=spec["target_path"],
             )
             setup = ""
             compiled = callback_values.get(host_unit["host_handler_behavior"])
