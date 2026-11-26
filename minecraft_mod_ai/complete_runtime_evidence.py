@@ -317,6 +317,15 @@ def playtest_evidence_passed(
     observed_interactions = 0
     observed_assertions = 0
     matched_acceptance: dict[str, list[dict[str, Any]]] = {}
+    phase_version = playtest_receipt.get("phase_evidence_version")
+    if phase_version is not None and phase_version != 1:
+        return False
+    phased = phase_version == 1
+    current_phase = -1
+    last_action_index = -1
+    phase_has_interaction = False
+    phase_has_assertion = False
+    matched_rows = []
     for row in results:
         if not isinstance(row, dict):
             return False
@@ -332,6 +341,27 @@ def playtest_evidence_passed(
         if not isinstance(params, dict) or not _valid_playtest_observation(
                 action, params, observation):
             return False
+        if phased and action not in {"connect", "disconnect", "inventory", "status"}:
+            phase = row.get("phase_id")
+            index = row.get("action_index")
+            if type(phase) is not int or type(index) is not int or index <= last_action_index:
+                return False
+            last_action_index = index
+            if action == "wait_for":
+                if phase != current_phase or not phase_has_interaction:
+                    return False
+                phase_has_assertion = True
+                if isinstance(row.get("acceptance_test"), str):
+                    matched_rows.append({"test": row["acceptance_test"], "status": "PASS",
+                        "evidence": observation, "phase_id": phase, "action_index": index,
+                        "module_id": row.get("module_id")})
+            else:
+                expected_phase = current_phase + 1 if current_phase < 0 or phase_has_assertion else current_phase
+                if phase != expected_phase:
+                    return False
+                current_phase = phase
+                phase_has_interaction = True
+                phase_has_assertion = False
         if action == "wait_for":
             precondition = row.get("precondition")
             if (observed_interactions == 0
@@ -354,6 +384,8 @@ def playtest_evidence_passed(
         not isinstance(item, dict) or item.get("status") != "PASS"
         for item in accepted
     ):
+        return False
+    if phased and accepted != matched_rows:
         return False
     expected = tuple(str(value) for value in expected_acceptance_tests)
     if not expected:

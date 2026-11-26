@@ -22,6 +22,8 @@ class RuntimeGameplayFailure(CompleteProductionError):
         self, *, acceptance_test: str | None, module_id: str | None,
         condition: Any, precondition: Any, observation: Any,
         interaction_results: Sequence[Mapping[str, Any]],
+        phase_id: int | None = None, action_index: int | None = None,
+        passed_assertions: Sequence[Mapping[str, Any]] = (),
     ) -> None:
         self.acceptance_test = acceptance_test if isinstance(acceptance_test, str) else ""
         self.module_id = module_id if isinstance(module_id, str) else ""
@@ -33,9 +35,13 @@ class RuntimeGameplayFailure(CompleteProductionError):
             "precondition": dict(precondition) if isinstance(precondition, Mapping) else None,
             "result": dict(observation) if isinstance(observation, Mapping) else None,
             "prior_interactions": [
-                dict(row) for row in interaction_results[-12:]
+                dict(row) for row in interaction_results
                 if isinstance(row, Mapping)
             ],
+            **({"phase_id": phase_id, "action_index": action_index,
+                "passed_assertions": [dict(row) for row in passed_assertions
+                                      if isinstance(row, Mapping)]}
+               if phase_id is not None else {}),
         }
         super().__init__(
             "PLAYTEST_GAMEPLAY_OUTCOME_NOT_OBSERVED: "
@@ -90,9 +96,16 @@ def save_runtime_repair_intent(ledger: Any, feedback: Mapping[str, Any]) -> None
         raise ValueError("RUNTIME_REPAIR_INTENT_UNOWNED")
     owner = owner_ids[0]
     owners = load_runtime_repair_intents(ledger)
+    previous = owners.get(owner, {})
+    history = list(previous.get("previous_failures", ()))
+    if previous:
+        prior = {key: previous[key] for key in ("acceptance_test", "runtime_observation")}
+        if prior["runtime_observation"] != evidence:
+            history.append(prior)
     owners[owner] = {
         "acceptance_test": feedback.get("acceptance_test"),
         "runtime_observation": dict(evidence),
+        **({"previous_failures": history[-12:]} if history else {}),
     }
     envelope = {
         "schema_version": _RUNTIME_REPAIR_SCHEMA,

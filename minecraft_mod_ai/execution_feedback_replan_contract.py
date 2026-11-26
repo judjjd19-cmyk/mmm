@@ -737,6 +737,12 @@ def invalidate_execution_feedback(
             "checkpoint_id": feedback.get("checkpoint_id"),
             "diagnostics": list(diagnostics),
             "seed_nodes": sorted(seed_nodes),
+            **({"runtime_owner": feedback.get("module_ids"),
+                "acceptance_test": feedback.get("acceptance_test"),
+                "condition": (feedback.get("runtime_observation") or {}).get("condition"),
+                "phase_id": (feedback.get("runtime_observation") or {}).get("phase_id"),
+                "action_index": (feedback.get("runtime_observation") or {}).get("action_index")}
+               if feedback.get("failure_scope") == "runtime_gameplay_observation" else {}),
         }
     )
 
@@ -877,6 +883,8 @@ def execution_feedback_scoped(current_execute: Any) -> Any:
         from .complete_orchestrator_support import CompleteProductionError
 
         seen: set[str] = set()
+        gameplay_attempts: dict[tuple[str, str], int] = {}
+        gameplay_observations_seen: set[str] = set()
         call_kwargs = dict(kwargs)
         with trace_scope("complete_production"):
             emit_root_cause(
@@ -916,10 +924,20 @@ def execution_feedback_scoped(current_execute: Any) -> Any:
                             feedback = runtime_gameplay_failure_feedback(exc)
                             # Runtime source repair must never run without
                             # an observed, owner-bound and approved assertion.
-                            if feedback is None or len([
-                                value for value in seen
-                                if isinstance(value, str) and value.startswith("gameplay:")
-                            ]) >= 3:
+                            if feedback is None:
+                                raise
+                            gameplay_key = (feedback["module_ids"][0], feedback["acceptance_test"])
+                            # Do not let three different features consume a single
+                            # run-wide repair budget. Reject an unchanged failure
+                            # before invalidating any accepted generation nodes.
+                            gameplay_signature = _sha({
+                                "owner": gameplay_key[0], "test": gameplay_key[1],
+                                "condition": feedback["runtime_observation"]["condition"],
+                                "phase_id": feedback["runtime_observation"].get("phase_id"),
+                                "action_index": feedback["runtime_observation"].get("action_index"),
+                            })
+                            if (gameplay_attempts.get(gameplay_key, 0) >= 3
+                                    or gameplay_signature in gameplay_observations_seen):
                                 raise
                             # Only the actual approved plan can authorize a
                             # module owner and this acceptance test.
@@ -983,16 +1001,15 @@ def execution_feedback_scoped(current_execute: Any) -> Any:
                             raise
                         seen.add(fingerprint)
                         if gameplay_failure:
+                            gameplay_attempts[gameplay_key] = gameplay_attempts.get(gameplay_key, 0) + 1
+                            gameplay_observations_seen.add(gameplay_signature)
                             from .runtime_gameplay_feedback import save_runtime_repair_intent
                             save_runtime_repair_intent(ledger, feedback)
                             print("RUNTIME_GAMEPLAY_REPAIR: " + json.dumps({
                                 "status": "REGENERATING_UNVERIFIED",
                                 "module_id": feedback["module_ids"][0],
                                 "acceptance_test": feedback["acceptance_test"],
-                                "attempt": sum(
-                                    value.startswith("gameplay:")
-                                    for value in seen
-                                ),
+                                "attempt": gameplay_attempts[gameplay_key],
                                 "observation_sha256": _sha(
                                     feedback["runtime_observation"]),
                             }, ensure_ascii=False), flush=True)

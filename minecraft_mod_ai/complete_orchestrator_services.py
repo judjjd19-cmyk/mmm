@@ -237,11 +237,16 @@ def run_playtest(
         # connect: later assertions (e.g. open then close a window) may be
         # initially true and only become false after an earlier action.
         preconditions: dict[int, dict[str, Any]] = {}
+        assertion_phases: dict[int, int] = {}
+        phase_interactions: dict[int, list[dict[str, Any]]] = {}
         acceptance_results: list[dict[str, Any]] = []
+        phase_id = -1
         need_phase_baseline = True
         for index, (name, params, acceptance_test) in enumerate(normalized):
             gameplay_action = name not in observational and name != "wait_for"
             if gameplay_action and need_phase_baseline:
+                phase_id += 1
+                phase_interactions[phase_id] = []
                 phase_assertions: list[int] = []
                 saw_assertion = False
                 for future in range(index + 1, len(normalized)):
@@ -270,6 +275,7 @@ def run_playtest(
                             )
                         )
                     preconditions[future] = baseline
+                    assertion_phases[future] = phase_id
                 need_phase_baseline = False
             result = bridge.call(name, **params)
             if not _valid_playtest_observation(name, params, result):
@@ -277,6 +283,10 @@ def run_playtest(
                     "PLAYTEST_ACTION_EVIDENCE_INVALID: " + name)
             if name == "wait_for":
                 need_phase_baseline = True
+            if name == "wait_for":
+                assertion_phase = assertion_phases.get(index)
+                if assertion_phase is None or not phase_interactions.get(assertion_phase):
+                    raise CompleteProductionError("PLAYTEST_ASSERTION_PHASE_UNBOUND")
             if name == "wait_for" and result.get("matched") is not True:
                 # Only a well-formed negative observation following a proven
                 # false baseline is semantic repair evidence. Timeouts, broken
@@ -288,15 +298,23 @@ def run_playtest(
                     condition=params.get("condition"),
                     precondition=preconditions.get(index),
                     observation=result,
-                    interaction_results=results,
+                    interaction_results=phase_interactions[assertion_phase],
+                    phase_id=assertion_phase, action_index=index,
+                    passed_assertions=acceptance_results,
                 )
             result_row = {
                 "action": name,
                 "params": params,
                 "result": result,
             }
+            if gameplay_action:
+                result_row["phase_id"] = phase_id
+                result_row["action_index"] = index
+                phase_interactions[phase_id].append(result_row)
             if name == "wait_for":
                 result_row["precondition"] = preconditions[index]
+                result_row["phase_id"] = assertion_phase
+                result_row["action_index"] = index
             if acceptance_test is not None:
                 result_row["acceptance_test"] = acceptance_test
             if name == "wait_for" and index in scoped_assertions:
@@ -308,6 +326,9 @@ def run_playtest(
                         "test": acceptance_test,
                         "status": "PASS",
                         "evidence": result,
+                        "phase_id": assertion_phase,
+                        "action_index": index,
+                        "module_id": scoped_assertions.get(index),
                     }
                 )
         inventory = bridge.call("inventory")
@@ -316,6 +337,7 @@ def run_playtest(
         results.append({"action": "inventory", "result": inventory})
         return {
             "schema_version": "mmm/playtest-result-v3",
+            "phase_evidence_version": 1,
             "status": "PASS",
             "interaction_count": sum(
                 1

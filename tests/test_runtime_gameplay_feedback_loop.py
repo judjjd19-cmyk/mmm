@@ -230,3 +230,70 @@ def test_observed_feedback_changes_generator_input_instead_of_reusing_cache():
     assert 'extra_context["runtime_repair_feedback"] = repair_feedback' in dispatcher
     assert "runtime_repair_feedback_sha256" in construction
     assert "_ObservedFailureRouter(router, observed)" in journal
+
+
+def test_failed_feature_evidence_contains_only_its_interaction_phase(monkeypatch):
+    class TwoPhaseBot(_ObservedBot):
+        def __init__(self):
+            super().__init__()
+            self.phase = 0
+        def call(self, action, **params):
+            if action == "use_item":
+                self.phase += 1
+                return {"used": True}
+            if action == "wait_for":
+                return {"matched": params.get("timeout_ms") != 1 and self.phase == 1,
+                        "type": "inventory_contains"}
+            return super().call(action, **params)
+    monkeypatch.setattr(services, "MineflayerBridge", TwoPhaseBot)
+    actions = [*_ACTIONS, {"action": "use_item", "params": {}},
+        {"action": "wait_for", "module_id": "storage", "acceptance_test": "store item",
+         "params": {"condition": {"type": "inventory_contains", "item": "demo:stored"}}}]
+    with pytest.raises(RuntimeGameplayFailure) as raised:
+        services.run_playtest(actions, ("harvest adds item", "store item"))
+    evidence = raised.value.observation
+    assert evidence["module_id"] == "storage"
+    assert evidence["phase_id"] == 1 and evidence["action_index"] == 3
+    assert [row["action_index"] for row in evidence["prior_interactions"]] == [2]
+    assert evidence["passed_assertions"][0]["module_id"] == "garden"
+
+
+def test_phase_receipt_rejects_cross_feature_assertion_rebinding(monkeypatch):
+    class Success(_ObservedBot):
+        match_after_interaction = True
+    monkeypatch.setattr(services, "MineflayerBridge", Success)
+    receipt = services.run_playtest(_ACTIONS, ("harvest adds item",))
+    assert playtest_evidence_passed(receipt, ("harvest adds item",))
+    receipt["results"][2]["phase_id"] = 9
+    assert not playtest_evidence_passed(receipt, ("harvest adds item",))
+
+
+def test_distinct_features_do_not_share_three_attempt_budget(tmp_path, monkeypatch):
+    monkeypatch.setattr(feedback, "emit_root_cause", lambda *a, **k: None)
+    owners = tuple("feature" + str(i) for i in range(5))
+    class Ledger:
+        path = tmp_path / "work-ledger.sqlite3"
+        def __init__(self):
+            self.invalidations = []
+        def invalidate_execution_feedback(self, row):
+            owner = row["module_ids"][0]
+            self.invalidations.append(owner)
+            return {"feedback_fingerprint": owner,
+                    "global_replan_required": False,
+                    "impacted_generation_node_ids": ["generate:" + owner]}
+    class Production:
+        def __init__(self):
+            self.calls = 0
+            self._mmm_feedback_ledger = Ledger()
+            self._mmm_feedback_plan = object()
+        @feedback.execution_feedback_scoped
+        def execute(self, proposal, **kwargs):
+            self.calls += 1
+            if self.calls <= len(owners):
+                raise _failure(owner=owners[self.calls - 1])
+            return "finished"
+    production = Production()
+    proposal = SimpleNamespace(acceptance_tests=("harvest adds item",),
+        modules=tuple(SimpleNamespace(module_id=owner) for owner in owners))
+    assert production.execute(proposal) == "finished"
+    assert production._mmm_feedback_ledger.invalidations == list(owners)
