@@ -47,7 +47,8 @@ def _generated_page(builder, receiver, kind, query, offset, options):
     rows = _generated(builder, receiver.java_type, kind)
     if kind == "CONSTRUCTOR" and not rows:
         rows = _default_constructor(builder, receiver.java_type)
-    rows = [row for row in rows if _eligible(row, receiver, kind, **options)
+    rows = [row for row in rows if not (kind == "CONSTRUCTOR" and row.get("id") == (builder.member or {}).get("id"))
+            and _eligible(row, receiver, kind, **options)
             and selectable_generated_call(builder, row, require_effect=options.get("require_effect", False))
             and query.casefold() in (row["name"] + " " + row.get("purpose", "")).casefold()]
     return {row["id"]: row for row in rows[offset:offset + _PAGE]}, len(rows)

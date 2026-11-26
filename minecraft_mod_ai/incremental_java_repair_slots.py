@@ -9,13 +9,46 @@ from .incremental_java_render import validate_type
 def replace_expression(builder, node, slot):
     if slot.startswith("argument:"):
         index = int(slot.split(":")[1])
-        node["arguments"][index] = builder.expression(slot)
+        from .incremental_java_calls import _source_parameters, _is_varargs
+        from .incremental_java_typecheck import bound_parameter
+        from .incremental_java_context import _ground_argument
+        contract = node.get("call_contract")
+        if not contract:
+            raise ValueError("JAVA_TYPED_CALL_SIGNATURE_REQUIRED")
+        types = node.get("argument_expected_types") or []
+        if len(types) != len(node["arguments"]):
+            params = _source_parameters(contract)
+            if _is_varargs(contract, params):
+                component = params[-1].removesuffix("...").removesuffix("[]").strip()
+                params = [*params[:-1], *([component] * (len(node["arguments"]) - len(params) + 1))]
+            types = [bound_parameter(contract, _ground_argument(t, "")) for t in params]
+        if index >= len(types):
+            raise ValueError("JAVA_TYPED_CALL_ARGUMENT_SLOT_MISSING")
+        node["arguments"][index] = builder.expression(slot, types[index])
+        if len(node.get("argument_actual_types", ())) == len(node["arguments"]):
+            node["argument_actual_types"][index] = builder.last_value_type
     elif slot.startswith("case:"):
         index = int(slot.split(":")[1])
-        node["cases"][index]["label"] = builder.expression(slot)
+        node["cases"][index]["label"] = builder.expression(slot, node.get("selector_type", "java.lang.Object"))
     else:
         expected = "boolean" if slot == "condition" else "java.lang.Object"
+        if slot == "value":
+            if node["op"] == "return":
+                expected = builder.scope["return_type"]
+            elif node["op"] == "throw":
+                expected = "java.lang.Throwable"
+            elif node["op"] in {"local", "for"}:
+                expected = node["type"]
+            elif node["op"] == "assign" and node.get("operator") == "=":
+                expected = node.get("target_type") or "java.lang.Object"
         node[slot] = builder.expression(slot, expected, allow_update=slot == "update")
+        if slot == "target":
+            node["target_type"] = builder.last_value_type
+            node["value"] = builder.expression("value", node["target_type"] if node.get("operator") == "=" else "java.lang.Object")
+        if slot == "iterable":
+            from .incremental_java_typecheck import iterable_element, require_assignable
+            require_assignable(builder, iterable_element(builder, builder.last_value_type), node["type"], slot="foreach_element")
+            node["iterable_type"] = builder.last_value_type
 
 
 def replace_node(builder, node, slot):
@@ -42,9 +75,12 @@ def replace_call_head(builder, node):
     author_call_head(builder, node)
     contract = node["call_contract"]
     previous, current = _source_parameters(before), _source_parameters(contract)
-    if (not before or previous != current
-            or _is_varargs(before, previous) != _is_varargs(contract, current)):
-        builder.arguments(node)
+    # The actual selected overload owns all argument and capture types.
+    builder.arguments(node)
+    if node.get("result_type") and contract.get("return_type") != "void":
+        from .incremental_java_typecheck import method_result, require_assignable
+        require_assignable(builder, method_result(builder, contract, node.get("argument_actual_types", ())),
+                           node["result_type"], slot="repair_call_capture")
     if contract.get("return_type") == "void":
         node["result_type"] = ""
 

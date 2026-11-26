@@ -36,10 +36,12 @@ def _call(builder, node):
     author_call_head(builder, node)
     builder.arguments(node)
     contract = node["call_contract"]
-    returns = contract.get("generic_return_type", contract.get("return_type", "void"))
+    from .incremental_java_typecheck import method_result, require_assignable
+    returns = method_result(builder, contract, node.get("argument_actual_types", ()))
     node["result_type"] = ""
     if returns != "void" and builder.enabled("call_capture"):
         result_type = builder.select_java_type("call_result_type", expected=returns)
+        require_assignable(builder, returns, result_type, slot="call_result")
         node["result_type"] = result_type
         node["name"] = "mmmValue" + builder.allocate("v")[1:]
         builder.scope["locals"].append({"type": result_type, "name": node["name"]})
@@ -48,7 +50,15 @@ def _call(builder, node):
 def _assign(builder, node):
     node.update(builder.ask(SCHEMAS["assign"], "assign"))
     node["target"] = builder.expression("target")
-    node["value"] = builder.expression("value", getattr(builder, "last_value_type", "java.lang.Object"))
+    node["target_type"] = builder.last_value_type
+    if node["operator"] == "=":
+        node["value"] = builder.expression("value", node["target_type"])
+    else:
+        from .incremental_java_typecheck import binary_type
+        from .incremental_java_values_model import JavaValue
+        node["value"] = builder.expression("value")
+        binary_type(builder, node["operator"][:-1], JavaValue(node["target"], node["target_type"]),
+                    JavaValue(node["value"], builder.last_value_type))
 
 
 def _conditional(builder, node):
@@ -69,6 +79,9 @@ def _iteration(builder, node):
     scope["locals"].append({"type": values["type"], "name": node["name"]})
     if node["op"] == "foreach":
         node["iterable"] = builder.expression("iterable")
+        node["iterable_type"] = builder.last_value_type
+        from .incremental_java_typecheck import iterable_element, require_assignable
+        require_assignable(builder, iterable_element(builder, node["iterable_type"]), values["type"], slot="foreach_element")
     else:
         node["value"] = builder.expression("value", values["type"])
         original = builder.scope
@@ -90,14 +103,19 @@ def _terminal(builder, node):
 def _block(builder, node):
     if node["op"] == "synchronized":
         node["monitor"] = builder.expression("monitor")
+        from .incremental_java_typecheck import identity
+        from .java_operation_ir import PRIMITIVES
+        if identity(builder, builder.last_value_type) in PRIMITIVES:
+            raise ValueError("JAVA_TYPED_SYNCHRONIZED_REFERENCE_REQUIRED")
     _child(builder, node, "body")
 
 
 def _switch(builder, node):
     node.update(selector=builder.expression("selector"), cases=[])
+    node["selector_type"] = builder.last_value_type
     while builder.enabled("case"):
         _check_structured_section_count(node["cases"], _MAX_SWITCH_CASES, "switch_cases")
-        case = {"label": "" if builder.enabled("default_case") else builder.expression("label")}
+        case = {"label": "" if builder.enabled("default_case") else builder.expression("label", node["selector_type"])}
         node["active_case_label"] = case["label"]
         scope = deepcopy(builder.scope)
         scope["switch_depth"] += 1
@@ -136,10 +154,7 @@ def _lambda(builder, node):
         types = contract["parameters"]
         parameters = [{"type": value, "name": "mmmLambdaArg" + builder.allocate("p")[1:]} for value in types]
     else:
-        contract = builder.typed(SCHEMAS["lambda_contract"], "lambda_contract", "return_type", allow_void=True)
-        parameters = builder.parameters()
-        for parameter in parameters:
-            parameter["name"] = "mmmLambdaArg" + builder.allocate("p")[1:]
+        raise ValueError("JAVA_TYPED_LAMBDA_SAM_REQUIRED: " + selected["type"])
     validate_type(contract["return_type"])
     node.update(selected, name="mmmValue" + builder.allocate("v")[1:], parameters=parameters,
                 return_type=contract["return_type"])
@@ -169,6 +184,15 @@ def _register(builder, node):
 
 def _constructor_call(builder, node):
     node.update(builder.ask(SCHEMAS["constructor_call"], "constructor_call"))
+    from .incremental_java_values_members import select_member
+    from .incremental_java_values_model import JavaReceiver, current_owner
+    from .incremental_java_values_catalog import superclass_type
+    from .incremental_java_calls import _signature
+    owner = current_owner(builder) if node["target"] == "this" else superclass_type(builder)
+    selected = select_member(builder, JavaReceiver(owner, owner, static=True), "CONSTRUCTOR", "constructor_delegation_member")
+    if not isinstance(selected, dict) or selected.get("id") == builder.member.get("id"):
+        raise ValueError("JAVA_TYPED_CONSTRUCTOR_DELEGATION_UNRESOLVED")
+    node["call_contract"] = _signature(selected)
     builder.arguments(node)
 
 

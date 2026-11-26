@@ -35,6 +35,9 @@ class ValueAuthor:
             options = self._options(expected, writable=writable, allow_update=allow_update)
             value = self._value_choice(expected, options, writable=writable)
             validate_expression(value.source, allow_update=allow_update)
+            from .incremental_java_typecheck import validate_value
+            validate_value(self.builder, value, expected, slot=slot,
+                           allow_update=allow_update, writable=writable)
             if writable and not value.writable:
                 raise ValueError("JAVA_STRUCTURED_VALUE_NOT_WRITABLE")
             return value
@@ -142,14 +145,16 @@ class ValueAuthor:
             )
         self.frame["field_contract"] = selected
         java_type = selected.get("generic_return_type", selected["return_type"])
-        return JavaValue(receiver.source + "." + selected["name"], java_type, writable=True)
+        return JavaValue(receiver.source + "." + selected["name"], java_type,
+                         writable=not bool(selected.get("final") or int(selected.get("access", 0)) & 16))
 
     def _invoke(self, node):
         self.builder.arguments(node)
         source = (node["receiver"] + "." if node.get("receiver") else "") + node["method"]
         contract = node["call_contract"]
+        from .incremental_java_typecheck import method_result
         return JavaValue(source + "(" + ", ".join(node["arguments"]) + ")",
-                         contract.get("generic_return_type", contract.get("return_type", "java.lang.Object")))
+                         method_result(self.builder, contract, node.get("argument_actual_types", ())))
 
     def _call(self):
         select_call(self, self.frame, nonvoid=not self.frame.get("statement_expression", False))

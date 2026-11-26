@@ -146,7 +146,7 @@ def _is_varargs(row, parameters):
 
 def _argument_types(builder, contract):
     if contract is None:
-        return ["java.lang.Object"] * builder.ask(COUNT, "arguments_count")["count"]
+        raise ValueError("JAVA_TYPED_CALL_SIGNATURE_REQUIRED")
     parameters = _source_parameters(contract)
     if not _is_varargs(contract, parameters):
         return parameters
@@ -159,14 +159,20 @@ def _argument_types(builder, contract):
 
 
 def author_call_arguments(builder, node) -> None:
-    """Use an exact selected signature when known; unknown calls remain authorable."""
+    """Require the exact selected callable ABI before authoring any argument."""
     contract = _call_contract(builder, node)
     if contract is not None:
         node["call_contract"] = _signature(contract)
     types = _argument_types(builder, contract)
+    from .incremental_java_typecheck import bound_parameter
     node["arguments"] = []
+    node["argument_expected_types"] = []
+    node["argument_actual_types"] = []
     for index, expected in enumerate(types):
-        node["arguments"].append(builder.expression("argument:" + str(index), _ground_argument(expected, "")))
+        expected = bound_parameter(contract, _ground_argument(expected, ""))
+        node["argument_expected_types"].append(expected)
+        node["arguments"].append(builder.expression("argument:" + str(index), expected))
+        node["argument_actual_types"].append(builder.last_value_type)
 
 
 def _call_contract(builder, node):

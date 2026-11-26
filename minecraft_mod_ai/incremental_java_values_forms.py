@@ -32,22 +32,24 @@ class ValueForms:
         hint = "boolean" if operator in {"&&", "||"} else "java.lang.Object" if operator in _BOOLEAN else expected
         left = self.operand("binary:left", hint)
         right = self.operand("binary:right", hint)
-        result_type = "boolean" if operator in _BOOLEAN else left.java_type
-        if operator == "+" and "java.lang.String" in {left.java_type, right.java_type}:
-            result_type = "java.lang.String"
+        from .incremental_java_typecheck import binary_type
+        result_type = binary_type(self.builder, operator, left, right)
         return JavaValue("(" + left.source + " " + operator + " " + right.source + ")", result_type)
 
     def unary(self, expected):
         operator = request(self.builder, choice("operator", ("+", "-", "!", "~")), "unary_operator")["operator"]
         self.frame["operator"] = operator
         value = self.operand("unary:value", "boolean" if operator == "!" else expected)
-        return JavaValue("(" + operator + "(" + value.source + "))", "boolean" if operator == "!" else value.java_type)
+        from .incremental_java_typecheck import unary_type
+        return JavaValue("(" + operator + "(" + value.source + "))", unary_type(self.builder, operator, value))
 
     def update(self, expected):
         page = request(self.builder, obj({"operator": {"type": "string", "enum": ["++", "--"]},
             "position": {"type": "string", "enum": ["prefix", "postfix"]}}), "update_operator")
         self.frame.update(page)
         value = self.operand("update:target", expected, writable=True)
+        from .incremental_java_typecheck import numeric
+        numeric(self.builder, value.java_type)
         code = page["operator"] + value.source if page["position"] == "prefix" else value.source + page["operator"]
         return JavaValue(code, value.java_type)
 
@@ -55,23 +57,44 @@ class ValueForms:
         condition = self.operand("condition", "boolean")
         then = self.operand("then", expected)
         otherwise = self.operand("else", expected)
-        return JavaValue("(" + condition.source + " ? " + then.source + " : " + otherwise.source + ")", then.java_type)
+        from .incremental_java_typecheck import assignable, primitive, numeric
+        if then.source == "null":
+            result_type = otherwise.java_type
+        elif otherwise.source == "null":
+            result_type = then.java_type
+        elif assignable(self.builder, then.java_type, otherwise.java_type):
+            result_type = otherwise.java_type
+        elif assignable(self.builder, otherwise.java_type, then.java_type):
+            result_type = then.java_type
+        else:
+            a, b = primitive(self.builder, then.java_type), primitive(self.builder, otherwise.java_type)
+            result_type = numeric(self.builder, a, b) if a in {"byte","short","char","int","long","float","double"} and b in {"byte","short","char","int","long","float","double"} else expected
+        return JavaValue("(" + condition.source + " ? " + then.source + " : " + otherwise.source + ")", result_type)
 
     def cast(self, expected):
         java_type = self.builder.select_java_type("cast_type", expected=expected)
         self.frame["cast_type"] = java_type
         value = self.operand("cast:value")
+        from .incremental_java_typecheck import castable
+        if not castable(self.builder, value.java_type, java_type, null=value.source == "null"):
+            raise ValueError("JAVA_TYPED_CAST_INCOMPATIBLE")
         return JavaValue("((" + java_type + ") (" + value.source + "))", java_type)
 
     def instanceof(self, expected):
         value = self.operand("instanceof:value")
         java_type = self.builder.select_java_type("instanceof_type", reference_only=True)
+        from .incremental_java_typecheck import castable, identity
+        from .java_operation_ir import PRIMITIVES
+        if identity(self.builder, value.java_type) in PRIMITIVES or not castable(self.builder, value.java_type, java_type, null=value.source == "null"):
+            raise ValueError("JAVA_TYPED_INSTANCEOF_INCOMPATIBLE")
         return JavaValue("(" + value.source + " instanceof " + java_type + ")", "boolean")
 
     def index(self, expected):
         array = self.operand("array")
         index = self.operand("index", "int")
-        java_type = array.java_type[:-2] if array.java_type.endswith("[]") else expected
+        if not array.java_type.endswith("[]"):
+            raise ValueError("JAVA_TYPED_ARRAY_REQUIRED")
+        java_type = array.java_type[:-2]
         return JavaValue("(" + array.source + ")[" + index.source + "]", java_type, writable=True)
 
     def array(self, expected, *, java_type=None):
