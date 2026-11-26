@@ -917,7 +917,13 @@ def execute_missing_runtime_producer(
         return {"callback_params": deepcopy(list(callback_params))}
 
     def author_checked_java_producer(task, _dependencies):
-        options = [
+        # A compiler-rejected expression cannot be admitted again as a new
+        # implementation. Keep all actual source/type checks; choose another
+        # inspected path or author a genuinely new expression for this value.
+        rejected = graph.get("rejected_source_expression") or ""
+        def fresh(rows):
+            return [row for row in rows if not rejected or row.get("expression") != rejected]
+        options = fresh([
             *_inspected_chain_candidates(
                 name, callback_params, symbols, requirement,
                 inspected_planner=inspected_planner),
@@ -926,7 +932,7 @@ def execute_missing_runtime_producer(
             *_materialized_prerequisite_source_candidates(
                 name, materialized_prerequisite_api, requirement,
                 callback_params=callback_params, native_symbols=symbols),
-        ]
+        ])
         pinned = graph.get("binding")
         pinned_ref = pinned.get("verified_symbol_ref") if isinstance(pinned, Mapping) else None
         if pinned_ref is not None:
@@ -967,7 +973,7 @@ def execute_missing_runtime_producer(
             except ValueError as exc:
                 raise SourceWorkExecutionBlocked(task["id"], str(exc)) from exc
             if formula is not None:
-                options = [formula]
+                options = fresh([formula])
         if not options and allow_source_authoring:
             # A provisional read-only value may require NEW gameplay data,
             # not another guessed Minecraft getter. The model chooses one
@@ -995,7 +1001,7 @@ def execute_missing_runtime_producer(
                     source_records=source_records,
                     materialized_prerequisite_api=materialized_prerequisite_api,
                     inspected_planner=inspected_planner)
-                if projected is not None:
+                if projected is not None and fresh([projected]):
                     return projected
             # Source ownership is NOT a type. When a same-feature data
             # worksheet is present but its exact source identity and Java ABI
@@ -1134,6 +1140,7 @@ def execute_missing_runtime_producer(
                 raise SourceWorkExecutionBlocked(
                     task["id"], "SOURCE_AUTHORING_FAILED: "
                     + str(exc)[:240]) from exc
+        options = fresh(options)
         if not options:
             raise SourceWorkExecutionBlocked(
                 task["id"], "INSPECTED_PRODUCER_PATH_NOT_MATERIALIZABLE")

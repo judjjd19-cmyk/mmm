@@ -275,7 +275,8 @@ def repair_compiler_member(router, source: str, diagnostic: str, *,
                 frame["host_source_storage"] = plan
                 members.append({"owner": expected_owner, "kind": "field",
                                 "name": plan["field"],
-                                "signature": "private static final " + plan["java_type"] + " " + plan["field"]})
+                                "signature": ("private static " + ("" if plan["kind"] == "scalar" else "final ")
+                                              + plan["java_type"] + " " + plan["field"])})
             if plan.get("consumer_atomic_ref") == atom["atomic_ref"]:
                 producer = atoms_by_ref.get(plan["atomic_ref"])
                 if producer is None:

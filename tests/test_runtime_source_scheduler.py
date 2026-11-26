@@ -792,3 +792,27 @@ def test_authenticated_but_divergent_consumer_result_is_rejected():
     with pytest.raises(ValueError, match="SOURCE_WORK_EXECUTION_CONSUMER_DRIFT"):
         verify_runtime_source_execution_receipt(
             plan, behavior_id="b-source", source_name="season_start_times")
+
+
+def test_scheduler_does_not_reissue_a_compiler_rejected_producer():
+    graph = pending_runtime_source_work(
+        _behavior(), "season_start_times", required_java_type="java.util.Map",
+        binding=None, inspected_callback=_callback(), source_record_refs=[])
+    graph["compiler_diagnostic"] = "rejected checked expression"
+    graph["rejected_source_expression"] = "world.getSeasonCalendar().getSeasonStartTimes()"
+    with pytest.raises(SourceWorkExecutionBlocked, match="NOT_MATERIALIZABLE"):
+        execute_missing_runtime_producer(graph, callback_params=_callback(), symbols=_symbols())
+
+
+def test_scheduler_can_select_fresh_inspected_path_after_rejection():
+    graph = pending_runtime_source_work(
+        _behavior(), "season_start_times", required_java_type="java.util.Map",
+        binding=None, inspected_callback=_callback(), source_record_refs=[])
+    graph["compiler_diagnostic"] = "rejected checked expression"
+    graph["rejected_source_expression"] = "world.getSeasonCalendar().getSeasonStartTimes()"
+    symbols = _symbols()
+    symbols["example.Calendar#other"] = {
+        **symbols["example.Calendar#starts"], "name": "readSeasonStartTimes"}
+    result = execute_missing_runtime_producer(graph, callback_params=_callback(), symbols=symbols)
+    assert result["last_result"]["expression"] == "world.getSeasonCalendar().readSeasonStartTimes()"
+    assert result["runtime_verified"] is False

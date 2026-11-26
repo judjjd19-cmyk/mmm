@@ -804,6 +804,30 @@ def plan_runtime_value(
                 ).hexdigest()
                 if old_graph.get("materialized_prerequisite_api_sha256") != expected_digest:
                     raise ValueError("SOURCE_RUNTIME_REPAIR_MATERIALIZED_API_DRIFT")
+                # Ordinary replay must retain the exact prior producer.
+                # A compiler diagnostic is different: the old expression is
+                # explicitly rejected and may not be returned as progress.
+                # Preserve formula and fixed semantic identity contracts;
+                # an alternative must still use the prior inspected symbols.
+                if compiler_diagnostic:
+                    if prior_plan.get("source_formula_receipt") is not None:
+                        raise ValueError("SOURCE_FORMULA_HOST_COMPILER_REPAIR_REQUIRED")
+                    corrected = _schedule_missing_runtime_value(
+                        behavior=behavior, source_name=source_name,
+                        callback_params=callback_params,
+                        required_java_type=prior_plan["java_type"],
+                        binding=binding, symbols=symbols, source_records=source_records,
+                        verified_state_access=verified_state_access,
+                        inspected_planner=inspected_planner, router=router,
+                        allow_source_authoring=allow_source_authoring,
+                        allow_design_data=False,
+                        materialized_prerequisite_api=materialized_prerequisite_api,
+                        compiler_diagnostic=compiler_diagnostic,
+                        rejected_source_expression=prior_plan["expression"])
+                    if (corrected["expression"] == prior_plan["expression"]
+                            or set(corrected.get("source_symbol_refs", ())) != set(prior_plan.get("source_symbol_refs", ()))):
+                        raise ValueError("SOURCE_RUNTIME_REPAIR_PRODUCER_IDENTITY_DRIFT")
+                    return corrected
                 exact = _schedule_missing_runtime_value(
                     behavior=behavior, source_name=source_name,
                     callback_params=callback_params,
