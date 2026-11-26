@@ -621,9 +621,11 @@ def plan_source_dependency_graph(router, atoms, prerequisites, *, symbols=None, 
                 "unresolved": "Neither executable work route can implement the original obligation.",
             },
         }))["role"]
-        if role == "unresolved":
-            raise SourceDependencyFailure("SOURCE_PRODUCER_ABI_UNRESOLVED",
-                                          atomic_ref=ref)
+        # Stage all role decisions before rejecting any unresolved atom.
+        # A peer may introduce the missing checked effect later in this pass.
+        # An unresolved vote is NOT a producer receipt: it can advance only
+        # through explicit selection of a real consumer and the subsequent
+        # independently checked operand-first production.
         if role == "author_effect":
             planned[ref] = {"mode": "authored_operation"}
     # An output needs an actual planned endpoint. A same-owner collection
@@ -637,9 +639,24 @@ def plan_source_dependency_graph(router, atoms, prerequisites, *, symbols=None, 
         if not candidates:
             raise SourceDependencyFailure("SOURCE_PRODUCER_ABI_UNRESOLVED",
                                           atomic_ref=atom["atomic_ref"])
+        # Re-evaluate the missing ABI against the completed role frontier,
+        # not the initial isolated vote. The model may still reject every
+        # consumer. A selected edge does not certify any value or effect.
+        consumers = [
+            {**row, "mode": planned[row["atomic_ref"]]["mode"],
+             "inspected_native_operations": producer_operation_catalog(
+                 atoms[row["index"]], fields, symbols,
+                 atom_api_catalogue=atom_api_catalogue)["inspected_native_operations"]}
+            for row in candidates
+        ]
         chosen = ask(atom, "consumer", {"consumer_index": {
             "type": "integer", "enum": [-1, *[row["index"] for row in candidates]]}}, {
-            "collection_kind": route["mode"], "candidate_effect_consumers": candidates,
+            "collection_kind": route["mode"], "candidate_effect_consumers": consumers,
+            "consumer_contract": (
+                "Select only an effect that actually consumes this original obligation's "
+                "owned output. A new authored effect is an unimplemented work order, "
+                "not an existing callable. Use -1 if no offered edge is semantically valid."
+            ),
         })["consumer_index"]
         if chosen == -1:
             raise SourceDependencyFailure("SOURCE_PRODUCER_ABI_UNRESOLVED",

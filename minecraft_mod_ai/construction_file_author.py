@@ -365,7 +365,7 @@ def source_atom_api_catalogue(context, router, atoms, *, target_path, owner):
         if sync is not None:
             # Retrieve the actual transfer/recipient APIs as well as the
             # native event ABI. Registration alone cannot implement a sink.
-            evidence = scoped_evidence(index, intent, context["source_pages"])
+            evidence = scoped_evidence(index, intent, context["source_pages"], source_effect=True)
             reads = source_sync_read_contracts(
                 atom["record"], atom["record_ref"], context.get("host_state_access") or ())
             from .host_typed_state_access import verified_state_accessor_symbols
@@ -377,7 +377,7 @@ def source_atom_api_catalogue(context, router, atoms, *, target_path, owner):
                 for key, row in accessors.items() if row.get("kind") == "METHOD"
             ]
         else:
-            evidence = scoped_evidence(index, intent, context["source_pages"])
+            evidence = scoped_evidence(index, intent, context["source_pages"], source_effect=True)
         nominated = []
         seen = set()
         for row in [*native, *evidence.get("target_api", ())]:

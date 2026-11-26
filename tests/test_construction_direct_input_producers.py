@@ -110,3 +110,28 @@ def test_unimplemented_current_owner_is_not_presented_as_an_available_api():
     }
     evidence = _evidence(index, "Register alien combat hostile entity", {})
     assert evidence["target_api"] == [{"symbol_id": "example.Registry#register"}]
+
+
+def test_source_effect_search_skips_infrastructure_page():
+    index = _Index()
+    wrong = ["javax.swing.text.Document", "org.apache.logging.log4j.core.pattern.TextRenderer",
+             "joptsimple.internal.Rows"]
+    for owner in wrong:
+        index.symbols[owner + "#register"] = {
+            "kind": "METHOD", "owner": owner, "name": "register",
+            "return_type": "void", "parameters": [],
+        }
+    offsets = []
+    def page(goal, offset):
+        offsets.append(offset)
+        if offset == 0:
+            return {"matches": [{"symbol_id": owner + "#register"} for owner in wrong],
+                    "source_candidates": [], "next_offset": 3}
+        assert offset == 3
+        return {"matches": [{"symbol_id": "example.Registry#register"}],
+                "source_candidates": [], "next_offset": None}
+    index.page = page
+    result = _evidence(index, "Register entity type", {}, source_effect=True)
+    assert offsets == [0, 3]
+    assert result["target_api"] == [{"symbol_id": "example.Registry#register"}]
+    assert result["rejected_unrelated_api_count"] == 3

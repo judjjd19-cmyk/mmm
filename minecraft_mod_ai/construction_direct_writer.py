@@ -106,7 +106,7 @@ def _save_checkpoint(path, identity, members):
             temp.unlink()
 
 
-def _evidence(index, intent, source_pages):
+def _evidence(index, intent, source_pages, *, source_effect=False):
     """Expose only ranked, inspected target symbols and actual installed source."""
     goal = index.prepare(intent, kinds=("METHOD", "CONSTRUCTOR", "FIELD", "CLASS"))
     page = index.page(goal, 0)
@@ -123,9 +123,30 @@ def _evidence(index, intent, source_pages):
     # Real client rendering tasks are the exception, never server gameplay.
     path_lower = str(getattr(index, "target_path", "")).casefold()
     client_rendering = ("render" in path_lower or "src/client/" in path_lower)
-    for candidate in page["matches"]:
+    def ranked_candidates():
+        # A source-effect query must not stop at a page of incidental
+        # classpath infrastructure. Continue on the existing indexed frontier
+        # with a bounded search, preserving exact symbol identities.
+        current = page
+        for _ in range(8 if source_effect else 1):
+            yield from current["matches"]
+            offset = current.get("next_offset")
+            if type(offset) is not int:
+                break
+            current = index.page(goal, offset)
+
+    for candidate in ranked_candidates():
         row = index.symbols.get(candidate.get("symbol_id"), {})
         owner_name = str(row.get("owner", ""))
+        # Desktop widgets, logging presentation and CLI rendering do not
+        # supply an authoritative Minecraft source-effect endpoint. They
+        # remain on the installed classpath for ordinary Java authoring.
+        if source_effect and owner_name.startswith((
+                "java.awt.", "javax.swing.", "javafx.",
+                "org.apache.logging.", "org.slf4j.", "ch.qos.logback.",
+                "joptsimple.", "picocli.", "org.apache.commons.cli.")):
+            rejected += 1
+            continue
         if owner_name.startswith(("org.lwjgl.", "org.joml.")) and not client_rendering:
             rejected += 1
             continue

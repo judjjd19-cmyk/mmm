@@ -1117,3 +1117,52 @@ def test_source_owner_new_declarations_preserve_fixed_members():
     with pytest.raises(ValueError, match="SOURCE_OWNER_DECLARATION_COLLISION"):
         merge_source_owner_auxiliaries(unit, base,
             {"fields": [{**field, "name": base["methods"][0]["name"]}], "methods": []})
+
+
+@pytest.mark.parametrize("order", [("data", "effect", "extra"), ("effect", "extra", "data")])
+def test_unresolved_role_waits_for_completed_effect_frontier(order):
+    from minecraft_mod_ai.source_producer_abi import plan_source_dependency_graph, source_dependency_order
+    rows = [{"atomic_ref": ref, "record_ref": ref, "source_text": ref,
+             "record": {"source_requirement_id": "r"}} for ref in order]
+    evidence = {ref: {"target_api": [{"kind": "METHOD", "owner": "example.Sink",
+                                     "name": "publish"}]} for ref in order}
+    calls = []
+    class Router:
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            payload = json.loads(messages[-1]["content"])
+            ref = payload["source_atom"]["atomic_ref"]
+            props = parameters["properties"]
+            if "mode" in props:
+                return {"mode": "source_required"}
+            if "role" in props:
+                calls.append(ref)
+                return {"role": {"data": "unresolved", "extra": "produce_value",
+                                 "effect": "author_effect"}[ref]}
+            assert set(calls) == set(order)
+            candidate, = payload["candidate_effect_consumers"]
+            assert candidate["atomic_ref"] == "effect"
+            assert candidate["mode"] == "authored_operation"
+            return {"consumer_index": candidate["index"]}
+    graph = plan_source_dependency_graph(Router(), rows, [], atom_api_catalogue=evidence)
+    assert graph["data"] == {"mode": "source_required", "consumer_atomic_ref": "effect"}
+    assert graph["extra"] == {"mode": "source_required", "consumer_atomic_ref": "effect"}
+    assert source_dependency_order(rows, graph)[-1]["atomic_ref"] == "effect"
+
+
+def test_unresolved_role_cannot_publish_without_semantic_consumer_selection():
+    from minecraft_mod_ai.source_producer_abi import plan_source_dependency_graph
+    rows = [{"atomic_ref": ref, "record_ref": ref, "source_text": ref,
+             "record": {"source_requirement_id": "r"}} for ref in ("data", "effect")]
+    evidence = {ref: {"target_api": [{"kind": "METHOD", "owner": "example.Sink",
+                                     "name": "publish"}]} for ref in ("data", "effect")}
+    class Router:
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            props = parameters["properties"]
+            ref = json.loads(messages[-1]["content"])["source_atom"]["atomic_ref"]
+            if "mode" in props:
+                return {"mode": "source_required"}
+            if "role" in props:
+                return {"role": "author_effect" if ref == "effect" else "unresolved"}
+            return {"consumer_index": -1}
+    with pytest.raises(ValueError, match="SOURCE_PRODUCER_ABI_UNRESOLVED"):
+        plan_source_dependency_graph(Router(), rows, [], atom_api_catalogue=evidence)
