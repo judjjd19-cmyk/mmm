@@ -459,7 +459,8 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                 # per-Java-operand model loop, but only for exact, inspected
                 # event bindings with no overlapping state/UI ownership.
                 rule_template_used = False
-                if source is None and direct_feature:
+                if (source is None and direct_feature
+                        and incremental_state.get("engine") != "host_members"):
                     from .template_first_route import checked_rule_template_ready
                     from .source_platform_work import RECORD_BINDING
 
@@ -472,17 +473,32 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                             bindings.get("source_ui_callbacks_json") or "[]"),
                     ):
                         from .host_rule_feature import compose_rule_feature
-                        source = compose_rule_feature(
-                            router, effective_spec, context,
-                            package=package, name=name,
-                            behaviors=behavior_rows, state_access=state_access,
-                            prerequisite_apis=prompt["materialized_prerequisite_api"],
-                        )
-                        rule_template_used = True
-                        print("FEATURE_SOURCE_AUTHOR: " + json.dumps({
-                            "owner": owner, "mode": "checked_host_rule_template",
-                            "assigned_behaviors": len(behavior_rows),
-                        }, ensure_ascii=False), flush=True)
+                        try:
+                            source = compose_rule_feature(
+                                router, effective_spec, context,
+                                package=package, name=name,
+                                behaviors=behavior_rows, state_access=state_access,
+                                prerequisite_apis=prompt["materialized_prerequisite_api"],
+                            )
+                        except (RuntimeError, ValueError) as rule_error:
+                            from .incremental_java_pipeline import checked_rule_fallback_graph
+                            graph = checked_rule_fallback_graph(
+                                rule_error, behavior_rows, prompt["runtime_state_bindings"],
+                                context.get("symbols") or {}, prompt["available_fabric_callbacks"])
+                            if graph is None:
+                                raise
+                            incremental_state["engine"] = "host_members"
+                            context["host_source_owned"] = True
+                            context["source_owned_work_graph"] = graph
+                            prompt["rejected_rule_strategy"] = str(rule_error)[:2048]
+                            print("JAVA_CHECKED_RULE_STRATEGY_CHANGED: " +
+                                  str(rule_error).split(":", 1)[0], flush=True)
+                        else:
+                            rule_template_used = True
+                            print("FEATURE_SOURCE_AUTHOR: " + json.dumps({
+                                "owner": owner, "mode": "checked_host_rule_template",
+                                "assigned_behaviors": len(behavior_rows),
+                            }, ensure_ascii=False), flush=True)
                 if source is None:
                     source = compose_source(
                         router, effective_spec, [
@@ -540,14 +556,45 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                     _verify_full_source(source, spec, context, package=package,
                                         name=name, source_context=source_context)
                 except (RuntimeError, ValueError, OSError) as compiler_error:
-                    # A host-rendered rule is not an incremental Java program.
-                    # Never send its diagnostic to the unrelated member repair
-                    # loop or silently replace it with a different trigger.
+                    # A rejected rule has no incremental operation graph to
+                    # repair. Rebuild its original owned behavior work using
+                    # the independent member compiler; never pass its Java
+                    # text to an unrelated incremental repair route.
                     if locals().get("rule_template_used", False):
-                        raise HostJavaConstructionError(
-                            "HOST_RULE_TEMPLATE_COMPILATION_FAILED: "
-                            + str(compiler_error)
-                        ) from compiler_error
+                        from .incremental_java_pipeline import checked_rule_fallback_graph
+                        graph = checked_rule_fallback_graph(
+                            compiler_error, behavior_rows, prompt["runtime_state_bindings"],
+                            context.get("symbols") or {}, prompt["available_fabric_callbacks"],
+                            compilation=True)
+                        if graph is None or budget == 0:
+                            raise HostJavaConstructionError(
+                                "HOST_RULE_TEMPLATE_COMPILATION_FAILED: "
+                                + str(compiler_error)) from compiler_error
+                        incremental_state["engine"] = "host_members"
+                        incremental_state.pop("program", None)
+                        context["host_source_owned"] = True
+                        context["source_owned_work_graph"] = graph
+                        incremental_author = False
+                        repair_switch_attempt = attempt
+                        rule_template_used = False
+                        prompt["rejected_rule_strategy"] = str(compiler_error)[:2048]
+                        source = compose_first_pass_java(
+                            repair_router, effective_spec, [
+                                {"role": "system", "content": instructions},
+                                {"role": "user", "content": json.dumps(
+                                    prompt, ensure_ascii=False, default=str)},
+                            ], source_context=source_context,
+                            construction_context={
+                                **context, "host_direct_feature_source": False,
+                                "host_typed_operation_members": True,
+                                "host_state_access": state_access,
+                                "host_verified_prerequisite_api": prompt["materialized_prerequisite_api"],
+                                "host_state_work_order_scope": prompt["host_state_work_order_scope"],
+                                "runtime_mutation_receipts": mutation_receipts,
+                                "incremental_state": incremental_state,
+                            }, behaviors=behavior_rows)
+                        print("JAVA_CHECKED_RULE_COMPILE_STRATEGY_CHANGED", flush=True)
+                        continue
                     _save_checkpoint(candidate, identifier, candidate_data(
                         source, str(compiler_error) or type(compiler_error).__name__, incremental_state))
                     if (exhausted(incremental_author, attempt, budget)

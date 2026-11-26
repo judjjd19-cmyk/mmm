@@ -55,3 +55,24 @@ def test_every_behavior_must_be_explicitly_supported():
     candidate = [*behaviors, {"behavior_id": "travel", "trigger": "Travel",
                               "effects": "Teleport to target"}]
     assert not checked_rule_template_ready(spec, candidate, callbacks=callbacks)
+
+
+def test_checked_rule_stall_reenters_exact_source_work_not_infrastructure_error(monkeypatch):
+    from minecraft_mod_ai.incremental_java_pipeline import checked_rule_fallback_graph
+    from minecraft_mod_ai import incremental_java_work_order
+    from minecraft_mod_ai.host_rule_provenance import RuleMissingRuntimeProducer
+    from minecraft_mod_ai.model_concurrency import ModelExecutionDeadlineExceeded
+    behaviors = [{"behavior_id": "original", "trigger": "observed change"}]
+    bindings, symbols, callbacks = {}, {"verified": {}}, []
+    graph = {"tasks": [{"kind": "runtime_producer", "behavior_id": "original"}]}
+    calls = []
+    def build(*args, **kwargs):
+        calls.append(args)
+        return graph
+    monkeypatch.setattr(incremental_java_work_order, "build_host_member_source_graph", build)
+    assert checked_rule_fallback_graph(ValueError("RULE_VALUE_UNFINISHED: missing"), behaviors, bindings, symbols, callbacks) is graph
+    assert checked_rule_fallback_graph(RuleMissingRuntimeProducer("original", [{"name": "value"}]), behaviors, bindings, symbols, callbacks) is graph
+    assert checked_rule_fallback_graph(ValueError("JAVA_PROJECT_ANALYSIS_FAILED: compile"), behaviors, bindings, symbols, callbacks, compilation=True) is graph
+    assert checked_rule_fallback_graph(ValueError("CONSTRUCTION_COMPILE_CLASSPATH_REQUIRED"), behaviors, bindings, symbols, callbacks, compilation=True) is None
+    assert checked_rule_fallback_graph(ModelExecutionDeadlineExceeded("timeout"), behaviors, bindings, symbols, callbacks) is None
+    assert calls == [(behaviors, bindings, symbols, callbacks)] * 3

@@ -15,6 +15,34 @@ _STRUCTURAL_STALLS = (
 )
 
 
+def checked_rule_fallback_graph(error, behaviors, bindings, symbols, callbacks, *, compilation=False):
+    """Select a genuinely different authoring representation, not a fake rule.
+
+    Infrastructure/cancellation errors and unsupported target contracts must
+    propagate. The alternate graph retains the original behavior owners and
+    actual inspected hook/source obligations, then goes through the ordinary
+    member compiler and final verification.
+    """
+    from .host_rule_provenance import RuleMissingRuntimeProducer
+    from .model_concurrency import ModelExecutionCancelled, ModelExecutionDeadlineExceeded
+    if isinstance(error, (ModelExecutionCancelled, ModelExecutionDeadlineExceeded)):
+        return None
+    code = str(error).split(":", 1)[0]
+    if compilation:
+        eligible = code == "JAVA_PROJECT_ANALYSIS_FAILED"
+    else:
+        eligible = isinstance(error, RuleMissingRuntimeProducer) or code in {
+            "RULE_VALUE_UNFINISHED", "RULE_VALUE_DEPTH", "RULE_DECISION_BUDGET",
+            "RULE_EFFECTS_UNFINISHED", "RULE_CHECKED_CAPABILITY_REQUIRED",
+            "RULE_CHECKED_OBSERVATION_UNAVAILABLE", "RULE_RUNTIME_MUTATION_REQUIRES_CHECKED_SOURCE_OWNER",
+        }
+    if not eligible:
+        return None
+    from .incremental_java_work_order import build_host_member_source_graph
+    return build_host_member_source_graph(
+        behaviors, bindings, symbols, callbacks)
+
+
 def compose_source(router, spec, messages, *, source_context, construction_context, behaviors, legacy_author):
     if (construction_context.get("host_direct_feature_source")
             and (construction_context.get("incremental_state") or {}).get("engine") == "host_members"):
