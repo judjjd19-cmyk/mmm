@@ -12,7 +12,8 @@ import json
 import re
 from collections.abc import Mapping
 
-_TYPES = {"boolean", "int", "long", "double", "string"}
+_TYPES = {"boolean", "int", "long", "double", "string", "list", "map"}
+_MEMBERSHIP = {"world", "dimension", "team"}
 _GLOBAL = {"server", "system", "global"}
 _UI = {"ui", "ui_contract", "screen_contract"}
 _IDENTIFIER = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*")
@@ -221,16 +222,39 @@ def ui_delivery_contracts(sections, *, minecraft_version, recipient_bindings=Non
         names = work["state_names"]
         if not names or len(names) != len(set(names)):
             continue
-        if not all(name in states and _IDENTIFIER.fullmatch(name)
-                   and states[name].get("type") in _TYPES
-                   and (states[name].get("owner") == "player" or
-                        (states[name].get("owner") in _GLOBAL and name in global_public))
-                   for name in names):
+        # Membership-bound routes require an explicitly saved, record-hash
+        # bound recipient decision. A free-form name is not a permission.
+        explicit = ref in recipient_bindings
+        def allowed(name, state):
+            scope = state.get("owner")
+            return (state.get("type") in _TYPES and
+                    (scope == "player" or scope in _MEMBERSHIP and explicit
+                     or scope in _GLOBAL and name in global_public))
+        fields = {}
+        from .source_ui_projection import formula_projection
+        formulae = active_concern_records(sections, "algorithm").get("formulae", ())
+        for name in names:
+            if not _IDENTIFIER.fullmatch(name):
+                break
+            if name in states:
+                state = states[name]
+                if not allowed(name, state):
+                    break
+                fields[name] = {"type": state["type"], "scope": state["owner"]}
+                continue
+            projection = formula_projection(name, requirement_id=owner, states=states, formulae=formulae)
+            if projection is None or not all(allowed(key, states[key]) for key in projection["dependencies"]):
+                break
+            fields[name] = projection
+        if set(fields) != set(names):
             continue
-        if change is None and len(names) == 1 and work["trigger"].strip().casefold() == "change":
-            change = {"state_name": names[0], "scope": states[names[0]]["owner"],
-                      "original_trigger": work["trigger"]}
-        if change is None or change["state_name"] not in names:
+        # Explicit generic change means any field in the exact snapshot
+        # changes. Domain-specific change uses the canonical transition.
+        if change is None and work["trigger"].strip().casefold() == "change":
+            trigger_state = names[0] if len(names) == 1 else ""
+        elif change is not None and change["state_name"] in fields:
+            trigger_state = change["state_name"]
+        else:
             continue
         recipients = []
         for name in work["recipients"]:
@@ -245,9 +269,7 @@ def ui_delivery_contracts(sections, *, minecraft_version, recipient_bindings=Non
         if not recipients:
             continue
         identity = _digest({"ref": ref, "record": row,
-                            "recipients": recipients, "state_names": names})
-        fields = {name: {"type": states[name]["type"], "scope": states[name]["owner"]}
-                  for name in names}
+                            "recipients": recipients, "fields": fields})
         for recipient in recipients:
             recipient["getters"] = {name: "readUi_" + _digest({
                 "route": identity, "recipient": recipient["recipient"], "state": name})[:24]
@@ -256,7 +278,7 @@ def ui_delivery_contracts(sections, *, minecraft_version, recipient_bindings=Non
             raise ValueError("SOURCE_UI_DELIVERY_DUPLICATE_RECIPIENT: " + ref)
         result[ref] = {"record_ref": ref, "record_sha256": _digest(row),
                        "route_id": identity, "requirement_id": owner, "fields": fields,
-                       "trigger_state": change["state_name"], "trigger": work["trigger"],
+                       "trigger_state": trigger_state, "trigger": work["trigger"],
                        "recipients": recipients,
                        "common_recipients": [name for name in work["recipients"]
                             if name not in {r["recipient"] for r in recipients}]}
@@ -266,9 +288,11 @@ def ui_delivery_contracts(sections, *, minecraft_version, recipient_bindings=Non
 def validate_delivery_fields(routes, declared):
     for route in routes.values():
         for name, field in route["fields"].items():
-            row = declared.get(name, {})
-            if row.get("owner") != field["scope"] or row.get("type") != field["type"]:
-                raise ValueError("SOURCE_UI_DELIVERY_STATE_ABI_DRIFT: " + name)
+            dependencies = field.get("dependencies", {name: field})
+            for dependency, contract in dependencies.items():
+                row = declared.get(dependency, {})
+                if row.get("owner") != contract["scope"] or row.get("type") != contract["type"]:
+                    raise ValueError("SOURCE_UI_DELIVERY_STATE_ABI_DRIFT: " + dependency)
 
 
 def presentation_endpoints(routes, record_refs, *, package_name):
@@ -276,7 +300,8 @@ def presentation_endpoints(routes, record_refs, *, package_name):
     return [{"record_ref": ref, "recipient": item["recipient"],
              "presentation_ref": item["presentation_ref"], "class_name": item["class_name"],
              "owner": package_name + ".AuthoredNetworkClient",
-             "state": name, "getter": getter, "route_id": route["route_id"]}
+             "state": name, "getter": getter, "route_id": route["route_id"],
+             "value_type": route["fields"][name]["type"]}
             for ref, route in routes.items() for item in route["recipients"]
             if item["presentation_ref"] in selected
             for name, getter in item["getters"].items()]

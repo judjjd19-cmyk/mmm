@@ -61,7 +61,7 @@ def test_named_receivers_have_distinct_getters_and_actual_owner_safe_transport()
     assert "ServerPlayNetworking.send(player, new AuthoredStateSyncPayload(encoded))" in server
     assert "syncUi(handler.player, true)" in server
     assert "syncUi(player, false)" in server
-    assert "before.get(trigger), values.get(trigger)" in server
+    assert "sameUiValue(before.values().get(trigger), values.get(trigger))" in server
     assert "uiSnapshots.put(route, values.deepCopy())" in client
     assert "clearUi();" in client
     for endpoint in endpoints:

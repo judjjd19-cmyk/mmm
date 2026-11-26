@@ -17,6 +17,8 @@ _LEVELS = ("net.minecraft.server.level.ServerLevel", "net.minecraft.server.world
 _PLAYERS = ("net.minecraft.server.level.ServerPlayer", "net.minecraft.server.network.ServerPlayerEntity")
 _SOURCES = ("net.minecraft.commands.CommandSourceStack", "net.minecraft.server.command.ServerCommandSource")
 _KEYS = ("net.minecraft.resources.ResourceKey", "net.minecraft.registry.RegistryKey")
+_TEAMS = ("net.minecraft.world.scores.PlayerTeam", "net.minecraft.world.scores.Team",
+          "net.minecraft.scoreboard.Team", "net.minecraft.scoreboard.AbstractTeam")
 _IDS = ("net.minecraft.resources.Identifier", "net.minecraft.resources.ResourceLocation",
         "net.minecraft.util.Identifier")
 _BASE_TYPES = {
@@ -51,22 +53,22 @@ def _receivers(api, inputs, types):
 
 
 def _identity(api, inputs, scope):
-    types = _PLAYERS if scope == "player" else _LEVELS
+    types = _PLAYERS if scope in {"player", "team"} else _LEVELS
     direct = _receivers(api, inputs, types)
     sources = [(kind, name) for kind, name in inputs if kind in _SOURCES]
-    if (scope == "player" and len(direct) > 1) or (not direct and len(sources) > 1):
+    if (scope in {"player", "team"} and len(direct) > 1) or (not direct and len(sources) > 1):
         return None
     if len(direct) == 1:
         kind, receiver = direct[0]
     elif sources:
         kind, source = sources[0]
-        methods = ("getPlayer",) if scope == "player" else ("getLevel", "getWorld")
+        methods = ("getPlayer",) if scope in {"player", "team"} else ("getLevel", "getWorld")
         bridge = _getter(api, kind, methods, types)
         if bridge is None:
             return None
         method, kind = bridge
         receiver = f"{source}.{method}()"
-    elif scope != "player":
+    elif scope not in {"player", "team"}:
         players = _receivers(api, inputs, _PLAYERS)
         if len(players) != 1:
             return None
@@ -78,6 +80,14 @@ def _identity(api, inputs, scope):
         receiver = f"({player} == null ? null : {player}.{method}())"
     else:
         return None
+    if scope == "team":
+        team = _getter(api, kind, ("getTeam", "getScoreboardTeam"), _TEAMS)
+        if team is None:
+            return None
+        name = _getter(api, team[1], ("getName",), ("java.lang.String",))
+        if name is None:
+            return None
+        return (f"({receiver} == null ? null : {receiver}.{team[0]}())", name[0] + "()")
     if scope == "player":
         uuid = _getter(api, kind, ("getUUID", "getUuid"), ("java.util.UUID",))
         return (receiver, f"{uuid[0]}()") if uuid else None
@@ -115,7 +125,7 @@ def callback_state_owner_conflicts(event, behavior, owners, api):
     # source adapter, even if its label resembles a Minecraft class.
     return tuple(sorted(
         scope for scope in scoped
-        if scope not in {"player", "world", "dimension"}
+        if scope not in {"player", "world", "dimension", "team"}
         or _identity(api, inputs, scope) is None
     ))
 
@@ -137,7 +147,7 @@ def require_callback_state_write_accessors(event, behavior, owners, api, contrac
     scoped = {owners[name] for name in names if name in owners}
     contexts = {
         scope: evidence
-        for scope in sorted(scoped & {"player", "world", "dimension"})
+        for scope in sorted(scoped & {"player", "world", "dimension", "team"})
         if (evidence := _identity(api, inputs, scope)) is not None
     }
     from .host_callback_body import _required_state_write_slots
@@ -171,7 +181,7 @@ def bind_callback_state_context(frame, api, *, owners=None):
     inputs = [(kind, name) for kind, name in _callback_parameters(frame) if name not in runtime_values]
     contexts = {}
     for scope in sorted({owners[name] for name in relevant if name in owners}):
-        if scope in {"world", "dimension", "player"}:
+        if scope in {"world", "dimension", "player", "team"}:
             identity = _identity(api, inputs, scope)
             if identity is not None:
                 contexts[scope] = identity

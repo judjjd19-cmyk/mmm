@@ -39,6 +39,8 @@ def render_mojang_network_policy_files(
             "double": "value instanceof Number",
             "boolean": "value instanceof Boolean",
             "string": "value instanceof String",
+            "list": "value instanceof java.util.List<?>",
+            "map": "value instanceof java.util.Map<?, ?>",
         }.get(kind)
         if condition is None:
             raise ValueError(f"TYPED_NETWORK_STATE_TYPE_INVALID: {name!r} -> {kind!r}")

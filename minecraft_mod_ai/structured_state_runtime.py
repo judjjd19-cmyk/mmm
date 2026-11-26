@@ -21,7 +21,7 @@ _STATE_SCALAR_TYPES = ("boolean", "int", "long", "double", "string", "list", "ma
 # input types. A UI name, Java class, team or entity ID is *not* by itself
 # an instance identity for a state write. Canonical stored designs may retain
 # custom owners, but automatic small-model authoring cannot invent one.
-CALLBACK_STATE_SCOPE_CHOICES = ("server", "world", "dimension", "player")
+CALLBACK_STATE_SCOPE_CHOICES = ("server", "world", "dimension", "player", "team")
 CALLBACK_STATE_GLOBAL_SCOPES = frozenset({"server", "global", "system"})
 CALLBACK_STATE_REACHABLE_SCOPES = frozenset(CALLBACK_STATE_SCOPE_CHOICES) | CALLBACK_STATE_GLOBAL_SCOPES
 
@@ -34,8 +34,10 @@ def model_callback_state_owner_schema(schema):
     result["description"] = (
         "Persistent owner ID scope, NOT a screen/menu/window/controller class. "
         "server is global, world/dimension require an actual world receiver, "
-        "player requires a verified player receiver. An unrelated custom "
-        "entity owner requires a separately verified identity producer."
+        "player requires a verified player receiver. team means the actual "
+        "Minecraft scoreboard team of a verified player, not an invented "
+        "custom guild/party ID. A custom entity or team system requires a "
+        "separately verified identity producer."
     )
     return result
 _STATE_INTEGER_PATTERN = r"[-+]?[0-9]+"
@@ -395,6 +397,7 @@ def compile_state_condition_ir(
     *,
     declared: set[str] | None = None,
     context: str = "context",
+    exact_numbers: bool = False,
 ) -> str:
     """Compile any state expression in boolean/guard position."""
 
@@ -409,11 +412,13 @@ def compile_state_condition_ir(
             expr,
             declared=declared,
             context=context,
+            exact_numbers=exact_numbers,
         )
     compiled = compile_state_expr_ir(
         expr,
         declared=declared,
         context=context,
+        exact_numbers=exact_numbers,
     )
     return f"$mmmTruthy({compiled})"
 
@@ -423,6 +428,7 @@ def compile_state_expr_ir(
     *,
     declared: set[str] | None = None,
     context: str = "context",
+    exact_numbers: bool = False,
 ) -> str:
     """Compile canonical typed expression IR to Java."""
     if not isinstance(expr, Mapping):
@@ -472,7 +478,7 @@ def compile_state_expr_ir(
         if not terms:
             return "true"
         compiled_terms = [
-            compile_state_condition_ir(t, declared=declared, context=context)
+            compile_state_condition_ir(t, declared=declared, context=context, exact_numbers=exact_numbers)
             for t in terms
         ]
         if len(compiled_terms) == 1:
@@ -484,7 +490,7 @@ def compile_state_expr_ir(
         if not terms:
             return "false"
         compiled_terms = [
-            compile_state_condition_ir(t, declared=declared, context=context)
+            compile_state_condition_ir(t, declared=declared, context=context, exact_numbers=exact_numbers)
             for t in terms
         ]
         if len(compiled_terms) == 1:
@@ -493,13 +499,13 @@ def compile_state_expr_ir(
 
     if kind == "not":
         term = expr.get("term") or expr.get("operand") or expr.get("left")
-        compiled = compile_state_expr_ir(term, declared=declared, context=context)
+        compiled = compile_state_expr_ir(term, declared=declared, context=context, exact_numbers=exact_numbers)
         return f"(!$mmmTruthy({compiled}))"
 
     if kind == "compare":
         op = expr.get("op", "==")
-        left = compile_state_expr_ir(expr.get("left"), declared=declared, context=context)
-        right = compile_state_expr_ir(expr.get("right"), declared=declared, context=context)
+        left = compile_state_expr_ir(expr.get("left"), declared=declared, context=context, exact_numbers=exact_numbers)
+        right = compile_state_expr_ir(expr.get("right"), declared=declared, context=context, exact_numbers=exact_numbers)
         if op == "==":
             return f"$mmmEquals({left}, {right})"
         if op == "!=":
@@ -510,8 +516,8 @@ def compile_state_expr_ir(
 
     if kind == "arithmetic":
         op = expr.get("op", "+")
-        left = compile_state_expr_ir(expr.get("left"), declared=declared, context=context)
-        right = compile_state_expr_ir(expr.get("right"), declared=declared, context=context)
+        left = compile_state_expr_ir(expr.get("left"), declared=declared, context=context, exact_numbers=exact_numbers)
+        right = compile_state_expr_ir(expr.get("right"), declared=declared, context=context, exact_numbers=exact_numbers)
         return f"$mmmArithmetic({_java_string(op)}, {left}, {right})"
 
     if kind == "number":
@@ -520,7 +526,7 @@ def compile_state_expr_ir(
             raise ValueError(
                 f"STRUCTURED_STATE_EXPRESSION: invalid number literal {value!r}"
             )
-        if re.fullmatch(r"-?[0-9]+", value) and abs(int(value)) > 2**53:
+        if exact_numbers or (re.fullmatch(r"-?[0-9]+", value) and abs(int(value)) > 2**53):
             return f"new java.math.BigDecimal({_java_string(value)})"
         return f"Double.valueOf({_java_string(value)})"
 
@@ -532,7 +538,7 @@ def compile_state_expr_ir(
             )
         args = expr.get("args") or ()
         args_compiled = ", ".join(
-            compile_state_expr_ir(a, declared=declared, context=context)
+            compile_state_expr_ir(a, declared=declared, context=context, exact_numbers=exact_numbers)
             for a in args
         )
         return f"$mmmFunction({_java_string(name)}, java.util.Arrays.asList({args_compiled}), {context})"

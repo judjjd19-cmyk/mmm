@@ -600,7 +600,7 @@ def _verified_callback_owner_scopes(behavior, inventory, api):
     inputs = [(kind, "__mmmOwnerArg" + str(index))
               for index, kind in enumerate(parameters)]
     return {"server"} | {
-        owner for owner in ("world", "dimension", "player")
+        owner for owner in ("world", "dimension", "player", "team")
         if _identity(api, inputs, owner) is not None
     }
 

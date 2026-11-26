@@ -279,7 +279,7 @@ def _state_variable_contracts(
             raise ValueError(
                 f"TYPED_STATE_VARIABLE_DUPLICATE: {name!r}"
             )
-        if type_name not in {"boolean", "int", "long", "double", "string"}:
+        if type_name not in {"boolean", "int", "long", "double", "string", "list", "map"}:
             raise ValueError(
                 f"TYPED_STATE_VARIABLE_TYPE_INVALID: {name!r} -> {type_name!r}"
             )
@@ -779,6 +779,10 @@ def _network_payload_guard(field: str, type_name: str) -> str:
         condition = "value instanceof Boolean"
     elif type_name == "string":
         condition = "value instanceof String"
+    elif type_name == "list":
+        condition = "value instanceof java.util.List<?>"
+    elif type_name == "map":
+        condition = "value instanceof java.util.Map<?, ?>"
     else:
         raise ValueError(
             f"TYPED_NETWORK_STATE_TYPE_INVALID: {field!r} -> {type_name!r}"
@@ -1401,6 +1405,7 @@ def validate_typed_plan_generation_contract(
         ] = render_production_state_java(
             raw_state,
             package_name=package_name,
+            ui_deliveries=named_ui,
         )
         files.update(_state_lifecycle_files(package_name))
 
@@ -1685,6 +1690,7 @@ def generate_typed_plan_module(
         files[state_path] = render_production_state_java(
             raw_state,
             package_name=package_name,
+            ui_deliveries=named_ui,
         )
         lifecycle = _state_lifecycle_files(package_name)
         for path in lifecycle:

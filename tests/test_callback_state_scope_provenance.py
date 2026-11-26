@@ -62,7 +62,7 @@ class Router:
     def generate_structured_data(self, role, messages, *, data_name, parameters):
         self.calls.append((role, messages, data_name, parameters))
         assert parameters["properties"]["owner"]["enum"] == [
-            "server", "world", "dimension", "player", "requires_runtime_owner"
+            "server", "world", "dimension", "player", "team", "requires_runtime_owner"
         ]
         return {"owner": self.scope}
 
@@ -109,7 +109,7 @@ def test_explicit_custom_runtime_owner_is_not_silently_globalized(monkeypatch):
 
 
 def test_supported_owner_scopes_and_unused_custom_owners_are_preserved():
-    for owner in ("server", "world", "dimension", "player", "global", "system"):
+    for owner in ("server", "world", "dimension", "player", "team", "global", "system"):
         original = _plan([_variable("current_phase", owner)])
         router = Router()
         assert rebind_unreachable_callback_state_owners(router, original) is original
@@ -761,3 +761,32 @@ def test_cross_scope_decision_cache_replays_only_within_its_own_test():
     replayed = reconcile_cross_scope_state_dependencies(NoSecondInference(), original)
     assert replayed.structured_sections == first.structured_sections
     assert replayed.request_scope == first.request_scope
+
+
+def test_team_owner_requires_real_nullable_scoreboard_membership_abi():
+    from minecraft_mod_ai.host_callback_state_context import _identity, render_callback_state_context
+    player = "net.minecraft.server.level.ServerPlayer"
+    team = "net.minecraft.world.scores.PlayerTeam"
+    class Api:
+        def _member_options(self, owner):
+            if owner == player:
+                return [("team", {"kind": "METHOD", "name": "getTeam", "return_type": team,
+                                  "parameters": []})]
+            if owner == team:
+                return [("name", {"kind": "METHOD", "name": "getName", "return_type": "java.lang.String",
+                                  "parameters": []})]
+            return []
+        def _accessible(self, target):
+            return True
+    identity = _identity(Api(), [(player, "player")], "team")
+    assert identity == ("(player == null ? null : player.getTeam())", "getName()")
+    assert _identity(Api(), [], "team") is None
+    class MissingTeamName(Api):
+        def _member_options(self, owner):
+            return [] if owner == team else super()._member_options(owner)
+    assert _identity(MissingTeamName(), [(player, "player")], "team") is None
+    frame = {"kind": "method", "prefix": "boolean f(net.minecraft.server.level.ServerPlayer player) {",
+             "suffix": "}", "host_callback_state_contexts": {"team": identity}}
+    lines, context = render_callback_state_context(frame)
+    assert any("== null) return false;" in line for line in lines)
+    assert any('Map.entry("team", ' in line and ".getName()" in line for line in lines)

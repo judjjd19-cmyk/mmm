@@ -110,6 +110,7 @@ def render_production_state_java(
     *,
     package_name: str,
     symbol: str = "AuthoredStateModel",
+    ui_deliveries: Mapping[str, Any] | None = None,
 ) -> str:
     """Render one complete state owner class from canonical structured authority."""
 
@@ -173,6 +174,12 @@ def render_production_state_java(
     accessors = render_typed_state_accessors(specification["variables"])
     if accessors:
         members.append(accessors)
+    if ui_deliveries:
+        from .source_ui_projection import render_projection_accessors
+        projections = render_projection_accessors(ui_deliveries,
+            {row["name"]: row for row in specification["variables"]})
+        if projections:
+            members.append(projections)
 
     body = "\n\n".join(members)
     indented = "\n".join(

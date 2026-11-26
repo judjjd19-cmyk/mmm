@@ -50,7 +50,9 @@ def verify_named_ui_consumers(raw, root, reachable, endpoints, *, enclosing_clas
                            if statement.type == "return_statement" for value in statement.named_children]
                 return bool(returns) and all(reaches(value, endpoint, seen) for value in returns)
             if name in {"literal", "translatable", "of", "format", "valueOf", "toString",
-                        "append", "concat", "get", "getAsString", "intValue", "longValue", "doubleValue"}:
+                        "append", "concat", "get", "getAsString", "intValue", "longValue", "doubleValue",
+                        "entrySet", "keySet", "values", "getKey", "getValue", "size", "length",
+                        "isEmpty", "iterator", "next", "getFirst", "getLast"}:
                 return reaches(obj, endpoint, seen) or any(reaches(item, endpoint, seen) for item in arguments)
             return False
         if node.type in {"binary_expression", "parenthesized_expression", "cast_expression", "argument_list"}:

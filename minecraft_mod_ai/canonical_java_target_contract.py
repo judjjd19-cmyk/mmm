@@ -202,12 +202,19 @@ def _assert_source_presentation(source: str, bindings: Mapping[str, Any]) -> Non
                 target = item.child_by_field_name("name")
                 if target is not None and target.text == name and scope_contains(item, node):
                     declarations.append(item)
+            elif item.type == "enhanced_for_statement":
+                target = item.child_by_field_name("name")
+                loop_body = item.child_by_field_name("body")
+                if (target is not None and target.text == name and loop_body is not None
+                        and loop_body.start_byte <= node.start_byte < loop_body.end_byte):
+                    declarations.append(item)
         if declarations:
             declaration = max(declarations, key=lambda item: item.start_byte)
             initial = declaration.child_by_field_name("value")
             if initial is not None:
                 candidates.append(initial)
-            lower = declaration.end_byte
+            lower = (declaration.child_by_field_name("body").start_byte
+                     if declaration.type == "enhanced_for_statement" else declaration.end_byte)
         else:
             parameters = callable_node.child_by_field_name("parameters")
             if parameters is not None:
