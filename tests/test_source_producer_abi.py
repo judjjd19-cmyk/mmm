@@ -1025,3 +1025,59 @@ def test_real_graph_routes_operand_first_recovery_to_exact_consumer(monkeypatch)
     assert plan["consumer_atomic_ref"] == consumer["atomic_ref"]
     assert plan["registered_writes"] == [plan["field"] + ".add(example.Tokens.A);"]
     assert plan["recovery"]["runtime_verified"] is False
+
+
+def test_missing_effect_frontier_opens_checked_authoring_and_preserves_value_edge():
+    from minecraft_mod_ai.source_producer_abi import (
+        plan_source_dependency_graph, source_dependency_order,
+    )
+    rows = [
+        {"atomic_ref": "data", "record_ref": "record", "source_text": "Define values",
+         "record": {"source_requirement_id": "r"}},
+        {"atomic_ref": "effect", "record_ref": "record", "source_text": "Publish values",
+         "record": {"source_requirement_id": "r"}},
+    ]
+    # A real inspected callable is a candidate for new authoring, not a proof.
+    evidence = {row["atomic_ref"]: {"target_api": [
+        {"kind": "METHOD", "owner": "example.Publisher", "name": "publish",
+         "static": True, "parameters": ["java.util.List"], "return_type": "void"},
+    ]} for row in rows}
+
+    class Router:
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            payload = json.loads(messages[-1]["content"])
+            atom = payload["source_atom"]["atomic_ref"]
+            props = parameters["properties"]
+            if "mode" in props:
+                return {"mode": "source_required"}
+            if "role" in props:
+                assert "author_effect" in props["role"]["enum"]
+                assert payload["initial_modes"] == {
+                    "data": "source_required", "effect": "source_required"}
+                return {"role": "produce_value" if atom == "data" else "author_effect"}
+            assert atom == "data"
+            assert props["consumer_index"]["enum"] == [-1, 1]
+            return {"consumer_index": 1}
+
+    graph = plan_source_dependency_graph(Router(), rows, [], atom_api_catalogue=evidence)
+    assert graph == {
+        "data": {"mode": "source_required", "consumer_atomic_ref": "effect"},
+        "effect": {"mode": "authored_operation"},
+    }
+    assert [row["atomic_ref"] for row in source_dependency_order(rows, graph)] == [
+        "data", "effect"]
+
+
+def test_missing_work_cannot_force_an_effect_without_callable_evidence():
+    from minecraft_mod_ai.source_producer_abi import plan_source_dependency_graph
+    rows = [
+        {"atomic_ref": name, "record_ref": "record", "source_text": name,
+         "record": {"source_requirement_id": "r"}}
+        for name in ("data", "effect")
+    ]
+    class Router:
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            assert list(parameters["properties"]) == ["mode"]
+            return {"mode": "source_required"}
+    with pytest.raises(ValueError, match="SOURCE_PRODUCER_ABI_UNRESOLVED"):
+        plan_source_dependency_graph(Router(), rows, [])

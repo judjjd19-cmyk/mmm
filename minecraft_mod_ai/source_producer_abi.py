@@ -23,7 +23,8 @@ _STORAGE = {
     "map": ("java.util.Map", "java.util.LinkedHashMap", 2),
 }
 _NESTED = {"map_list": "list", "map_set": "set"}
-_MODES = ("native_operation", *_STORAGE, *_NESTED, "source_required")
+_EFFECT_MODES = frozenset({"native_operation", "authored_operation"})
+_MODES = ("native_operation", "authored_operation", *_STORAGE, *_NESTED, "source_required")
 _IDENTIFIER = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*")
 _FQCN = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)+")
 _FIELD_PREFIX = "__mmmSourceSlot"
@@ -558,14 +559,64 @@ def plan_source_dependency_graph(router, atoms, prerequisites, *, symbols=None, 
         # only if the next pass binds an actual native consumer. Keep the
         # unresolved route explicit; it is not itself a producer receipt.
         planned[atom["atomic_ref"]] = {"mode": mode}
+    initial_modes = {ref: route["mode"] for ref, route in planned.items()}
+    # A source_required classification means the existing ABI is missing.
+    # It does not prove that the duty is a collection producer. When a whole
+    # requirement has no effect endpoint, open a different work frontier:
+    # distinguish an effect that needs NEW checked Java from a missing value
+    # that needs operand-first production. Do not force either classification.
+    # The authored operation still goes through the ordinary member author,
+    # required-reader checks, source verification and project compiler.
+    for pos, atom in enumerate(atoms):
+        ref = atom["atomic_ref"]
+        if planned[ref]["mode"] != "source_required":
+            continue
+        peers = same_owner_candidates(pos)
+        if not peers:
+            continue
+        # Determine the frontier from the INITIAL classifications, not from
+        # a sibling promoted earlier in this pass.
+        group = [ref, *(row["atomic_ref"] for row in peers)]
+        if any(initial_modes[key] in _EFFECT_MODES for key in group):
+            continue
+        catalogue = producer_operation_catalog(
+            atom, fields, symbols, atom_api_catalogue=atom_api_catalogue)
+        callable_members = [row for row in catalogue["inspected_native_operations"]
+                            if row.get("kind") in {"METHOD", "CONSTRUCTOR"}]
+        # A materialized value alone is not a callable effect. Offer a new
+        # effect route only with real callable evidence; an actual producer
+        # may still require a typed sibling output.
+        roles = ["unresolved", "produce_value"]
+        if callable_members:
+            roles.append("author_effect")
+        if not callable_members and not fields:
+            continue
+        role = ask(atom, "missing_work_role", {"role": {
+            "type": "string", "enum": roles,
+        }}, _compact_registered_context({
+            "same_requirement_obligations": peers,
+            "initial_modes": {key: initial_modes[key] for key in group},
+            "available_types": list(enumerate(storage_types(fields))),
+            **catalogue,
+            "work_contract": {
+                "produce_value": "Materialize a typed owned output for another effect.",
+                "author_effect": "Author a NEW Java effect using the inspected callable API and required upstream values; not an existing implementation or success receipt.",
+                "unresolved": "Neither executable work route can implement the original obligation.",
+            },
+        }))["role"]
+        if role == "unresolved":
+            raise SourceDependencyFailure("SOURCE_PRODUCER_ABI_UNRESOLVED",
+                                          atomic_ref=ref)
+        if role == "author_effect":
+            planned[ref] = {"mode": "authored_operation"}
     # An output needs an actual planned endpoint. A same-owner collection
     # cannot consume itself or authorize an invented native operation.
     for pos, atom in enumerate(atoms):
         route = planned[atom["atomic_ref"]]
-        if route["mode"] == "native_operation":
+        if route["mode"] in _EFFECT_MODES:
             continue
         candidates = [row for row in same_owner_candidates(pos)
-                      if planned[row["atomic_ref"]]["mode"] == "native_operation"]
+                      if planned[row["atomic_ref"]]["mode"] in _EFFECT_MODES]
         if not candidates:
             raise SourceDependencyFailure("SOURCE_PRODUCER_ABI_UNRESOLVED",
                                           atomic_ref=atom["atomic_ref"])
@@ -598,7 +649,7 @@ def source_dependency_order(atoms, graph):
             raise ValueError("SOURCE_PRODUCER_WORK_GRAPH_INVALID")
         mode = route.get("mode")
         target = route.get("consumer_atomic_ref")
-        if mode == "native_operation":
+        if mode in _EFFECT_MODES:
             if target is not None:
                 raise ValueError("SOURCE_PRODUCER_CONSUMER_ROUTE_INVALID")
             # Do not reorder original externally observable effects.
@@ -610,7 +661,7 @@ def source_dependency_order(atoms, graph):
         if (mode not in _STORAGE and mode not in _NESTED and mode != "source_required"
                 or target not in by_ref or target == ref or not requirement
                 or by_ref[target]["record"].get("source_requirement_id") != requirement
-                or graph[target].get("mode") != "native_operation"):
+                or graph[target].get("mode") not in _EFFECT_MODES):
             raise ValueError("SOURCE_PRODUCER_CONSUMER_ROUTE_INVALID")
         dependencies[target].add(ref)
     consumers = {ref: [] for ref in refs}
@@ -757,7 +808,7 @@ def plan_source_producer(router, unit, prerequisites, *, symbols=None, recovery=
             raise SourceDependencyFailure("SOURCE_PRODUCER_ABI_UNRESOLVED",
                                           atomic_ref=atom["atomic_ref"])
         mode = route["mode"] if route is not None else choose(atom, "mode", {"mode": {"type": "string",
-                      "enum": list(_MODES)}}, {
+                      "enum": [mode for mode in _MODES if mode != "authored_operation"]}}, {
                           "storage_shapes": {**{k: v[0] for k, v in _STORAGE.items()},
                               **{k: "java.util.Map<K," + _STORAGE[v][0] + "<V>>"
                                  for k, v in _NESTED.items()}},
@@ -773,13 +824,13 @@ def plan_source_producer(router, unit, prerequisites, *, symbols=None, recovery=
                 target = route.get("consumer_atomic_ref")
                 if (target not in by_ref or by_ref[target] <= by_ref[atom["atomic_ref"]]
                         or not same_requirement(atom, atom_by_ref[target])
-                        or dependency_graph.get(target, {}).get("mode") != "native_operation"):
+                        or dependency_graph.get(target, {}).get("mode") not in _EFFECT_MODES):
                     raise ValueError("SOURCE_PRODUCER_CONSUMER_ROUTE_INVALID")
                 recovered["consumer_atomic_ref"] = target
             plans.append(recovered)
             methods[atom["method"]] = recovered
             continue
-        if mode == "native_operation":
+        if mode in _EFFECT_MODES:
             continue
         count = _STORAGE["map" if mode in _NESTED else mode][2]
         selected = []
@@ -795,7 +846,7 @@ def plan_source_producer(router, unit, prerequisites, *, symbols=None, recovery=
             target = route.get("consumer_atomic_ref")
             if (target not in by_ref or by_ref[target] <= by_ref[atom["atomic_ref"]]
                     or not same_requirement(atom, atom_by_ref[target])
-                    or dependency_graph.get(target, {}).get("mode") != "native_operation"):
+                    or dependency_graph.get(target, {}).get("mode") not in _EFFECT_MODES):
                 raise ValueError("SOURCE_PRODUCER_CONSUMER_ROUTE_INVALID")
             plan["consumer_atomic_ref"] = target
         candidates = registered_population_candidates(plan, fields)
