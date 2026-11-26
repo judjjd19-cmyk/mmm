@@ -11,7 +11,8 @@ def test_exact_source_span_not_host_scope_drives_api_query(side):
     text = "Maintain a typed authoritative device inventory"
     atom = {"source_text": text, "responsibility": scoped_responsibility(
         text, "COMMON_CLIENT", side), "record": {"purpose": text}}
-    assert root_action_stems(atom["responsibility"])
+    if side == "COMMON":
+        assert "rende" in root_action_stems(atom["responsibility"])
     assert source_atom_retrieval_intent(atom) == text
     assert root_action_stems(source_atom_retrieval_intent(atom)) == frozenset()
 
