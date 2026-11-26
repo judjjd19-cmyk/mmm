@@ -485,6 +485,14 @@ def preflight_source_runtime_producers(
                 clock_job["depends_on"].append(job["producer_task_id"])
                 persist()
                 continue
+            failed_clock = next((row for row in graph["derived_clock_jobs"]
+                                 if row.get("consumer_behavior_id") == owner
+                                 and row.get("status") == "blocked"), None)
+            if failed_clock is not None:
+                if job["producer_task_id"] not in failed_clock["depends_on"]:
+                    failed_clock["depends_on"].append(job["producer_task_id"])
+                persist()
+                continue
             saved_clock = prior_clock_plans.get(owner)
             saved_job = next((
                 item for item in prior_clock_jobs

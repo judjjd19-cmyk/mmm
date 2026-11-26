@@ -103,6 +103,13 @@ public record AuthoredStateSyncPayload(String json) implements CustomPacketPaylo
 }}
 """
 
+    # Dynamic-only UI routes can exist without a canonical state class.
+    # Do not introduce an otherwise nonexistent Java dependency.
+    snapshot_body = "\n".join([*context_lines, "        Object value;", *write_lines])
+    if field_types:
+        snapshot_body = "        synchronized (AuthoredStateModel.class) {\n" + "\n".join(
+            "    " + line for line in snapshot_body.splitlines()) + "\n        }"
+
     server = f"""package {package_name};
 
 import com.google.gson.Gson;
@@ -146,11 +153,7 @@ public final class AuthoredNetworkSync {{
 
     private static void sync(ServerPlayer player) {{
         JsonObject payload = new JsonObject();
-        synchronized (AuthoredStateModel.class) {{
-{chr(10).join("    " + line for line in context_lines)}
-            Object value;
-{chr(10).join("    " + line for line in write_lines)}
-        }}
+{snapshot_body}
         String encoded = GSON.toJson(payload);
         if (encoded.getBytes(StandardCharsets.UTF_8).length > MAX_PAYLOAD_BYTES) {{
             throw new IllegalStateException("Typed synchronization payload exceeds configured bound");

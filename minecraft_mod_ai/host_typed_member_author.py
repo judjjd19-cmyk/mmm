@@ -528,7 +528,7 @@ class HostTypedMemberCompiler:
                 # Replaying the same invalid graph is not recovery.
                 if expanded or not any(code in str(exc) for code in (
                         "EVIDENCE_MISSING", "ALTERNATIVE_MISSING", "DECISION_NO_PROGRESS",
-                        "DECLARATION_TYPE_UNRESOLVED")):
+                        "CONSTRUCTION_AUTHOR_NO_PROGRESS", "DECLARATION_TYPE_UNRESOLVED")):
                     break
                 intent += "\nTyped frontier diagnostic: " + str(exc)[:1200]
         if record:

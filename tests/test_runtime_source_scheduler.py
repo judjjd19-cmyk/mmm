@@ -816,3 +816,27 @@ def test_scheduler_can_select_fresh_inspected_path_after_rejection():
     result = execute_missing_runtime_producer(graph, callback_params=_callback(), symbols=symbols)
     assert result["last_result"]["expression"] == "world.getSeasonCalendar().readSeasonStartTimes()"
     assert result["runtime_verified"] is False
+
+
+def test_direct_player_state_read_uses_actual_materialized_accessor():
+    from minecraft_mod_ai.runtime_source_scheduler import _canonical_state_producer_candidates
+    player = "net.minecraft.server.level.ServerPlayer"
+    symbols = {
+        player: {"kind": "CLASS", "owner": player, "access": 1},
+        player + "#getUUID()": {"kind": "METHOD", "owner": player,
+            "name": "getUUID", "access": 1, "parameters": [],
+            "return_type": "java.util.UUID"},
+        "java.util.UUID": {"kind": "CLASS", "owner": "java.util.UUID", "access": 1},
+    }
+    contracts = [{"owner": "example.State", "state_owners": {"score": "player"},
+        "methods": [{"name": "readState_score", "signature":
+            "public static int readState_score(java.util.Map<String,Object> context);"}]}]
+    params = [{"name": "player", "type": player}]
+    plan, = _canonical_state_producer_candidates("score", contracts, "int",
+        callback_params=params, symbols=symbols)
+    assert plan["expression"] == 'example.State.readState_score(java.util.Map.of("player", player.getUUID()))'
+    assert plan["runtime_verified"] is False
+    assert not _canonical_state_producer_candidates("score", contracts, "int",
+        callback_params=params + [{"name": "other", "type": player}], symbols=symbols)
+    assert not _canonical_state_producer_candidates("score", contracts, "int",
+        callback_params=[], symbols=symbols)

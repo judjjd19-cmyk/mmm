@@ -384,13 +384,13 @@ def _materialized_prerequisite_source_candidates(
 def _canonical_state_producer_candidates(
     source_name: str, verified_state_access: Sequence[Mapping[str, Any]],
     required_java_type: str | None,
+    *, callback_params=(), symbols=None, inspected_planner=None,
 ) -> list[dict[str, Any]]:
-    """Create a new read producer using *actual materialized* typed state ABI.
+    """Bind a materialized state accessor to an actual scoped callback.
 
-    This is not a guessed state getter. The exact method declaration must
-    exist in a prior source file, and its logical state must have a canonical
-    global/server/system owner. Scoped states require a checked owner context
-    and deliberately cannot be globalized by this path.
+    A directly supplied ServerPlayer/ServerLevel has an identity the host
+    can prove using the inspected API. Nullable membership and indirect
+    receivers still require a guarded callback plan, not a guessed value.
     """
     from .host_typed_state_access import verified_state_accessor_symbols
 
@@ -408,17 +408,43 @@ def _canonical_state_producer_candidates(
     for ref, row in available.items():
         if not (isinstance(row, Mapping) and row.get("kind") == "METHOD"
                 and row.get("name") == "readState_" + source_name
-                and row.get("parameters") == []
                 and isinstance(row.get("owner"), str)):
             continue
         owner = row["owner"]
-        if owners.get(owner, {}).get(source_name) not in {"global", "server", "system"}:
-            continue
+        scope = owners.get(owner, {}).get(source_name)
         if required_java_type is not None and row["return_type"] != required_java_type:
+            continue
+        if scope in {"global", "server", "system"} and row.get("parameters") == []:
+            expression = owner + "." + row["name"] + "()"
+        elif scope in {"player", "world", "dimension"} and row.get("parameters") == ["java.util.Map"]:
+            from .host_callback_state_context import _identity, _PLAYERS, _LEVELS
+            from .construction_file_api_evidence import FileAPIEvidence
+            if not symbols:
+                continue
+            types = _PLAYERS if scope == "player" else _LEVELS
+            direct = [(item["type"], item["name"]) for item in callback_params
+                      if item.get("type") in types and isinstance(item.get("name"), str)
+                      and re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$]*", item["name"])]
+            if len(direct) != 1:
+                continue
+            api = getattr(inspected_planner, "_mmm_state_identity_api", None)
+            if api is None or api.symbols is not symbols:
+                api = FileAPIEvidence(symbols, target_path="src/main/java/", owner=owner)
+                if inspected_planner is not None:
+                    from .host_rule_source_plan import RuntimeSourcePlanner
+                    if isinstance(inspected_planner, RuntimeSourcePlanner):
+                        inspected_planner._mmm_state_identity_api = api
+            identity = _identity(api, direct, scope)
+            if identity is None or identity[0] != direct[0][1]:
+                continue
+            receiver, getter = identity
+            expression = (owner + "." + row["name"] + "(java.util.Map.of("
+                          + json.dumps(scope) + ", " + receiver + "." + getter + "))")
+        else:
             continue
         options.append({
             "java_type": row["return_type"],
-            "expression": owner + "." + row["name"] + "()",
+            "expression": expression,
             "source_symbol_refs": [str(ref)],
             "provenance": "host_composed_inspected_source_unverified",
             "key_types": {}, "item_types": [],
@@ -928,7 +954,9 @@ def execute_missing_runtime_producer(
                 name, callback_params, symbols, requirement,
                 inspected_planner=inspected_planner),
             *_canonical_state_producer_candidates(
-                name, verified_state_access, requirement),
+                name, verified_state_access, requirement,
+                callback_params=callback_params, symbols=symbols,
+                inspected_planner=inspected_planner),
             *_materialized_prerequisite_source_candidates(
                 name, materialized_prerequisite_api, requirement,
                 callback_params=callback_params, native_symbols=symbols),
@@ -959,7 +987,9 @@ def execute_missing_runtime_producer(
                         source, callback_params, symbols, None,
                         inspected_planner=inspected_planner),
                     *_canonical_state_producer_candidates(
-                        source, verified_state_access, None),
+                        source, verified_state_access, None,
+                        callback_params=callback_params, symbols=symbols,
+                        inspected_planner=inspected_planner),
                     *_materialized_prerequisite_source_candidates(
                         source, materialized_prerequisite_api, None,
                         callback_params=callback_params, native_symbols=symbols),
