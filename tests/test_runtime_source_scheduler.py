@@ -320,15 +320,28 @@ def test_producer_attestation_is_replayed_by_the_real_final_proof_gate():
 
 
 
-def test_missing_domain_producer_is_actually_authored_as_one_checked_leaf():
+def _install_producer_lowering_fixture(monkeypatch):
+    # Isolate the source-ownership verifier from graph search. The fixture
+    # supplies a lowered expression at the compiler boundary, and the real
+    # producer validator still decides whether it can be published.
+    def lower(router, messages, *, data_name, validate, **kwargs):
+        expression = router.fixture_lowered_expression("coder", messages,
+            data_name=data_name, parameters={})["expression"]
+        validate(expression)
+        return expression
+    monkeypatch.setattr("minecraft_mod_ai.host_typed_callback.compile_standalone_value", lower)
+
+
+def test_missing_domain_producer_is_actually_authored_as_one_checked_leaf(monkeypatch):
+    _install_producer_lowering_fixture(monkeypatch)
     """No matching getter exists; a bounded author creates a new data producer."""
     class LocalAuthor:
         def __init__(self):
             self.calls = []
-        def generate_structured_data(self, role, messages, *, data_name, parameters):
+        def fixture_lowered_expression(self, role, messages, *, data_name, parameters):
             self.calls.append((role, data_name))
             assert role == "coder"
-            assert data_name.startswith("runtime_producer_atom_")
+            assert data_name.startswith("runtime_producer_graph_")
             assert "example.World#getGameTime" in messages[-1]["content"]
             return {
                 "expression": 'java.util.Map.of("phase", world.getGameTime() / 1000L)',
@@ -364,12 +377,13 @@ def test_missing_domain_producer_is_actually_authored_as_one_checked_leaf():
         plan, behavior_id="b-source", source_name="phase_map")
 
 
-def test_atomic_source_author_rejects_model_hallucination_and_constant_data():
+def test_atomic_source_author_rejects_model_hallucination_and_constant_data(monkeypatch):
+    _install_producer_lowering_fixture(monkeypatch)
     class LocalAuthor:
         def __init__(self, expression):
             self.expression = expression
             self.calls = 0
-        def generate_structured_data(self, role, messages, *, data_name, parameters):
+        def fixture_lowered_expression(self, role, messages, *, data_name, parameters):
             self.calls += 1
             return {"expression": self.expression, "java_type": "java.util.Map"}
 
@@ -396,11 +410,12 @@ def test_atomic_source_author_rejects_model_hallucination_and_constant_data():
         assert "SOURCE_AUTHORING_FAILED" in blocked.value.graph["blocking_reason"]
 
 
-def test_authored_new_java_producer_compiles_and_reads_changing_source(tmp_path):
+def test_authored_new_java_producer_compiles_and_reads_changing_source(tmp_path, monkeypatch):
+    _install_producer_lowering_fixture(monkeypatch)
     if not shutil.which("javac") or not shutil.which("java"):
         pytest.skip("JDK not installed in this test process")
     class Author:
-        def generate_structured_data(self, role, messages, *, data_name, parameters):
+        def fixture_lowered_expression(self, role, messages, *, data_name, parameters):
             return {"expression": 'java.util.Map.of("phase", world.getGameTime() / 1000L)',
                     "java_type": "java.util.Map"}
     b = {**_behavior(), "runtime_state_reads": ["phase_map"],
@@ -449,12 +464,13 @@ def test_authored_new_java_producer_compiles_and_reads_changing_source(tmp_path)
 
 
 
-def test_failed_compiler_source_gets_one_new_atomic_checked_authoring_attempt():
+def test_failed_compiler_source_gets_one_new_atomic_checked_authoring_attempt(monkeypatch):
+    _install_producer_lowering_fixture(monkeypatch)
     """A repair does not replay the same journaled source guess indefinitely."""
     class CorrectingAuthor:
         def __init__(self):
             self.calls = []
-        def generate_structured_data(self, role, messages, *, data_name, parameters):
+        def fixture_lowered_expression(self, role, messages, *, data_name, parameters):
             self.calls.append(data_name)
             expression = (
                 'java.util.Map.of("phase", world.getGameTime())'
@@ -535,10 +551,11 @@ def test_live_producer_semantic_gate_refuses_unrelated_inspected_world_getters()
         "Derive a phase map from actual game time")
 
 
-def test_checked_live_factory_refuses_odd_map_arity_before_any_artifact_receipt():
+def test_checked_live_factory_refuses_odd_map_arity_before_any_artifact_receipt(monkeypatch):
+    _install_producer_lowering_fixture(monkeypatch)
     class InvalidFactory:
-        def generate_structured_data(self, role, messages, *, data_name, parameters):
-            assert data_name.startswith("runtime_producer_atom_")
+        def fixture_lowered_expression(self, role, messages, *, data_name, parameters):
+            assert data_name.startswith("runtime_producer_graph_")
             return {
                 "expression": (
                     "java.util.Map.of(world.getGameTime(), 1L, "
@@ -570,11 +587,12 @@ def test_checked_live_factory_refuses_odd_map_arity_before_any_artifact_receipt(
 
 
 
-def test_checked_live_producer_rejects_unstated_numeric_conversion_threshold():
+def test_checked_live_producer_rejects_unstated_numeric_conversion_threshold(monkeypatch):
+    _install_producer_lowering_fixture(monkeypatch)
     """Even an inspected getter cannot authorize an invented scale."""
     class Model:
-        def generate_structured_data(self, role, messages, *, data_name, parameters):
-            assert data_name.startswith("runtime_producer_atom_")
+        def fixture_lowered_expression(self, role, messages, *, data_name, parameters):
+            assert data_name.startswith("runtime_producer_graph_")
             return {
                 "expression": 'java.util.Map.of("phase", world.getGameTime() / 9000L)',
                 "java_type": "java.util.Map",

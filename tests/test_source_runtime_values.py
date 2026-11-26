@@ -193,7 +193,7 @@ def test_native_or_writable_world_state_must_not_be_author_config():
                 router, behavior=b, source_name=name,
                 callback_params=[{"name": "world", "type": "example.World"}],
             )
-        assert [call[0].split("_")[2] for call in router.calls] == ["live"]
+        assert router.calls == []
 
 
 def test_live_expression_uses_actual_receiver_and_preserves_nonboolean_data():
@@ -937,8 +937,7 @@ def test_explicit_world_state_read_cannot_be_recast_as_author_configuration():
             source_name="assigned_table", binding={"binding": "world_state"},
             callback_params=[{"name": "world", "type": "example.World"}],
             symbols={})
-    assert len(router.calls) == 1
-    assert router.calls[0][0].startswith("runtime_value_live_")
+    assert router.calls == []
 
 
 def test_saved_static_data_cannot_replace_explicit_world_state_owner():

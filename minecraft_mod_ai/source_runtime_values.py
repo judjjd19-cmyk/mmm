@@ -988,13 +988,18 @@ def plan_runtime_value(
         if exact is not None:
             value_plan = exact
         else:
-            value_plan = _author_new_checked_producer(
-                router, {"behavior_id": behavior_id, "source_name": source_name,
-                         "original_source_quote": behavior.get("source_quote") or "",
-                         "compiler_diagnostic": compiler_diagnostic or "",
-                         "rejected_source_expression": (prior_plan or {}).get("expression", "")},
-                callback_params, symbols or {}, required_java_type,
-            )
+            from .runtime_source_scheduler import SourceWorkExecutionBlocked
+            try:
+                value_plan = _author_new_checked_producer(
+                    router, {"behavior_id": behavior_id, "source_name": source_name,
+                             "original_source_quote": behavior.get("source_quote") or "",
+                             "compiler_diagnostic": compiler_diagnostic or "",
+                             "rejected_source_expression": (prior_plan or {}).get("expression", "")},
+                    callback_params, symbols or {}, required_java_type,
+                )
+            except SourceWorkExecutionBlocked as exc:
+                raise ValueError("SOURCE_RUNTIME_VALUE_SEMANTIC_UNVERIFIED: " + source_name
+                                 + ": " + str(exc)) from exc
     return {
         **value_plan,
         "name": runtime_value_method(behavior_id, source_name),

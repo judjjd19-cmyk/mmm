@@ -87,16 +87,6 @@ def test_source_owned_runtime_producer_work_reaches_typed_handler(monkeypatch, m
             if data_name == "select_source_owned_observation_hook":
                 raise AssertionError(
                     "verified sampled tick must not fall back to unrelated source hook")
-            if not materialized and data_name.startswith("runtime_value_live_"):
-                # An explicit runtime owner still has to supply a checked
-                # symbol. Never substitute an authored constant or Boolean.
-                return {"expression": "minecraftServer.getRequiredLimit()"}
-            if not materialized and data_name.startswith("runtime_producer_atom_"):
-                # The new source-work executor may ask for one checked leaf.
-                # An invented getter is still NOT a production result, even
-                # if a small coder returns syntactically valid Java.
-                return {"expression": "minecraftServer.getRequiredLimit()",
-                        "java_type": "int"}
             assert materialized
             if data_name.startswith("source_sampled_activation_"):
                 return {"activation": "while_true"}
@@ -137,6 +127,12 @@ def test_source_owned_runtime_producer_work_reaches_typed_handler(monkeypatch, m
         ]}],
     }
     if not materialized:
+        def rejected_candidate(router, messages, *, validate, **kwargs):
+            expression = "minecraftServer.getRequiredLimit()"
+            validate(expression)
+            return expression
+        monkeypatch.setattr("minecraft_mod_ai.host_typed_callback.compile_standalone_value",
+                            rejected_candidate)
         # A required live producer absent from the inspected ABI is rejected
         # before the small coder can invent a non-existent receiver method.
         # This is the SAME source obligation, now detected in planning instead

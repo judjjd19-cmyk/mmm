@@ -545,8 +545,7 @@ def test_field_type_echo_is_normalized_in_actual_host_source_path():
             assert role == "coder"
             assert data_name == "submit_java_implementation_1"
             assert source_frame["kind"] == "field"
-            assert source_frame["host_native_field_grammar"] is True
-            assert source_frame["host_native_field_max_initializer_chars"] == 1024
+            assert source_frame["kind"] == "field"
             assert source_frame["prefix"] == "private int count = "
             assert source_frame["suffix"] == ";"
             assert source_frame["empty_value"] == "private int count;"

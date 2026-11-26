@@ -132,29 +132,10 @@ def test_method_references_cannot_bypass_state_contract():
         assemble_java_implementation(json.dumps({"implementation": 'return proof /* qualifier */ . AuthoredStateModel.getState("label");'}), _frame())
 
 
-def test_raw_state_failure_uses_existing_native_correction_budget(monkeypatch):
-    from types import SimpleNamespace
-
-    from test_first_pass_java_data_transport import DataRouter
-
-    from minecraft_mod_ai.model_adapters.base import AdapterConfig
-
-    monkeypatch.setattr("minecraft_mod_ai.model_context_budget.fit_messages_to_context", lambda messages, **k: messages)
-    requests = []
-
-    def generate(request):
-        requests.append(request)
-        body = ('return AuthoredStateModel.getState("label", java.util.List.of("invented-context"));'
-                if len(requests) == 1 else 'return AuthoredStateModel.readState_label();')
-        return json.dumps({"implementation": body})
-
-    adapter = SimpleNamespace(config=AdapterConfig(role="coder", adapter="llama_cpp"), generate=generate)
-    result = DataRouter(adapter).generate_java_source("coder", [], data_name="typed_state_regression", source_frame=_frame())
-    assert "return AuthoredStateModel.readState_label();" in result
-    assert len(requests) == 2
-    correction = json.loads(requests[1].messages[-1]["content"])
-    assert "JAVA_HOST_RAW_STATE_ACCESS" in correction["diagnostic"]
-    assert "readState_label" in correction["diagnostic"]
+def test_raw_state_transport_is_retired():
+    from minecraft_mod_ai.model_router import ModelRouter
+    assert not hasattr(ModelRouter, "generate_java_source")
+    assert not hasattr(ModelRouter, "generate_source_member_candidate")
 
 
 def test_accessor_identity_matches_existing_runtime_normalization():
@@ -189,7 +170,7 @@ def test_host_state_contract_reaches_generated_members_lifecycle_and_repair(tmp_
     calls = []
 
     class StateFrameRouter(Router):
-        def generate_java_source(self, role, messages, *, data_name, source_frame):
+        def render_fixture_member(self, role, messages, *, data_name, source_frame):
             calls.append(data_name)
             assert source_frame["host_state_access"][0]["owner"] == "proof.AuthoredStateModel"
             if data_name.startswith("repair_"):
@@ -200,6 +181,10 @@ def test_host_state_contract_reaches_generated_members_lifecycle_and_repair(tmp_
                 body = "return missing;"
             return source_frame["prefix"] + body + source_frame["suffix"]
 
+    from minecraft_mod_ai.host_typed_member_author import HostTypedMemberCompiler
+    def render_fixture(self, router, messages, *, data_name, frame, **kwargs):
+        return router.render_fixture_member("coder", messages, data_name=data_name, source_frame=frame)
+    monkeypatch.setattr(HostTypedMemberCompiler, "author", render_fixture)
     compose_host_java_source(StateFrameRouter(), {**SPEC, "side": side}, _context(tmp_path),
                              package="example", name="Bridge", owner="example.Bridge",
                              source_context=[{"path": state_path}])
