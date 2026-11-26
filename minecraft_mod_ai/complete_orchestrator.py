@@ -886,9 +886,9 @@ class CompleteProductionOrchestrator:
             ),
         )
         if build.get('status') != 'PASS' and router is not None:
-            # Repair only a directly authored Java source with matching host
-            # provenance and an actual javac error. One bounded method-local
-            # correction batch; never infer fixes for Gradle, EULA or GameTest.
+            # Repair only a hash-bound typed source with its original
+            # persisted work order and an actual owned javac diagnostic.
+            # Never reinterpret Gradle, EULA or GameTest as source repair.
             from .production_compiler_repair import repair_failed_build_with_model
             repaired = repair_failed_build_with_model(router, project_root, build)
             module_receipts.append(repaired)

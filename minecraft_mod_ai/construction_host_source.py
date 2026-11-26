@@ -324,8 +324,12 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                                                 saved_runtime_bindings, required_plans)
                     from .source_storage_evidence import save_source_storage_evidence
                     save_source_storage_evidence(root, spec["target_path"], saved["source"], saved_storage_plans)
-                source_preflight_path.unlink(missing_ok=True)
-                return saved["source"]
+                from .typed_repair_context import has_typed_repair_context
+                if has_typed_repair_context(root, spec["target_path"], saved["source"]):
+                    source_preflight_path.unlink(missing_ok=True)
+                    return saved["source"]
+                # The source checkpoint alone lacks the original final-build
+                # repair contract. Re-enter the current author, not raw Java.
 
         contract, requirement, behavior_rows, prompt, state_access = (
             _build_host_java_prompt(
@@ -741,6 +745,16 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                     "materialized_graph": materialized_graph,
                 }, ensure_ascii=False, sort_keys=True),
             })
+        from .typed_repair_context import save_typed_repair_context
+        save_typed_repair_context(
+            root, spec, source, context=context, prompt=prompt,
+            behavior_rows=behavior_rows, state_access=state_access,
+            receipts=mutation_receipts, source_context=source_context,
+            runtime_value_behaviors=runtime_value_behaviors, data_proof=data_proof,
+            required_native=required_native,
+            host_template=bool(locals().get("rule_template_used", False)),
+            effective_spec=effective_spec,
+        )
         _save_checkpoint(checkpoint, identifier, {"source": source})
         candidate.unlink(missing_ok=True)
         source_preflight_path.unlink(missing_ok=True)

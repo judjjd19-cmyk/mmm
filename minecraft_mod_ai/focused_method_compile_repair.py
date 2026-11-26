@@ -49,6 +49,9 @@ def repair_staged_java_with_model(
     context = dict(typed_repair_context)
     context.pop("source_sha256")
     context["typed_source_members"] = True
+    validate = context.pop("_typed_validate_candidate", None)
+    reauthor = context.pop("_typed_reauthor_candidate", None)
+    context.pop("_typed_publish_candidate", None)
 
     def rewrite(source: str, diagnostics: tuple[dict[str, Any], ...], attempt: int) -> str:
         if _failing_method(source, target_path, diagnostics) is None:
@@ -59,8 +62,12 @@ def repair_staged_java_with_model(
             for row in diagnostics if row.get("line"))
         if not focused:
             return source
-        return repair_compiler_member(router, source, focused,
-            **{**context, "attempt": attempt})
+        candidate = (reauthor(router, source, focused, attempt) if callable(reauthor)
+                     else repair_compiler_member(router, source, focused,
+                                                 **{**context, "attempt": attempt}))
+        if callable(validate):
+            validate(candidate)
+        return candidate
 
     return compile_and_repair_feature(
         project_root, target_path=target_path, edit=rewrite,

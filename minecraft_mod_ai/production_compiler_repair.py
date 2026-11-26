@@ -76,6 +76,14 @@ def repair_failed_build_with_model(
         receipt["status"] = "MULTIPLE_OWNED_FILES"
         return receipt
     repair_context = (typed_repair_contexts or {}).get(paths[0])
+    if repair_context is None:
+        from .typed_repair_context import load_typed_repair_context
+        try:
+            repair_context = load_typed_repair_context(root, paths[0], owned[paths[0]])
+        except (ValueError, OSError, RuntimeError) as exc:
+            receipt["status"] = "TYPED_REPAIR_CONTEXT_INVALID"
+            receipt["diagnostic"] = str(exc)
+            return receipt
     if (not isinstance(repair_context, Mapping)
             or repair_context.get("target_path") != paths[0]
             or repair_context.get("source_sha256") != owned[paths[0]]):
@@ -97,6 +105,9 @@ def repair_failed_build_with_model(
             root, paths[0], source,
             source_kind="typed",
         )
+        publish = repair_context.get("_typed_publish_candidate")
+        if callable(publish):
+            publish(source)
         receipt["status"] = "COMPILER_REPAIRED"
         receipt["repaired_files"] = paths
         receipt["compiled_source_sha256"] = hashlib.sha256(
