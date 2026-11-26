@@ -140,8 +140,16 @@ def render_task_member(task, nodes, symbols, *, body_only=False, host_source=Fal
         if op == "for":
             return ("for (", stmt(refs[0])[:-1], "; ", expr(refs[1]), "; ", stmt(refs[2])[:-1], ") {\n", stmt(refs[3]), "\n}")
         if op == "foreach":
+            iterable = expr(refs[0])
+            if host_source and not graph.types[refs[0]].endswith("[]"):
+                from .typed_generic_flow import iterable_element_type
+                actual = iterable_element_type(graph, refs[0])
+                # Preserve the inspected generic element even if an intermediate
+                # operation is represented by an erased Java local.
+                if actual != "java.lang.Object":
+                    iterable = ("((java.lang.Iterable<? extends ", actual, ">) ", iterable, ")")
             return ("for (", graph.type_name(attrs["element_type"]), " ", identifier(attrs["name"]),
-                                    " : ", expr(refs[0]), ") {\n", stmt(refs[1]), "\n}")
+                                    " : ", iterable, ") {\n", stmt(refs[1]), "\n}")
         if op == "switch":
             cases = []
             for value, body in zip(attrs["cases"], refs[1:], strict=True):

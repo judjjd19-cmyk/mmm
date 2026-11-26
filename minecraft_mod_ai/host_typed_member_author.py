@@ -119,6 +119,7 @@ class HostTypedMemberCompiler:
         self.base = symbols
         self.prerequisite = inspected_prerequisite_symbols(list(prerequisites))
         self.state = verified_state_accessor_symbols(state_contracts)
+        self.state_owners = {row["owner"] for row in self.state.values()}
         self.source_pages = source_pages or {}
         self.contract = dict(authoring_contract or {})
         self.by_owner = defaultdict(list)
@@ -203,6 +204,12 @@ class HostTypedMemberCompiler:
         from .source_sync_callback import sync_value_prelude
         from .source_producer_abi import project_owned_members
         from .java_region_parser import _parse, _text, _modifiers
+        from .host_typed_state_access import verified_state_accessor_symbols
+        allowed_state = verified_state_accessor_symbols(frame.get("host_state_access", ()))
+        if frame.get("host_single_source_record") and not frame.get("host_source_sync_callback"):
+            allowed_state = {}
+        state_calls = {(r["owner"], r["name"], tuple(parameter_types(r)))
+                       for r in allowed_state.values() if r.get("kind") == "METHOD"}
         payloads = list(_payloads(messages))
         declared = list(declarations)
         for row in payloads:
@@ -271,6 +278,7 @@ class HostTypedMemberCompiler:
             key = full + "#" + row["name"] + "(" + ",".join(parameter_types(row)) + ")"
             result[key] = row
         current_row = self._row(current, current_owner, local)
+        current_row["host_typed_generics"] = True
         key = current_owner + "#" + current_row["name"] + "(" + ",".join(parameter_types(current_row)) + ")"
         prelude = ""
         extra = []
@@ -322,7 +330,7 @@ class HostTypedMemberCompiler:
                       "java.lang.Iterable", "java.util.Iterator", "java.util.Collection",
                       "java.util.List", "java.util.Set", "java.util.Map", "java.util.Map.Entry"})
         roots.update(row["owner"] for row in self.prerequisite.values())
-        roots.update(row["owner"] for row in self.state.values())
+        roots.update(row["owner"] for row in allowed_state.values())
         roots.update(r.get("return_type", "").split("[", 1)[0] for r in selected_rows
                      if isinstance(r.get("return_type"), str))
         roots = {name for name in roots if name and self._class(name)}
@@ -362,6 +370,8 @@ class HostTypedMemberCompiler:
             pending.extend(parent for parent in [cls.get("superclass", ""), *cls.get("interfaces", ())] if parent)
             for ref, row in self.by_owner.get(name, ()):
                 if row.get("kind") not in {"FIELD", "METHOD", "CONSTRUCTOR"}:
+                    continue
+                if name in self.state_owners and (name, row["name"], tuple(parameter_types(row))) not in state_calls:
                     continue
                 if not int(row.get("access", 0)) & 5:
                     continue

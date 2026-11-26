@@ -17,8 +17,12 @@ def result_fits(type_, consumers, evidence_index):
             return False
         if row.get('required_shape') == 'array' and not type_.endswith('[]'):
             return False
-        if row.get('expected_element_type') and (not type_.endswith('[]')
-                or not evidence_index.assignable(type_[:-2], row['expected_element_type'])):
+        if row.get('required_shape') == 'iterable' and not (
+                type_.endswith('[]') or evidence_index.assignable(type_, 'java.lang.Iterable')):
+            return False
+        if row.get('expected_element_type') and (
+                (type_.endswith('[]') and not evidence_index.assignable(type_[:-2], row['expected_element_type']))
+                or (not type_.endswith('[]') and row.get('required_shape') != 'iterable')):
             return False
     return True
 
@@ -103,7 +107,8 @@ def pending_input_contracts(nodes, declaration, symbols, *, replacing=None):
             elif op == 'ternary' and index > 0:
                 row['expected_type'] = node['typed_result']
             elif op == 'foreach' and index == 0:
-                row.update(required_shape='array', expected_element_type=attrs['element_type'])
+                row.update(required_shape='iterable' if declaration.get('host_typed_generics') else 'array',
+                           expected_element_type=attrs['element_type'])
             elif op == 'array_length':
                 row['required_shape'] = 'array'
             elif op == 'switch' and index == 0:

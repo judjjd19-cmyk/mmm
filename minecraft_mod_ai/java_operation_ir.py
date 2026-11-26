@@ -614,6 +614,9 @@ class JavaOperations:
                 raise ValueError("CONSTRUCTION_CALL_ARITY")
             if any(not self.assignable(a, b) for a, b in zip(args, expected, strict=True)):
                 raise ValueError("CONSTRUCTION_CALL_PARAMETER_TYPE")
+            if self.declaration.get("host_typed_generics") and op == "call":
+                from .typed_generic_flow import validate_receiver_arguments
+                validate_receiver_arguments(self, n, row)
             return row["owner"] if op == "new" else self.type_name(row["return_type"])
         if op == "binary":
             self.arity(n, 2)
@@ -726,8 +729,15 @@ class JavaOperations:
         elif op == "foreach":
             self.arity(n, 2)
             element = self.nonvoid(attrs["element_type"])
-            if not types[0].endswith("[]") or not self.assignable(types[0][:-2], element):
+            if types[0].endswith("[]"):
+                actual = types[0][:-2]
+            elif self.declaration.get("host_typed_generics") and self.subtype(types[0], "java.lang.Iterable"):
+                from .typed_generic_flow import iterable_element_type
+                actual = iterable_element_type(self, refs[0])
+            else:
                 raise ValueError("CONSTRUCTION_FOREACH_TYPE")
+            if not self.assignable(actual, element):
+                raise ValueError("CONSTRUCTION_FOREACH_TYPE: " + actual + " -> " + element)
         elif op == "switch":
             if not isinstance(attrs["cases"], list) or not refs or len(refs) != len(attrs["cases"]) + 1:
                 raise ValueError("CONSTRUCTION_SWITCH_CASES")
