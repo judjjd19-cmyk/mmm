@@ -23,13 +23,16 @@ class SourcePlatformRecord:
     requirement_id: str
     side: str
     record: dict
+    partition: dict | None = None
 
     @property
     def concern_ref(self) -> str:
         return self.record_ref.partition("[")[0]
 
     def binding(self) -> dict:
-        return {"record_ref": self.record_ref, "record": self.record}
+        return {"record_ref": self.record_ref, "record": self.record,
+                **({"source_partition": {**self.partition, "side": self.side}}
+                   if self.partition is not None else {})}
 
 
 def _registered_source_job(context, leaf: str) -> bool:
@@ -94,6 +97,11 @@ def source_platform_work(plan, adapter, *, deterministic_kinds=None) -> tuple[So
         rows.get("data_resources", []),
         plan.content_design if isinstance(plan.content_design, Mapping) else {},
     )
+    from .source_platform_partitions import (
+        PARTITION_KEY, partition_sides, validate_asset_partitions,
+    )
+    partitions = validate_asset_partitions(
+        plan, plan.content_design.get(PARTITION_KEY, {}))
     source_jobs = {}
     work = []
     for concern in ("assets", "data_resources", "displayed_state", "registries"):
@@ -125,11 +133,22 @@ def source_platform_work(plan, adapter, *, deterministic_kinds=None) -> tuple[So
             side = _source_side(concern, row)
             if owner not in eligible or side is None:
                 continue
-            if side not in source_jobs:
-                leaf = COMMON_LEAF if side == "COMMON" else PRESENTATION_LEAF
-                source_jobs[side] = _registered_source_job(context, leaf)
-            if source_jobs[side]:
-                work.append(SourcePlatformRecord(f"{ref}[{index}]", owner, side, row))
+            record_ref = f"{ref}[{index}]"
+            partition = partitions.get(record_ref)
+            sides = partition_sides(partition) if partition is not None else (side,)
+            for assigned_side in sides:
+                if assigned_side not in source_jobs:
+                    leaf = COMMON_LEAF if assigned_side == "COMMON" else PRESENTATION_LEAF
+                    source_jobs[assigned_side] = _registered_source_job(context, leaf)
+            # A split record is one complete obligation. Never silently keep
+            # just the common half when its independently required client
+            # producer has no admitted backend (or the reverse).
+            if all(source_jobs[assigned_side] for assigned_side in sides):
+                work.extend(SourcePlatformRecord(
+                    record_ref, owner, assigned_side, row, partition)
+                    for assigned_side in sides)
+            elif partition is not None:
+                raise ValueError("SOURCE_PLATFORM_PARTITION_BACKEND_UNAVAILABLE: " + record_ref)
     # A synchronization worksheet row is not itself a packet capability.
     # Only a typed-state/recipient policy with verified ownership is handled
     # by the host packet backend. Every other row remains an executable
@@ -171,12 +190,37 @@ def source_platform_work(plan, adapter, *, deterministic_kinds=None) -> tuple[So
     return tuple(work)
 
 
+def complete_source_record_refs(work) -> set[str]:
+    """A concern is routed only if every required side of each row is present."""
+    from .source_platform_partitions import partition_sides, validate_partition
+    groups = {}
+    for row in work:
+        groups.setdefault(row.record_ref, []).append(row)
+    complete = set()
+    for ref, rows in groups.items():
+        sides = [row.side for row in rows]
+        first = rows[0]
+        if len(set(sides)) != len(sides) or any(
+                row.record != first.record or row.partition != first.partition
+                or row.requirement_id != first.requirement_id for row in rows):
+            raise ValueError("SOURCE_PLATFORM_PARTITION_OWNER_DRIFT: " + ref)
+        if first.partition is None:
+            if len(sides) != 1:
+                raise ValueError("SOURCE_PLATFORM_UNPARTITIONED_DUPLICATE: " + ref)
+            complete.add(ref)
+            continue
+        validate_partition(first.record, first.partition)
+        if set(sides) == set(partition_sides(first.partition)):
+            complete.add(ref)
+    return complete
+
+
 def fully_routed_source_platform_refs(plan, work) -> frozenset[str]:
     """Exclude a concern from Typed IR only when every row has a producer."""
     from .authored_content_contract import materialized_data_resource_indices
 
     rows = active_concern_records(plan.structured_sections, "resources_and_ui")
-    routed = {row.record_ref for row in work}
+    routed = complete_source_record_refs(work)
     proven = materialized_data_resource_indices(
         rows.get("data_resources", []),
         plan.content_design if isinstance(plan.content_design, Mapping) else {},
@@ -219,14 +263,17 @@ def validate_source_platform_jobs(records, jobs) -> None:
     """Require the same complete records on the exact jobs sent to construction."""
     from .task_template_catalog import canonical_specification_input
 
-    remaining = {row.record_ref: row for row in records}
+    rows = tuple(records)
+    remaining = {(row.record_ref, row.side): row for row in rows}
+    if len(remaining) != len(rows) or complete_source_record_refs(rows) != {row.record_ref for row in rows}:
+        raise ValueError("SOURCE_PLATFORM_PARTITION_COVERAGE_INVALID")
     for job in jobs:
         spec = canonical_specification_input(job.canonical_leaf, job.deterministic_inputs["_canonical_inputs"])
         bindings = spec["bindings"]
         owners = (json.loads(bindings.get("source_presentation_requirements_json", "[]"))
                   if spec["side"] == "CLIENT" else (bindings.get("parent_requirement_id"),))
         for item in json.loads(bindings.get(RECORD_BINDING, "[]")):
-            row = remaining.pop(item["record_ref"], None)
+            row = remaining.pop((item["record_ref"], spec["side"]), None)
             if (
                 row is None or item != row.binding() or spec["side"] != row.side
                 or job.canonical_leaf != (COMMON_LEAF if row.side == "COMMON" else PRESENTATION_LEAF)

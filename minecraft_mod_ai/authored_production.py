@@ -1208,6 +1208,18 @@ def compile_authored_design(
     # membership. The refreshed receipt must still match before compilation.
     _assert_compiled_transfer_source_bindings(plan)
     production_state_section = compile_production_state_section(plan)
+    from .source_platform_partitions import PARTITION_KEY, author_asset_partitions
+    prior_partitions = plan.content_design.get(PARTITION_KEY, {})
+    partitions = author_asset_partitions(router, plan, prior=prior_partitions)
+    if partitions != prior_partitions:
+        from dataclasses import replace
+        design_content = dict(plan.content_design)
+        if partitions:
+            design_content[PARTITION_KEY] = partitions
+        else:
+            design_content.pop(PARTITION_KEY, None)
+        plan = replace(plan, content_design=design_content)
+        design["authored_plan"] = plan.to_dict()
     platform_work = source_platform_work(plan, adapter)
     modules, manifest = _compile_new_authored_modules(
         plan,

@@ -103,6 +103,10 @@ def candidate_data(source, diagnostic, state):
         if storage_plans is not None:
             result["source_storage_plans_json"] = json.dumps(
                 storage_plans, ensure_ascii=False, sort_keys=True)
+        sync_plans = state.get("source_sync_callback_plans")
+        if sync_plans is not None:
+            result["source_sync_callback_plans_json"] = json.dumps(
+                sync_plans, ensure_ascii=False, sort_keys=True)
         source_data = state.get("source_platform_data_receipts")
         if source_data is not None:
             result["source_platform_data_receipts_json"] = json.dumps(
@@ -119,6 +123,7 @@ _CANDIDATE_STATE_KEYS = (
     "derived_runtime_source_plans",
     "source_platform_data_receipts",
     "source_storage_plans",
+    "source_sync_callback_plans",
     "source_runtime_reuse_bindings",
     "runtime_producer_preflight",
     "program",
@@ -150,7 +155,7 @@ def load_candidate(pending, state, direct, *, source_owned_expected=False, spec=
 
 
 def _load_candidate(pending, state, direct, *, source_owned_expected=False, spec=None):
-    if set(pending) - {"source", "diagnostic", "program_json", "engine", "runtime_value_manifest_json", "runtime_value_work_graph_json", "runtime_value_producer_plans_json", "source_platform_data_receipts_json", "runtime_producer_preflight_json", "derived_runtime_source_plans_json", "source_runtime_reuse_bindings_json", "source_storage_plans_json"} or not {"source", "diagnostic"} <= set(pending):
+    if set(pending) - {"source", "diagnostic", "program_json", "engine", "runtime_value_manifest_json", "runtime_value_work_graph_json", "runtime_value_producer_plans_json", "source_platform_data_receipts_json", "runtime_producer_preflight_json", "derived_runtime_source_plans_json", "source_runtime_reuse_bindings_json", "source_storage_plans_json", "source_sync_callback_plans_json"} or not {"source", "diagnostic"} <= set(pending):
         raise ValueError("JAVA_HOST_CANDIDATE_INVALID")
     if source_owned_expected and pending.get("engine") != "host_members":
         # A fresh host-owned graph cannot inherit an unbound compiler candidate.
@@ -185,6 +190,34 @@ def _load_candidate(pending, state, direct, *, source_owned_expected=False, spec
                     raise ValueError("SOURCE_STORAGE_CANDIDATE_MANIFEST_INVALID")
                 storage_plan_writes(entry["plan"])
             state["source_storage_plans"] = storage
+        sync_json = pending.get("source_sync_callback_plans_json")
+        from .source_platform_member_units import required_source_platform_units, structured_source_sync
+        sync_units = {unit["source_platform_atomic"]["atomic_ref"]: unit
+                      for unit in required_source_platform_units(spec or {}, host_mode=True)
+                      if structured_source_sync(unit["source_platform_record"],
+                                                unit["source_platform_record_ref"]) is not None}
+        if (sync_units or "syncSourcePart" in pending["source"] or "__mmmSyncSeen" in pending["source"]) and not isinstance(sync_json, str):
+            return {}  # Recreate the actual source and its immutable producer contracts.
+        if sync_json is not None:
+            if not isinstance(sync_json, str):
+                raise ValueError("SOURCE_SYNC_CANDIDATE_MANIFEST_INVALID")
+            sync_plans = json.loads(sync_json)
+            if not isinstance(sync_plans, dict) or set(sync_plans) != set(sync_units):
+                raise ValueError("SOURCE_SYNC_CANDIDATE_MANIFEST_COVERAGE_DRIFT")
+            from .source_sync_callback import sync_callback_name
+            for ref, plan in sync_plans.items():
+                unit = sync_units[ref]
+                atom = unit["source_platform_atomic"]
+                if (not isinstance(plan, dict)
+                        or not isinstance(plan.get("atom"), dict)
+                        or plan["atom"].get("atomic_ref") != ref
+                        or plan["atom"].get("record") != unit["source_platform_record"]
+                        or plan.get("method") != sync_callback_name(atom)
+                        or not isinstance(plan.get("value_sources"), dict)
+                        or not isinstance(plan.get("work"), dict)
+                        or set(plan["value_sources"]) != set(plan["work"].get("state_names", ()))):
+                    raise ValueError("SOURCE_SYNC_CANDIDATE_MANIFEST_INVALID: " + ref)
+            state["source_sync_callback_plans"] = sync_plans
         source_data_json = pending.get("source_platform_data_receipts_json")
         if "__mmmSourceData" in pending["source"] and not isinstance(source_data_json, str):
             # A legacy checkpoint has Java bytes but no exact typed producer.

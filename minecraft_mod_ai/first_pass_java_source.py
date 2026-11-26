@@ -433,6 +433,16 @@ def compose_first_pass_java(
         plan_schema["properties"]["units"]["minItems"] = 0
         plan_schema["required"] = list(plan_schema["properties"])
         task["host_entrypoint"] = {"interface": entrypoint_interface, "method": entrypoint_method}
+    # Keep the authoritative bindings for the host, but the model plans only
+    # the work assigned to this source set, including composite asset clauses.
+    from .source_platform_partitions import source_partition_prompt_rows
+    model_task = dict(task)
+    if bindings.get("source_platform_records_json"):
+        scoped_rows = source_partition_prompt_rows(
+            json.loads(bindings["source_platform_records_json"]), side=task["side"])
+        model_task["source_platform_records"] = scoped_rows
+        model_task["bindings"] = {**bindings, "source_platform_records_json": json.dumps(
+            scoped_rows, ensure_ascii=False, separators=(",", ":"))}
     plan_messages = [
         *messages,
         {
@@ -466,7 +476,7 @@ def compose_first_pass_java(
                 "responsibility. No code in the plan units."
             ),
         },
-        {"role": "user", "content": json.dumps(task, ensure_ascii=False, default=str)},
+        {"role": "user", "content": json.dumps(model_task, ensure_ascii=False, default=str)},
     ]
     if host_mode and bindings.get("request_feature_entrypoint") and not direct_feature:
         # The host already owns the exact behavior set and Fabric entrypoint.

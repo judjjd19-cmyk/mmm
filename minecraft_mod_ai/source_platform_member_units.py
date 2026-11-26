@@ -227,7 +227,9 @@ def source_platform_units(encoded, *, side):
     observed = set()
     units = []
     for row in records:
-        if not isinstance(row, Mapping) or set(row) != {"record", "record_ref"}:
+        if (not isinstance(row, Mapping)
+                or set(row) not in ({"record", "record_ref"},
+                                    {"record", "record_ref", "source_partition"})):
             raise ValueError("SOURCE_PLATFORM_UNIT_RECORD_INVALID")
         name = row["record_ref"]
         if not isinstance(name, str) or not name.strip() or name in observed:
@@ -247,9 +249,16 @@ def source_platform_units(encoded, *, side):
             allow_nan=False,
         )
         spans = _atomic_source_spans(record)
+        partition = row.get("source_partition")
+        if partition is not None:
+            from .source_platform_partitions import assigned_part_indices
+            indices = assigned_part_indices(record, partition, side=side)
+        else:
+            indices = tuple(range(len(spans)))
         original_purpose = str(record.get("purpose") or "")
         parent_id = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:20]
-        for ordinal, (start, end) in enumerate(spans):
+        for ordinal in indices:
+            start, end = spans[ordinal]
             fragment = original_purpose[start:end]
             responsibility = fragment.strip(" ,;\n")
             if not responsibility:
@@ -261,20 +270,27 @@ def source_platform_units(encoded, *, side):
                     {key: value for key, value in record.items()
                      if key != "source_requirement_id"},
                     ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-            unit_id = hashlib.sha256((
-                canonical + ":" + str(start) + ":" + str(end)
-            ).encode("utf-8")).hexdigest()[:20]
+            identity = canonical + ":" + str(start) + ":" + str(end)
+            if partition is not None:
+                identity += ":" + str(side).upper()
+                from .source_platform_partitions import scoped_responsibility
+                responsibility = scoped_responsibility(
+                    responsibility, partition["routes"][ordinal], str(side).upper())
+            unit_id = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:20]
             method = "linkSourceRecord" + (
-                parent_id if len(spans) == 1 else unit_id
+                parent_id if len(spans) == 1 and partition is None else unit_id
             )
             atomic_ref = (
                 name if len(spans) == 1 else name + "#part" + str(ordinal)
             )
+            if partition is not None and str(side).upper() == "CLIENT":
+                atomic_ref += "#client"
             units.append({
                 "kind": "method",
                 "name": method,
                 "source_platform_record_ref": name,
                 "source_platform_record": dict(record),
+                **({"source_platform_partition": dict(partition)} if partition is not None else {}),
                 "source_platform_atomic": {
                     "record_ref": name,
                     "atomic_ref": atomic_ref,
@@ -284,6 +300,8 @@ def source_platform_units(encoded, *, side):
                     "end": end,
                     "source_text": fragment,
                     "responsibility": responsibility,
+                    **({"execution_side": str(side).upper(), "route": partition["routes"][ordinal]}
+                       if partition is not None else {}),
                 },
                 "purpose": (
                     "Implement the independent source/runtime obligation "

@@ -418,6 +418,16 @@ class CompleteGameDesignPlanner:
         # here caused an empty/partial discovery frontier to collapse AUTO planning
         # to host-only kinds before the real target selection could run.
         auto_allowed_platform_kinds: frozenset[str] | None = None
+        from .source_platform_partitions import PARTITION_KEY, author_asset_partitions
+        planning_plan = replace(planning_plan, request_scope=request_scope, content_design=content_design)
+        previous_partitions = content_design.get(PARTITION_KEY, prior_content_design.get(PARTITION_KEY, {}))
+        partitions = author_asset_partitions(
+            self.router, planning_plan, prior=previous_partitions, budget=budget)
+        if partitions:
+            content_design[PARTITION_KEY] = partitions
+        else:
+            content_design.pop(PARTITION_KEY, None)
+        checkpoint.save_content_design(content_catalog, content_design)
         planning_plan = replace(planning_plan, content_design=content_design)
         # Content authoring can produce a real resource artifact after source
         # work was provisionally routed. Reconcile that ownership before Typed

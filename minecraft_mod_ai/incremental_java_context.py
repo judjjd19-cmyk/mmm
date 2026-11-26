@@ -394,7 +394,13 @@ class IncrementalJavaContext:
         self.owned_records = self._bound("owned_runtime_records", "owned_runtime_records_json", [])
         from .source_platform_work import RECORD_BINDING
 
-        self.source_platform_records = self._bound("source_platform_records", RECORD_BINDING, [])
+        # The binding is canonical; prompt-projected rows must never be
+        # validated as if they were the original source record.
+        from .source_platform_partitions import source_partition_prompt_rows
+        raw_records = (self.spec.get("bindings") or {}).get(RECORD_BINDING)
+        self.source_platform_records = (
+            source_partition_prompt_rows(json.loads(raw_records), side=self.spec.get("side"))
+            if raw_records else self._bound("source_platform_records", RECORD_BINDING, []))
         self.retained = _retained(self._bound("retained_typed_behavior", "retained_typed_behavior_json", {}))
         self.bindings = self._bound("runtime_state_bindings", "runtime_state_bindings_json", {})
         self.state_access = self.payload.get("host_state_access", self.context.get("host_state_access", [])) or []

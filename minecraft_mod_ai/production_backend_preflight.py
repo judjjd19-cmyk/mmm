@@ -137,7 +137,8 @@ def assert_unassigned_asset_resources_have_backend(
     rows = records.get("assets", ())
     if not rows:
         return
-    routed = {item.record_ref for item in source_work}
+    from .source_platform_work import complete_source_record_refs
+    routed = complete_source_record_refs(source_work)
     pending = tuple(
         f"resources_and_ui.assets[{index}]"
         for index in range(len(rows))

@@ -84,6 +84,8 @@ def _build_host_java_prompt(router, spec: dict, context: dict, *,
     ) if bindings.get("source_platform_records_json") else []
     if not isinstance(source_records, list):
         raise HostJavaConstructionError("SOURCE_PLATFORM_UNIT_LIST_INVALID")
+    from .source_platform_partitions import source_partition_prompt_rows
+    source_records = source_partition_prompt_rows(source_records, side=spec.get("side"))
     source_intents = []
     for row in source_records:
         if not isinstance(row, dict) or not isinstance(row.get("record"), dict):
@@ -116,6 +118,7 @@ def _build_host_java_prompt(router, spec: dict, context: dict, *,
         "side": spec.get("side", "COMMON"),
         "construction_requirements": contract,
         "construction_bindings": context.get("binding_pages", {}),
+        "source_platform_records": source_records,
         "implementation_requirements": spec.get("bindings", {}).get(
             "java_implementation_requirements", ""),
         "inspected_target_api": _evidence(
