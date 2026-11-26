@@ -31,6 +31,7 @@ class CallBuilder:
 
     def expression(self, slot, expected="java.lang.Object"):
         self.expressions.append((slot, expected))
+        self.last_value_type = expected
         self.argument_prefixes.append(list(self.drafts[-1]["arguments"]))
         return "value" + str(len(self.expressions) - 1)
 
@@ -158,27 +159,22 @@ def test_late_overload_page_is_selectable_without_exposing_other_method_names():
 
 
 @pytest.mark.parametrize("receiver", ["this", "missingValue", "example.Missing"])
-def test_unknown_gameplay_method_falls_back_to_count_and_individual_expressions(receiver):
+def test_unknown_gameplay_method_requires_verified_signature(receiver):
     owner = "example.Unrelated"
     symbols = _symbols(owner, _method(owner, "newGameplay", ["int"]))
-    builder = CallBuilder(symbols=symbols, answers=[{"count": 2}])
-
-    assert _author(builder, {"op": "call", "receiver": receiver, "method": "newGameplay"}) == ["value0", "value1"]
-
-    assert len(builder.requests) == 1
-    assert builder.requests[0][1] == "arguments_count"
-    assert builder.expressions == [("argument:0", "java.lang.Object"), ("argument:1", "java.lang.Object")]
+    builder = CallBuilder(symbols=symbols)
+    with pytest.raises(ValueError, match="JAVA_TYPED_CALL_SIGNATURE_REQUIRED"):
+        _author(builder, {"op": "call", "receiver": receiver, "method": "newGameplay"})
+    assert builder.requests == []
+    assert builder.expressions == []
 
 
-def test_override_only_protected_methods_are_not_offered_as_callable_overloads():
-    owner = "example.Hidden"
-    symbols = _symbols(owner, _method(owner, "transform", ["int"], access=4))
-    builder = CallBuilder(symbols=symbols, locals=[{"name": "hidden", "type": owner}], answers=[{"count": 2}])
-
-    assert _author(builder, {"op": "call", "receiver": "hidden", "method": "transform"}) == ["value0", "value1"]
-
-    assert builder.requests[0][1] == "arguments_count"
-    assert builder.expressions == [("argument:0", "java.lang.Object"), ("argument:1", "java.lang.Object")]
+def test_constructor_call_without_verified_signature_fails_closed():
+    builder = CallBuilder()
+    with pytest.raises(ValueError, match="JAVA_TYPED_CALL_SIGNATURE_REQUIRED"):
+        _author(builder, {"op": "constructor_call", "target": "super"})
+    assert builder.requests == []
+    assert builder.expressions == []
 
 
 def test_constructor_call_retains_unrestricted_argument_count_fallback():

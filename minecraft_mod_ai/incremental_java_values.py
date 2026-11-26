@@ -247,9 +247,13 @@ def _select_reference_value(author, expected):
         kind = request(author.builder, choice("reference_kind", ("method", "constructor")), "reference_kind")["reference_kind"]
         if kind == "method":
             receiver = select_call(author, author.frame, reference=True)
+            from .incremental_java_typecheck import validate_method_reference
+            validate_method_reference(author.builder, expected, receiver, author.frame["call_contract"])
             return JavaValue(receiver.source + "::" + author.frame["method"], expected)
         java_type = author.builder.select_java_type("reference_type", reference_only=True)
         if java_type.endswith("[]"):
+            from .incremental_java_typecheck import validate_method_reference
+            validate_method_reference(author.builder, expected, JavaReceiver(java_type, java_type, static=True), {}, array=True)
             return JavaValue(java_type + "::new", expected)
         receiver = JavaReceiver(java_type, java_type, static=True)
         contract = select_member(author.builder, receiver, "CONSTRUCTOR", "constructor_member")
@@ -260,6 +264,8 @@ def _select_reference_value(author, expected):
             )
             continue
         author.frame["call_contract"] = _signature(contract)
+        from .incremental_java_typecheck import validate_method_reference
+        validate_method_reference(author.builder, expected, receiver, contract, constructor=True)
         return JavaValue(java_type + "::new", expected)
     raise RuntimeError("JAVA_REFERENCE_CONSTRUCTOR_SELECTION_EXHAUSTED")
 

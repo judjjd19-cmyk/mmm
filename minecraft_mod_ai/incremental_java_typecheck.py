@@ -20,7 +20,10 @@ _LANG = {"Object", "String", "Boolean", "Byte", "Short", "Character", "Integer",
 
 def identity(builder, value):
     from .incremental_java_values_catalog import _type_identity
-    value = _erase(str(value)).replace("...", "[]")
+    value = str(value)
+    if value == "<null>":
+        return value
+    value = _erase(value).replace("...", "[]")
     if value.endswith("[]"):
         return identity(builder, value[:-2]) + "[]"
     if value in PRIMITIVES or value in {"<null>", ""}:
@@ -221,7 +224,22 @@ def formal_bounds(contract):
 
 
 def bound_parameter(contract, type_):
-    return _substitute(type_, formal_bounds(contract))
+    # A method's unbound T is not equivalent to List<Object>. Admit
+    # List<? extends Bound> until concrete argument inference binds T.
+    bounds = formal_bounds(contract)
+    parsed = parse_type(type_)
+    if not bounds or parsed is None:
+        return _substitute(type_, bounds)
+    def render(node, nested=False):
+        name, args = node
+        if name in bounds and not args:
+            return ("? extends " if nested else "") + bounds[name]
+        if name in {"?extends", "?super"}:
+            return ("? extends " if name == "?extends" else "? super ") + render(args[0])
+        if args:
+            return name + "<" + ", ".join(render(a, True) for a in args) + ">"
+        return _substitute(name, bounds)
+    return render(parsed)
 
 
 def method_result(builder, contract, argument_types):
@@ -257,3 +275,27 @@ def method_result(builder, contract, argument_types):
         formal = formal.get("type") if isinstance(formal, dict) else formal
         bind(parse_type(formal), parse_type(actual))
     return _substitute(result, {**bounds, **variables})
+
+
+def validate_method_reference(builder, expected, receiver, contract, *, constructor=False, array=False):
+    """Use the inspected target SAM and exact selected callable ABI."""
+    sam = builder.api.sam(expected)
+    if not sam:
+        raise ValueError("JAVA_TYPED_REFERENCE_SAM_REQUIRED: " + expected)
+    actual = [p["type"] if isinstance(p, dict) else p for p in sam["parameters"]]
+    if array:
+        formal, result = ["int"], receiver.java_type
+    else:
+        formal = [p["type"] if isinstance(p, dict) else p
+                  for p in contract.get("generic_parameters", contract.get("parameters", ()))]
+        formal = [bound_parameter(contract, t) for t in formal]
+        if not constructor and receiver.unbound and not (contract.get("static") or int(contract.get("access", 0)) & 8):
+            formal.insert(0, receiver.java_type)
+        result = receiver.java_type if constructor else method_result(builder, contract, actual)
+    if len(actual) != len(formal):
+        raise ValueError("JAVA_TYPED_REFERENCE_ARITY_MISMATCH")
+    for a, b in zip(actual, formal, strict=True):
+        require_assignable(builder, a, b, slot="method_reference_parameter")
+    if sam["return_type"] != "void":
+        require_assignable(builder, result, sam["return_type"], slot="method_reference_result")
+    # Checked exception compatibility is finally verified by javac.

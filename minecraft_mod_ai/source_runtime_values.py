@@ -981,14 +981,20 @@ def plan_runtime_value(
                 source_name=source_name, required_java_type=required_java_type)
 
     else:
+        from .runtime_source_graph import unique_inspected_runtime_read
         from .runtime_source_scheduler import _author_new_checked_producer
-        value_plan = _author_new_checked_producer(
-            router, {"behavior_id": behavior_id, "source_name": source_name,
-                     "original_source_quote": behavior.get("source_quote") or "",
-                     "compiler_diagnostic": compiler_diagnostic or "",
-                     "rejected_source_expression": (prior_plan or {}).get("expression", "")},
-            callback_params, symbols, required_java_type,
-        )
+        exact = unique_inspected_runtime_read(source_name, callback_params, symbols or {},
+                                              required_java_type, binding=binding)
+        if exact is not None:
+            value_plan = exact
+        else:
+            value_plan = _author_new_checked_producer(
+                router, {"behavior_id": behavior_id, "source_name": source_name,
+                         "original_source_quote": behavior.get("source_quote") or "",
+                         "compiler_diagnostic": compiler_diagnostic or "",
+                         "rejected_source_expression": (prior_plan or {}).get("expression", "")},
+                callback_params, symbols or {}, required_java_type,
+            )
     return {
         **value_plan,
         "name": runtime_value_method(behavior_id, source_name),

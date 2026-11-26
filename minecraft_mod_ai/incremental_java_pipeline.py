@@ -39,8 +39,8 @@ def compose_source(router, spec, messages, *, source_context, construction_conte
                 router, spec, messages,
                 construction_context=construction_context, behaviors=behaviors,
             )
-        except RuntimeError as exc:
-            if not str(exc).startswith(_STRUCTURAL_STALLS):
+        except (RuntimeError, ValueError) as exc:
+            if not str(exc).startswith((*_STRUCTURAL_STALLS, "JAVA_TYPED_")):
                 raise
             # A failed stream of arbitrary operation choices must not be
             # replayed with a new threshold or a synonymous instruction.
