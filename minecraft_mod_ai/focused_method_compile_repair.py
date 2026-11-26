@@ -54,14 +54,24 @@ def repair_staged_java_with_model(
     context.pop("_typed_publish_candidate", None)
 
     def rewrite(source: str, diagnostics: tuple[dict[str, Any], ...], attempt: int) -> str:
-        if _failing_method(source, target_path, diagnostics) is None:
-            return source
         focused = "\n".join(
             context["filename"] + ":" + str(row["line"]) + ": error: "
             + str(row.get("message") or row.get("code") or "javac error")
             for row in diagnostics if row.get("line"))
         if not focused:
             return source
+        # Only a real method, constructor, or initialized field may be repaired.
+        from .java_member_diagnostics import _failing_member
+        try:
+            _failing_member(source, focused, filename=context["filename"])
+        except ValueError as exc:
+            if "NOT_A_MEMBER_DIAGNOSTIC" not in str(exc):
+                return source
+            from .direct_feature_repair import _field_initializer
+            try:
+                _field_initializer(source, focused, context["filename"])
+            except ValueError:
+                return source
         candidate = (reauthor(router, source, focused, attempt) if callable(reauthor)
                      else repair_compiler_member(router, source, focused,
                                                  **{**context, "attempt": attempt}))

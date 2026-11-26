@@ -1734,7 +1734,7 @@ def compose_first_pass_java(
                     "bound_state_reads": sync_plan["bound_state_reads"],
                     "value_producers": value_locals,
                     "contract": "Implement the original trigger and transfer the live state to each original recipient. Registration is already host-owned. Use the exact bound read expressions for declared state; missing values must come from materialized source producers, never a fabricated scalar."}
-                    result = author_member(
+                result = author_member(
                     [*focused, {"role": "user", "content": json.dumps(
                         current, ensure_ascii=False, default=str)}],
                     action=action, frame=frame, owner=owner,
