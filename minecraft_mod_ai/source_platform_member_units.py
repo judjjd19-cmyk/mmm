@@ -27,6 +27,50 @@ _SOURCE_NATIVE_API_FAMILIES = {
 }
 
 
+def structured_source_sync(record, record_ref):
+    """Canonical synchronization work is an operation, not a static value.
+
+    Keep the original trigger and recipients. Only exact identifier-shaped
+    state names can bind materialized typed read accessors. Never infer a
+    recipient permission, packet scope, or missing Java method from prose.
+    """
+    import re
+
+    if (not isinstance(record, Mapping) or not isinstance(record_ref, str)
+            or not re.fullmatch(r"authority_and_network\.synchronization\[\d+\]", record_ref)):
+        return None
+    state, recipients, trigger = (record.get(key) for key in
+                                  ("state", "recipients", "trigger"))
+    if not isinstance(state, str) or not state.strip() or not isinstance(trigger, str) or not trigger.strip():
+        raise ValueError("SOURCE_SYNC_RECORD_INVALID: " + record_ref)
+    if isinstance(recipients, str):
+        recipients = [recipients]
+    if (not isinstance(recipients, (list, tuple)) or not recipients
+            or any(not isinstance(row, str) or not row.strip() for row in recipients)):
+        raise ValueError("SOURCE_SYNC_RECORD_INVALID: " + record_ref)
+    names = [part.strip() for part in state.split(",")]
+    exact = (names if all(re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$]*", part)
+                          for part in names) else [])
+    return {"record_ref": record_ref, "state": state, "state_names": list(dict.fromkeys(exact)),
+            "recipients": list(recipients), "trigger": trigger,
+            "packet_authorized": False}
+
+
+def source_sync_read_contracts(record, record_ref, contracts):
+    """Return only actual typed reads; retain owners even when no read binds.
+
+    Empty owner method lists deliberately reject writes/raw state access.
+    This is not a new state declaration or an authorization to send packets.
+    """
+    sync = structured_source_sync(record, record_ref)
+    if sync is None:
+        return None
+    allowed = {"readState_" + name for name in sync["state_names"]}
+    return [{**row, "methods": [method for method in row.get("methods", ())
+                                if method.get("name") in allowed]}
+            for row in contracts if isinstance(row, Mapping) and row.get("owner")]
+
+
 def inspected_source_record_apis(record: Mapping, symbols: Mapping, *,
                                  record_ref: str | None = None) -> list[dict]:
     """Expose exact indexed methods for an owned source-record responsibility.
@@ -36,6 +80,38 @@ def inspected_source_record_apis(record: Mapping, symbols: Mapping, *,
     """
     if not isinstance(record, Mapping) or not isinstance(symbols, Mapping):
         return []
+    sync = structured_source_sync(record, record_ref)
+    if sync is not None:
+        # Exact installed callback ABI for a deferred semantic operation.
+        # These are candidate registration/receiver contracts, never proof
+        # that a particular clock or player event matches the original trigger.
+        from .construction_file_api_evidence import prompt_symbol_record
+        event_fields = {
+            "net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents":
+                {"START_SERVER_TICK", "END_SERVER_TICK", "START_WORLD_TICK", "END_WORLD_TICK"},
+            "net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents":
+                {"JOIN", "DISCONNECT"},
+            "net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents":
+                {"SERVER_STARTED", "SERVER_STOPPING"},
+        }
+        receiver_methods = {
+            "net.fabricmc.fabric.api.event.Event": {"register"},
+            "net.minecraft.server.MinecraftServer": {"getPlayerList", "getAllLevels"},
+            "net.minecraft.server.players.PlayerList": {"getPlayers"},
+            "net.minecraft.server.level.ServerPlayer": {"getUUID"},
+        }
+        result = []
+        for ref, row in symbols.items():
+            if not isinstance(row, Mapping) or row.get("provenance") == "construction_plan":
+                continue
+            owner, kind, name = row.get("owner"), row.get("kind"), row.get("name")
+            if not int(row.get("access", 0)) & 1 or row.get("side") == "CLIENT":
+                continue
+            if ((kind == "FIELD" and row.get("static") is True
+                 and name in event_fields.get(owner, ()))
+                    or (kind == "METHOD" and name in receiver_methods.get(owner, ()))):
+                result.append({**prompt_symbol_record(row), "symbol_id": ref})
+        return sorted(result, key=lambda row: row["symbol_id"])
     import re
     kind = re.sub(r"[^a-z0-9]+", "_", str(record.get("kind") or "").casefold()).strip("_")
     family = (

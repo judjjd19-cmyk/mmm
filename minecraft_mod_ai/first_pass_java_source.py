@@ -1404,6 +1404,47 @@ def compose_first_pass_java(
                      "annotations": []}
         elif host_mode and unit.get("host_source_producer"):
             parts = source_declarations[unit["name"]]
+            atoms = unit["host_source_producer"]["atoms"]
+            authored_atoms = [atom for atom in atoms
+                              if dependency_graph[atom["atomic_ref"]]["mode"] == "authored_operation"]
+            if authored_atoms:
+                # A missing implementation can require a persistent field,
+                # typed reader, or callback helper. The old declaration path
+                # fixed ALL owners to empty fields/methods and only authored
+                # a void initializer. Use the existing bounded metadata
+                # compiler to create real private static auxiliary members.
+                from .source_owned_producers import merge_source_owner_auxiliaries
+                schema = metadata_schema("class", unit["name"])
+                props = {key: deepcopy(schema["properties"][key])
+                         for key in ("fields", "methods")}
+                for prop in props.values():
+                    prop["maxItems"] = 8
+                    members = prop["items"]["properties"]
+                    members["static"] = {"const": True}
+                    members["visibility"] = {"const": "private"}
+                schema = {"type": "object", "properties": props,
+                          "required": list(props), "additionalProperties": False}
+                work = [{"atom": atom, "api": atom_api_catalogue.get(atom["atomic_ref"], {})}
+                        for atom in authored_atoms]
+                declaration_messages = [
+                    *metadata_context,
+                    {"role": "system", "content": (
+                        "Declare only additional private static fields and helper methods "
+                        "required to implement these source-owned work units. Existing "
+                        "producer methods, typed readers and storage fields are fixed. "
+                        "Do not repeat them. The host authors and validates each body "
+                        "after declarations are complete. Return empty lists if no "
+                        "additional members are necessary.")},
+                    {"role": "user", "content": json.dumps({
+                        "owner": unit["name"], "source_work": work,
+                        "fixed_members": parts,
+                    }, ensure_ascii=False, default=str)},
+                ]
+                extra = _one_structured_action(
+                    router, declaration_messages,
+                    name=f"submit_source_owner_auxiliaries_{index}",
+                    schema=schema, page_structure=True)
+                parts = merge_source_owner_auxiliaries(unit, parts, extra)
         else:
             member_schema = metadata_schema(kind, member_name)
             if host_mode and unit.get("host_handler_behavior"):
@@ -1431,7 +1472,9 @@ def compose_first_pass_java(
     def index_declaration(kind, name, parts, owner):
         header = declaration_header(kind, name, parts)
         signature_index.append({"owner": owner, "kind": kind, "name": name,
-                                "signature": header})
+                                "signature": header,
+                                **({"source_owner_auxiliary": True}
+                                   if parts.get("host_source_auxiliary") else {})})
         if kind in {"class", "record", "enum"}:
             owner_types[name] = {"kind": kind, "name": name, "declaration": header}
             if kind == "enum":
@@ -1526,6 +1569,46 @@ def compose_first_pass_java(
             parts["source"] = validate_generated_java_source(
                 source, frame, frame["prefix"], frame["suffix"])
             return
+        if host_mode and parts.get("host_source_auxiliary"):
+            support = next(unit for unit in source_support_units if unit["name"] == owner)
+            record = support["host_source_producer"]["record"]
+            reference = support["host_source_producer"]["record_ref"]
+            from .source_platform_member_units import source_sync_read_contracts
+            scoped_reads = source_sync_read_contracts(
+                record, reference, frame.get("host_state_access") or ())
+            if scoped_reads is not None:
+                frame["host_state_access"] = scoped_reads
+            frame["host_single_source_record"] = reference
+            frame["host_source_record_payload"] = dict(record)
+            frame["host_source_producer_owner"] = owner
+            # Source helpers have their own fixed signatures and are not
+            # effect receipts. Their implementations remain subject to the
+            # same parser, state-ownership gate and full project compiler.
+            from .construction_java_context import scoped_java_member_messages
+            from .construction_source_repair import validate_generated_java_source
+            focused = _scope_host_implementation_messages(
+                messages, behavior=None, purpose=purpose, for_body=True,
+                platform_record={"record_ref": reference, "record": record})
+            current = {"target_path": task["target_path"], "side": task["side"],
+                       "requirement": purpose, "member_role": "source_owned_auxiliary",
+                       "source_platform_record": record, "source_platform_record_ref": reference,
+                       "host_signature": declaration_header(kind, name, parts),
+                       "declared_member_api": signature_index,
+                       "response_source_frame": frame,
+                       "inspected_target_api": {
+                           "target_api": [row for atom in support["host_source_producer"]["atoms"]
+                                          for row in atom_api_catalogue.get(atom["atomic_ref"], {}).get("target_api", ())],
+                           "class_members": [row for atom in support["host_source_producer"]["atoms"]
+                                             for row in atom_api_catalogue.get(atom["atomic_ref"], {}).get("class_members", ())],
+                       }}
+            body_messages = scoped_java_member_messages(
+                [*focused, {"role": "user", "content": json.dumps(current, ensure_ascii=False, default=str)}],
+                frame)
+            result = router.generate_java_source("coder", body_messages,
+                                                  data_name=action, source_frame=frame)
+            parts["source"] = validate_generated_java_source(
+                result, frame, frame["prefix"], frame["suffix"])
+            return
         if host_mode and producer_atom is not None:
             # Author the REAL source producer within its declared owner. This
             # is independently syntax/effect/API-validated before the host
@@ -1537,6 +1620,12 @@ def compose_first_pass_java(
             frame["host_single_source_record"] = producer_atom["atomic_ref"]
             frame["host_source_record_payload"] = dict(producer_atom["record"])
             frame["host_source_producer_owner"] = owner
+            from .source_platform_member_units import source_sync_read_contracts
+            scoped_reads = source_sync_read_contracts(
+                producer_atom["record"], producer_atom["record_ref"],
+                frame.get("host_state_access") or ())
+            if scoped_reads is not None:
+                frame["host_state_access"] = scoped_reads
             from .generation_source_recovery import source_recovery_for_atom
             previous_failure = source_recovery_for_atom(
                 (construction_context or {}).get("source_generation_recovery"),
@@ -1626,6 +1715,8 @@ def compose_first_pass_java(
                 "declared_member_api": signature_index,
                 "response_source_frame": frame,
                 "inspected_target_api": atom_evidence,
+                **({"source_operation_work": atom_evidence["source_operation_work"]}
+                   if "source_operation_work" in atom_evidence else {}),
             }
             platform_record = {
                 "record_ref": producer_atom["record_ref"],

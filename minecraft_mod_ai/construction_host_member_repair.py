@@ -205,6 +205,12 @@ def repair_compiler_member(router, source: str, diagnostic: str, *,
         frame["host_source_producer_owner"] = expected_owner
         frame["host_verified_prerequisite_api"] = list(prerequisite_api)
         frame["host_source_record_payload"] = dict(selected["source_platform_record"])
+        from .source_platform_member_units import source_sync_read_contracts
+        scoped_reads = source_sync_read_contracts(
+            selected["source_platform_record"], selected["source_platform_record_ref"],
+            frame.get("host_state_access") or ())
+        if scoped_reads is not None:
+            frame["host_state_access"] = scoped_reads
         frame["host_source_atomic_contract"] = dict(atom)
         from .generation_source_recovery import source_recovery_for_atom, SourceDependencyFailure
         previous_failure = source_recovery_for_atom(source_recovery, atom["atomic_ref"])

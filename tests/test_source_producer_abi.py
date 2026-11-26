@@ -1081,3 +1081,39 @@ def test_missing_work_cannot_force_an_effect_without_callable_evidence():
             return {"mode": "source_required"}
     with pytest.raises(ValueError, match="SOURCE_PRODUCER_ABI_UNRESOLVED"):
         plan_source_dependency_graph(Router(), rows, [])
+
+
+
+def test_structured_operation_is_real_authoring_work_not_a_collection_classification():
+    from minecraft_mod_ai.source_platform_member_units import structured_source_sync
+    from minecraft_mod_ai.source_producer_abi import plan_source_dependency_graph
+    ref = "authority_and_network.synchronization[3]"
+    record = {"state": "score", "recipients": ["ScorePanel"], "trigger": "score_changed",
+              "source_requirement_id": "r"}
+    atom = {"atomic_ref": ref, "record_ref": ref, "record": record, "source_text": "",
+            "responsibility": "synchronize score"}
+    class Router:
+        def generate_structured_data(self, *args, **kwargs):
+            raise AssertionError("A canonical operation must not be reclassified as storage")
+    graph = plan_source_dependency_graph(Router(), [atom], [],
+        atom_api_catalogue={ref: {"source_operation_work": structured_source_sync(record, ref)}})
+    assert graph == {ref: {"mode": "authored_operation"}}
+
+
+def test_source_owner_new_declarations_preserve_fixed_members():
+    from minecraft_mod_ai.source_owned_producers import merge_source_owner_auxiliaries
+    unit = {"name": "ExampleOwner"}
+    base = {"visibility": "private", "static": True, "superclass": "",
+            "interfaces": [], "constructors": [], "fields": [],
+            "methods": [{"name": "produceSourcePart" + "a"*20, "visibility": "private",
+                         "static": True, "return_type": "void", "type_parameters": "",
+                         "parameters": [], "throws": [], "annotations": []}]}
+    field = {"name": "current", "visibility": "private", "static": True,
+             "final": False, "type": "java.lang.String"}
+    result = merge_source_owner_auxiliaries(unit, base, {"fields": [field], "methods": []})
+    assert result["methods"] == base["methods"]
+    assert result["fields"][0]["host_source_auxiliary"] is True
+    assert base["fields"] == []
+    with pytest.raises(ValueError, match="SOURCE_OWNER_DECLARATION_COLLISION"):
+        merge_source_owner_auxiliaries(unit, base,
+            {"fields": [{**field, "name": base["methods"][0]["name"]}], "methods": []})

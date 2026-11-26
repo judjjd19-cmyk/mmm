@@ -186,3 +186,35 @@ def source_producer_operations(units: Sequence[Mapping]) -> dict[tuple[str, str]
                 raise ValueError("SOURCE_PRODUCER_OPERATION_DUPLICATE")
             result[key] = atom
     return result
+
+
+def merge_source_owner_auxiliaries(unit, base, authored):
+    """Materialize new owner-local declarations BEFORE implementing any body.
+
+    Existing producer/reader/field ABIs remain immutable. New members are
+    implementation work, never a replacement for a required source atom.
+    """
+    from copy import deepcopy
+    import re
+    result = deepcopy(base)
+    if not isinstance(authored, Mapping) or set(authored) != {"fields", "methods"}:
+        raise ValueError("SOURCE_OWNER_DECLARATION_INVALID")
+    reserved = {row["name"] for kind in ("fields", "methods") for row in result[kind]}
+    for kind in ("fields", "methods"):
+        rows = authored[kind]
+        if not isinstance(rows, list) or len(rows) > 8:
+            raise ValueError("SOURCE_OWNER_DECLARATION_INVALID")
+        for row in rows:
+            if not isinstance(row, Mapping):
+                raise ValueError("SOURCE_OWNER_DECLARATION_INVALID")
+            name = row.get("name")
+            if (not isinstance(name, str) or not re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$]*", name)
+                    or name in reserved or name.startswith(("__mmmSourceSlot", "readSourcePart", "produceSourcePart"))
+                    or row.get("static") is not True or row.get("visibility") != "private"):
+                raise ValueError("SOURCE_OWNER_DECLARATION_COLLISION: " + str(name))
+            reserved.add(name)
+            result[kind].append({**row, "host_source_auxiliary": True})
+    # No other declaration kinds or constructors can alter the fixed owner.
+    from .first_pass_java_declarations import validate_declaration_metadata
+    validate_declaration_metadata("class", unit["name"], result, owner="MmmSourceOwner")
+    return result

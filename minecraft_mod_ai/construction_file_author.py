@@ -341,7 +341,9 @@ def source_atom_api_catalogue(context, router, atoms, *, target_path, owner):
     from .construction_direct_writer import _evidence as scoped_evidence
     from .construction_retrieval import ConstructionEvidenceIndex
     from .construction_file_api_evidence import FileAPIEvidence, prompt_symbol_record
-    from .source_platform_member_units import inspected_source_record_apis
+    from .source_platform_member_units import (
+        inspected_source_record_apis, structured_source_sync, source_sync_read_contracts,
+    )
 
     symbols = context.get("symbols") or {}
     if not symbols or "source_pages" not in context:
@@ -356,7 +358,25 @@ def source_atom_api_catalogue(context, router, atoms, *, target_path, owner):
         intent = atom.get("responsibility") or atom["source_text"]
         native = inspected_source_record_apis(
             atom["record"], symbols, record_ref=atom["record_ref"])
-        evidence = scoped_evidence(index, intent, context["source_pages"])
+        sync = structured_source_sync(atom["record"], atom["record_ref"])
+        # The state/recipient/trigger tuple is a typed work descriptor, not a
+        # free-text API query. A name such as "selection" must not retrieve
+        # desktop widgets, SSL protocol selection or loader internals.
+        if sync is not None:
+            evidence = {"target_api": [], "typed_input_producers": [],
+                        "source_units": []}
+            reads = source_sync_read_contracts(
+                atom["record"], atom["record_ref"], context.get("host_state_access") or ())
+            from .host_typed_state_access import verified_state_accessor_symbols
+            accessors = verified_state_accessor_symbols(reads or ())
+            # The main symbol index may not contain generated prerequisite
+            # declarations. Only use the previously parsed materialized ABI.
+            sync["materialized_state_reads"] = [
+                {**prompt_symbol_record(row), "symbol_id": key}
+                for key, row in accessors.items() if row.get("kind") == "METHOD"
+            ]
+        else:
+            evidence = scoped_evidence(index, intent, context["source_pages"])
         nominated = []
         seen = set()
         for row in [*native, *evidence.get("target_api", ())]:
@@ -395,6 +415,12 @@ def source_atom_api_catalogue(context, router, atoms, *, target_path, owner):
                         declared_owner.rsplit(".", 1)[-1], ())) != 1,
                 })
         evidence["native_validation_api"] = validation_api
+        if sync is not None:
+            # These records require NEW authored source. This work descriptor
+            # is carried into declaration/body generation; it is not an ABI
+            # classification result or a source-completion receipt.
+            evidence["source_operation_work"] = sync
+            evidence["target_api"].extend(sync["materialized_state_reads"])
         result[atom["atomic_ref"]] = evidence
     return result
 

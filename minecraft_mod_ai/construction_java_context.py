@@ -297,6 +297,8 @@ def scoped_java_member_messages(
         return _direct_view(messages, frame, current)
 
     task = {key: current[key] for key in _CURRENT_MEMBER_FIELDS if key in current}
+    if "source_operation_work" in current:
+        task["source_operation_work"] = current["source_operation_work"]
     if frame.get("host_single_source_record"):
         # A standalone source record must produce its OWN materialized
         # registration/data connection. Sibling behavior registrars are
@@ -329,6 +331,13 @@ def scoped_java_member_messages(
     bounded_state = isinstance(current.get("assigned_behavior"), Mapping)
     standalone_source = bool(frame.get("host_single_source_record")) and not bounded_state
     names = _member_state_names(current)
+    sync_reads = None
+    if standalone_source:
+        from .source_platform_member_units import source_sync_read_contracts
+        sync_reads = source_sync_read_contracts(
+            frame.get("host_source_record_payload") or current.get("source_platform_record"),
+            frame.get("host_single_source_record"),
+            frame.get("host_state_access") or ())
     if standalone_source:
         # Only behavior callbacks have a verified state transaction owner.
         # The broad world/player state inventory previously encouraged
@@ -355,6 +364,7 @@ def scoped_java_member_messages(
     state_owners = {str(row["owner"]) for row in state_contracts
                     if isinstance(row, Mapping) and row.get("owner")}
     task["host_state_access"] = (
+        sync_reads if sync_reads is not None else
         [] if standalone_source else
         _member_state_access(state_contracts, names)
         if bounded_state and names else list(state_contracts)
@@ -364,12 +374,21 @@ def scoped_java_member_messages(
         task["inspected_target_api"] = _relevant_current_api(
             inspected, verified_callback_types, current,
         )
+    def source_prerequisites(records):
+        projected = _source_producer_prerequisites(records, state_owners)
+        if sync_reads is None or not isinstance(projected, list):
+            return projected
+        # State read ABIs are separately supplied above as verified contracts.
+        # Do not reintroduce raw getState/setState or write overloads via the
+        # generic prerequisite projection.
+        return projected
+
     if prerequisite is not None:
         # Generated content (registries, item constants, helper classes) is
         # absent from the target classpath inventory. Its actual declarations
         # must coexist with inspected Minecraft/Fabric API evidence.
         task["materialized_prerequisite_api"] = (
-            _source_producer_prerequisites(prerequisite, state_owners)
+            source_prerequisites(prerequisite)
             if standalone_source else
             _member_prerequisites(prerequisite, names, state_owners)
             if bounded_state and names else prerequisite)
@@ -392,8 +411,7 @@ def scoped_java_member_messages(
             }
             if "materialized_prerequisite_api" in repair_api:
                 task["api_evidence"]["materialized_prerequisite_api"] = (
-                    _source_producer_prerequisites(
-                        repair_api["materialized_prerequisite_api"], state_owners)
+                    source_prerequisites(repair_api["materialized_prerequisite_api"])
                     if standalone_source else
                     _member_prerequisites(
                         repair_api["materialized_prerequisite_api"], names, state_owners)
@@ -406,8 +424,7 @@ def scoped_java_member_messages(
             }
             if "materialized_prerequisite_api" in repair_api:
                 task["api_evidence"]["materialized_prerequisite_api"] = (
-                    _source_producer_prerequisites(
-                        repair_api["materialized_prerequisite_api"], state_owners)
+                    source_prerequisites(repair_api["materialized_prerequisite_api"])
                     if standalone_source else
                     _member_prerequisites(
                         repair_api["materialized_prerequisite_api"], names, state_owners)

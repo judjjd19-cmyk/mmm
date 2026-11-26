@@ -97,3 +97,23 @@ def test_empty_dispatch_id_list_is_still_a_marked_transport_owner():
     records = [{"types": [{"owner": "example.Transport", "verified_dispatch_ids": [],
                             "members": ["Object invoke(String name);"]}]}]
     assert _source_producer_prerequisites(records, set()) == []
+
+
+
+def test_structured_sync_keeps_only_exact_read_accessors():
+    frame, request = _request()
+    ref = "authority_and_network.synchronization[0]"
+    record = {"state": "x, y", "recipients": ["Panel"], "trigger": "updated"}
+    frame["host_single_source_record"] = ref
+    frame["host_source_record_payload"] = record
+    frame["host_state_access"][0]["methods"].extend([
+        {"name": "readState_x", "signature": "public static String readState_x();"},
+        {"name": "readState_z", "signature": "public static String readState_z();"},
+    ])
+    request[-1]["content"] = json.dumps({
+        **json.loads(request[-1]["content"]), "source_platform_record_ref": ref,
+        "source_platform_record": record, "response_source_frame": frame})
+    scoped = json.loads(scoped_java_member_messages(request, frame)[-1]["content"])
+    assert [row["name"] for row in scoped["host_state_access"][0]["methods"]] == ["readState_x"]
+    assert all(row["path"] != "generated/Dispatcher.java"
+               for row in scoped["materialized_prerequisite_api"])

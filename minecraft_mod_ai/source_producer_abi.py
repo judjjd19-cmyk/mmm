@@ -543,6 +543,18 @@ def plan_source_dependency_graph(router, atoms, prerequisites, *, symbols=None, 
     # Make all role decisions before resolving any producer/consumer edge.
     # A consumer can occur BEFORE its producer in the original worksheet.
     for pos, atom in enumerate(atoms):
+        evidence = (atom_api_catalogue or {}).get(atom["atomic_ref"], {})
+        work = evidence.get("source_operation_work")
+        if work is not None:
+            from .source_platform_member_units import structured_source_sync
+            exact = structured_source_sync(atom["record"], atom["record_ref"])
+            if (exact is None or any(work.get(key) != value for key, value in exact.items())):
+                raise ValueError("SOURCE_OPERATION_WORK_IDENTITY_DRIFT")
+            # A structured operation already declares a real trigger and
+            # recipients. Its job is to AUTHOR an implementation; it does
+            # not need a fictional preexisting consumer or collection mode.
+            planned[atom["atomic_ref"]] = {"mode": "authored_operation"}
+            continue
         candidates = same_owner_candidates(pos)
         modes = ["native_operation", "source_required"]
         if candidates:
@@ -577,7 +589,7 @@ def plan_source_dependency_graph(router, atoms, prerequisites, *, symbols=None, 
         # Determine the frontier from the INITIAL classifications, not from
         # a sibling promoted earlier in this pass.
         group = [ref, *(row["atomic_ref"] for row in peers)]
-        if any(initial_modes[key] in _EFFECT_MODES for key in group):
+        if any(initial_modes[key] == "native_operation" for key in group):
             continue
         catalogue = producer_operation_catalog(
             atom, fields, symbols, atom_api_catalogue=atom_api_catalogue)
@@ -991,7 +1003,8 @@ def project_owned_members(members, *, owner, signature, readers=(), storage=None
         if ((str(item.get("signature") or "") == signature
              and (not owner or same_owner))
                 or (same_owner and (kind == "field" or
-                     (kind == "method" and name.startswith(_READER_PREFIX))))
+                     (kind == "method" and (name.startswith(_READER_PREFIX)
+                                            or item.get("source_owner_auxiliary") is True)))))
                 or (kind == "method" and
                     (item.get("owner"), name, item.get("signature")) in allowed)):
             result.append(item)
