@@ -506,3 +506,67 @@ def test_future_parent_and_array_gap_are_allowed_only_until_tree_completion():
     ])
     _validate_source_data_delta(partial)
     assert _source_data_from_nodes(partial) == {"values": [1, 2]}
+
+
+def test_transaction_retry_budget_is_shared_with_continuation_repair():
+    from minecraft_mod_ai.source_platform_data_compiler import (
+        _validated_source_data_inference,
+    )
+
+    class Pages:
+        def __init__(self):
+            self.calls = []
+
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            self.calls.append(data_name)
+            first = {"path": "/value", "kind": "integer", "text": "1"}
+            if data_name.endswith("_page_0"):
+                return {"root_kind": "map", "root_text": "",
+                        "nodes": [first], "has_more": True}
+            # A repeated path cannot advance the accepted tree.
+            return {"root_kind": "map", "root_text": "",
+                    "nodes": [first], "has_more": False}
+
+    router = Pages()
+    with pytest.raises(ValueError, match="SOURCE_DATA_PAGE_NO_SEMANTIC_PROGRESS"):
+        _validated_source_data_inference(
+            router, [], "bounded", _source_data_from_nodes)
+    assert router.calls == [
+        "bounded_attempt_0_page_0",
+        "bounded_attempt_0_page_1",
+        "bounded_attempt_0_repair_1_page_1",
+    ]
+
+
+def test_transaction_budget_allows_valid_continuation_after_repair():
+    from minecraft_mod_ai.source_platform_data_compiler import (
+        _validated_source_data_inference,
+    )
+
+    class Pages:
+        def __init__(self):
+            self.calls = []
+
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            self.calls.append(data_name)
+            first = {"path": "/value", "kind": "integer", "text": "1"}
+            if data_name.endswith("_page_0"):
+                return {"root_kind": "map", "root_text": "",
+                        "nodes": [first], "has_more": True}
+            if data_name == "bounded_attempt_0_page_1":
+                return {"root_kind": "map", "root_text": "",
+                        "nodes": [first], "has_more": False}
+            if data_name == "bounded_attempt_0_repair_1_page_1":
+                return {"root_kind": "map", "root_text": "",
+                        "nodes": [{"path": "/next", "kind": "integer",
+                                   "text": "2"}], "has_more": True}
+            assert data_name == "bounded_attempt_0_page_2"
+            return {"root_kind": "map", "root_text": "",
+                    "nodes": [{"path": "/last", "kind": "integer",
+                               "text": "3"}], "has_more": False}
+
+    router = Pages()
+    _, data = _validated_source_data_inference(
+        router, [], "bounded", _source_data_from_nodes)
+    assert data == {"value": 1, "next": 2, "last": 3}
+    assert len(router.calls) == 4

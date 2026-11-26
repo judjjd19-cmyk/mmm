@@ -749,3 +749,28 @@ def test_pinned_source_cannot_fall_through_to_new_producer_authoring(monkeypatch
     with pytest.raises(SourceWorkExecutionBlocked, match="VERIFIED_SOURCE_SYMBOL_REF_NOT_USED"):
         execute_missing_runtime_producer(graph, callback_params=_callback(), symbols={},
             router=NeverInfer(), allow_source_authoring=True, behavior=_behavior())
+
+
+def test_authenticated_but_divergent_consumer_result_is_rejected():
+    from copy import deepcopy
+    from minecraft_mod_ai.runtime_source_scheduler import (
+        verify_runtime_source_execution_receipt,
+    )
+    plan = plan_runtime_value(
+        NeverInfer(), behavior=_behavior(), source_name="season_start_times",
+        callback_params=_callback(), symbols=_symbols(), strict_source=True,
+        required_java_type="java.util.Map")
+    execution = plan["source_work_receipt"]
+    graph = execution["graph"]
+    original = execution["receipts"]
+    def recorded(task, dependencies):
+        result = deepcopy(original[task["id"]]["result"])
+        if task["kind"] == "runtime_consumer":
+            result["expression"] = "java.util.Map.of()"
+        return result
+    plan["source_work_receipt"] = execute_source_work_dag(
+        graph, {kind: recorded for kind in (
+            "occurrence_hook", "runtime_producer", "runtime_consumer")})
+    with pytest.raises(ValueError, match="SOURCE_WORK_EXECUTION_CONSUMER_DRIFT"):
+        verify_runtime_source_execution_receipt(
+            plan, behavior_id="b-source", source_name="season_start_times")

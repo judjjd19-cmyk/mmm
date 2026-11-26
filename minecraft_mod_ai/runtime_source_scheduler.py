@@ -164,14 +164,6 @@ def verify_runtime_source_execution_receipt(plan: Mapping[str, Any], *,
     )
     if graph.get("tasks") != expected_graph["tasks"] or graph.get("runtime_verified") is not False:
         raise ValueError("SOURCE_WORK_EXECUTION_GRAPH_DRIFT")
-    producer, consumer = (row["id"] for row in expected_graph["tasks"][1:])
-    producer_result = receipts.get(producer)
-    consumer_result = receipts.get(consumer)
-    if (not isinstance(producer_result, Mapping)
-            or not isinstance(consumer_result, Mapping)
-            or producer_result.get("result") != consumer_result.get("result")):
-        raise ValueError("SOURCE_WORK_EXECUTION_CONSUMER_DRIFT")
-
     def do_not_run(task, dependencies):
         raise SourceWorkExecutionBlocked(task["id"], "REPLAY_SOURCE_RECEIPT_INVALID")
 
@@ -183,6 +175,16 @@ def verify_runtime_source_execution_receipt(plan: Mapping[str, Any], *,
             }, accepted=receipts)
     except (SourceWorkExecutionBlocked, ValueError) as exc:
         raise ValueError("SOURCE_WORK_EXECUTION_RECEIPT_INVALID") from exc
+    # Authenticate every receipt and dependency before comparing semantics.
+    # An altered result with a stale hash is a corrupt receipt, not merely
+    # a disagreement between otherwise valid producer and consumer results.
+    producer, consumer = (row["id"] for row in expected_graph["tasks"][1:])
+    producer_result = receipts.get(producer)
+    consumer_result = receipts.get(consumer)
+    if (not isinstance(producer_result, Mapping)
+            or not isinstance(consumer_result, Mapping)
+            or producer_result.get("result") != consumer_result.get("result")):
+        raise ValueError("SOURCE_WORK_EXECUTION_CONSUMER_DRIFT")
     if (validated["receipts"] != receipts
             or validated["last_result"] != execution.get("last_result")
             or validated["last_result"].get("expression") != plan.get("expression")

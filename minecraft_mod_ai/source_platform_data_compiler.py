@@ -111,6 +111,7 @@ def _canonical_source_data_page(page: Mapping) -> dict:
 
 def _collect_source_data_pages(
     delegate, messages, data_name, *, fixed_root_kind=None,
+    transaction_retry_budget=None,
 ):
     """Page real model inference; reject all cross-page inconsistencies.
 
@@ -182,7 +183,19 @@ def _collect_source_data_pages(
             "required_new_node": root_kind in {"map", "list"},
         }
         rejected = None
-        for correction in range(3):
+        # A whole-tree transaction owns its retry budget. With no accepted
+        # page, let that transaction retry the root once; repairing here as
+        # well would multiply inference calls. For later pages, spend the
+        # same budget to preserve the accepted prefix instead of restarting.
+        corrections = 1 if transaction_retry_budget is not None and page_idx == 0 else 3
+        for correction in range(corrections):
+            if correction and transaction_retry_budget is not None:
+                if transaction_retry_budget[0] <= 0:
+                    raise ValueError(
+                        "SOURCE_DATA_PAGE_NO_SEMANTIC_PROGRESS: "
+                        + str(rejected.get("error") if rejected else "unknown")
+                    )
+                transaction_retry_budget[0] -= 1
             context = dict(page_context)
             if rejected is not None:
                 context["rejected_page"] = rejected
@@ -313,22 +326,26 @@ def _collect_source_data_pages(
 
 
 def _validated_source_data_inference(delegate, messages, data_name, validate):
-    """At most one fresh attempt after a rejected *whole* typed data tree.
+    """One correction budget shared by page repair and whole-tree recovery.
 
-    No partial tree or invalid candidate is journaled. A second rejection
-    propagates the original type of host-validation failure.
+    Valid continuation pages do not consume the budget. An invalid root
+    restarts the transaction; a rejected continuation may repair its delta.
+    No failed or partial tree is journaled and nested retries cannot multiply.
     """
     from .structured_output import StructuredOutputValidationError
-    last_error = None
-    for attempt in range(2):
+    retry_budget = [1]
+    attempt = 0
+    while True:
         try:
             combined = _collect_source_data_pages(
-                delegate, messages, data_name + "_attempt_" + str(attempt))
+                delegate, messages, data_name + "_attempt_" + str(attempt),
+                transaction_retry_budget=retry_budget)
             return combined, validate(combined)
-        except (ValueError, StructuredOutputValidationError) as error:
-            last_error = error
-    assert last_error is not None
-    raise last_error
+        except (ValueError, StructuredOutputValidationError):
+            if retry_budget[0] <= 0:
+                raise
+            retry_budget[0] -= 1
+            attempt += 1
 
 
 
