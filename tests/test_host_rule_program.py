@@ -851,3 +851,54 @@ def test_failed_rule_operation_rolls_back_partial_operand_and_offers_alternative
     assert "call" not in menus[-1]
     assert len(menus) == 3
     assert set(p.checker.nodes) == before
+
+
+def test_failed_effect_operand_build_is_atomic_and_diagnostic_variation_is_bounded(monkeypatch):
+    from minecraft_mod_ai.host_rule_author import RuleAuthor
+    p = program()
+    accepted = p.value("literal", type="long", value=4)
+    p.effect("call", [accepted], symbol_ref="write")
+    before = (dict(p.values), list(p.ir), list(p.statements), set(p.active))
+    author = RuleAuthor(None, p)
+    calls = []
+    def ask(name, purpose, properties, **context):
+        assert name == "rule_effect_operation"
+        options = properties["operation"]["enum"]
+        if len(calls) < 3:
+            assert "call" in options
+            return {"operation": "call"}
+        assert "call" not in options
+        assert "call" in context["rejected_operations"]
+        return {"operation": "complete"}
+    def symbol(*args, **kwargs):
+        return "write", {"name": "writeState_phase"}
+    def operands(*args, **kwargs):
+        calls.append(len(calls))
+        p.value("literal", type="long", value=100 + len(calls))
+        raise ValueError("different failure " + str(len(calls)))
+    monkeypatch.setattr(author, "ask", ask)
+    monkeypatch.setattr(author, "symbol", symbol)
+    monkeypatch.setattr(author, "operands", operands)
+    assert "writeState_phase" in author.effects()
+    assert len(calls) == 3
+    assert (p.values, p.ir, p.statements, p.active) == before
+    assert p.effects == 1
+
+
+def test_missing_effect_producer_preserves_specific_recovery_error(monkeypatch):
+    from minecraft_mod_ai.host_rule_author import RuleAuthor
+    from minecraft_mod_ai.host_rule_provenance import RuleMissingRuntimeProducer
+    p = program()
+    author = RuleAuthor(None, p)
+    before = dict(p.values)
+    monkeypatch.setattr(author, "ask", lambda *a, **k: {"operation": "call"})
+    monkeypatch.setattr(author, "symbol", lambda *a, **k: ("write", {"name": "writeState_phase"}))
+    def operands(*args, **kwargs):
+        p.value("literal", type="long", value=17)
+        raise RuleMissingRuntimeProducer("boundary", [{"name": "actual_state", "reason": "missing"}])
+    monkeypatch.setattr(author, "operands", operands)
+    with pytest.raises(RuleMissingRuntimeProducer) as failure:
+        author.effects()
+    assert failure.value.missing[0]["name"] == "actual_state"
+    assert p.values == before
+    assert not p.statements and not p.effects

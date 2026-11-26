@@ -916,7 +916,11 @@ class RuleAuthor:
                 # value frontier. A new proven operand opens it again.
                 identity = (frontier, op, diagnostic)
                 repeated_failure[identity] = repeated_failure.get(identity, 0) + 1
-                if repeated_failure[identity] >= 2:
+                # Changing only the diagnostic cannot reset the budget of
+                # an unchanged value frontier.
+                action_key = (frontier, op)
+                repeated_failure[action_key] = repeated_failure.get(action_key, 0) + 1
+                if repeated_failure[identity] >= 2 or repeated_failure[action_key] >= 3:
                     rejected[op] = diagnostic
                     diagnostic = "RULE_VALUE_NONPROGRESS: " + diagnostic
             except BaseException:
@@ -928,19 +932,52 @@ class RuleAuthor:
             + (diagnostic or "no complete predicate selected")
         )
 
+    def _effect_checkpoint(self):
+        p = self.p
+        return (self._value_checkpoint(), len(p.statements),
+                [(set(active), scope) for active, scope in p.blocks],
+                p.scope, p.effects, set(p.written_states),
+                {name: set(types) for name, types in p.checker.locals.items()})
+
+    def _restore_effect_checkpoint(self, checkpoint):
+        values, statements, blocks, scope, effects, writes, locals_ = checkpoint
+        self._restore_value_checkpoint(values)
+        p = self.p
+        del p.statements[statements:]
+        p.blocks[:] = blocks
+        p.scope = scope
+        p.effects = effects
+        p.written_states.clear()
+        p.written_states.update(writes)
+        p.checker.locals.clear()
+        p.checker.locals.update(locals_)
+
     def effects(self):
         self.phase = "effects"
         diagnostic = ""
+        rejected_by_frontier = {}
+        attempts = {}
         for _step in range(96):
             options = ["call", "assign", "if", "foreach"]
             if self.p.blocks:
                 options.append("end")
             elif self.p.effects and set(self.p.behavior.get("state_writes", ())) <= self.p.written_states:
                 options.append("complete")
+            frontier = (tuple(sorted(self.p.active)), self.p.scope,
+                        tuple(scope for _, scope in self.p.blocks),
+                        self.p.effects, tuple(sorted(self.p.written_states)))
+            rejected = rejected_by_frontier.setdefault(frontier, {})
+            options = [op for op in options if op not in rejected]
+            if not options:
+                raise ValueError("RULE_EFFECTS_UNFINISHED: " + repr(rejected))
             action = self.ask("rule_effect_operation", str(self.p.behavior.get("effects", "")),
                 {"operation": {"type": "string", "enum": options}},
                 open_blocks=len(self.p.blocks), required_state_writes=self.p.behavior.get("state_writes", []),
-                written_states=sorted(self.p.written_states), last_diagnostic=diagnostic)["operation"]
+                written_states=sorted(self.p.written_states), last_diagnostic=diagnostic,
+                **({"rejected_operations": rejected} if rejected else {}))["operation"]
+            if action not in options:
+                raise ValueError("RULE_EFFECT_SELECTION_NOT_IN_CHECKED_FRONTIER")
+            checkpoint = self._effect_checkpoint()
             try:
                 if action == "complete":
                     return self.p.render()
@@ -962,5 +999,19 @@ class RuleAuthor:
                     self.p.end()
                 diagnostic = ""
             except ValueError as exc:
+                self._restore_effect_checkpoint(checkpoint)
+                from .host_rule_provenance import RuleMissingRuntimeProducer
+                if isinstance(exc, RuleMissingRuntimeProducer):
+                    raise
                 diagnostic = str(exc)
+                identity = (frontier, action, diagnostic)
+                key = (frontier, action)
+                attempts[identity] = attempts.get(identity, 0) + 1
+                attempts[key] = attempts.get(key, 0) + 1
+                if attempts[identity] >= 2 or attempts[key] >= 3:
+                    rejected[action] = diagnostic
+                    diagnostic = "RULE_EFFECT_NONPROGRESS: " + diagnostic
+            except BaseException:
+                self._restore_effect_checkpoint(checkpoint)
+                raise
         raise ValueError("RULE_EFFECTS_UNFINISHED: " + diagnostic)
