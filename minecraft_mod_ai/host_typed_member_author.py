@@ -418,9 +418,13 @@ class HostTypedMemberCompiler:
             intent += "\nPrevious source contract failure: " + json.dumps(frame["host_previous_source_failure"], ensure_ascii=False)
         last = None
         for expanded in (False, True):
-            symbols, key, prelude = self.scope(
-                original_messages, frame, owner=owner, declarations=declarations,
-                class_headers=class_headers, expanded=expanded)
+            try:
+                symbols, key, prelude = self.scope(
+                    original_messages, frame, owner=owner, declarations=declarations,
+                    class_headers=class_headers, expanded=expanded)
+            except ValueError as exc:
+                last = exc
+                break
             task = ConstructionTask(
                 task_id="host_member_" + _hash([self.path, key, data_name, frame])[:20],
                 requirement_ids=(str(record or "host_member_" + _hash(intent)[:20]),),

@@ -1,0 +1,100 @@
+"""Typed member bridge regression tests (no raw Java model output)."""
+from types import SimpleNamespace
+import pytest
+
+from minecraft_mod_ai.host_typed_member_author import HostTypedMemberCompiler, parsed_member_inventory
+from minecraft_mod_ai.typed_generic_flow import iterable_element_type, validate_receiver_arguments
+from minecraft_mod_ai.construction_operation_contracts import result_fits
+
+
+def cls(name, **kw):
+    return {"kind": "CLASS", "owner": name, "name": name.rsplit(".", 1)[-1],
+            "access": 1, "superclass": "java.lang.Object" if name != "java.lang.Object" else "",
+            "interfaces": [], **kw}
+
+
+def node(key, op, type_, refs=(), **attrs):
+    return {"node_id": key, "op": op, "typed_result": type_, "input_refs": list(refs),
+            "attributes": attrs}
+
+
+def test_member_compiler_renders_typed_graph_without_raw_java(monkeypatch):
+    from minecraft_mod_ai import construction_author
+    calls = []
+    def choose_graph(router, task, context):
+        calls.append(task.owner_symbol)
+        nodes = [node("value", "literal", "int", value=7)]
+        context["completion_validator"](nodes)
+        return nodes
+    monkeypatch.setattr(construction_author, "author_task_operations", choose_graph)
+    class Router:
+        def generate_java_source(self, *args, **kwargs):
+            pytest.fail("raw Java must not be requested")
+    compiler = HostTypedMemberCompiler({"java.lang.Object": cls("java.lang.Object")},
+        outer_owner="example.Host", target_path="src/main/java/example/Host.java")
+    source = compiler.author(Router(), [], data_name="field",
+        frame={"kind": "field", "prefix": "private static final int COUNT = ", "suffix": ";"},
+        owner="Host", purpose="Supply the checked integer value")
+    assert source == "private static final int COUNT = 7;"
+    assert len(calls) == 1
+
+
+def test_repair_inventory_comes_from_parsed_source():
+    rows, headers = parsed_member_inventory(
+        "package example; public class Host { private static class Storage { "
+        "private static int value = 1; public static int read() { return value; } } }")
+    assert set(headers) == {"Host", "Storage"}
+    assert {(r["owner"], r["name"]) for r in rows} == {("Storage", "read"), ("Storage", "value")}
+
+
+def graph_fixture():
+    symbols = {
+        "java.lang.Object": cls("java.lang.Object"),
+        "java.lang.String": cls("java.lang.String"),
+        "java.lang.Integer": cls("java.lang.Integer"),
+        "java.lang.Iterable": cls("java.lang.Iterable", type_parameters=["T"]),
+        "java.util.Collection": cls("java.util.Collection", interfaces=["java.lang.Iterable"],
+            generic_interfaces=["java.lang.Iterable<E>"], type_parameters=["E"]),
+        "java.util.List": cls("java.util.List", interfaces=["java.util.Collection"],
+            generic_interfaces=["java.util.Collection<E>"], type_parameters=["E"]),
+        "java.util.Map": cls("java.util.Map", type_parameters=["K", "V"]),
+    }
+    nodes = [
+        node("items", "parameter", "java.util.List", name="items"),
+        node("mapping", "parameter", "java.util.Map", name="mapping"),
+        node("key", "literal", "java.lang.String", value="key"),
+        node("wrong", "literal", "java.lang.String", value="wrong"),
+        node("right", "parameter", "java.lang.Integer", name="right"),
+    ]
+    declaration = {"parameters": [
+        {"name": "items", "type": "java.util.List", "generic_type": "java.util.List<java.lang.String>"},
+        {"name": "mapping", "type": "java.util.Map", "generic_type": "java.util.Map<java.lang.String, java.lang.Integer>"},
+        {"name": "right", "type": "java.lang.Integer"},
+    ]}
+    return SimpleNamespace(symbols=symbols, known_types=set(symbols),
+        nodes={v["node_id"]: v for v in nodes}, types={v["node_id"]: v["typed_result"] for v in nodes},
+        declaration=declaration, assignable=lambda a, b: a == b or b == "java.lang.Object")
+
+
+def test_iterable_type_follows_inspected_generic_inheritance():
+    g = graph_fixture()
+    assert iterable_element_type(g, "items") == "java.lang.String"
+    g.declaration["parameters"][0].pop("generic_type")
+    assert iterable_element_type(g, "items") == "java.lang.Object"
+
+
+def test_map_receiver_rejects_mismatched_generic_value():
+    g = graph_fixture()
+    method = {"owner": "java.util.Map", "static": False, "generic_parameters": ["K", "V"]}
+    validate_receiver_arguments(g, {"input_refs": ["mapping", "key", "right"]}, method)
+    with pytest.raises(ValueError, match="CONSTRUCTION_GENERIC_ARGUMENT_TYPE"):
+        validate_receiver_arguments(g, {"input_refs": ["mapping", "key", "wrong"]}, method)
+
+
+def test_iterable_retrieval_still_checks_array_element_type():
+    index = SimpleNamespace(assignable=lambda a,b: a == b or (a,b) == ("java.util.List", "java.lang.Iterable"))
+    contract = [{"mode": "expression", "required_shape": "iterable", "expected_element_type": "java.lang.String"}]
+    assert result_fits("java.util.List", contract, index)
+    assert result_fits("java.lang.String[]", contract, index)
+    assert not result_fits("java.lang.Integer[]", contract, index)
+    assert not result_fits("java.lang.String", contract, index)
