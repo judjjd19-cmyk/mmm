@@ -1308,7 +1308,7 @@ def test_population_failure_preserves_exact_reader_for_checked_typed_body(monkey
         assert calls == [("type_index",)]
 
 
-@pytest.mark.parametrize("shape", ["list", "map", "map_list", "unresolved"])
+@pytest.mark.parametrize("shape", ["list", "map", "map_list", "scalar", "unresolved"])
 def test_missing_registry_values_can_open_checked_runtime_collection_producer(monkeypatch, shape):
     from minecraft_mod_ai import source_producer_abi as abi
     import minecraft_mod_ai.runtime_registry_projection as projection
@@ -1347,4 +1347,36 @@ def test_missing_registry_values_can_open_checked_runtime_collection_producer(mo
     assert plan["consumer_atomic_ref"] == consumer["atomic_ref"]
     assert plan["population_authoring_work"]["runtime_verified"] is False
     assert not {"registered_population", "registered_writes", "mixed_entries", "mixed_writes"} & plan.keys()
-    assert len(calls) == (2 if shape == "list" else 3)
+    assert len(calls) == (2 if shape in {"list", "scalar"} else 3)
+
+
+def test_immutable_scalar_output_requires_a_real_single_writer():
+    from minecraft_mod_ai.source_producer_abi import verify_materialized_storage
+    from minecraft_mod_ai.java_region_parser import _parse, _name
+    plan = compile_storage(ATOM, "scalar", storage_types([]), [2])
+    field, reader = plan["field"], plan["reader"]
+    assert plan["java_type"] == "java.lang.Integer"
+    assert storage_field(plan)["final"] is False
+    assert reader_expression(plan) == "java.util.Objects.requireNonNull(" + field + ")"
+    verify_storage_write(field + " = 7;", plan, "Owner")
+    for invalid in [
+        "int " + field + " = 7;",
+        "if (false) " + field + " = 7;",
+        field + " = null;",
+        field + " = 1; " + field + " = 2;",
+        field + " = " + field + ";",
+        field + " = 2; int other = " + field + ";",
+    ]:
+        with pytest.raises(ValueError):
+            verify_storage_write(invalid, plan, "Owner")
+    source = ("class Owner { private static java.lang.Integer " + field + " = null;"
+        + "private static void " + plan["method"] + "() { " + field + " = 7; }"
+        + "public static java.lang.Integer " + reader + "() { return "
+        + reader_expression(plan) + "; } }")
+    raw, root = _parse(source)
+    nested = root.named_children[0]
+    producer = next(row for row in nested.child_by_field_name("body").named_children
+                    if row.type == "method_declaration" and _name(row, raw) == plan["method"])
+    assert verify_materialized_storage(raw, nested, ATOM, producer) == plan
+    with pytest.raises(ValueError, match="SCALAR_TYPE_UNSUPPORTED"):
+        compile_storage(ATOM, "scalar", ("example.Mutable",), [0])

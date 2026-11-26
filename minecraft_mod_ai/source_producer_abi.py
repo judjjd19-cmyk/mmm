@@ -24,7 +24,7 @@ _STORAGE = {
 }
 _NESTED = {"map_list": "list", "map_set": "set"}
 _EFFECT_MODES = frozenset({"native_operation", "authored_operation"})
-_MODES = ("native_operation", "authored_operation", *_STORAGE, *_NESTED, "source_required")
+_MODES = ("native_operation", "authored_operation", *_STORAGE, *_NESTED, "scalar", "source_required")
 _IDENTIFIER = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*")
 _FQCN = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)+")
 _FIELD_PREFIX = "__mmmSourceSlot"
@@ -52,9 +52,12 @@ def storage_identity(atom):
 
 def compile_storage(atom, mode, types, type_indices):
     """Compile a semantic slot selection into immutable field/getter ABI."""
-    if mode not in _STORAGE and mode not in _NESTED:
+    if mode == "scalar":
+        interface, implementation, arity = None, None, 1
+    elif mode in _STORAGE or mode in _NESTED:
+        interface, implementation, arity = _STORAGE["map" if mode in _NESTED else mode]
+    else:
         raise ValueError("SOURCE_STORAGE_KIND_INVALID")
-    interface, implementation, arity = _STORAGE["map" if mode in _NESTED else mode]
     if (not isinstance(type_indices, (list, tuple)) or len(type_indices) != arity
             or any(type(i) is not int or not 0 <= i < len(types)
                    for i in type_indices)):
@@ -64,6 +67,14 @@ def compile_storage(atom, mode, types, type_indices):
            or t == "java.lang.Object" for t in selected):
         raise ValueError("SOURCE_STORAGE_UNBOUND_TYPE")
     field, reader = storage_identity(atom)
+    if mode == "scalar":
+        # No fabricated default or mutable custom object. The exact boxed
+        # immutable scalar has to be written by its producer before reading.
+        if selected[0] not in _VALUE_TYPES:
+            raise ValueError("SOURCE_STORAGE_SCALAR_TYPE_UNSUPPORTED")
+        return {"atomic_ref": atom["atomic_ref"], "method": atom["method"],
+                "field": field, "reader": reader, "kind": mode, "types": selected,
+                "java_type": selected[0], "initializer": "null"}
     rendered = list(selected)
     if mode in _NESTED:
         rendered[1] = _STORAGE[_NESTED[mode]][0] + "<" + rendered[1] + ">"
@@ -78,7 +89,7 @@ def compile_storage(atom, mode, types, type_indices):
 
 def storage_field(plan):
     return {"name": plan["field"], "type": plan["java_type"],
-            "visibility": "private", "static": True, "final": True,
+            "visibility": "private", "static": True, "final": plan["kind"] != "scalar",
             "host_storage_plan": plan}
 
 
@@ -92,6 +103,8 @@ def storage_reader(plan):
 def reader_expression(plan):
     # Copy the container so the consumer cannot silently mutate the producer.
     # The source type remains exactly the type chosen from the real catalogue.
+    if plan["kind"] == "scalar":
+        return "java.util.Objects.requireNonNull(" + plan["field"] + ")"
     if plan["kind"] in _NESTED:
         inner = _NESTED[plan["kind"]]
         implementation = _STORAGE[inner][1]
@@ -603,6 +616,8 @@ def plan_source_dependency_graph(router, atoms, prerequisites, *, symbols=None, 
             modes.append("authored_operation")
         if candidates:
             modes.extend((*_STORAGE, *_NESTED))
+            if can_author:
+                modes.append("scalar")
         context = _compact_registered_context({
             "same_requirement_obligations": candidates,
             "available_types": list(enumerate(storage_types(fields))),
@@ -753,7 +768,7 @@ def source_dependency_order(atoms, graph):
             previous_effect = ref
             continue
         requirement = by_ref[ref]["record"].get("source_requirement_id")
-        if (mode not in _STORAGE and mode not in _NESTED and mode != "source_required"
+        if (mode not in _STORAGE and mode not in _NESTED and mode not in {"source_required", "scalar"}
                 or target not in by_ref or target == ref or not requirement
                 or by_ref[target]["record"].get("source_requirement_id") != requirement
                 or graph[target].get("mode") not in _EFFECT_MODES):
@@ -906,7 +921,7 @@ def plan_source_producer(router, unit, prerequisites, *, symbols=None, recovery=
             raise SourceDependencyFailure("SOURCE_PRODUCER_ABI_UNRESOLVED",
                                           atomic_ref=atom["atomic_ref"])
         mode = route["mode"] if route is not None else choose(atom, "mode", {"mode": {"type": "string",
-                      "enum": [mode for mode in _MODES if mode != "authored_operation"]}}, {
+                      "enum": [mode for mode in _MODES if mode not in {"authored_operation", "scalar"}]}}, {
                           "storage_shapes": {**{k: v[0] for k, v in _STORAGE.items()},
                               **{k: "java.util.Map<K," + _STORAGE[v][0] + "<V>>"
                                  for k, v in _NESTED.items()}},
@@ -950,27 +965,36 @@ def plan_source_producer(router, unit, prerequisites, *, symbols=None, recovery=
             # operands. Decide the output ABI independently of population.
             # Never force a collection onto a scalar/unknown obligation.
             mode = choose(atom, "checked_output_shape", {"shape": {
-                "type": "string", "enum": ["unresolved", *_STORAGE, *_NESTED],
+                "type": "string", "enum": ["unresolved", *_STORAGE, *_NESTED, "scalar"],
             }}, {"source_work": "author_real_typed_producer_body",
-                 "output_contract": "Choose a collection shape only when the original obligation and exact consumer require it. The producer body must create actual data from verified inputs; a selected shape is not a populated result.",
+                 "output_contract": "Choose a collection or immutable scalar shape only when the original obligation and exact consumer require it. The producer body must create actual data from verified inputs; a selected shape is not a populated result.",
                  "available_types": list(enumerate(types)),
                  **catalogue})["shape"]
             if mode == "unresolved":
                 raise SourceDependencyFailure("SOURCE_PRODUCER_ABI_UNRESOLVED",
-                    atomic_ref=atom["atomic_ref"], detail="No checked collection ABI represents the original output")
+                    atomic_ref=atom["atomic_ref"], detail="No checked output ABI represents the original obligation")
             needs_typed_population = True
         if mode in _EFFECT_MODES:
             continue
-        count = _STORAGE["map" if mode in _NESTED else mode][2]
+        if mode == "scalar":
+            if not can_author or route is None:
+                raise SourceDependencyFailure("SOURCE_PRODUCER_ABI_UNRESOLVED",
+                                              atomic_ref=atom["atomic_ref"])
+            needs_typed_population = True
+            selected_types = _VALUE_TYPES
+            count = 1
+        else:
+            selected_types = types
+            count = _STORAGE["map" if mode in _NESTED else mode][2]
         selected = []
         for index in range(count):
             selected.append(choose(atom, "type_" + str(index), {
-                "type_index": {"type": "integer", "enum": list(range(len(types)))},
+                "type_index": {"type": "integer", "enum": list(range(len(selected_types)))},
             }, {"storage_kind": mode, "type_slot": index,
                 "selected_type_indices": selected,
-                "available_types": list(enumerate(types)),
+                "available_types": list(enumerate(selected_types)),
                 **catalogue})["type_index"])
-        plan = compile_storage(atom, mode, types, selected)
+        plan = compile_storage(atom, mode, selected_types, selected)
         if route is not None:
             target = route.get("consumer_atomic_ref")
             if (target not in by_ref or by_ref[target] <= by_ref[atom["atomic_ref"]]
@@ -1179,6 +1203,8 @@ def verify_storage_write(body, plan, owner):
     field = plan["field"]
     if not _IDENTIFIER.fullmatch(field) or not _IDENTIFIER.fullmatch(owner):
         raise ValueError("SOURCE_STORAGE_OWNER_INVALID")
+    if plan["kind"] == "scalar":
+        return _verify_scalar_write(body, plan, owner)
     methods = {
         "list": {"add": (1, 2), "addAll": (1, 2)},
         "set": {"add": (1,), "addAll": (1,)},
@@ -1317,6 +1343,47 @@ def verify_storage_write(body, plan, owner):
     raise ValueError("SOURCE_STORAGE_OUTPUT_NOT_WRITTEN: " + field)
 
 
+def _verify_scalar_write(body, plan, owner):
+    """Prove exactly one direct assignment to an immutable owned scalar.
+
+    Never accept a local variable, another producer's field, a self-read,
+    an update in a lambda/conditional, a compound assignment or a null
+    literal. The host reader fails if the value is absent at runtime.
+    """
+    from .java_region_parser import _parse, _text
+    field = plan["field"]
+    raw, tree = _parse("class MmmScalar { void f() {\n" + body + "\n} }")
+    root = tree.named_children[0].child_by_field_name("body").named_children[0].child_by_field_name("body")
+    writes = []
+    for statement in root.named_children:
+        if statement.type in {"return_statement", "throw_statement"}:
+            break
+        if statement.type != "expression_statement" or not statement.named_children:
+            continue
+        expr = statement.named_children[0]
+        if expr.type != "assignment_expression":
+            continue
+        left = expr.child_by_field_name("left")
+        right = expr.child_by_field_name("right")
+        operator = expr.child_by_field_name("operator")
+        if (left is not None and _without_space(_text(raw, left)) in {field, owner + "." + field}
+                and right is not None and right.type != "null_literal"
+                and operator is not None and _text(raw, operator) == "="):
+            writes.append(left)
+    if len(writes) != 1:
+        raise ValueError("SOURCE_STORAGE_OUTPUT_NOT_WRITTEN: " + field)
+    # All occurrences of the reserved slot must be the single admitted LHS.
+    # This rejects a shadowed local, a branch-only secondary write, and
+    # reading the previous (possibly uninitialized) value as new production.
+    stack = [root]
+    while stack:
+        node = stack.pop()
+        if node.type == "identifier" and _text(raw, node) == field:
+            if node != writes[0] and node.parent != writes[0]:
+                raise ValueError("SOURCE_STORAGE_SCALAR_FOREIGN_ACCESS: " + field)
+        stack.extend(node.named_children)
+
+
 def _without_space(text):
     return "".join(text.split())
 
@@ -1360,13 +1427,16 @@ def verify_materialized_storage(raw, nested, atom, producer_node):
     elif match is not None:
         mode = {value[0]: key for key, value in _STORAGE.items()}[match[1]]
         kinds = tuple(match[2].split(","))
+    elif normalized in _VALUE_TYPES:
+        mode, kinds = "scalar", (normalized,)
     else:
         raise ValueError("SOURCE_STORAGE_OUTPUT_TYPE_INVALID: " + field)
     plan = compile_storage(atom, mode, kinds, tuple(range(len(kinds))))
     modifiers = next((c for c in declared.named_children if c.type == "modifiers"), None)
     flags = set(_text(raw, modifiers).split()) if modifiers is not None else set()
     value = variable.child_by_field_name("value")
-    if (not {"private", "static", "final"} <= flags or value is None
+    required_flags = {"private", "static"} if mode == "scalar" else {"private", "static", "final"}
+    if (not required_flags <= flags or (mode == "scalar" and "final" in flags) or value is None
             or _without_space(_text(raw, value)) != _without_space(plan["initializer"])):
         raise ValueError("SOURCE_STORAGE_OUTPUT_INITIALIZER_DRIFT: " + field)
     getter_flags = next((c for c in getter.named_children if c.type == "modifiers"), None)

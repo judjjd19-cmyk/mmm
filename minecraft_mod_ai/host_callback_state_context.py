@@ -58,7 +58,7 @@ def _identity(api, inputs, scope):
     types = _PLAYERS if scope in {"player", "team"} else _LEVELS
     direct = _receivers(api, inputs, types)
     sources = [(kind, name) for kind, name in inputs if kind in _SOURCES]
-    if (scope in {"player", "team"} and len(direct) > 1) or (not direct and len(sources) > 1):
+    if len(direct) > 1 or (not direct and len(sources) > 1):
         return None
     if len(direct) == 1:
         kind, receiver = direct[0]

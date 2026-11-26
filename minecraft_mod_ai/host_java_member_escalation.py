@@ -171,7 +171,7 @@ def validate_complete_source_member(raw: Any, frame: Mapping[str, Any],
     if require_effect and frame.get("host_source_sync_callback"):
         from .source_sync_callback import validate_sync_callback_body
         validate_sync_callback_body(body, frame)
-    elif require_effect and not _executable_effect(
+    elif require_effect and (frame.get("host_source_storage") or {}).get("kind") != "scalar" and not _executable_effect(
             body, source_connection=bool(frame.get("host_single_source_record")),
             owned_method_effect=frame_source_owner_effect(frame)):
         raise ValueError("JAVA_MEMBER_RECOVERY_EFFECT_REQUIRED")
