@@ -804,6 +804,9 @@ def plan_source_producer(router, unit, prerequisites, *, symbols=None, recovery=
         raise ValueError("SOURCE_STORAGE_TYPE_CATALOGUE_REQUIRES_DECOMPOSITION")
     plans = []
     methods = {}
+    can_author = any(isinstance(row, Mapping) and row.get("kind") == "CLASS"
+                     and row.get("provenance") != "construction_plan"
+                     for row in (symbols or {}).values())
     # Record order is host-owned. The complete same-requirement work graph,
     # not only an isolated clause, determines which output has a consumer.
     atoms = producer["atoms"]
@@ -910,21 +913,52 @@ def plan_source_producer(router, unit, prerequisites, *, symbols=None, recovery=
                           "available_types": list(enumerate(types)),
                           **catalogue,
                       })["mode"]
+        needs_typed_population = False
         if mode == "source_required":
-            recovered = recover_materialized_source(atom, fields, choose,
-                                                    recovery=recovery_for(atom))
-            if recovered is None:
+            target = route.get("consumer_atomic_ref") if route is not None else None
+            if route is not None and (
+                    target not in by_ref or by_ref[target] <= by_ref[atom["atomic_ref"]]
+                    or not same_requirement(atom, atom_by_ref[target])
+                    or dependency_graph.get(target, {}).get("mode") not in _EFFECT_MODES):
+                raise ValueError("SOURCE_PRODUCER_CONSUMER_ROUTE_INVALID")
+            previous = recovery_for(atom)
+            prior_codes = {row["code"] for row in (
+                [*previous.get("previous_failures", ()), previous] if previous else [])}
+            # After a registered-source failure use a different backend,
+            # not another selection of registered values which do not exist.
+            recovered = None
+            if not (can_author and target and prior_codes & {
+                    "SOURCE_PRODUCER_ABI_UNRESOLVED", "SOURCE_STORAGE_POPULATION_UNRESOLVED"}):
+                try:
+                    recovered = recover_materialized_source(atom, fields, choose,
+                                                            recovery=previous)
+                except SourceDependencyFailure as failure:
+                    if (not can_author or not target
+                            or failure.atomic_ref != atom["atomic_ref"]
+                            or failure.code != "SOURCE_STORAGE_POPULATION_UNRESOLVED"):
+                        raise
+            if recovered is not None:
+                if target is not None:
+                    recovered["consumer_atomic_ref"] = target
+                plans.append(recovered)
+                methods[atom["method"]] = recovered
+                continue
+            if not can_author or target is None:
                 raise SourceDependencyFailure("SOURCE_PRODUCER_ABI_UNRESOLVED", atomic_ref=atom["atomic_ref"])
-            if route is not None:
-                target = route.get("consumer_atomic_ref")
-                if (target not in by_ref or by_ref[target] <= by_ref[atom["atomic_ref"]]
-                        or not same_requirement(atom, atom_by_ref[target])
-                        or dependency_graph.get(target, {}).get("mode") not in _EFFECT_MODES):
-                    raise ValueError("SOURCE_PRODUCER_CONSUMER_ROUTE_INVALID")
-                recovered["consumer_atomic_ref"] = target
-            plans.append(recovered)
-            methods[atom["method"]] = recovered
-            continue
+            # A data-producing operation may be implemented from the live
+            # API or checked owner-local helpers even with no registered
+            # operands. Decide the output ABI independently of population.
+            # Never force a collection onto a scalar/unknown obligation.
+            mode = choose(atom, "checked_output_shape", {"shape": {
+                "type": "string", "enum": ["unresolved", *_STORAGE, *_NESTED],
+            }}, {"source_work": "author_real_typed_producer_body",
+                 "output_contract": "Choose a collection shape only when the original obligation and exact consumer require it. The producer body must create actual data from verified inputs; a selected shape is not a populated result.",
+                 "available_types": list(enumerate(types)),
+                 **catalogue})["shape"]
+            if mode == "unresolved":
+                raise SourceDependencyFailure("SOURCE_PRODUCER_ABI_UNRESOLVED",
+                    atomic_ref=atom["atomic_ref"], detail="No checked collection ABI represents the original output")
+            needs_typed_population = True
         if mode in _EFFECT_MODES:
             continue
         count = _STORAGE["map" if mode in _NESTED else mode][2]
@@ -949,11 +983,8 @@ def plan_source_producer(router, unit, prerequisites, *, symbols=None, recovery=
         # reason to invent entries, discard the reader, or abort this graph.
         # This route is allowed only in actual host graph production with an
         # inspected target inventory. Isolated/legacy callers still fail closed.
-        can_author_population = (route is not None and
-            bool(plan.get("consumer_atomic_ref")) and
-            any(isinstance(row, Mapping) and row.get("kind") == "CLASS"
-                and row.get("provenance") != "construction_plan"
-                for row in (symbols or {}).values()))
+        can_author_population = (can_author and route is not None and
+            bool(plan.get("consumer_atomic_ref")))
         typed_plan = {**plan}
 
         def checked_population_work(failure):
@@ -974,9 +1005,9 @@ def plan_source_producer(router, unit, prerequisites, *, symbols=None, recovery=
             }}
 
         previous = recovery_for(atom)
-        if can_author_population and previous and any(
+        if needs_typed_population or (can_author_population and previous and any(
                 row.get("code") == "SOURCE_STORAGE_POPULATION_UNRESOLVED"
-                for row in [*previous.get("previous_failures", ()), previous]):
+                for row in [*previous.get("previous_failures", ()), previous])):
             plan = checked_population_work(SourceDependencyFailure(
                 "SOURCE_STORAGE_POPULATION_UNRESOLVED", atomic_ref=atom["atomic_ref"]))
         else:
