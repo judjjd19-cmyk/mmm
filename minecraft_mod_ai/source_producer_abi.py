@@ -1320,44 +1320,90 @@ def verify_storage_write(body, plan, owner):
                         raise ValueError("SOURCE_STORAGE_DESTRUCTIVE_WRITE_UNPROVEN: " + field)
         nodes.extend(node.named_children)
 
-    # Conservative effect proof: a direct reachable write is enough for
-    # structural admission. A branch-only write needs a real control-flow
-    # backend and must not be certified by searching arbitrary descendants.
-    for statement in root.named_children:
-        if statement.type in {"return_statement", "throw_statement"}:
-            break
-        if statement.type != "expression_statement":
+    # Traverse reachable statement paths, not arbitrary descendants.
+    # A live collection may legitimately be empty; this proves a reachable
+    # population operation, not that the input has entries at runtime.
+    def reachable_calls(node):
+        if node is None:
+            return [], True
+        kind = node.type
+        if kind in {"return_statement", "throw_statement", "break_statement", "continue_statement"}:
+            return [], False
+        if kind == "block":
+            calls = []
+            for statement in node.named_children:
+                found, live = reachable_calls(statement)
+                calls.extend(found)
+                if not live:
+                    return calls, False
+            return calls, True
+        if kind == "if_statement":
+            condition = node.child_by_field_name("condition")
+            literal = _without_space(_text(raw, condition)).strip("()") if condition is not None else ""
+            # Only literal branches are statically certain. Both other
+            # branches need their own reachable path analysis.
+            if literal == "true":
+                return reachable_calls(node.child_by_field_name("consequence"))
+            if literal == "false":
+                return reachable_calls(node.child_by_field_name("alternative"))
+            yes, yes_live = reachable_calls(node.child_by_field_name("consequence"))
+            no, no_live = reachable_calls(node.child_by_field_name("alternative"))
+            return yes + no, yes_live or no_live
+        if kind == "enhanced_for_statement":
+            value = node.child_by_field_name("value")
+            if value is None or empty_collection(value):
+                return [], True
+            calls, _ = reachable_calls(node.child_by_field_name("body"))
+            return calls, True
+        if kind in {"for_statement", "while_statement", "do_statement"}:
+            condition = node.child_by_field_name("condition")
+            literal = _without_space(_text(raw, condition)).strip("()") if condition is not None else ""
+            if kind != "do_statement" and literal == "false":
+                return [], True
+            calls, live = reachable_calls(node.child_by_field_name("body"))
+            # Do not claim a later write reachable after a statically
+            # infinite loop; the separate compiler still checks Java flow.
+            if literal == "true" or (kind == "for_statement" and condition is None):
+                return calls, False
+            return calls, live if kind == "do_statement" else True
+        if kind == "expression_statement":
+            return [child for child in node.named_children if child.type == "method_invocation"], True
+        return [], True
+
+    if tree.has_error:
+        raise ValueError("SOURCE_STORAGE_BODY_SYNTAX_INVALID")
+    calls, _ = reachable_calls(root)
+    for call in calls:
+        # The same exact owner, arity and escape checks apply in loops.
+        if call.type != "method_invocation":
             continue
-        for call in statement.named_children:
-            if call.type != "method_invocation":
+        receiver = call.child_by_field_name("object")
+        name = call.child_by_field_name("name")
+        arguments = call.child_by_field_name("arguments")
+        if (plan["kind"] in _NESTED and receiver is not None
+                and receiver.type == "method_invocation" and name is not None
+                and _text(raw, name) == "add" and arguments is not None
+                and len(arguments.named_children) == 1):
+            base = receiver.child_by_field_name("object")
+            called = receiver.child_by_field_name("name")
+            args = receiver.child_by_field_name("arguments")
+            if (base is not None and _text(raw, base) in {field, owner + "." + field}
+                    and called is not None and _text(raw, called) == "computeIfAbsent"
+                    and args is not None and len(args.named_children) == 2):
+                factory = args.named_children[1]
+                implementation = _STORAGE[_NESTED[plan["kind"]]][1]
+                if (factory.type == "lambda_expression"
+                        and re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$]*->new"
+                                         + re.escape(implementation) + r"<>\(\)",
+                                         _without_space(_text(raw, factory)))):
+                    return
+        if (receiver is not None and name is not None and arguments is not None
+                and _text(raw, receiver) in {field, owner + "." + field}
+                and len(arguments.named_children) in methods.get(_text(raw, name), ())):
+            called = _text(raw, name)
+            if called in {"addAll", "putAll"} and empty_collection(arguments.named_children[-1]):
                 continue
-            receiver = call.child_by_field_name("object")
-            name = call.child_by_field_name("name")
-            arguments = call.child_by_field_name("arguments")
-            if (plan["kind"] in _NESTED and receiver is not None
-                    and receiver.type == "method_invocation" and name is not None
-                    and _text(raw, name) == "add" and arguments is not None
-                    and len(arguments.named_children) == 1):
-                base = receiver.child_by_field_name("object")
-                called = receiver.child_by_field_name("name")
-                args = receiver.child_by_field_name("arguments")
-                if (base is not None and _text(raw, base) in {field, owner + "." + field}
-                        and called is not None and _text(raw, called) == "computeIfAbsent"
-                        and args is not None and len(args.named_children) == 2):
-                    factory = args.named_children[1]
-                    implementation = _STORAGE[_NESTED[plan["kind"]]][1]
-                    if (factory.type == "lambda_expression"
-                            and re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$]*->new"
-                                             + re.escape(implementation) + r"<>\(\)",
-                                             _without_space(_text(raw, factory)))):
-                        return
-            if (receiver is not None and name is not None and arguments is not None
-                    and _text(raw, receiver) in {field, owner + "." + field}
-                    and len(arguments.named_children) in methods.get(_text(raw, name), ())):
-                called = _text(raw, name)
-                if called in {"addAll", "putAll"} and empty_collection(arguments.named_children[-1]):
-                    continue
-                return
+            return
     raise ValueError("SOURCE_STORAGE_OUTPUT_NOT_WRITTEN: " + field)
 
 

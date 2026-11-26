@@ -36,16 +36,19 @@ def _scoped_sync_read(name, member, scope, identity, *, membership=None):
         "final var " + key_local + " = " + local + "." + getter + ";",
         "if (" + key_local + " == null || " + key_local + ".toString().isBlank()) return;",
     ]
+    scope_identity = key_local
     if scope == "custom_team":
         if membership is None:
             raise ValueError("SOURCE_SYNC_CUSTOM_TEAM_MEMBERSHIP_ABI_REQUIRED")
         membership_local = "__mmmSyncMembership" + suffix
+        scope_identity = membership_local
         guard.extend([
             "final var " + membership_local + " = " + membership["owner"] + "." + membership["name"] + "(" + context + ");",
             "if (" + membership_local + " == null || " + membership_local + ".isBlank()) return;",
         ])
     return {"expression": member["owner"] + "." + member["name"] + "(" + context + ")",
-            "java_type": member["return_type"], "scope": scope, "guard": guard}
+            "java_type": member["return_type"], "scope": scope, "guard": guard,
+            **({"scope_identity": scope_identity} if scope in {"team", "custom_team"} else {})}
 
 
 def plan_sync_callback(router, atom, candidates, *, state_contracts=(), symbols=None,
@@ -102,6 +105,11 @@ def plan_sync_callback(router, atom, candidates, *, state_contracts=(), symbols=
     if change is not None:
         if owners.get(change["state_name"]) != change["scope"]:
             raise SourceDependencyFailure("SOURCE_SYNC_CHANGE_STATE_OWNER_UNMATERIALIZED",
+                                          atomic_ref=atom["atomic_ref"])
+        if change["scope"] in {"team", "custom_team"} and record["recipients"] != ["owner"]:
+            # A per-member observer cannot implement a team broadcast
+            # without duplicating deliveries. Preserve that distinct duty.
+            raise SourceDependencyFailure("SOURCE_SYNC_TEAM_CHANGE_RECIPIENT_ABI_REQUIRED",
                                           atomic_ref=atom["atomic_ref"])
         event, callback_event, adapter = select_change_event(change, offered, api)
         if callback_state_owner_conflicts(callback_event, behavior, owners, api):

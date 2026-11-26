@@ -141,3 +141,31 @@ class State {
                    check=True, capture_output=True, text=True, timeout=60)
     subprocess.run(["java", "-cp", str(tmp_path), "Owner"],
                    check=True, capture_output=True, text=True, timeout=30)
+
+
+def test_team_observer_keys_baseline_by_actual_membership_and_recipient():
+    from minecraft_mod_ai.source_sync_callback import _scoped_sync_read
+    from minecraft_mod_ai.java_region_parser import _parse
+    class API:
+        def _member_options(self, name):
+            if name == EVENT["parameters"][0]:
+                return [("a", {"kind": "METHOD", "name": "getPlayerList", "parameters": [],
+                              "return_type": "net.minecraft.server.players.PlayerList"})]
+            return [("b", {"kind": "METHOD", "name": "getPlayers", "parameters": [],
+                          "return_type": "java.util.List", "generic_return_type": "java.util.List<" + PLAYER + ">"})]
+    for scope in ("team", "custom_team"):
+        change = {"scope": scope, "state_name": "current_phase"}
+        event, callback, adapter = select_change_event(change, [EVENT], API())
+        member = {"owner": "State", "name": "readState_current_phase", "return_type": "java.lang.String"}
+        membership = {"owner": "State", "name": "readState_custom_team_id"}
+        identity = ("serverPlayer.getTeam()", "getName()") if scope == "team" else ("serverPlayer", "getUUID()")
+        bound = _scoped_sync_read("current_phase", member, scope, identity, membership=membership)
+        plan = {"event": event, "callback_event": callback, "observation_adapter": adapter,
+                "method": "syncSourcePartX", "change_observation": change,
+                "bound_state_reads": {"current_phase": bound}}
+        java = sync_registration("Owner", plan)
+        assert "__mmmSyncSeenX.remove(serverPlayer); continue;" in java
+        assert "java.util.Arrays.asList(" + bound["scope_identity"] in java
+        assert "Owner.syncSourcePartX(serverPlayer)" in java
+        raw, root = _parse("class Owner { void f() { " + java + " } }")
+        assert not root.has_error

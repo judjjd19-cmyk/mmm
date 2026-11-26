@@ -64,14 +64,14 @@ def select_change_event(change, candidates, api):
         mode = "server_state"
     elif scope in {"world", "dimension"}:
         mode = "world_state"
-    elif scope == "player":
+    elif scope in {"player", "team", "custom_team"}:
         mode = "server_state"
     else:
         raise ValueError("SOURCE_SYNC_CHANGE_SCOPE_UNSUPPORTED: " + str(scope))
     event = ticks.get(mode)
     if event is None:
         raise ValueError("SOURCE_SYNC_CHANGE_OBSERVER_ABI_REQUIRED: " + mode)
-    if scope != "player":
+    if scope not in {"player", "team", "custom_team"}:
         return event, event, None
     server = event["parameters"][0]
     list_types = ("net.minecraft.server.players.PlayerList",
@@ -132,7 +132,19 @@ def change_registration(owner, plan):
     expr = member["expression"]
     # All readers and callback arguments come from the same actual owner.
     guards = " ".join(member.get("guard", ()))
-    if adapter:
+    team_scoped = change["scope"] in {"team", "custom_team"}
+    if team_scoped:
+        identity = member.get("scope_identity")
+        if (not adapter or not isinstance(identity, str)
+                or not re.fullmatch(r"__mmmSync(?:Identity|Membership)[a-f0-9]{20}", identity)
+                or not guards):
+            raise ValueError("SOURCE_SYNC_CHANGE_MEMBERSHIP_IDENTITY_REQUIRED")
+        # A player changing membership must not inherit the previous
+        # group's baseline. Losing membership removes the old observation.
+        # This is per-recipient observation, not a team broadcast.
+        guards = guards.replace("return;", "{ " + field + ".remove(" + arg + "); continue; }")
+        expr = "java.util.Arrays.asList(" + identity + ", " + expr + ")"
+    elif adapter:
         guards = guards.replace("return;", "continue;")
     body = (guards + " " + "final var __mmmObserved = " + expr + "; "
             + "if (!" + field + ".containsKey(" + arg + ")) { "

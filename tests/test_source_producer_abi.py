@@ -1417,3 +1417,27 @@ def test_intermediate_producer_must_transfer_actual_upstream_value_into_own_outp
     assert connected(mutation)
     assert not connected("External.publish(value);")
     assert not connected(mutation.replace("value.size()", "7"))
+
+
+@pytest.mark.parametrize("body", [
+    "for (var value : Source.values()) { FIELD.add(value); }",
+    "for (int i = 0; i < Source.size(); i++) { FIELD.add(Source.get(i)); }",
+    "if (Source.ready()) { FIELD.add(Source.value()); }",
+    "while (Source.hasNext()) { FIELD.add(Source.next()); }",
+])
+def test_collection_producer_can_materialize_live_values_in_reachable_control_flow(body):
+    plan = compile_storage(ATOM, "list", storage_types([]), [2])
+    verify_storage_write(body.replace("FIELD", plan["field"]), plan, "Owner")
+
+
+@pytest.mark.parametrize("body", [
+    "for (var value : java.util.List.of()) { FIELD.add(value); }",
+    "while (false) { FIELD.add(1); }",
+    "for (var value : Source.values()) { continue; FIELD.add(value); }",
+    "if (Source.ready()) { return; } else { throw new RuntimeException(); } FIELD.add(1);",
+    "Runnable ignored = () -> FIELD.add(1);",
+])
+def test_storage_control_flow_does_not_accept_dead_or_deferred_writes(body):
+    plan = compile_storage(ATOM, "list", storage_types([]), [2])
+    with pytest.raises(ValueError, match="SOURCE_STORAGE_"):
+        verify_storage_write(body.replace("FIELD", plan["field"]), plan, "Owner")
