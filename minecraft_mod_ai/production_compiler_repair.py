@@ -1,7 +1,7 @@
-"""One compile-backed repair of a direct-authored production Java file.
+"""Compile-backed repair of hash-proven typed production Java.
 
-Only exact source-hash-matching .mmm/construction_authorship records authorize
-changes. Unlike plan/AST admission, this uses a failing Gradle compiler log.
+A final javac failure is not authority to reconstruct the original semantic
+work order. Reuse the exact typed member repair context when supplied.
 """
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 
-def _owned_direct_sources(root: Path) -> dict[str, str]:
+def _owned_typed_sources(root: Path) -> dict[str, str]:
     record_root = root / ".mmm" / "construction_authorship"
     owned: dict[str, str] = {}
     if not record_root.is_dir():
@@ -24,8 +24,8 @@ def _owned_direct_sources(root: Path) -> dict[str, str]:
             row = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
-        if (row.get("schema_version") != "mmm/construction-authorship-v1"
-                or row.get("status") != "DIRECT_SOURCE_RENDERED_RUNTIME_UNVERIFIED"):
+        if (row.get("schema_version") != "mmm/construction-authorship-v2"
+                or row.get("status") != "TYPED_SOURCE_RENDERED_RUNTIME_UNVERIFIED"):
             continue
         rel = str(row.get("target_path") or "")
         if not rel.startswith(("src/main/java/", "src/client/java/")) or not rel.endswith(".java"):
@@ -45,6 +45,7 @@ def repair_failed_build_with_model(
     build: Mapping[str, Any],
     *,
     max_files: int = 1,
+    typed_repair_contexts: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Do not turn GameTest, EULA or cache failure into model retries."""
     root = Path(project_root).resolve()
@@ -59,7 +60,7 @@ def repair_failed_build_with_model(
         return receipt
     if max_files != 1:
         raise ValueError("PRODUCTION_COMPILE_REPAIR_LIMIT_INVALID")
-    owned = _owned_direct_sources(root)
+    owned = _owned_typed_sources(root)
     errors = [
         row for row in build.get("diagnostics", ())
         if isinstance(row, Mapping)
@@ -74,8 +75,17 @@ def repair_failed_build_with_model(
     if len(paths) != 1:
         receipt["status"] = "MULTIPLE_OWNED_FILES"
         return receipt
+    repair_context = (typed_repair_contexts or {}).get(paths[0])
+    if (not isinstance(repair_context, Mapping)
+            or repair_context.get("target_path") != paths[0]
+            or repair_context.get("source_sha256") != owned[paths[0]]):
+        # The generation-stage compiler has the original behavior, state,
+        # producer and consumer contracts; an unscoped final build does not.
+        receipt["status"] = "TYPED_REPAIR_CONTEXT_REQUIRED"
+        return receipt
     from .focused_method_compile_repair import repair_staged_java_with_model
-    repair = repair_staged_java_with_model(router, root, target_path=paths[0])
+    repair = repair_staged_java_with_model(router, root, target_path=paths[0],
+                                          typed_repair_context=repair_context)
     receipt["repair"] = repair
     if repair.get("status") == "COMPILED" and repair.get("compile_passed") is True:
         # Rebind source authorship to the exact now-compiled bytes. Preserve
@@ -85,7 +95,7 @@ def repair_failed_build_with_model(
         source = (root / paths[0]).read_text(encoding="utf-8")
         record_authored_source_calls(
             root, paths[0], source,
-            source_kind="direct",
+            source_kind="typed",
         )
         receipt["status"] = "COMPILER_REPAIRED"
         receipt["repaired_files"] = paths

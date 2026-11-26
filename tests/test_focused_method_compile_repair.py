@@ -15,74 +15,50 @@ public class Alien {
 """
 
 
+def _context():
+    import hashlib
+    return {"filename": "Alien.java", "target_path": TARGET,
+            "owner": "demo.Alien", "symbols": {}, "api_evidence": {},
+            "original_requirement": "Apply original attack", "source_sha256": hashlib.sha256(SOURCE.encode()).hexdigest()}
+
+
 def test_focused_repair_edits_only_one_method(tmp_path, monkeypatch):
-    root = tmp_path
-    target = root / TARGET
+    target = tmp_path / TARGET
     target.parent.mkdir(parents=True)
     target.write_text(SOURCE, encoding="utf-8")
     invoked = []
 
     def fake_compile(root, *, target_path, edit, max_repairs):
-        assert target_path == TARGET and max_repairs == 2
         updated = edit(SOURCE, ({"path": TARGET, "line": 4,
                                  "code": "cant.resolve", "message": "MissingAPI"},), 1)
         assert "MissingAPI" not in updated
         assert "getHealth()" in updated and "return 10;" in updated
         return {"status": "COMPILED", "source": updated}
 
+    def typed(router, source, diagnostic, **context):
+        assert context["typed_source_members"] is True
+        assert context["original_requirement"] == "Apply original attack"
+        assert "Alien.java:4: error: MissingAPI" in diagnostic
+        invoked.append(context)
+        return source.replace("MissingAPI.call();", "System.out.println(1);")
+
     monkeypatch.setattr(focused, "compile_and_repair_feature", fake_compile)
-
-    class Router:
-        def generate_java_source(self, role, messages, *, source_frame, **kwargs):
-            invoked.append((role, messages))
-            assert role == "coder"
-            assert "void attack()" in source_frame["prefix"]
-            return (source_frame["prefix"]
-                    + "System.out.println(1);"
-                    + source_frame["suffix"])
-
-    result = focused.repair_staged_java_with_model(Router(), root,
-                                                   target_path=TARGET)
+    monkeypatch.setattr("minecraft_mod_ai.construction_host_member_repair.repair_compiler_member", typed)
+    result = focused.repair_staged_java_with_model(object(), tmp_path,
+        target_path=TARGET, typed_repair_context=_context())
     assert result["status"] == "COMPILED"
     assert len(invoked) == 1
 
 
-def test_unsupported_error_without_method_does_not_summon_model(tmp_path, monkeypatch):
-    file = tmp_path / TARGET
-    file.parent.mkdir(parents=True)
-    file.write_text(SOURCE, encoding="utf-8")
-
-    def fake_compile(root, *, target_path, edit, max_repairs):
-        assert edit(SOURCE, ({"line": 99, "message": "outside"},), 1) == SOURCE
-        return {"status": "NO_PROGRESS"}
-
-    monkeypatch.setattr(focused, "compile_and_repair_feature", fake_compile)
-
-    class Router:
-        def generate_java_source(self, *_args, **_kwargs):
-            raise AssertionError("Model may not repair unrelated source")
-
-    assert focused.repair_staged_java_with_model(
-        Router(), tmp_path, target_path=TARGET)["status"] == "NO_PROGRESS"
-
-
-def test_noop_compiler_repair_cannot_delete_requested_behavior(tmp_path, monkeypatch):
-    file = tmp_path / TARGET
-    file.parent.mkdir(parents=True)
-    file.write_text(SOURCE, encoding="utf-8")
-
-    def fake_compile(root, *, target_path, edit, max_repairs):
-        draft = edit(SOURCE, ({"path": TARGET, "line": 4,
-                               "message": "Unresolved method"},), 1)
-        assert draft == SOURCE
-        return {"status": "NO_PROGRESS"}
-
-    monkeypatch.setattr(focused, "compile_and_repair_feature", fake_compile)
-
-    class StubRouter:
-        def generate_java_source(self, role, messages, *, source_frame, **kwargs):
-            return source_frame["prefix"] + "return;" + source_frame["suffix"]
-
-    result = focused.repair_staged_java_with_model(
-        StubRouter(), tmp_path, target_path=TARGET)
-    assert result["status"] == "NO_PROGRESS"
+def test_missing_or_stale_typed_context_never_invokes_raw_model(tmp_path, monkeypatch):
+    target = tmp_path / TARGET
+    target.parent.mkdir(parents=True)
+    target.write_text(SOURCE, encoding="utf-8")
+    def forbidden(*args, **kwargs):
+        raise AssertionError("unscoped repair must not execute")
+    monkeypatch.setattr(focused, "compile_and_repair_feature", forbidden)
+    for context in (None, {**_context(), "source_sha256": "0" * 64}):
+        result = focused.repair_staged_java_with_model(object(), tmp_path,
+            target_path=TARGET, typed_repair_context=context)
+        assert result["status"] == "TYPED_REPAIR_CONTEXT_REQUIRED"
+    assert target.read_text() == SOURCE

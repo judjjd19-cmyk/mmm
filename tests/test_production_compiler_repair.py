@@ -1,4 +1,4 @@
-"""Full-build model repair is restricted to hash-proven direct Java and real javac."""
+"""Full-build repair requires exact typed source provenance and repair context."""
 from pathlib import Path
 import hashlib
 import json
@@ -16,8 +16,8 @@ def _fixture(tmp_path):
     authored = tmp_path / ".mmm" / "construction_authorship"
     authored.mkdir(parents=True)
     (authored / "receipt.json").write_text(json.dumps({
-        "schema_version": "mmm/construction-authorship-v1",
-        "status": "DIRECT_SOURCE_RENDERED_RUNTIME_UNVERIFIED",
+        "schema_version": "mmm/construction-authorship-v2",
+        "status": "TYPED_SOURCE_RENDERED_RUNTIME_UNVERIFIED",
         "target_path": TARGET,
         "source_sha256": hashlib.sha256(SOURCE.encode()).hexdigest(),
     }), encoding="utf-8")
@@ -27,7 +27,8 @@ def _fixture(tmp_path):
 def test_real_owned_javac_diagnostic_can_invoke_one_model_repair(tmp_path, monkeypatch):
     _fixture(tmp_path)
     calls = []
-    def repair(router, root, *, target_path):
+    def repair(router, root, *, target_path, typed_repair_context):
+        assert typed_repair_context["source_sha256"] == hashlib.sha256(SOURCE.encode()).hexdigest()
         calls.append(target_path)
         original_sha = hashlib.sha256(
             (Path(root)/target_path).read_bytes()).hexdigest()
@@ -44,7 +45,8 @@ def test_real_owned_javac_diagnostic_can_invoke_one_model_repair(tmp_path, monke
             "path": TARGET, "line": 1, "source": "javac", "severity": 1,
             "message": "cannot find symbol BAD",
         }],
-    })
+    }, typed_repair_contexts={TARGET: {"target_path": TARGET,
+        "source_sha256": hashlib.sha256(SOURCE.encode()).hexdigest()}})
     assert report["status"] == "COMPILER_REPAIRED"
     assert report["build_recheck_required"] is True
     assert calls == [TARGET]
@@ -76,8 +78,8 @@ def test_no_repair_when_multiple_direct_sources_fail(tmp_path):
     other = tmp_path / "src/main/java/demo/Other.java"
     other.write_text(SOURCE.replace("Alien", "Other"), encoding="utf-8")
     (tmp_path/".mmm"/"construction_authorship"/"other.json").write_text(json.dumps({
-        "schema_version": "mmm/construction-authorship-v1",
-        "status": "DIRECT_SOURCE_RENDERED_RUNTIME_UNVERIFIED",
+        "schema_version": "mmm/construction-authorship-v2",
+        "status": "TYPED_SOURCE_RENDERED_RUNTIME_UNVERIFIED",
         "target_path": "src/main/java/demo/Other.java",
         "source_sha256": hashlib.sha256(other.read_bytes()).hexdigest(),
     }))
@@ -88,3 +90,24 @@ def test_no_repair_when_multiple_direct_sources_fail(tmp_path):
         ],
     })
     assert report["status"] == "MULTIPLE_OWNED_FILES"
+
+def test_legacy_direct_receipt_cannot_authorize_final_repair(tmp_path):
+    _fixture(tmp_path)
+    receipt = tmp_path / ".mmm/construction_authorship/receipt.json"
+    row = json.loads(receipt.read_text())
+    row.update(schema_version="mmm/construction-authorship-v1",
+               status="DIRECT_SOURCE_RENDERED_RUNTIME_UNVERIFIED")
+    receipt.write_text(json.dumps(row))
+    result = pc.repair_failed_build_with_model(object(), tmp_path, {
+        "status": "FAIL", "diagnostics": [{"path": TARGET, "line": 1,
+        "source": "javac", "severity": 1}]})
+    assert result["status"] == "NO_OWNED_JAVAC_ERROR"
+
+
+def test_typed_final_repair_requires_original_scope(tmp_path):
+    target = _fixture(tmp_path)
+    result = pc.repair_failed_build_with_model(object(), tmp_path, {
+        "status": "FAIL", "diagnostics": [{"path": TARGET, "line": 1,
+        "source": "javac", "severity": 1}]})
+    assert result["status"] == "TYPED_REPAIR_CONTEXT_REQUIRED"
+    assert target.read_text() == SOURCE

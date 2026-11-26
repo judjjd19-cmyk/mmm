@@ -250,8 +250,8 @@ def execute_generator_job(job, *, context, router, port_registry=None, base_dir=
             project_root=base_dir,
         )
     if spec["language"] == "java":
-        from .fixed_template_generation import _adapter_name
-        if _adapter_name(router, "coder") == "llama_cpp":
+        from .construction_classpath import java_job_requires_target_classpath
+        if java_job_requires_target_classpath(spec):
             if base_dir is None or not context.get("java_classpath"):
                 # Fail before spending hundreds of model calls on invented APIs.
                 raise ValueError("CONSTRUCTION_TARGET_CLASSPATH_REQUIRED")

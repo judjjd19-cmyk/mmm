@@ -1,9 +1,4 @@
-"""Model-backed compile repair of one existing, compiler-located Java method.
-
-Select a method by *real javac line diagnostics*. The model gets the exact
-unmodified method header and may only replace its body. Host applies the
-replacement and checks it with real compileJava. No model API selection loop.
-"""
+"""Compile-backed staged repair through the exact original typed contract."""
 from __future__ import annotations
 
 import json
@@ -34,65 +29,38 @@ def _failing_method(source: str, target_path: str, diagnostics: tuple[dict[str, 
 
 def repair_staged_java_with_model(
     router: Any, project_root: str | Path, *, target_path: str,
-    max_repairs: int = 2,
+    max_repairs: int = 2, typed_repair_context=None,
 ) -> dict[str, Any]:
-    """Run a bounded diagnostic-guided compile of a staged Java feature.
+    """Use the original host repair contract, not unscoped Java text inference."""
+    import hashlib
+    from collections.abc import Mapping
+    from .construction_host_member_repair import repair_compiler_member
+    root = Path(project_root).resolve()
+    target = (root / target_path).resolve()
+    required = {"filename", "target_path", "symbols", "owner", "api_evidence",
+                "original_requirement", "source_sha256"}
+    if (not isinstance(typed_repair_context, Mapping)
+            or not required <= typed_repair_context.keys()
+            or typed_repair_context.get("target_path") != target_path
+            or not target.is_relative_to(root) or not target.is_file()
+            or hashlib.sha256(target.read_bytes()).hexdigest() != typed_repair_context["source_sha256"]):
+        return {"status": "TYPED_REPAIR_CONTEXT_REQUIRED", "compile_passed": False,
+                "target_path": target_path, "runtime_verified": False}
+    context = dict(typed_repair_context)
+    context.pop("source_sha256")
+    context["typed_source_members"] = True
 
-    Requires an explicitly selected task-owned Java path. It cannot choose
-    arbitrary files from a compiler log and does not touch Gradle metadata.
-    """
     def rewrite(source: str, diagnostics: tuple[dict[str, Any], ...], attempt: int) -> str:
-        method = _failing_method(source, target_path, diagnostics)
-        if method is None:
-            return source  # no method-local fix possible; fail without guessing
-        old = str(method["code"])
-        if source.count(old) != 1:
+        if _failing_method(source, target_path, diagnostics) is None:
             return source
-        signature = str(method["signature"]).strip()
-        frame = {
-            "kind": "method",
-            "prefix": signature + " {\n",
-            "suffix": "\n}",
-        }
-        errors = [{
-            "line": d.get("line"),
-            "code": str(d.get("code") or "")[:120],
-            "message": str(d.get("message") or "")[:500],
-        } for d in diagnostics]
-        prompt = [
-            {"role": "system", "content": (
-                "You are repairing ONE Java method against exact compiler "
-                "diagnostics. Return JSON with one implementation string containing "
-                "only the body; the host supplies its fixed signature. "
-                "Use target Java syntax, existing dependencies and "
-                "real APIs; preserve the behavior. Do not change package, imports, "
-                "class, method parameters, other methods or state ownership. "
-                "Never silence an error with a TODO or empty stub."
-            )},
-            {"role": "user", "content": json.dumps({
-                "target_path": target_path,
-                "method_signature": signature,
-                "method_source": old[:6500],
-                "compiler_diagnostics": errors,
-                "repair_attempt": attempt,
-                "allowed_changes": "one method body",
-            }, ensure_ascii=False)},
-        ]
-        replacement = router.generate_java_source(
-            "coder", prompt,
-            data_name="feature_compile_repair",
-            source_frame=frame,
-        )
-        if (not isinstance(replacement, str)
-                or not replacement.startswith(frame["prefix"])
-                or not replacement.endswith(frame["suffix"])):
+        focused = "\n".join(
+            context["filename"] + ":" + str(row["line"]) + ": error: "
+            + str(row.get("message") or row.get("code") or "javac error")
+            for row in diagnostics if row.get("line"))
+        if not focused:
             return source
-        body = replacement[len(frame["prefix"]):-len(frame["suffix"])].strip()
-        if (not body or body in {";", "return;"}
-                or re.search(r"\b(?:TODO|FIXME|UnsupportedOperationException)\b", body)):
-            # Compiler-pass alone must not promote a trivially erased feature.
-            return source
-        return source.replace(old, replacement, 1)
+        return repair_compiler_member(router, source, focused,
+            **{**context, "attempt": attempt})
 
     return compile_and_repair_feature(
         project_root, target_path=target_path, edit=rewrite,

@@ -47,8 +47,6 @@ def generate_canonical_leaf(inputs, *, leaf_id, router, authority, source_contex
         model_schemas[name] = schema
 
     def generate_slot(slot):
-        from .fixed_template_generation import _adapter_name
-
         slot_schema = slot["schema"]
         is_source = (
             slot_schema.get("type") == "string"
@@ -117,7 +115,6 @@ def generate_canonical_leaf(inputs, *, leaf_id, router, authority, source_contex
         if (
             is_source
             and spec.get("language") == "java"
-            and _adapter_name(router, "coder") == "llama_cpp"
         ):
             from .first_pass_java_source import can_compose_first_pass_java
             if not can_compose_first_pass_java(spec):

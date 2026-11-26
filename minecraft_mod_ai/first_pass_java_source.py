@@ -367,6 +367,10 @@ def compose_first_pass_java(
     package_name, class_name = identity
 
     host_mode = construction_context is not None
+    typed_authority = bool(host_mode and (
+        construction_context.get("typed_java_only")
+        or construction_context.get("java_classpath")
+        or construction_context.get("host_typed_operation_members")))
     direct_feature = direct_feature_mode(spec, construction_context)
     callback_api_index = None
     task = {
@@ -1575,7 +1579,7 @@ def compose_first_pass_java(
 
     def get_typed_compiler():
         nonlocal typed_compiler
-        if host_mode and (construction_context or {}).get("host_typed_operation_members"):
+        if typed_authority:
             if typed_compiler is None:
                 from .host_typed_member_author import HostTypedMemberCompiler
                 typed_compiler = HostTypedMemberCompiler(
@@ -2260,8 +2264,7 @@ def compose_first_pass_java(
             )
             if selected_host_unit.get("host_condition_behavior") and frame.get("host_clock_time_binding"):
                 bound_cycle_time_by_behavior[owned_behavior_id] = frame["host_clock_time_binding"]
-        elif host_mode and not direct_feature and kind == "field" and not (
-                construction_context or {}).get("host_typed_operation_members"):
+        elif host_mode and not direct_feature and kind == "field" and not typed_authority:
             # Host-planned fields use a typed single-value compiler. Direct
             # feature authoring instead has its own grammar-bound Java member
             # compiler: it supports complete Java initializers (including

@@ -686,7 +686,7 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
             raise
         from .construction_coverage import record_authored_source_calls
         record_authored_source_calls(
-            root, spec["target_path"], source, source_kind="direct")
+            root, spec["target_path"], source, source_kind="typed")
         if required_native:
             _save_checkpoint(proof_path, identifier, {
                 "source_sha256": hashlib.sha256(source.encode()).hexdigest(),
