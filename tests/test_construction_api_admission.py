@@ -127,3 +127,13 @@ def test_target_retrieval_excludes_client_only_and_internal_fabric_bytecode():
     assert not class_accessible(symbols, client, owner, "src/main/java/demo/CommonMod.java")
     assert class_accessible(symbols, client, owner, "src/client/java/demo/ClientMod.java")
     assert not class_accessible(symbols, internal, owner, "src/main/java/demo/CommonMod.java")
+
+
+def test_host_policy_and_compiler_diagnostics_never_supply_positive_api_actions():
+    purpose = ("Register a recipe\nEXECUTION SIDE: COMMON. Do not implement rendering."
+               "\nRepair actual compiler diagnostic: spawnEntity")
+    assert root_action_stems(purpose) == root_action_stems("Register a recipe")
+    assert api_semantic_admissible("call", purpose, row("net.minecraft.core.Registry", "register"))
+    assert not api_semantic_admissible("call", purpose, row("example.Display", "renderState"))
+    assert not api_semantic_admissible("call", purpose, row("example.Entity", "spawnEntity"))
+    assert root_action_stems("Register a recipe\nTyped frontier diagnostic: remove") == {"regis"}

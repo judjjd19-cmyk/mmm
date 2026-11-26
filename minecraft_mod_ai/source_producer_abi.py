@@ -517,11 +517,12 @@ def plan_source_dependency_graph(router, atoms, prerequisites, *, symbols=None, 
                      and row.get("provenance") != "construction_plan"
                      for row in (symbols or {}).values())
 
-    def author_work(atom, reason, candidates=()):
+    def author_work(atom, reason, candidates=(), *, rejected_mode="source_required"):
         ref = atom["atomic_ref"]
         return {"mode": "authored_operation", "authoring_work": {
             "atomic_ref": ref,
             "reason": reason,
+            "rejected_mode": rejected_mode,
             "rejected_consumer_refs": [row["atomic_ref"] for row in candidates],
             "required_source_text": atom["source_text"],
             "runtime_verified": False,
@@ -589,9 +590,14 @@ def plan_source_dependency_graph(router, atoms, prerequisites, *, symbols=None, 
             continue
         candidates = same_owner_candidates(pos)
         catalogue = catalogue_for(atom)
-        modes = ["native_operation", "source_required"]
-        if can_author or any(row.get("kind") in {"METHOD", "CONSTRUCTOR"}
-                             for row in catalogue["inspected_native_operations"]):
+        callable_evidence = any(row.get("kind") in {"METHOD", "CONSTRUCTOR"}
+                                for row in catalogue["inspected_native_operations"])
+        # A complete inspected inventory makes an empty callable shortlist
+        # a missing implementation, not a preexisting native effect. Retain
+        # the legacy catalogue-free contract for isolated callers.
+        modes = ["native_operation", "source_required"] if (
+            callable_evidence or not can_author) else ["source_required"]
+        if can_author or callable_evidence:
             # New implementation work is a first-class route, even when this
             # is the only atom or another atom already has a native effect.
             modes.append("authored_operation")
@@ -678,8 +684,13 @@ def plan_source_dependency_graph(router, atoms, prerequisites, *, symbols=None, 
         candidates = [row for row in same_owner_candidates(pos)
                       if planned[row["atomic_ref"]]["mode"] in _EFFECT_MODES]
         if not candidates:
-            if can_author and route["mode"] == "source_required":
-                planned[atom["atomic_ref"]] = author_work(atom, "no_owned_consumer")
+            if can_author:
+                # A rejected storage shape is not evidence of a required
+                # producer. Preserve the original obligation and let the
+                # checked source author implement it; never allocate an
+                # unconsumed collection solely because the model chose one.
+                planned[atom["atomic_ref"]] = author_work(
+                    atom, "no_owned_consumer", rejected_mode=route["mode"])
                 continue
             raise SourceDependencyFailure("SOURCE_PRODUCER_ABI_UNRESOLVED",
                 atomic_ref=atom["atomic_ref"], detail="No independently planned effect accepts the output")
@@ -703,8 +714,10 @@ def plan_source_dependency_graph(router, atoms, prerequisites, *, symbols=None, 
             ),
         })["consumer_index"]
         if chosen == -1:
-            if can_author and route["mode"] == "source_required":
-                planned[atom["atomic_ref"]] = author_work(atom, "no_semantic_output_edge", candidates)
+            if can_author:
+                planned[atom["atomic_ref"]] = author_work(
+                    atom, "no_semantic_output_edge", candidates,
+                    rejected_mode=route["mode"])
                 continue
             raise SourceDependencyFailure("SOURCE_PRODUCER_ABI_UNRESOLVED",
                 atomic_ref=atom["atomic_ref"],

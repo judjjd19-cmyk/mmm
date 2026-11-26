@@ -1233,3 +1233,29 @@ def test_rejected_output_edge_reenters_checked_authoring_without_storage():
     assert graph["read"]["authoring_work"]["rejected_consumer_refs"] == ["write"]
     assert "consumer_atomic_ref" not in graph["read"]
     assert graph["read"]["mode"] == "authored_operation"
+
+
+@pytest.mark.parametrize("shape", ["list", "set", "map", "map_list", "map_set"])
+@pytest.mark.parametrize("reject_edge", [False, True])
+def test_rejected_storage_classification_opens_checked_work_not_fake_producer(shape, reject_edge):
+    from minecraft_mod_ai.source_producer_abi import plan_source_dependency_graph, source_dependency_order
+    atoms = [{"atomic_ref": ref, "record_ref": ref, "source_text": ref,
+              "record": {"source_requirement_id": "r"}} for ref in ("first", "second")]
+    symbols = {"example.Host": {"kind": "CLASS", "owner": "example.Host", "access": 1}}
+    class Router:
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            props = parameters["properties"]
+            ref = json.loads(messages[-1]["content"])["source_atom"]["atomic_ref"]
+            if "mode" in props:
+                assert "native_operation" not in props["mode"]["enum"]
+                return {"mode": "authored_operation" if reject_edge and ref == "second" else shape}
+            assert "consumer_index" in props
+            return {"consumer_index": -1}
+    graph = plan_source_dependency_graph(Router(), atoms, [], symbols=symbols)
+    assert graph["first"]["mode"] == "authored_operation"
+    work = graph["first"]["authoring_work"]
+    assert work["rejected_mode"] == shape
+    assert work["runtime_verified"] is False
+    assert work["required_source_text"] == "first"
+    assert "consumer_atomic_ref" not in graph["first"]
+    assert len(source_dependency_order(atoms, graph)) == 2

@@ -55,9 +55,24 @@ def _stem(term: str) -> str:
     return term
 
 
+def api_goal_text(purpose: str) -> str:
+    """Separate host-added policy/diagnostics from affirmative API lookup.
+
+    The full contract remains available to the author and validators.
+    These exact delimiters are emitted by scoped_responsibility and the
+    typed member repair path. Diagnostic or policy vocabulary must not
+    become a positive API capability request.
+    """
+    result = str(purpose or "")
+    for marker in ("\nEXECUTION SIDE:", "\nRepair actual compiler diagnostic:",
+                   "\nPrevious source contract failure:", "\nTyped frontier diagnostic:"):
+        result = result.split(marker, 1)[0]
+    return result.strip()
+
+
 def root_action_stems(purpose: str) -> frozenset[str]:
     """Recognize executable goal verbs, rather than incidental type words."""
-    return frozenset(_ACTIONS[word] for word in _words(purpose)
+    return frozenset(_ACTIONS[word] for word in _words(api_goal_text(purpose))
                      if word in _ACTIONS)
 
 
@@ -119,6 +134,7 @@ def api_semantic_admissible(
     """
     if op != "call" or requirements:
         return True
+    purpose = api_goal_text(purpose)
     requested = _words(purpose)
     action_stems = root_action_stems(purpose)
     if not action_stems:

@@ -5,7 +5,7 @@ The target inventory remains authoritative; old source is porting evidence.
 """
 from __future__ import annotations
 from .construction_type_contracts import owner_package, class_accessible
-from .construction_api_admission import api_semantic_admissible, root_action_stems
+from .construction_api_admission import api_goal_text, api_semantic_admissible, root_action_stems
 
 import hashlib
 import json
@@ -645,7 +645,12 @@ class ConstructionEvidenceIndex:
                 or not kinds or any(not isinstance(kind, str) for kind in kinds)
                 or not set(kinds) <= {'CLASS', 'METHOD', 'CONSTRUCTOR', 'FIELD'}):
             raise ValueError('CONSTRUCTION_RETRIEVAL_GOAL_INVALID')
-        descriptor = {'purpose': purpose.strip(), 'kinds': sorted(set(kinds)), 'scope': 'package:'}
+        # Keep the complete source/repair contract with the task. The API
+        # search descriptor represents only the affirmative lookup goal.
+        purpose = api_goal_text(purpose)
+        if not purpose:
+            raise ValueError("CONSTRUCTION_API_GOAL_EMPTY")
+        descriptor = {'purpose': purpose, 'kinds': sorted(set(kinds)), 'scope': 'package:'}
         if selection is not None:
             descriptor['selection'] = _selection_contract(selection)
         goal = self._goal(descriptor)
