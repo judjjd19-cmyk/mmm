@@ -1306,9 +1306,13 @@ def compose_first_pass_java(
                         router, atom, candidates,
                         state_contracts=(construction_context or {}).get("host_state_access") or (),
                         symbols=(construction_context or {}).get("symbols") or {},
-                        target_path=task["target_path"], owner=package_name + "." + class_name)
+                        target_path=task["target_path"], owner=package_name + "." + class_name,
+                        state_section=json.loads(bindings.get("shared_state_contract_json") or "{}"))
                     sync_callbacks[atom["atomic_ref"]] = plan
                     source_declarations[support["name"]]["methods"].append(sync_callback_parts(plan))
+                    if plan.get("change_observation") is not None:
+                        from .source_sync_change import observer_field
+                        source_declarations[support["name"]]["fields"].append(observer_field(plan))
     if host_mode and construction_context is not None:
         construction_context.setdefault("incremental_state", {})[
             "source_sync_callback_plans"] = sync_callbacks
@@ -1584,6 +1588,12 @@ def compose_first_pass_java(
         unit_event = next((entry.get("verified_event_callback")
                            for entry in units if entry["name"] == name), None)
         producer_atom = source_producer_methods.get((owner, name))
+        if host_mode and parts.get("host_sync_observer_field"):
+            from .construction_source_repair import validate_generated_java_source
+            parts["source"] = validate_generated_java_source(
+                frame["prefix"] + parts["initializer"] + frame["suffix"], frame,
+                frame["prefix"], frame["suffix"])
+            return
         if host_mode and parts.get("host_storage_plan"):
             from .construction_source_repair import validate_generated_java_source
             source = frame["prefix"] + parts["host_storage_plan"]["initializer"] + frame["suffix"]
@@ -1637,6 +1647,10 @@ def compose_first_pass_java(
                 # Declaration metadata is deep-copied during auxiliary
                 # planning. Mutate the authoritative plan, not its copy.
                 sync_plan = sync_callbacks[ref]
+                frame["host_state_access"] = sync_plan["state_reads"]
+                current["response_source_frame"] = frame
+                current["declared_member_api"] = [row for row in signature_index
+                                                  if not row["name"].startswith("__mmmSyncSeen")]
                 # The actual consumer is the deferred callback, NOT its
                 # registration method. Supply the existing graph's exact
                 # readers, including producer owners declared in this file.
@@ -1658,7 +1672,7 @@ def compose_first_pass_java(
                     original_requirement=task["requirement"], runtime_bindings=runtime_bindings)
                 from .source_sync_callback import install_sync_value_frame
                 value_locals = install_sync_value_frame(frame, value_sources)
-                current["verified_event_callback"] = sync_plan["event"]
+                current["verified_event_callback"] = sync_plan.get("callback_event", sync_plan["event"])
                 current["member_role"] = "source_sync_callback"
                 current["requirement"] = sync_plan["atom"]["responsibility"]
                 current["implementation_requirements"] = sync_plan["atom"]["responsibility"]

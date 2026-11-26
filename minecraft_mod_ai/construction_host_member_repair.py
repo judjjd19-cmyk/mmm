@@ -363,6 +363,7 @@ def repair_compiler_member(router, source: str, diagnostic: str, *,
             frame["host_source_sync_callback"] = True
             sync_plan = (source_sync_plans or {}).get(ref)
             if sync_plan is not None:
+                frame["host_state_access"] = sync_plan["state_reads"]
                 from .source_sync_callback import install_sync_value_frame
                 sync_value_locals = install_sync_value_frame(frame, sync_plan["value_sources"])
         scoped = scoped_java_member_messages([{"role": "user", "content": json.dumps({

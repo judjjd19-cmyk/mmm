@@ -18,7 +18,7 @@ def sync_callback_name(atom):
 
 
 def plan_sync_callback(router, atom, candidates, *, state_contracts=(), symbols=None,
-                       target_path="src/main/java/", owner=""):
+                       target_path="src/main/java/", owner="", state_section=None):
 
     from .source_platform_member_units import structured_source_sync, source_sync_read_contracts
     from .host_behavior_event_binding import select_behavior_callback
@@ -27,6 +27,8 @@ def plan_sync_callback(router, atom, candidates, *, state_contracts=(), symbols=
     record = structured_source_sync(atom["record"], atom["record_ref"])
     if record is None:
         return None
+    from .source_sync_change import bind_work, select_change_event
+    record, change = bind_work(record, state_section)
     # A synchronization observer must not change a cancellable callback's
     # return contract. Keep the actual indexed receiver and signature.
     offered = [row for row in candidates if row.get("return_type") == "void"
@@ -42,7 +44,8 @@ def plan_sync_callback(router, atom, candidates, *, state_contracts=(), symbols=
         "state_reads": record["state_names"],
         "state_writes": [],
     }
-    reads = source_sync_read_contracts(atom["record"], atom["record_ref"], state_contracts) or []
+    reads = source_sync_read_contracts(atom["record"], atom["record_ref"], state_contracts,
+                                       state_names=record["state_names"]) or []
     from .host_typed_state_access import verified_state_accessor_symbols
     from .host_callback_state_context import callback_state_owner_conflicts, _identity
     from .construction_file_api_evidence import FileAPIEvidence
@@ -57,13 +60,24 @@ def plan_sync_callback(router, atom, candidates, *, state_contracts=(), symbols=
                                               atomic_ref=atom["atomic_ref"], detail=name)
             owners[name] = scope
     api = FileAPIEvidence(symbols or {}, target_path=target_path, owner=owner)
-    offered = [candidate for candidate in offered
-               if not callback_state_owner_conflicts(candidate, behavior, owners, api)]
-    if not offered:
-        raise SourceDependencyFailure("SOURCE_SYNC_CALLBACK_STATE_OWNER_UNREACHABLE",
-                                      atomic_ref=atom["atomic_ref"])
-    event = select_behavior_callback(router, behavior, offered)
-    inputs = [(row["type"], row["name"]) for row in callback_parameter_metadata(event)]
+    adapter = None
+    if change is not None:
+        if owners.get(change["state_name"]) != change["scope"]:
+            raise SourceDependencyFailure("SOURCE_SYNC_CHANGE_STATE_OWNER_UNMATERIALIZED",
+                                          atomic_ref=atom["atomic_ref"])
+        event, callback_event, adapter = select_change_event(change, offered, api)
+        if callback_state_owner_conflicts(callback_event, behavior, owners, api):
+            raise SourceDependencyFailure("SOURCE_SYNC_CALLBACK_STATE_OWNER_UNREACHABLE",
+                                          atomic_ref=atom["atomic_ref"])
+    else:
+        offered = [candidate for candidate in offered
+                   if not callback_state_owner_conflicts(candidate, behavior, owners, api)]
+        if not offered:
+            raise SourceDependencyFailure("SOURCE_SYNC_CALLBACK_STATE_OWNER_UNREACHABLE",
+                                          atomic_ref=atom["atomic_ref"])
+        event = select_behavior_callback(router, behavior, offered)
+        callback_event = event
+    inputs = [(row["type"], row["name"]) for row in callback_parameter_metadata(callback_event)]
     bound_reads = {}
     available = verified_state_accessor_symbols(reads)
     for name in record["state_names"]:
@@ -92,7 +106,12 @@ def plan_sync_callback(router, atom, candidates, *, state_contracts=(), symbols=
         if scope is not None and name not in bound_reads:
             raise SourceDependencyFailure("SOURCE_SYNC_STATE_READER_UNREACHABLE",
                                           atomic_ref=atom["atomic_ref"], detail=name)
-    return {"atom": atom, "event": event, "method": sync_callback_name(atom),
+    if change is not None and change["state_name"] not in bound_reads:
+        raise SourceDependencyFailure("SOURCE_SYNC_CHANGE_READER_REQUIRED",
+                                      atomic_ref=atom["atomic_ref"])
+    return {"atom": atom, "event": event, "callback_event": callback_event,
+            "change_observation": change, "observation_adapter": adapter,
+            "method": sync_callback_name(atom),
             "work": record, "state_reads": reads, "bound_state_reads": bound_reads,
             "unbound_state_names": [name for name in record["state_names"]
                                     if name not in bound_reads]}
@@ -113,7 +132,7 @@ def materialize_sync_values(router, plan, *, source_readers=(), source_atoms=(),
     values = {name: {**row, "kind": "canonical_state"}
               for name, row in plan["bound_state_reads"].items()}
     by_ref = {row["atomic_ref"]: row for row in source_atoms}
-    params = callback_parameter_metadata(plan["event"])
+    params = callback_parameter_metadata(plan.get("callback_event", plan["event"]))
     planner = None
     for name in plan["unbound_state_names"]:
         # Only an exact identifier on the original source record can bind a
@@ -190,7 +209,7 @@ def install_sync_value_frame(frame, values):
 
 def sync_callback_parts(plan):
     from .first_pass_java_declarations import callback_parameter_metadata
-    event = plan["event"]
+    event = plan.get("callback_event", plan["event"])
     return {"name": plan["method"], "visibility": "private", "static": True,
             "return_type": "void", "type_parameters": "",
             "parameters": callback_parameter_metadata(event),
@@ -199,6 +218,9 @@ def sync_callback_parts(plan):
 
 
 def sync_registration(owner, plan):
+    if plan.get("change_observation") is not None:
+        from .source_sync_change import change_registration
+        return change_registration(owner, plan)
     event = plan["event"]
     return (event["event_owner"].replace("$", ".") + "." + event["event_field"] +
             ".register(" + owner + "::" + plan["method"] + ");")
@@ -249,7 +271,7 @@ def validate_sync_callback_body(body, frame):
 
 
 def verify_sync_binding(raw, nested, producer, atom, *, state_contracts=(), expected_plan=None,
-                        required_readers=()):
+                        required_readers=(), state_section=None):
     """Re-prove the lifecycle connection and actual callback from Java source."""
     from .java_region_parser import _name, _text, _modifiers
     owner = _name(nested, raw)
@@ -267,9 +289,17 @@ def verify_sync_binding(raw, nested, producer, atom, *, state_contracts=(), expe
     args = call.child_by_field_name("arguments")
     if (_name(call, raw) != "register" or receiver is None
             or not _text(raw, receiver).startswith("net.fabricmc.fabric.api.")
-            or args is None or len(args.named_children) != 1
-            or args.named_children[0].type != "method_reference"
-            or "".join(_text(raw, args.named_children[0]).split()) != owner + "::" + expected):
+            or args is None or len(args.named_children) != 1):
+        raise ValueError("SOURCE_SYNC_REGISTRATION_INVALID")
+    if expected_plan is not None and expected_plan.get("change_observation") is not None:
+        from .source_sync_change import verify_observer_field
+        from .java_region_parser import class_body_token_identity
+        if class_body_token_identity("void f() {" + _text(raw, statements[0]) + "}") != (
+                class_body_token_identity("void f() {" + sync_registration(owner, expected_plan) + "}")):
+            raise ValueError("SOURCE_SYNC_CHANGE_OBSERVER_DRIFT")
+        verify_observer_field(raw, nested, expected_plan)
+    elif (args.named_children[0].type != "method_reference"
+          or "".join(_text(raw, args.named_children[0]).split()) != owner + "::" + expected):
         raise ValueError("SOURCE_SYNC_REGISTRATION_INVALID")
     methods = [n for n in nested.child_by_field_name("body").named_children
                if n.type == "method_declaration" and _name(n, raw) == expected]
@@ -287,13 +317,17 @@ def verify_sync_binding(raw, nested, producer, atom, *, state_contracts=(), expe
                 or _text(raw, receiver) != event["event_owner"].replace("$", ".") + "." + event["event_field"]):
             raise ValueError("SOURCE_SYNC_EVENT_PLAN_DRIFT")
         metadata = _node_contracts(methods[0], raw)[0]
-        if metadata.get("return_type") != "void" or metadata.get("parameters") != callback_parameter_metadata(event):
+        if metadata.get("return_type") != "void" or metadata.get("parameters") != callback_parameter_metadata(expected_plan.get("callback_event", event)):
             raise ValueError("SOURCE_SYNC_CALLBACK_ABI_DRIFT")
         if "value_sources" not in expected_plan:
             raise ValueError("SOURCE_SYNC_VALUE_PLAN_REQUIRED")
         if "value_sources" in expected_plan:
             from .source_platform_member_units import structured_source_sync
             original = structured_source_sync(atom.get("record"), atom.get("record_ref"))
+            from .source_sync_change import bind_work
+            original, change = bind_work(original, state_section)
+            if change != expected_plan.get("change_observation"):
+                raise ValueError("SOURCE_SYNC_CHANGE_TRANSITION_DRIFT")
             if original is None or set(expected_plan["value_sources"]) != set(original["state_names"]):
                 raise ValueError("SOURCE_SYNC_VALUE_COVERAGE_DRIFT")
             # Compare Java tokens, ignoring source assembly indentation.
@@ -323,7 +357,17 @@ def verify_sync_binding(raw, nested, producer, atom, *, state_contracts=(), expe
                         from .runtime_source_scheduler import verify_runtime_source_execution_receipt
                         verify_runtime_source_execution_receipt(producer, behavior_id=atom["atomic_ref"], source_name=name)
     from .source_platform_member_units import source_sync_read_contracts
-    reads = source_sync_read_contracts(atom.get("record"), atom.get("record_ref"), state_contracts)
+    names = expected_plan["work"]["state_names"] if expected_plan else None
+    reads = source_sync_read_contracts(atom.get("record"), atom.get("record_ref"), state_contracts,
+                                       state_names=names)
+    if expected_plan is not None and expected_plan.get("change_observation") is not None:
+        from .host_typed_state_access import verified_state_accessor_symbols
+        name = expected_plan["change_observation"]["state_name"]
+        scope = expected_plan["change_observation"]["scope"]
+        if not any(row.get("state_owners", {}).get(name) == scope for row in reads or ()):
+            raise ValueError("SOURCE_SYNC_CHANGE_STATE_OWNER_DRIFT")
+        if not any(row.get("name") == "readState_" + name for row in verified_state_accessor_symbols(reads or ()).values()):
+            raise ValueError("SOURCE_SYNC_CHANGE_READER_DRIFT")
     validate_sync_callback_body(_text(raw, callback), {
         "host_state_access": reads or (), "host_source_producer_owner": owner,
         "host_required_source_readers": required_readers,

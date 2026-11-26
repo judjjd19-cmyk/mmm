@@ -56,7 +56,7 @@ def structured_source_sync(record, record_ref):
             "packet_authorized": False}
 
 
-def source_sync_read_contracts(record, record_ref, contracts):
+def source_sync_read_contracts(record, record_ref, contracts, *, state_names=None):
     """Return only actual typed reads; retain owners even when no read binds.
 
     Empty owner method lists deliberately reject writes/raw state access.
@@ -65,7 +65,8 @@ def source_sync_read_contracts(record, record_ref, contracts):
     sync = structured_source_sync(record, record_ref)
     if sync is None:
         return None
-    allowed = {"readState_" + name for name in sync["state_names"]}
+    allowed = {"readState_" + name for name in (
+        sync["state_names"] if state_names is None else state_names)}
     return [{**row, "methods": [method for method in row.get("methods", ())
                                 if isinstance(method, Mapping) and method.get("name") in allowed]}
             for row in contracts if isinstance(row, Mapping) and row.get("owner")]
@@ -534,7 +535,8 @@ def verify_source_platform_source(source, spec, *, runtime_bindings=None, runtim
                 raise ValueError("SOURCE_SYNC_CALLBACK_PLAN_MISSING: " + reference)
             sync_proof = verify_sync_binding(
                 raw, nested[0], producers[0], sync_atom, state_contracts=state_contracts,
-                expected_plan=sync_plans.get(reference) if sync_plans is not None else None)
+                expected_plan=sync_plans.get(reference) if sync_plans is not None else None,
+                state_section=json.loads(spec.get("bindings", {}).get("shared_state_contract_json") or "{}"))
             # Storage verification must inspect the actual callback, not the
             # registration expression. The callback's execution starts only
             # after this host-owned lifecycle registration is installed.
