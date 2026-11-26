@@ -186,7 +186,7 @@ def producer_operation_catalog(atom, fields, symbols, *, atom_api_catalogue=None
         registered.append({k: row[k] for k in
                            ("ref", "owner", "name", "type", "source_hash")})
     evidence = (atom_api_catalogue or {}).get(atom.get("atomic_ref"))
-    native = (evidence["target_api"] if evidence is not None else
+    native = (evidence.get("target_api", ()) if evidence is not None else
               inspected_source_record_apis(atom["record"], symbols or {},
                                            record_ref=atom["record_ref"]))
     return {
@@ -556,11 +556,16 @@ def plan_source_dependency_graph(router, atoms, prerequisites, *, symbols=None, 
             planned[atom["atomic_ref"]] = {"mode": "authored_operation"}
             continue
         candidates = same_owner_candidates(pos)
-        modes = ["native_operation", "source_required"]
-        if candidates:
-            modes.extend((*_STORAGE, *_NESTED))
         catalogue = producer_operation_catalog(atom, fields, symbols,
                                                atom_api_catalogue=atom_api_catalogue)
+        modes = ["native_operation", "source_required"]
+        if any(row.get("kind") in {"METHOD", "CONSTRUCTOR"}
+               for row in catalogue["inspected_native_operations"]):
+            # New implementation work is a first-class route, even when this
+            # is the only atom or another atom already has a native effect.
+            modes.append("authored_operation")
+        if candidates:
+            modes.extend((*_STORAGE, *_NESTED))
         context = _compact_registered_context({
             "same_requirement_obligations": candidates,
             "available_types": list(enumerate(storage_types(fields))),
@@ -584,10 +589,8 @@ def plan_source_dependency_graph(router, atoms, prerequisites, *, symbols=None, 
         if planned[ref]["mode"] != "source_required":
             continue
         peers = same_owner_candidates(pos)
-        if not peers:
-            continue
-        # Determine the frontier from the INITIAL classifications, not from
-        # a sibling promoted earlier in this pass.
+        # A standalone work item can also require new Java. It is not
+        # necessarily a missing collection merely because it lacks peers.
         group = [ref, *(row["atomic_ref"] for row in peers)]
         if any(initial_modes[key] == "native_operation" for key in group):
             continue
@@ -598,10 +601,12 @@ def plan_source_dependency_graph(router, atoms, prerequisites, *, symbols=None, 
         # A materialized value alone is not a callable effect. Offer a new
         # effect route only with real callable evidence; an actual producer
         # may still require a typed sibling output.
-        roles = ["unresolved", "produce_value"]
+        roles = ["unresolved"]
+        if peers:
+            roles.append("produce_value")
         if callable_members:
             roles.append("author_effect")
-        if not callable_members and not fields:
+        if len(roles) == 1 or (not callable_members and not fields):
             continue
         role = ask(atom, "missing_work_role", {"role": {
             "type": "string", "enum": roles,
