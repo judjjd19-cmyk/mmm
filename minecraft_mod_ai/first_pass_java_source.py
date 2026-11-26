@@ -1288,6 +1288,7 @@ def compose_first_pass_java(
             manifest, behaviors)
         state["runtime_value_source_work_graph"] = deepcopy(source_work_graph)
     source_declarations = {}
+    planned_source_inputs = {}
     if dependency_graph is not None:
         from .source_producer_abi import plan_source_producers
         source_declarations = plan_source_producers(
@@ -1297,6 +1298,24 @@ def compose_first_pass_java(
             symbols=(construction_context or {}).get("symbols") or {},
             recovery=(construction_context or {}).get("source_generation_recovery"),
             atom_api_catalogue=atom_api_catalogue)
+        # Make actual upstream reader contracts available before asking the
+        # declaration author to design an owner. A consumer must not learn
+        # about its input ABI only after all of its fields/helpers are fixed.
+        source_atoms = {atom["atomic_ref"]: atom for atom in atom_catalogue}
+        for support in source_support_units:
+            for method in source_declarations[support["name"]]["methods"]:
+                plan = method.get("host_storage_reader")
+                if not plan or not plan.get("consumer_atomic_ref"):
+                    continue
+                atom = source_atoms[plan["atomic_ref"]]
+                planned_source_inputs.setdefault(plan["consumer_atomic_ref"], []).append({
+                    "owner": support["name"], "name": method["name"],
+                    "signature": declaration_header("method", method["name"], method),
+                    "atomic_ref": plan["atomic_ref"], "java_type": plan["java_type"],
+                    "field": plan["field"], "source_definition": atom["responsibility"],
+                    "requirement_id": atom["record"].get("source_requirement_id"),
+                    "consumer_atomic_ref": plan["consumer_atomic_ref"],
+                })
     # Structured runtime synchronization is a real callback job, not
     # model-authored registration text. Its exact SAM exists before any body.
     sync_callbacks = {}
@@ -1470,6 +1489,7 @@ def compose_first_pass_java(
                     inventory=source_metadata_inventory,
                     data_name=f"submit_source_owner_auxiliaries_{index}",
                     state_plans=sync_callbacks,
+                    source_inputs=planned_source_inputs,
                     original_requirement=task["requirement"])
         else:
             member_schema = metadata_schema(kind, member_name)
@@ -1752,6 +1772,12 @@ def compose_first_pass_java(
                 reader for reader in frame["host_source_readers"]
                 if reader.get("consumer_atomic_ref") == producer_atom["atomic_ref"]
             ]
+            if (frame["host_required_source_readers"]
+                    and not frame.get("host_source_sync_callback")
+                    and not parts.get("host_storage_write")):
+                from .source_consumer_inputs import source_input_bindings
+                frame["host_source_input_bindings"] = source_input_bindings(
+                    frame["host_required_source_readers"])
             if parts.get("host_storage_write"):
                 frame["host_source_storage"] = parts["host_storage_write"]
                 if parts["host_storage_write"].get("mixed_writes"):

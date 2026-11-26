@@ -231,7 +231,8 @@ def _signature_view(parts):
 
 def author_source_owner_declarations(router, unit, base, *, authored_atoms,
                                      atom_api_catalogue, inventory, data_name,
-                                     state_plans=(), original_requirement=""):
+                                     state_plans=(), source_inputs=None,
+                                     original_requirement=""):
     """Author checked owner-local fields/methods, one complete ABI per call."""
     from .source_owned_producers import merge_source_owner_auxiliaries
     from .java_authoring_api import target_interfaces
@@ -249,7 +250,8 @@ def author_source_owner_declarations(router, unit, base, *, authored_atoms,
         # Metadata needs selected callable signatures, not bodies or the full
         # class member catalogue. The real index remains authoritative below.
         item = {"atom": atom, "target_api": checked["target_api"],
-                "typed_input_producers": checked["typed_input_producers"]}
+                "typed_input_producers": checked["typed_input_producers"],
+                "required_source_inputs": list((source_inputs or {}).get(atom["atomic_ref"], ()))}
         if "source_operation_work" in evidence:
             item["source_operation_work"] = evidence["source_operation_work"]
         plan = dict(state_plans).get(atom["atomic_ref"])

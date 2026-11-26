@@ -119,6 +119,11 @@ class _ObservedFailureRouter:
             role, self._messages(messages), **kwargs
         )
 
+    def generate_source_member_candidate(self, role, messages, **kwargs):
+        return self.router.generate_source_member_candidate(
+            role, self._messages(messages), **kwargs
+        )
+
     def __getattr__(self, name):
         return getattr(self.router, name)
 

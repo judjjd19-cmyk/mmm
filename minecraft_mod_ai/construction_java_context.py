@@ -322,6 +322,11 @@ def scoped_java_member_messages(
                 task["source_reader_contracts"] = list(frame["host_source_readers"])
             if frame.get("host_required_source_readers"):
                 task["required_source_reader_contracts"] = list(frame["host_required_source_readers"])
+            if frame.get("host_source_input_bindings"):
+                task["host_bound_source_inputs"] = [
+                    {key: row[key] for key in ("name", "java_type", "atomic_ref")}
+                    for row in frame["host_source_input_bindings"]
+                ]
             if owner is not None:
                 task["source_platform_producer_owner"] = owner
             if frame.get("host_source_storage") is not None:

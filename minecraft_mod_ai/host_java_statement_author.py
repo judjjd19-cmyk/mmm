@@ -466,6 +466,17 @@ def author_java_callback_statements(
             router, messages, data_name=data_name, frame=frame,
             require_effect=require_effect)
 
+    # A compound consumer already has concrete upstream values. Do not ask
+    # a small decoder to re-author those values one arbitrary Java statement
+    # at a time. The host materializes the reader inputs, then the complete
+    # member path checks the real downstream effect before publication.
+    if frame.get("host_source_input_bindings"):
+        from .host_java_member_escalation import recover_complete_source_member
+        return recover_complete_source_member(
+            router, messages, data_name=data_name, frame=frame,
+            require_effect=require_effect, accepted_statements=(),
+            diagnostic="Host-bound source inputs require one connected member transaction")
+
     from .construction_java_context import scoped_java_member_messages
 
     scoped = list(scoped_java_member_messages(messages, frame))
@@ -587,6 +598,8 @@ def author_java_callback_statements(
             from .fixed_template_generation import _validate_native_arguments
             from .construction_journal import JournaledConstructionRouter
             from .structured_output import StructuredOutputValidationError
+            from .model_adapters.base import ModelBackendError
+            from .model_adapters.llama_cpp_adapter import _is_degenerate_decode_error
             from .host_typed_state_access import (
                 validate_behavior_state_provenance,
                 validate_host_state_access,
@@ -647,6 +660,13 @@ def author_java_callback_statements(
                     response = router.generate_structured_data(
                         "coder", prompt, data_name=action_name,
                         parameters=_STATEMENT_SCHEMA)
+            except ModelBackendError as exc:
+                if not _is_degenerate_decode_error(exc) or not frame.get("host_single_source_record"):
+                    raise
+                # Do not replay the exact statement grammar after a witnessed
+                # decoder loop. Change to complete-member native authoring
+                # inside the same uncommitted member transaction.
+                return recover_invalid_statement("Native statement decoder stalled: " + str(exc), exc)
             except (ValueError, StructuredOutputValidationError) as exc:
                 last_error = (f"{type(exc).__name__}: {exc}; "
                               "one block-level Java statement only")

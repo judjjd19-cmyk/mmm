@@ -100,14 +100,18 @@ def recover_complete_source_member(
     from .construction_java_context import scoped_java_member_messages
     from .construction_journal import JournaledConstructionRouter
     from .structured_output import StructuredOutputValidationError
+    from .model_adapters.base import ModelBackendError
+    from .model_adapters.llama_cpp_adapter import _is_degenerate_decode_error
+    from .source_consumer_inputs import bind_source_member_frame
 
+    bound_frame, prelude = bind_source_member_frame(frame)
     # Recovery is still a host-owned member, even when the original feature
     # used host_java_authoring=False. java_body_messages returns the ENTIRE
     # project inventory in that mode. Production logs showed a 64K-character
     # unrelated declaration payload that overwhelmed the one-record recovery.
     # Use the same exact one-member projection as the atomic author instead.
     prompt = [
-        *scoped_java_member_messages(messages, frame),
+        *scoped_java_member_messages(messages, bound_frame),
         {"role": "system", "content": (
             "The atomic statement author could not complete this one method. "
             "Use the alternate COMPLETE-BODY transport, with exactly one JSON "
@@ -123,7 +127,7 @@ def recover_complete_source_member(
         )},
         {"role": "user", "content": json.dumps({
             "immutable_signature": {
-                key: frame.get(key) for key in ("kind", "prefix", "suffix")},
+                key: bound_frame.get(key) for key in ("kind", "prefix", "suffix")},
             "source_record_ref": frame.get("host_single_source_record"),
             # Original record and inspected/materialized API declarations are
             # already present in scoped_java_member_messages above. Sending
@@ -136,6 +140,11 @@ def recover_complete_source_member(
             "incomplete_atomic_statement_count": len(accepted_statements),
             "rejected_atomic_diagnostic": diagnostic,
             "requires_external_effect": require_effect,
+            "host_bound_source_inputs": list(frame.get("host_source_input_bindings", ())),
+            "host_input_contract": (
+                "Use the already initialized final locals in the immutable prefix. "
+                "Do not reconstruct upstream data or redeclare the reader inputs."
+            ) if prelude else "",
         }, ensure_ascii=False, default=str)},
     ]
 
@@ -165,19 +174,37 @@ def recover_complete_source_member(
                     {"role": "user", "content": json.dumps(
                         correction, ensure_ascii=False, sort_keys=True)},
                 ]
-            raw = base_router.generate_structured_data(
-                "coder", focused,
-                data_name=data_name + "_complete_member_recovery_" + str(attempt),
-                parameters=_MEMBER_SCHEMA,
-            )
+            raw = None
             try:
+                action = data_name + "_complete_member_recovery_" + str(attempt)
+                native = getattr(base_router, "generate_source_member_candidate", None)
+                if callable(native):
+                    source = native("coder", focused, data_name=action,
+                                    source_frame=bound_frame)
+                    prefix, suffix = bound_frame["prefix"], bound_frame["suffix"]
+                    if not (isinstance(source, str) and source.startswith(prefix)
+                            and source.endswith(suffix)):
+                        raise ValueError("SOURCE_MEMBER_NATIVE_FRAME_DRIFT")
+                    raw = {"implementation": prelude + source[len(prefix):-len(suffix)]}
+                else:
+                    raw = base_router.generate_structured_data(
+                        "coder", focused, data_name=action, parameters=_MEMBER_SCHEMA)
+                    if prelude and isinstance(raw, Mapping) and isinstance(raw.get("implementation"), str):
+                        raw = {**raw, "implementation": prelude + raw["implementation"]}
                 value = validate(raw)
-            except (ValueError, StructuredOutputValidationError) as exc:
+            except (ValueError, StructuredOutputValidationError, ModelBackendError) as exc:
+                if isinstance(exc, ModelBackendError) and not _is_degenerate_decode_error(exc):
+                    raise
+                # A real decoder stall must reach the approved member recovery
+                # graph rather than escape as an unrelated node-level error.
                 previous = (raw.get("implementation")
-                            if isinstance(raw, Mapping) else None)
+                            if isinstance(raw, Mapping) else getattr(exc, "failed_response", None))
                 if not isinstance(previous, str):
                     previous = ""
-                if previous in rejected:
+                # No body was returned on a decoder stall. A second stall
+                # is not an identical Java candidate; keep the bounded native
+                # correction frontier, but never publish a partial response.
+                if previous and previous in rejected:
                     from .generation_source_recovery import SourceDependencyFailure
                     raise SourceDependencyFailure(
                         "SOURCE_MEMBER_RECOVERY_NO_PROGRESS",
@@ -284,6 +311,8 @@ def validate_complete_source_member(raw: Any, frame: Mapping[str, Any],
     response = _validate_native_arguments(raw, _MEMBER_SCHEMA)
     response = _unwrap_exact_source_member(response, frame)
     body = response["implementation"]
+    from .source_consumer_inputs import verify_source_input_body
+    verify_source_input_body(body, frame)
     source = frame["prefix"] + body + frame["suffix"]
     validate_generated_java_source(source, frame, frame["prefix"], frame["suffix"])
     if require_effect and frame.get("host_source_sync_callback"):

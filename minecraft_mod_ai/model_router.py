@@ -454,6 +454,17 @@ class ModelRouter:
             raise ModelConfigurationError("STRUCTURED_DATA_OBJECT_REQUIRED")
         return dict(_validate_native_arguments(value, schema))
 
+    def generate_source_member_candidate(
+        self, role: str, messages: Sequence[Mapping[str, Any]], *,
+        data_name: str, source_frame: Mapping[str, Any],
+    ) -> str:
+        """Use the existing native Java body grammar rather than a generic
+        bounded JSON string for complete source-member implementation.
+        Publication and effect/reader validation remain owned by the caller.
+        """
+        return self.generate_java_source(role, messages, data_name=data_name,
+                                         source_frame=source_frame)
+
     def generate_java_source(
         self, role: str, messages: Sequence[Mapping[str, Any]], *,
         data_name: str, source_frame: Mapping[str, Any],
