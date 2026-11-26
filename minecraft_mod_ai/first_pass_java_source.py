@@ -1245,6 +1245,13 @@ def compose_first_pass_java(
             symbols=(construction_context or {}).get("symbols") or {},
             recovery=(construction_context or {}).get("source_generation_recovery"),
             atom_api_catalogue=atom_api_catalogue)
+        # Preserve route decisions as executable work, not as proof. A
+        # rejected outgoing edge becomes a source-author task and must pass
+        # the same independent declaration, effect and compiler checks.
+        for atom in atom_catalogue:
+            work = dependency_graph[atom["atomic_ref"]].get("authoring_work")
+            if work is not None:
+                atom["authoring_work"] = work
         atom_catalogue = source_dependency_order(atom_catalogue, dependency_graph)
         positions = {atom["atomic_ref"]: i for i, atom in enumerate(atom_catalogue)}
         for support in source_support_units:
@@ -1867,6 +1874,7 @@ def compose_first_pass_java(
                     ("record_ref", "atomic_ref", "source_text", "responsibility")
                 },
                 "source_platform_producer_owner": owner,
+                "source_authoring_work": producer_atom.get("authoring_work"),
                 "source_storage_contract": frame.get("host_source_storage"),
                 "host_signature": declaration_header(kind, name, parts),
                 "declared_member_api": signature_index,

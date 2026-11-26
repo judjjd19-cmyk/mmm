@@ -1184,3 +1184,52 @@ def test_existing_native_effect_does_not_force_independent_source_to_storage():
             return {"role": "author_effect"}
     assert plan_source_dependency_graph(Router(), rows, [], atom_api_catalogue=evidence) == {
         "first": {"mode": "native_operation"}, "second": {"mode": "authored_operation"}}
+
+
+def test_missing_source_authoring_is_not_forced_to_be_a_collection():
+    from minecraft_mod_ai.source_producer_abi import plan_source_dependency_graph
+    rows = [
+        {"atomic_ref": "a", "record_ref": "r", "source_text": "Maintain authoritative data",
+         "record": {"source_requirement_id": "r"}},
+        {"atomic_ref": "b", "record_ref": "r", "source_text": "Connect the presentation to that data",
+         "record": {"source_requirement_id": "r"}, "route": "COMMON_CLIENT", "execution_side": "COMMON"},
+    ]
+    symbols = {"example.Host": {"kind": "CLASS", "owner": "example.Host", "access": 1}}
+    calls = []
+    class Router:
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            payload = json.loads(messages[-1]["content"])
+            ref = payload["source_atom"]["atomic_ref"]
+            props = parameters["properties"]
+            calls.append((ref, list(props)))
+            if "mode" in props:
+                assert "authored_operation" in props["mode"]["enum"]
+                return {"mode": "source_required"}
+            assert "role" in props
+            return {"role": "author_effect" if ref == "a" else "unresolved"}
+    graph = plan_source_dependency_graph(Router(), rows, [], symbols=symbols)
+    assert graph["a"] == {"mode": "authored_operation"}
+    assert graph["b"]["mode"] == "authored_operation"
+    assert graph["b"]["authoring_work"]["runtime_verified"] is False
+    assert "consumer_atomic_ref" not in graph["b"]
+    assert not any("consumer_index" in fields for _, fields in calls)
+
+
+def test_rejected_output_edge_reenters_checked_authoring_without_storage():
+    from minecraft_mod_ai.source_producer_abi import plan_source_dependency_graph
+    rows = [{"atomic_ref": ref, "record_ref": "r", "source_text": ref,
+             "record": {"source_requirement_id": "r"}} for ref in ("read", "write")]
+    symbols = {"example.Host": {"kind": "CLASS", "owner": "example.Host", "access": 1}}
+    class Router:
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            props = parameters["properties"]
+            ref = json.loads(messages[-1]["content"])["source_atom"]["atomic_ref"]
+            if "mode" in props:
+                return {"mode": "source_required" if ref == "read" else "authored_operation"}
+            if "role" in props:
+                return {"role": "produce_value"}
+            return {"consumer_index": -1}
+    graph = plan_source_dependency_graph(Router(), rows, [], symbols=symbols)
+    assert graph["read"]["authoring_work"]["rejected_consumer_refs"] == ["write"]
+    assert "consumer_atomic_ref" not in graph["read"]
+    assert graph["read"]["mode"] == "authored_operation"

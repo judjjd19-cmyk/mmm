@@ -510,6 +510,22 @@ def plan_source_dependency_graph(router, atoms, prerequisites, *, symbols=None, 
     planned = {}
     catalogues = {}
     role_votes = {}
+    # An inspected inventory is authority to AUTHOR a new implementation,
+    # not evidence that a shortlist already contains that implementation.
+    # A missing/rejected edge must never turn a consumer into a collection.
+    can_author = any(isinstance(row, Mapping) and row.get("kind") == "CLASS"
+                     and row.get("provenance") != "construction_plan"
+                     for row in (symbols or {}).values())
+
+    def author_work(atom, reason, candidates=()):
+        ref = atom["atomic_ref"]
+        return {"mode": "authored_operation", "authoring_work": {
+            "atomic_ref": ref,
+            "reason": reason,
+            "rejected_consumer_refs": [row["atomic_ref"] for row in candidates],
+            "required_source_text": atom["source_text"],
+            "runtime_verified": False,
+        }}
 
     def catalogue_for(atom):
         ref = atom["atomic_ref"]
@@ -567,8 +583,8 @@ def plan_source_dependency_graph(router, atoms, prerequisites, *, symbols=None, 
         candidates = same_owner_candidates(pos)
         catalogue = catalogue_for(atom)
         modes = ["native_operation", "source_required"]
-        if any(row.get("kind") in {"METHOD", "CONSTRUCTOR"}
-               for row in catalogue["inspected_native_operations"]):
+        if can_author or any(row.get("kind") in {"METHOD", "CONSTRUCTOR"}
+                             for row in catalogue["inspected_native_operations"]):
             # New implementation work is a first-class route, even when this
             # is the only atom or another atom already has a native effect.
             modes.append("authored_operation")
@@ -607,7 +623,8 @@ def plan_source_dependency_graph(router, atoms, prerequisites, *, symbols=None, 
         # collection. A separate inspected operation may require its own
         # authored effect. Without callable evidence the existing consumer
         # route is still available and cannot invent a new endpoint.
-        if any(initial_modes[key] in _EFFECT_MODES for key in group) and not callable_members:
+        if (not can_author and any(initial_modes[key] in _EFFECT_MODES for key in group)
+                and not callable_members):
             continue
         # A materialized value alone is not a callable effect. Offer a new
         # effect route only with real callable evidence; an actual producer
@@ -615,9 +632,9 @@ def plan_source_dependency_graph(router, atoms, prerequisites, *, symbols=None, 
         roles = ["unresolved"]
         if peers:
             roles.append("produce_value")
-        if callable_members:
+        if callable_members or can_author:
             roles.append("author_effect")
-        if len(roles) == 1 or (not callable_members and not fields):
+        if len(roles) == 1 or (not can_author and not callable_members and not fields):
             continue
         role = ask(atom, "missing_work_role", {"role": {
             "type": "string", "enum": roles,
@@ -628,7 +645,7 @@ def plan_source_dependency_graph(router, atoms, prerequisites, *, symbols=None, 
             **catalogue,
             "work_contract": {
                 "produce_value": "Materialize a typed owned output for another effect.",
-                "author_effect": "Author a NEW Java effect using the inspected callable API and required upstream values; not an existing implementation or success receipt.",
+                "author_effect": "Author a NEW checked Java operation, including new owner-local declarations and reads from real upstream producers. A preexisting callable is not required. This is work to implement, not a success receipt.",
                 "unresolved": "Neither executable work route can implement the original obligation.",
             },
         }))["role"]
@@ -640,6 +657,11 @@ def plan_source_dependency_graph(router, atoms, prerequisites, *, symbols=None, 
         role_votes[ref] = role
         if role == "author_effect":
             planned[ref] = {"mode": "authored_operation"}
+        elif role == "unresolved" and can_author:
+            # The explicit refusal to identify a producer is not an outgoing
+            # data edge. Give the original obligation to the checked source
+            # author without allocating a detached storage object.
+            planned[ref] = author_work(atom, "missing_source_implementation")
     # An output needs an actual planned endpoint. A same-owner collection
     # cannot consume itself or authorize an invented native operation.
     for pos, atom in enumerate(atoms):
@@ -649,8 +671,11 @@ def plan_source_dependency_graph(router, atoms, prerequisites, *, symbols=None, 
         candidates = [row for row in same_owner_candidates(pos)
                       if planned[row["atomic_ref"]]["mode"] in _EFFECT_MODES]
         if not candidates:
+            if can_author and route["mode"] == "source_required":
+                planned[atom["atomic_ref"]] = author_work(atom, "no_owned_consumer")
+                continue
             raise SourceDependencyFailure("SOURCE_PRODUCER_ABI_UNRESOLVED",
-                                          atomic_ref=atom["atomic_ref"])
+                atomic_ref=atom["atomic_ref"], detail="No independently planned effect accepts the output")
         # Re-evaluate the missing ABI against the completed role frontier,
         # not the initial isolated vote. The model may still reject every
         # consumer. A selected edge does not certify any value or effect.
@@ -671,8 +696,12 @@ def plan_source_dependency_graph(router, atoms, prerequisites, *, symbols=None, 
             ),
         })["consumer_index"]
         if chosen == -1:
+            if can_author and route["mode"] == "source_required":
+                planned[atom["atomic_ref"]] = author_work(atom, "no_semantic_output_edge", candidates)
+                continue
             raise SourceDependencyFailure("SOURCE_PRODUCER_ABI_UNRESOLVED",
-                                          atomic_ref=atom["atomic_ref"])
+                atomic_ref=atom["atomic_ref"],
+                detail="Rejected output edges: " + ", ".join(row["atomic_ref"] for row in candidates))
         route["consumer_atomic_ref"] = atoms[chosen]["atomic_ref"]
     source_dependency_order(atoms, planned)
     return planned

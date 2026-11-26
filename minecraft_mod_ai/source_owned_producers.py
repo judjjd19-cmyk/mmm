@@ -93,6 +93,7 @@ def build_source_producer_units(source_units: Sequence[dict]) -> list[dict]:
                 "source_text": atomic["source_text"],
                 "responsibility": atomic["responsibility"],
                 "record": dict(record),
+                **{key: atomic[key] for key in ("execution_side", "route") if key in atomic},
             })
         result.append({
             "kind": "class",
