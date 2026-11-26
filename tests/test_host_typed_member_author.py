@@ -98,3 +98,45 @@ def test_iterable_retrieval_still_checks_array_element_type():
     assert result_fits("java.lang.String[]", contract, index)
     assert not result_fits("java.lang.Integer[]", contract, index)
     assert not result_fits("java.lang.String", contract, index)
+
+
+@pytest.mark.parametrize(("op", "symbol", "inputs", "result_type", "expected"), [
+    ("call", "static", ["x"], "long", "return sample.Probe.twice(((long) x));"),
+    ("call", "instance", ["outer", "x"], "long", "return outer.add(((long) x));"),
+    ("new", "inner", ["outer", "x"], "sample.Probe.Inner",
+     "return ((sample.Probe) outer).new Inner(((long) x));"),
+    ("new", "plain", ["x"], "sample.Probe.Plain",
+     "return new sample.Probe.Plain(((long) x));"),
+])
+def test_renderer_aligns_formals_after_receiver_and_enclosing_instance(
+        op, symbol, inputs, result_type, expected):
+    from minecraft_mod_ai.construction_java import render_task_member
+    from minecraft_mod_ai.construction_task import ConstructionTask
+
+    owner = "sample.Probe"
+    key = owner + "#test(sample.Probe,int)"
+    symbols = {
+        "java.lang.Object": cls("java.lang.Object"),
+        owner: cls(owner),
+        owner + ".Inner": cls(owner + ".Inner", enclosing_owner=owner),
+        owner + ".Plain": cls(owner + ".Plain", enclosing_owner=owner),
+        key: {"kind": "METHOD", "owner": owner, "name": "test", "access": 9,
+              "static": True, "return_type": result_type,
+              "parameters": [{"name": "outer", "type": owner}, {"name": "x", "type": "int"}]},
+        "static": {"kind": "METHOD", "owner": owner, "name": "twice", "access": 9,
+                   "static": True, "parameters": ["long"], "return_type": "long"},
+        "instance": {"kind": "METHOD", "owner": owner, "name": "add", "access": 1,
+                     "static": False, "parameters": ["long"], "return_type": "long"},
+        "inner": {"kind": "CONSTRUCTOR", "owner": owner + ".Inner", "name": "<init>",
+                  "access": 1, "parameters": ["long"], "return_type": "void",
+                  "enclosing_instance_type": owner},
+        "plain": {"kind": "CONSTRUCTOR", "owner": owner + ".Plain", "name": "<init>",
+                  "access": 1, "parameters": ["long"], "return_type": "void"},
+    }
+    task = ConstructionTask("test_renderer", ("renderer",), "logic", "Return a typed call",
+                            target_path="src/main/java/sample/Probe.java", owner_symbol=key)
+    nodes = [node("outer", "parameter", owner, name="outer"), node("x", "parameter", "int", name="x")]
+    nodes = [n for n in nodes if n["node_id"] in inputs]
+    nodes.extend([node("call", op, result_type, inputs, symbol_ref=symbol),
+                  node("result", "return", "void", ["call"])])
+    assert render_task_member(task, nodes, symbols, body_only=True, host_source=True) == expected
