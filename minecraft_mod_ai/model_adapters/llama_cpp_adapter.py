@@ -239,6 +239,25 @@ class LlamaCppAdapter(ModelAdapter):
                 except Exception as replay_exc:
                     exc = replay_exc
 
+            # Bounded structured data pages are side-effect-free decisions:
+            # the caller validates their original schema before publication.
+            # Change sampling on the same schema once, never downgrade to
+            # free text, generic JSON, an incomplete result or tool execution.
+            metadata = dict(request.metadata) if isinstance(request.metadata, Mapping) else {}
+            if (not request.tools and request.response_format == "json"
+                    and isinstance(request.response_schema, Mapping)
+                    and metadata.get("mmm_strict_structured_data") is True
+                    and isinstance(metadata.get("mmm_data_page"), str)
+                    and metadata["mmm_data_page"]
+                    and not metadata.get("mmm_data_page_repetition_recovery")
+                    and _is_degenerate_decode_error(exc)):
+                metadata["mmm_data_page_repetition_recovery"] = True
+                metadata["mmm_force_non_thinking"] = True
+                try:
+                    return _generate_one_turn(self, server_url, replace(request, metadata=metadata))
+                except Exception as recovery_exc:
+                    exc = recovery_exc
+
             # A periodic decoder loop is not a network failure. Deterministically
             # replaying the same prompt at temperature zero reproduces it.
             # Re-sample only a side-effect-free coder turn once. Besides text,

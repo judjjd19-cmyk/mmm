@@ -111,3 +111,59 @@ def test_native_java_fragment_loop_recovery_switches_transport_not_validation():
                          "chat_template_kwargs": {"enable_thinking": False}}
     assert replay.metadata["mmm_strict_source_data"] is True
     assert replay.metadata["mmm_source_declaration_frame"] == frame
+
+
+@pytest.mark.parametrize("succeeds", [True, False])
+def test_bounded_schema_page_recovers_with_same_schema_and_no_tools(monkeypatch, succeeds):
+    adapter = adapter_module.LlamaCppAdapter(
+        AdapterConfig(role="coder", adapter="llama_cpp", model_id="test"),
+    )
+    monkeypatch.setattr(adapter, "_server_url", lambda _request: "http://127.0.0.1:80/v1")
+    schema = {"type": "object", "properties": {"mode": {"type": "string", "enum": ["a", "b"]}},
+              "required": ["mode"], "additionalProperties": False}
+    original = _request(source=False, schema=schema)
+    original = GenerationRequest(messages=original.messages, response_format="json",
+        response_schema=schema, tools=(),
+        metadata={**original.metadata, "mmm_data_page": "generic_choice",
+                  "mmm_output_token_ceiling": 128})
+    seen = []
+    def turn(_adapter, url, request):
+        seen.append(request)
+        if len(seen) == 1 or not succeeds:
+            raise LlamaDegenerateOutputError("LLAMA_DEGENERATE_REPEATED_OUTPUT")
+        return GenerationResponse(content='{"mode":"a"}')
+    monkeypatch.setattr(adapter_module, "_generate_one_turn", turn)
+    if succeeds:
+        assert adapter.generate_turn(original).content == '{"mode":"a"}'
+    else:
+        with pytest.raises(ModelBackendError):
+            adapter.generate_turn(original)
+    assert len(seen) == 2
+    retry = seen[1]
+    assert retry.messages == original.messages
+    assert retry.response_schema == schema
+    assert retry.response_format == "json" and not retry.tools
+    assert retry.metadata["mmm_output_token_ceiling"] == 128
+    assert retry.metadata["mmm_data_page_repetition_recovery"] is True
+    assert "mmm_disable_native_json_schema" not in retry.metadata
+
+
+def test_bounded_schema_page_sampling_recovery_preserves_response_schema():
+    adapter = SimpleNamespace(config=SimpleNamespace(
+        role="coder", max_new_tokens=4096, max_context=32768,
+        model_id="bartowski/MiMo-V2.6-Distill-Qwen-9B-GGUF",
+        extra={"runtime_contract": "mimo"},
+    ))
+    schema = {"type": "object", "properties": {"mode": {"type": "string", "enum": ["a", "b"]}},
+              "required": ["mode"], "additionalProperties": False}
+    request = GenerationRequest(messages=({"role": "user", "content": "Choose a mode"},),
+        response_format="json", response_schema=schema,
+        metadata={"mmm_strict_structured_data": True, "mmm_data_page": "generic_choice"})
+    retry = GenerationRequest(messages=request.messages, response_format="json",
+        response_schema=schema, metadata={**request.metadata, "mmm_data_page_repetition_recovery": True})
+    normal_payload = hardware._server_payload(adapter, request)
+    retry_payload = hardware._server_payload(adapter, retry)
+    assert retry_payload["response_format"] == normal_payload["response_format"]
+    assert retry_payload["temperature"] == 0.25
+    assert retry_payload["repeat_penalty"] == 1.12
+    assert retry_payload.get("max_tokens") == normal_payload.get("max_tokens")

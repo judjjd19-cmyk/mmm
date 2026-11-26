@@ -249,6 +249,22 @@ def _server_payload(adapter: Any, request: Any) -> dict[str, Any]:
         payload["top_p"] = 0.90
         payload["repeat_penalty"] = 1.20
         payload["chat_template_kwargs"] = {"enable_thinking": False}
+    if (
+        isinstance(metadata, Mapping)
+        and metadata.get("mmm_data_page_repetition_recovery") is True
+        and metadata.get("mmm_strict_structured_data") is True
+        and isinstance(metadata.get("mmm_data_page"), str)
+        and metadata["mmm_data_page"]
+        and getattr(request, "response_format", None) == "json"
+        and isinstance(getattr(request, "response_schema", None), Mapping)
+        and not tools
+    ):
+        # Preserve the exact native grammar and host decode ceiling. Only
+        # the sampling changes, so a repeated greedy prefix is not replayed.
+        payload["temperature"] = 0.25
+        payload["top_p"] = 0.90
+        payload["repeat_penalty"] = 1.12
+        payload["chat_template_kwargs"] = {"enable_thinking": False}
     payload = _enforce_required_tool_sampling(payload)
     return apply_request_generation_budget(payload, config=adapter.config, request=request)
 
