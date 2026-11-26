@@ -15,7 +15,11 @@ _SEMANTIC = (
     "host_entrypoint", "class_declaration", "current_unit", "current_unit_purpose",
     "all_units", "previous_declaration_metadata", "current_field", "completed_plan_fields",
     "field", "index", "count", "previous_entries", "owned_runtime_records",
-    "host_owned_members",
+    "host_owned_members", "current_fields", "current_member_path",
+    "source_work", "fixed_members", "owner", "source_platform_record",
+    "source_platform_record_ref", "source_platform_records",
+    "source_platform_atomic", "source_operation_work", "source_reader_contracts",
+    "required_source_reader_contracts", "metadata_correction",
 )
 _BODY = _SEMANTIC + (
     "member_role", "verified_event_callback", "handler_signature", "owner_type", "owner",
@@ -24,7 +28,8 @@ _BODY = _SEMANTIC + (
     "observed_source_name", "observed_source_task_id", "source_owned_work",
     "immutable_signature", "current_member", "javac_diagnostic", "diagnostic", "error",
     "previous_implementation", "previous_response", "rejected_member", "correction_obligation",
-    "host_declared_neighbor_signatures",
+    "host_declared_neighbor_signatures", "source_platform_producer_owner",
+    "source_storage_contract", "previous_source_failure",
 )
 _ACCESSOR = re.compile(r"\b(?:readState_|writeState_)([A-Za-z_$][\w$]*)\s*\(")
 

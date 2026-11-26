@@ -235,7 +235,7 @@ def source_owner_member_api(raw, nested):
             auxiliary = (member["visibility"] == "private"
                          and member["static"]
                          and not name.startswith(("produceSourcePart", "readSourcePart",
-                                                 "__mmmSourceSlot")))
+                                                 "__mmmSourceSlot", "__mmmSyncSeen", "syncSourcePart")))
             rows.append({"owner": owner, "name": name, "kind": member["kind"],
                          "signature": member["declaration"],
                          **({"source_owner_auxiliary": True} if auxiliary else {})})

@@ -337,7 +337,8 @@ def scoped_java_member_messages(
         sync_reads = source_sync_read_contracts(
             frame.get("host_source_record_payload") or current.get("source_platform_record"),
             frame.get("host_single_source_record"),
-            frame.get("host_state_access") or ())
+            frame.get("host_state_access") or (),
+            state_names=frame.get("host_sync_state_names"))
     if standalone_source:
         # Only behavior callbacks have a verified state transaction owner.
         # The broad world/player state inventory previously encouraged

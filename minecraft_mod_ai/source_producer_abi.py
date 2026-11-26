@@ -997,6 +997,8 @@ def project_owned_members(members, *, owner, signature, readers=(), storage=None
         name = str(item.get("name") or "")
         kind = item.get("kind")
         same_owner = bool(owner and item.get("owner") == owner)
+        if name.startswith("__mmmSyncSeen"):
+            continue
         if kind == "field" and name.startswith(_FIELD_PREFIX):
             if same_owner and name == field:
                 result.append(item)

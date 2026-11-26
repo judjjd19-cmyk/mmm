@@ -1317,6 +1317,7 @@ def compose_first_pass_java(
         construction_context.setdefault("incremental_state", {})[
             "source_sync_callback_plans"] = sync_callbacks
     declarations: list[tuple[dict[str, Any], dict[str, Any]]] = []
+    source_metadata_inventory = None
     for index, unit in enumerate(units, 1):
         if host_mode:
             # The inspected classpath and materialized sources are already in
@@ -1437,43 +1438,28 @@ def compose_first_pass_java(
             authored_atoms = [atom for atom in atoms
                               if dependency_graph[atom["atomic_ref"]]["mode"] == "authored_operation"]
             if authored_atoms:
-                # A missing implementation can require a persistent field,
-                # typed reader, or callback helper. The old declaration path
-                # fixed ALL owners to empty fields/methods and only authored
-                # a void initializer. Use the existing bounded metadata
-                # compiler to create real private static auxiliary members.
-                from .source_owned_producers import merge_source_owner_auxiliaries
-                schema = metadata_schema("class", unit["name"])
-                props = {key: deepcopy(schema["properties"][key])
-                         for key in ("fields", "methods")}
-                for prop in props.values():
-                    prop["maxItems"] = 8
-                    members = prop["items"]["properties"]
-                    members["static"] = {"const": True}
-                    members["visibility"] = {"const": "private"}
-                schema = {"type": "object", "properties": props,
-                          "required": list(props), "additionalProperties": False}
-                work = [{"atom": atom, "api": atom_api_catalogue.get(atom["atomic_ref"], {})}
-                        for atom in authored_atoms]
-                declaration_messages = [
-                    *metadata_context,
-                    {"role": "system", "content": (
-                        "Declare only additional private static fields and helper methods "
-                        "required to implement these source-owned work units. Existing "
-                        "producer methods, typed readers and storage fields are fixed. "
-                        "Do not repeat them. The host authors and validates each body "
-                        "after declarations are complete. Return empty lists if no "
-                        "additional members are necessary.")},
-                    {"role": "user", "content": json.dumps({
-                        "owner": unit["name"], "source_work": work,
-                        "fixed_members": parts,
-                    }, ensure_ascii=False, default=str)},
-                ]
-                extra = _one_structured_action(
-                    router, declaration_messages,
-                    name=f"submit_source_owner_auxiliaries_{index}",
-                    schema=schema, page_structure=True)
-                parts = merge_source_owner_auxiliaries(unit, parts, extra)
+                from .source_owner_declaration_author import (
+                    DeclarationTypeInventory, author_source_owner_declarations,
+                )
+                # Declarations are one checked transaction for an actual
+                # owner. Do not use the general feature's scalar data pages:
+                # they can lose the record and break a method's type/name ABI.
+                if source_metadata_inventory is None:
+                    source_metadata_inventory = DeclarationTypeInventory(
+                        (construction_context or {}).get("symbols") or {},
+                        target_path=task["target_path"],
+                        owner=package_name + "." + class_name,
+                        prerequisites=(construction_context or {}).get(
+                            "host_verified_prerequisite_api") or (),
+                        local_types=[class_name, *(entry["name"] for entry in units
+                            if entry["kind"] in {"class", "record", "enum"})])
+                parts = author_source_owner_declarations(
+                    router, unit, parts, authored_atoms=authored_atoms,
+                    atom_api_catalogue=atom_api_catalogue,
+                    inventory=source_metadata_inventory,
+                    data_name=f"submit_source_owner_auxiliaries_{index}",
+                    state_plans=sync_callbacks,
+                    original_requirement=task["requirement"])
         else:
             member_schema = metadata_schema(kind, member_name)
             if host_mode and unit.get("host_handler_behavior"):
@@ -1481,13 +1467,12 @@ def compose_first_pass_java(
                 # model, decides their result type. Parameter names/types remain
                 # model-authored because the verified event API determines them.
                 member_schema["properties"]["return_type"] = {"const": "void"}
-            parts = dict(_one_structured_action(
-                router,
-                metadata_messages,
-                name=f"submit_java_declaration_{index}",
-                schema=member_schema,
-                page_structure=nested_type,
-            ))
+            from .source_owner_declaration_author import author_checked_metadata
+            parts = author_checked_metadata(
+                router, metadata_messages, kind=kind, member_name=member_name,
+                owner=class_name, name=f"submit_java_declaration_{index}",
+                schema=member_schema, page_structure=nested_type,
+                author=_one_structured_action)
         parts = canonicalize_field_type_metadata(kind, member_name, parts)
         validate_declaration_metadata(kind, member_name, parts, owner=class_name)
         declarations.append((unit, parts))
@@ -1648,6 +1633,7 @@ def compose_first_pass_java(
                 # planning. Mutate the authoritative plan, not its copy.
                 sync_plan = sync_callbacks[ref]
                 frame["host_state_access"] = sync_plan["state_reads"]
+                frame["host_sync_state_names"] = sync_plan["work"]["state_names"]
                 current["response_source_frame"] = frame
                 current["declared_member_api"] = [row for row in signature_index
                                                   if not row["name"].startswith("__mmmSyncSeen")]
