@@ -363,7 +363,8 @@ def repair_compiler_member(router, source: str, diagnostic: str, *,
             frame["host_source_sync_callback"] = True
             sync_plan = (source_sync_plans or {}).get(ref)
             if sync_plan is not None:
-                frame["host_sync_value_sources"] = sync_plan.get("value_sources", {})
+                from .source_sync_callback import install_sync_value_frame
+                sync_value_locals = install_sync_value_frame(frame, sync_plan["value_sources"])
         scoped = scoped_java_member_messages([{"role": "user", "content": json.dumps({
             "target_path": target_path, "response_source_frame": frame,
             "source_platform_record": record, "source_platform_record_ref": reference,
@@ -371,8 +372,7 @@ def repair_compiler_member(router, source: str, diagnostic: str, *,
             "source_platform_producer_owner": frame["host_source_producer_owner"],
             "host_signature": original.split("{", 1)[0].strip(),
             "declared_member_api": members,
-            "source_operation_work": {"value_producers": {name: {k: row[k] for k in ("expression", "java_type", "kind")}
-                                         for name, row in frame.get("host_sync_value_sources", {}).items()}},
+            "source_operation_work": {"value_producers": sync_value_locals if frame.get("host_sync_value_prelude") else []},
             "javac_diagnostic": focused_diagnostic, "previous_implementation": original,
             "inspected_target_api": inspected, "materialized_prerequisite_api": list(prerequisite_api),
         }, ensure_ascii=False, default=str)}], frame)

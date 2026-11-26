@@ -142,3 +142,16 @@ def test_materialize_sync_values_uses_real_runtime_producer(monkeypatch):
     assert values["score"]["expression"] == "Producer.getScore()"
     assert called[0]["source_name"] == "score"
     assert called[0]["behavior"]["source_quote"] == "Deliver score"
+
+
+def test_host_fixed_sync_read_prelude_is_consumed():
+    from minecraft_mod_ai.source_sync_callback import install_sync_value_frame
+    frame = {"prefix": "private static void sync() {\n", "suffix": "\n}",
+             "host_source_producer_owner": "Consumer"}
+    values = {"score": {"java_type": "int", "expression": "Producer.getScore()"}}
+    rows = install_sync_value_frame(frame, values)
+    assert rows[0]["local"] == "__mmmSyncValue0"
+    assert "final var __mmmSyncValue0 = Producer.getScore();" in frame["prefix"]
+    validate_sync_callback_body("Panel.update(__mmmSyncValue0);", frame)
+    with pytest.raises(ValueError, match="SOURCE_SYNC_VALUE_NOT_DELIVERED"):
+        validate_sync_callback_body("Panel.update(0);", frame)

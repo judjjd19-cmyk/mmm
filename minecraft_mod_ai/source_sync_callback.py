@@ -170,6 +170,24 @@ def materialize_sync_values(router, plan, *, source_readers=(), source_atoms=(),
     return values
 
 
+def sync_value_prelude(values):
+    """Host emits the exact producer expressions. The coder consumes locals."""
+    rows = [{"name": name, "local": "__mmmSyncValue" + str(index),
+             "java_type": values[name]["java_type"],
+             "expression": values[name]["expression"]}
+            for index, name in enumerate(sorted(values))]
+    return rows, "".join("final var " + row["local"] + " = " + row["expression"] + ";\n"
+                         for row in rows)
+
+
+def install_sync_value_frame(frame, values):
+    rows, prelude = sync_value_prelude(values)
+    frame["host_sync_value_sources"] = values
+    frame["host_sync_value_prelude"] = prelude
+    frame["prefix"] += prelude
+    return rows
+
+
 def sync_callback_parts(plan):
     from .first_pass_java_declarations import callback_parameter_metadata
     event = plan["event"]
@@ -192,6 +210,7 @@ def validate_sync_callback_body(body, frame):
     from .host_typed_state_access import verified_state_accessor_symbols
     from .source_producer_abi import _consumes_source_output
 
+    body = frame.get("host_sync_value_prelude", "") + body
     if not _executable_effect(body, transfer_only=True):
         raise ValueError("SOURCE_SYNC_CALLBACK_TRANSFER_REQUIRED")
     contracts = frame.get("host_state_access") or ()
@@ -270,11 +289,29 @@ def verify_sync_binding(raw, nested, producer, atom, *, state_contracts=(), expe
         metadata = _node_contracts(methods[0], raw)[0]
         if metadata.get("return_type") != "void" or metadata.get("parameters") != callback_parameter_metadata(event):
             raise ValueError("SOURCE_SYNC_CALLBACK_ABI_DRIFT")
+        if "value_sources" not in expected_plan:
+            raise ValueError("SOURCE_SYNC_VALUE_PLAN_REQUIRED")
         if "value_sources" in expected_plan:
             from .source_platform_member_units import structured_source_sync
             original = structured_source_sync(atom.get("record"), atom.get("record_ref"))
             if original is None or set(expected_plan["value_sources"]) != set(original["state_names"]):
                 raise ValueError("SOURCE_SYNC_VALUE_COVERAGE_DRIFT")
+            # Compare Java tokens, ignoring source assembly indentation.
+            from .java_region_parser import _parse
+            _rows, expected_prelude = sync_value_prelude(expected_plan["value_sources"])
+            expected_raw, expected_root = _parse("class MmmSyncPrelude { void f() {" + expected_prelude + "} }")
+            expected_body = expected_root.named_children[0].child_by_field_name("body").named_children[0].child_by_field_name("body")
+            def tokens(data, node):
+                if node.type in {"line_comment", "block_comment"}:
+                    return ()
+                if node.children:
+                    return tuple(item for child in node.children for item in tokens(data, child))
+                return ((node.type, _text(data, node)),)
+            statements = [n for n in callback.named_children if n.type not in {"line_comment", "block_comment"}]
+            if len(statements) < len(expected_body.named_children) or any(
+                    tokens(expected_raw, left) != tokens(raw, right)
+                    for left, right in zip(expected_body.named_children, statements)):
+                raise ValueError("SOURCE_SYNC_VALUE_PRELUDE_DRIFT")
             for name, value in expected_plan["value_sources"].items():
                 if value["kind"] == "canonical_state" and value["expression"] != expected_plan["bound_state_reads"][name]["expression"]:
                     raise ValueError("SOURCE_SYNC_STATE_EXPRESSION_DRIFT")

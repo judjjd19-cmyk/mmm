@@ -1634,6 +1634,9 @@ def compose_first_pass_java(
             if sync_plan is not None:
                 frame["host_source_sync_callback"] = True
                 ref = sync_plan["atom"]["atomic_ref"]
+                # Declaration metadata is deep-copied during auxiliary
+                # planning. Mutate the authoritative plan, not its copy.
+                sync_plan = sync_callbacks[ref]
                 # The actual consumer is the deferred callback, NOT its
                 # registration method. Supply the existing graph's exact
                 # readers, including producer owners declared in this file.
@@ -1653,7 +1656,8 @@ def compose_first_pass_java(
                                     *json.loads(bindings.get("owned_runtime_records_json") or "[]")],
                     prerequisite_api=frame.get("host_verified_prerequisite_api") or (),
                     original_requirement=task["requirement"], runtime_bindings=runtime_bindings)
-                frame["host_sync_value_sources"] = value_sources
+                from .source_sync_callback import install_sync_value_frame
+                value_locals = install_sync_value_frame(frame, value_sources)
                 current["verified_event_callback"] = sync_plan["event"]
                 current["member_role"] = "source_sync_callback"
                 current["requirement"] = sync_plan["atom"]["responsibility"]
@@ -1662,8 +1666,7 @@ def compose_first_pass_java(
                     "event": sync_plan["event"],
                     "callback_inputs": parts["parameters"],
                     "bound_state_reads": sync_plan["bound_state_reads"],
-                    "value_producers": {name: {k: row[k] for k in ("expression", "java_type", "kind")}
-                                        for name, row in value_sources.items()},
+                    "value_producers": value_locals,
                     "contract": "Implement the original trigger and transfer the live state to each original recipient. Registration is already host-owned. Use the exact bound read expressions for declared state; missing values must come from materialized source producers, never a fabricated scalar."}
                 from .host_java_statement_author import author_java_callback_statements
                 result = author_java_callback_statements(
