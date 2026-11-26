@@ -1644,6 +1644,16 @@ def compose_first_pass_java(
                 frame["host_required_source_readers"] = [
                     reader for reader in frame["host_source_readers"]
                     if reader.get("consumer_atomic_ref") == ref]
+                from .source_sync_callback import materialize_sync_values
+                value_sources = materialize_sync_values(
+                    router, sync_plan, source_readers=frame["host_source_readers"],
+                    source_atoms=atom_catalogue,
+                    symbols=(construction_context or {}).get("symbols") or {},
+                    source_records=[*json.loads(bindings.get("source_platform_records_json") or "[]"),
+                                    *json.loads(bindings.get("owned_runtime_records_json") or "[]")],
+                    prerequisite_api=frame.get("host_verified_prerequisite_api") or (),
+                    original_requirement=task["requirement"], runtime_bindings=runtime_bindings)
+                frame["host_sync_value_sources"] = value_sources
                 current["verified_event_callback"] = sync_plan["event"]
                 current["member_role"] = "source_sync_callback"
                 current["requirement"] = sync_plan["atom"]["responsibility"]
@@ -1652,7 +1662,8 @@ def compose_first_pass_java(
                     "event": sync_plan["event"],
                     "callback_inputs": parts["parameters"],
                     "bound_state_reads": sync_plan["bound_state_reads"],
-                    "unbound_state_names": sync_plan["unbound_state_names"],
+                    "value_producers": {name: {k: row[k] for k in ("expression", "java_type", "kind")}
+                                        for name, row in value_sources.items()},
                     "contract": "Implement the original trigger and transfer the live state to each original recipient. Registration is already host-owned. Use the exact bound read expressions for declared state; missing values must come from materialized source producers, never a fabricated scalar."}
                 from .host_java_statement_author import author_java_callback_statements
                 result = author_java_callback_statements(

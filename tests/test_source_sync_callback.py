@@ -114,3 +114,31 @@ def test_sync_binds_global_state_to_real_no_argument_reader():
     plan = plan_sync_callback(Router(), ATOM, [EVENT], state_contracts=contracts)
     assert plan["bound_state_reads"]["score"]["expression"] == "example.State.readState_score()"
     assert plan["unbound_state_names"] == []
+
+
+def test_exact_scoped_value_expression_not_another_owner():
+    frame = {"host_source_producer_owner": "Consumer",
+             "host_sync_value_sources": {"score": {"expression": 'State.readState_score(java.util.Map.of("world", level.dimension().toString()))'}}}
+    with pytest.raises(ValueError, match="SOURCE_SYNC_VALUE_NOT_DELIVERED"):
+        validate_sync_callback_body('Panel.update(State.readState_score(java.util.Map.of("world", "wrong")));', frame)
+    validate_sync_callback_body('var score = State.readState_score(java.util.Map.of("world", level.dimension().toString())); Panel.update(score);', frame)
+
+
+def test_materialize_sync_values_uses_real_runtime_producer(monkeypatch):
+    from minecraft_mod_ai.source_sync_callback import materialize_sync_values
+    from minecraft_mod_ai import source_runtime_values
+    class Router:
+        def generate_structured_data(self, *args, **kwargs):
+            return {"event_binding": EVENT["event_id"]}
+    plan = plan_sync_callback(Router(), ATOM, [EVENT])
+    called = []
+    def producer(router, **kwargs):
+        called.append(kwargs)
+        assert kwargs["strict_source"] is True
+        return {"expression": "Producer.getScore()", "java_type": "int",
+                "source_name": kwargs["source_name"], "provenance": "checked_materialized_static_member_unverified"}
+    monkeypatch.setattr(source_runtime_values, "plan_runtime_value", producer)
+    values = materialize_sync_values(Router(), plan, original_requirement="Deliver score")
+    assert values["score"]["expression"] == "Producer.getScore()"
+    assert called[0]["source_name"] == "score"
+    assert called[0]["behavior"]["source_quote"] == "Deliver score"

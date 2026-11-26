@@ -98,6 +98,78 @@ def plan_sync_callback(router, atom, candidates, *, state_contracts=(), symbols=
                                     if name not in bound_reads]}
 
 
+def materialize_sync_values(router, plan, *, source_readers=(), source_atoms=(),
+                            symbols=None, source_records=(), prerequisite_api=(),
+                            original_requirement="", runtime_bindings=None):
+    """Resolve every named value through an actual producer, not a guessed default."""
+    from .first_pass_java_declarations import callback_parameter_metadata
+    from .source_runtime_values import plan_runtime_value
+    from .host_rule_source_plan import RuntimeSourcePlanner
+    from .host_rule_provenance import _canonical_words
+    from .generation_source_recovery import SourceDependencyFailure
+    from .runtime_source_graph import RuntimeSourceWorkRequired
+
+    work, atom = plan["work"], plan["atom"]
+    values = {name: {**row, "kind": "canonical_state"}
+              for name, row in plan["bound_state_reads"].items()}
+    by_ref = {row["atomic_ref"]: row for row in source_atoms}
+    params = callback_parameter_metadata(plan["event"])
+    planner = None
+    for name in plan["unbound_state_names"]:
+        # Only an exact identifier on the original source record can bind a
+        # prepared storage output without running a semantic source planner.
+        exact = []
+        for reader in source_readers:
+            source_atom = by_ref.get(reader["atomic_ref"], {})
+            record = source_atom.get("record", {})
+            identifiers = [record.get("identifier"), record.get("name")]
+            if any(isinstance(value, str) and _canonical_words(value) == _canonical_words(name)
+                   for value in identifiers):
+                exact.append(reader)
+        if len(exact) == 1:
+            row = exact[0]
+            values[name] = {"kind": "source_output", "java_type": row["java_type"],
+                            "expression": row["owner"] + "." + row["name"] + "()",
+                            "atomic_ref": row["atomic_ref"]}
+            continue
+        if len(exact) > 1:
+            raise SourceDependencyFailure("SOURCE_SYNC_VALUE_PRODUCER_AMBIGUOUS",
+                                          atomic_ref=atom["atomic_ref"], detail=name)
+        if planner is None:
+            planner = RuntimeSourcePlanner(symbols or {})
+        behavior = {"behavior_id": atom["atomic_ref"], "requirement_id": atom["record"].get("source_requirement_id"),
+                    "source_quote": original_requirement, "intent": atom["responsibility"],
+                    "trigger": work["trigger"], "effects": atom["responsibility"],
+                    "runtime_state_reads": [name], "runtime_state_writes": []}
+        binding = (runtime_bindings or {}).get(name)
+        if not isinstance(binding, Mapping):
+            binding = {"binding": "world_state", "original_name": name, "observation": name,
+                       "semantic_status": "host_sync_live_value"}
+        try:
+            producer = plan_runtime_value(
+                router, behavior=behavior, source_name=name, callback_params=params,
+                binding=binding, source_records=source_records, symbols=symbols or {},
+                strict_source=True, verified_state_access=plan["state_reads"],
+                inspected_planner=planner, allow_source_authoring=True,
+                materialized_prerequisite_api=prerequisite_api)
+        except RuntimeSourceWorkRequired as exc:
+            raise SourceDependencyFailure("SOURCE_SYNC_VALUE_PRODUCER_REQUIRED",
+                atomic_ref=atom["atomic_ref"], detail=name + ": " + str(exc)) from exc
+        if (not producer.get("expression") or not producer.get("java_type")
+                or producer.get("provenance") in {"model_authored_configuration_unverified",
+                                                  "bound_canonical_source_value_unverified",
+                                                  "host_authored_design_data_unverified"}):
+            raise SourceDependencyFailure("SOURCE_SYNC_LIVE_VALUE_REQUIRED",
+                                          atomic_ref=atom["atomic_ref"], detail=name)
+        values[name] = {"kind": "runtime_producer", "java_type": producer["java_type"],
+                        "expression": producer["expression"], "producer": producer}
+    if set(values) != set(work["state_names"]):
+        raise SourceDependencyFailure("SOURCE_SYNC_VALUE_COVERAGE_DRIFT",
+                                      atomic_ref=atom["atomic_ref"])
+    plan["value_sources"] = values
+    return values
+
+
 def sync_callback_parts(plan):
     from .first_pass_java_declarations import callback_parameter_metadata
     event = plan["event"]
@@ -133,11 +205,21 @@ def validate_sync_callback_body(body, frame):
     # selected edge here rather than requiring a meaningless initializer read.
     for reader in frame.get("host_required_source_readers", ()):
         required.setdefault((reader["owner"], reader["name"]), set()).add(0)
-    if not required:
+    sources = frame.get("host_sync_value_sources") or {}
+    if not required and not sources:
         return
     raw, root = _parse("class MmmSyncFlow { void f() {\n" + body + "\n} }")
     method = root.named_children[0].child_by_field_name("body").named_children[0]
     node = method.child_by_field_name("body")
+    for name, value in sources.items():
+        # The exact source expression, including the scoped state owner,
+        # must contribute data to the actual transfer. A mere read/guard is
+        # insufficient and another same-named getter cannot substitute.
+        if not _consumes_source_output(
+            raw, node, owner="", plan={"reader": "", "source_expression": value["expression"]},
+            consumer_owner=frame.get("host_source_producer_owner"),
+            require_transfer_value=True):
+            raise ValueError("SOURCE_SYNC_VALUE_NOT_DELIVERED: " + name)
     for (owner, name), arities in required.items():
         if not _consumes_source_output(
             raw, node, owner=owner, plan={"reader": name},
@@ -188,10 +270,52 @@ def verify_sync_binding(raw, nested, producer, atom, *, state_contracts=(), expe
         metadata = _node_contracts(methods[0], raw)[0]
         if metadata.get("return_type") != "void" or metadata.get("parameters") != callback_parameter_metadata(event):
             raise ValueError("SOURCE_SYNC_CALLBACK_ABI_DRIFT")
+        if "value_sources" in expected_plan:
+            from .source_platform_member_units import structured_source_sync
+            original = structured_source_sync(atom.get("record"), atom.get("record_ref"))
+            if original is None or set(expected_plan["value_sources"]) != set(original["state_names"]):
+                raise ValueError("SOURCE_SYNC_VALUE_COVERAGE_DRIFT")
+            for name, value in expected_plan["value_sources"].items():
+                if value["kind"] == "canonical_state" and value["expression"] != expected_plan["bound_state_reads"][name]["expression"]:
+                    raise ValueError("SOURCE_SYNC_STATE_EXPRESSION_DRIFT")
+                if value["kind"] == "runtime_producer":
+                    producer = value["producer"]
+                    if producer.get("expression") != value["expression"] or producer.get("source_name") != name:
+                        raise ValueError("SOURCE_SYNC_VALUE_PRODUCER_DRIFT")
+                    if "source_work_receipt" in producer:
+                        from .runtime_source_scheduler import verify_runtime_source_execution_receipt
+                        verify_runtime_source_execution_receipt(producer, behavior_id=atom["atomic_ref"], source_name=name)
     from .source_platform_member_units import source_sync_read_contracts
     reads = source_sync_read_contracts(atom.get("record"), atom.get("record_ref"), state_contracts)
     validate_sync_callback_body(_text(raw, callback), {
         "host_state_access": reads or (), "host_source_producer_owner": owner,
-        "host_required_source_readers": required_readers})
+        "host_required_source_readers": required_readers,
+        "host_sync_value_sources": expected_plan.get("value_sources", {}) if expected_plan else {}})
     return {"callback": expected, "registration": _text(raw, receiver),
             "transfer_structurally_present": True, "runtime_verified": False}
+
+
+def _sync_evidence_path(project_root, target_path):
+    from .construction_coverage import _safe_source_evidence_path
+    return _safe_source_evidence_path(project_root, "construction_source_sync", target_path)
+
+
+def save_sync_evidence(project_root, target_path, source, plans):
+    if not plans:
+        return
+    from .construction_direct_writer import _save_checkpoint
+    from .source_storage_evidence import _identity
+    _save_checkpoint(_sync_evidence_path(project_root, target_path), _identity(target_path, source),
+                     {"plans_json": json.dumps(plans, ensure_ascii=False, sort_keys=True)})
+
+
+def read_sync_evidence(project_root, target_path, source):
+    from .construction_direct_writer import _read_checkpoint
+    from .source_storage_evidence import _identity
+    result = _read_checkpoint(_sync_evidence_path(project_root, target_path), _identity(target_path, source))
+    if set(result) != {"plans_json"}:
+        raise ValueError("SOURCE_SYNC_FINAL_EVIDENCE_REQUIRED")
+    plans = json.loads(result["plans_json"])
+    if not isinstance(plans, dict) or not plans:
+        raise ValueError("SOURCE_SYNC_FINAL_EVIDENCE_INVALID")
+    return plans

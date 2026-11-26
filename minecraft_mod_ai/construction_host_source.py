@@ -690,6 +690,9 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
             from .source_storage_evidence import save_source_storage_evidence
             storage_plans = incremental_state.get("source_storage_plans", {})
             save_source_storage_evidence(root, spec["target_path"], source, storage_plans)
+            from .source_sync_callback import save_sync_evidence
+            save_sync_evidence(root, spec["target_path"], source,
+                               incremental_state.get("source_sync_callback_plans", {}))
             from .source_runtime_reuse import save_runtime_reuse_evidence
             save_runtime_reuse_evidence(
                 root, spec["target_path"], source,
@@ -782,4 +785,5 @@ def _repair_context(spec, context, name, owner, prompt, state_access, behaviors,
                 "host_state_access": state_access,
             },
             "source_recovery": context.get("source_generation_recovery"),
+            "source_sync_plans": context.get("incremental_state", {}).get("source_sync_callback_plans", {}),
             "attempt": attempt + 1}

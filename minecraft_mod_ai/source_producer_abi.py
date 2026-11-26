@@ -1253,6 +1253,22 @@ def _consumes_source_output(raw, body, *, owner, plan, consumer_owner,
     from .java_region_parser import _text
     from .host_callback_body import _effect_operation
     reader = plan["reader"]
+    # Canonical runtime source expressions are compared by Java AST tokens,
+    # not a whitespace-stripped substring or a guessed method name.
+    expected_expression = None
+    if plan.get("source_expression"):
+        from .java_region_parser import _parse
+        expression_raw, expression_root = _parse("class MmmSourceExpr { Object f() { return "
+                                                  + plan["source_expression"] + "; } }")
+        expression_method = expression_root.named_children[0].child_by_field_name("body").named_children[0]
+        expression_node = expression_method.child_by_field_name("body").named_children[0].named_children[0]
+        def tokens(data, node):
+            if node.type in {"line_comment", "block_comment"}:
+                return ()
+            if node.children:
+                return tuple(item for child in node.children for item in tokens(data, child))
+            return ((node.type, _text(data, node)),)
+        expected_expression = tokens(expression_raw, expression_node)
 
     def constant_truth(node):
         if node is None:
@@ -1290,6 +1306,8 @@ def _consumes_source_output(raw, body, *, owner, plan, consumer_owner,
         if node is None or node.type in {"lambda_expression", "class_body",
                                         "method_declaration", "class_declaration"}:
             return False
+        if expected_expression is not None and tokens(raw, node) == expected_expression:
+            return True
         if node.type == "identifier":
             return aliases.get(_text(raw, node), (False, False))[0]
         if node.type == "ternary_expression":

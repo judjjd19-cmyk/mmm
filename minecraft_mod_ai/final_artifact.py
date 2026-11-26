@@ -1170,9 +1170,13 @@ def build_authored_design_coverage_receipt(
                     # Both manifests are checked together, including empty
                     # manifests. Removing a producer and its evidence cannot
                     # authorize an alternate unplanned implementation.
+                    sync_plans = None
+                    if has_sync:
+                        from .source_sync_callback import read_sync_evidence
+                        sync_plans = read_sync_evidence(project_root, relative, source_text)
                     verify_source_platform_source(source_text, specification,
                         storage_plans=storage_plans, runtime_bindings=runtime_bindings,
-                        runtime_plans=runtime_plans, state_contracts=state_contracts)
+                        runtime_plans=runtime_plans, state_contracts=state_contracts, sync_plans=sync_plans)
                 authorship = json.loads(_authored_source_path(project_root, relative).read_text(encoding='utf-8'))
                 coverage = json.loads(_coverage_path(project_root, requirements[0]).read_text(encoding='utf-8'))
                 source_sha = hashlib.sha256(source.read_bytes()).hexdigest()
