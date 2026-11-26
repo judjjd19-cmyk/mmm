@@ -53,8 +53,11 @@ def compose_source(router, spec, messages, *, source_context, construction_conte
             if graph is None:
                 raise  # Without real API evidence, another mode would guess.
             state["engine"] = "host_members"
-            print("JAVA_INCREMENTAL_STRUCTURAL_REROUTE: "
-                  + str(exc).split(":", 1)[0], flush=True)
+            print("JAVA_INCREMENTAL_STRUCTURAL_REROUTE: " + json.dumps({
+                "reason": str(exc).split(":", 1)[0],
+                "diagnostic": str(exc),
+                "next_engine": "host_members",
+            }, ensure_ascii=False), flush=True)
             return legacy_author(
                 router, spec, messages, source_context=source_context,
                 construction_context={

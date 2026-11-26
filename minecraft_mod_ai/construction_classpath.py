@@ -98,6 +98,23 @@ def java_job_requires_target_classpath(specification) -> bool:
         isinstance(bindings, dict)
         and bool(bindings.get("request_feature_entrypoint"))
     )
+    # Materialized Java prerequisite edges need the same compiler/source
+    # capture even when the generator has no model-authored slot. Otherwise
+    # a deterministic producer can compile against files that are absent
+    # from the dispatcher's final attribution snapshot.
+    if isinstance(bindings, dict):
+        for key in ("content_dependency_paths_json", "required_content_source_paths_json"):
+            encoded = bindings.get(key)
+            if not encoded:
+                continue
+            try:
+                paths = json.loads(encoded)
+            except (ValueError, TypeError) as exc:
+                raise ValueError("CONSTRUCTION_SOURCE_DEPENDENCIES_INVALID: " + key) from exc
+            if not isinstance(paths, list) or any(not isinstance(path, str) for path in paths):
+                raise ValueError("CONSTRUCTION_SOURCE_DEPENDENCIES_INVALID: " + key)
+            if any(path.endswith(".java") for path in paths):
+                return True
     return bool(specification.get("slots")) or host_entrypoint
 
 

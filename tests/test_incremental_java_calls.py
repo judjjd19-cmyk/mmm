@@ -177,13 +177,15 @@ def test_constructor_call_without_verified_signature_fails_closed():
     assert builder.expressions == []
 
 
-def test_constructor_call_retains_unrestricted_argument_count_fallback():
-    builder = CallBuilder(answers=[{"count": 2}])
-
-    _author(builder, {"op": "constructor_call", "target": "super"})
-
-    assert builder.requests[0][0]["properties"]["count"]["maximum"] == 255
-    assert builder.expressions == [("argument:0", "java.lang.Object"), ("argument:1", "java.lang.Object")]
+def test_constructor_call_uses_selected_superclass_signature():
+    builder = CallBuilder()
+    contract = {"kind": "CONSTRUCTOR", "owner": "example.Parent", "name": "<init>",
+                "parameters": ["long", "java.lang.String"], "return_type": "void"}
+    node = {"op": "constructor_call", "target": "super", "call_contract": contract}
+    assert _author(builder, node) == ["value0", "value1"]
+    assert builder.requests == []
+    assert builder.expressions == [("argument:0", "long"), ("argument:1", "java.lang.String")]
+    assert node["argument_actual_types"] == ["long", "java.lang.String"]
 
 
 @pytest.mark.parametrize("source_type, expected", [

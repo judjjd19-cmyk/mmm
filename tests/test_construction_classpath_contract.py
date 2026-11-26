@@ -182,3 +182,16 @@ def test_checkpoint_fingerprint_changes_when_compiler_binary_changes(tmp_path):
     jar.write_bytes(b"updated verified bytecode with a new ABI")
     after = _classpath_checkpoint_fingerprint(snapshot())
     assert after != before
+
+@pytest.mark.parametrize("binding", ["content_dependency_paths_json", "required_content_source_paths_json"])
+def test_slotless_java_producer_dependencies_require_compiler_authority(binding):
+    spec = {"language": "java", "slots": [],
+            "bindings": {binding: json.dumps(["src/main/java/example/Producer.java"])}}
+    assert probe.java_job_requires_target_classpath(spec)
+    spec["bindings"][binding] = "[]"
+    assert not probe.java_job_requires_target_classpath(spec)
+    spec["bindings"][binding] = '["src/main/resources/data.json"]'
+    assert not probe.java_job_requires_target_classpath(spec)
+    spec["bindings"][binding] = '{"invalid": true}'
+    with pytest.raises(ValueError, match="CONSTRUCTION_SOURCE_DEPENDENCIES_INVALID"):
+        probe.java_job_requires_target_classpath(spec)

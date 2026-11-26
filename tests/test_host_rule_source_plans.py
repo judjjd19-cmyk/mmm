@@ -21,9 +21,11 @@ def production_index():
         "java.lang.Object": {"kind": "CLASS", "owner": "java.lang.Object", "access": 1},
         WORLD: {"kind": "CLASS", "owner": WORLD, "access": 1},
         ENTITY: {"kind": "CLASS", "owner": ENTITY, "access": 1},
-        "java.lang.Iterable": {"kind": "CLASS", "owner": "java.lang.Iterable", "access": 1537},
+        "java.lang.Iterable": {"kind": "CLASS", "owner": "java.lang.Iterable", "access": 1537,
+                               "type_parameters": ["T"]},
         "all_entities": {"kind": "METHOD", "owner": WORLD, "name": "getAllEntities",
-                         "access": 1, "return_type": "java.lang.Iterable", "parameters": []},
+                         "access": 1, "return_type": "java.lang.Iterable", "parameters": [],
+                         "generic_return_type": "java.lang.Iterable<" + ENTITY + ">"},
     }
     project, rejected = inspected_project_source_symbols(
         {PATH: java_source_units(SOURCE, path=PATH)}, symbols)
