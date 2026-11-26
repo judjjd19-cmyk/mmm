@@ -183,11 +183,9 @@ def load_typed_repair_context(root, target_path, source_hash):
             state["program"] = revised
             return candidate
         from .construction_host_member_repair import repair_compiler_member
-        return repair_compiler_member(router, previous, diagnostic,
-            **{k: v for k, v in repair.items() if k != "source_sha256"},
-        ) if attempt == repair["attempt"] else repair_compiler_member(
+        return repair_compiler_member(
             router, previous, diagnostic, **{**{k: v for k, v in repair.items()
-            if k != "source_sha256"}, "attempt": attempt})
+            if k != "source_sha256" and not k.startswith("_typed_")}, "attempt": attempt})
 
     def publish(candidate):
         # Only a successful real staged compile may call this. Source-bound

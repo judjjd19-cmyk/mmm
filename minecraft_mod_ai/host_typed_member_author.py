@@ -412,6 +412,22 @@ class HostTypedMemberCompiler:
             raise ValueError("CONSTRUCTION_TYPED_MEMBER_PURPOSE_REQUIRED")
         if frame.get("host_source_atomic_contract"):
             intent = frame["host_source_atomic_contract"].get("responsibility") or intent
+        # Preserve the actual scoped semantics, not just the member-purpose label.
+        behavior = frame.get("host_behavior_contract") or {}
+        payloads = list(_payloads(messages))
+        semantic = {field: behavior[field] for field in (
+            "behavior_id", "requirement_id", "intent", "source_quote", "trigger", "effects",
+            "state_reads", "state_writes", "runtime_state_reads", "runtime_state_writes",
+            "event_binding") if field in behavior}
+        for payload in payloads:
+            for field in ("source_quote", "requirement", "trigger", "effects",
+                          "assigned_behavior", "source_obligations", "host_source_atomic_contract"):
+                if field in payload and field not in semantic:
+                    semantic[field] = payload[field]
+        if frame.get("host_source_atomic_contract"):
+            semantic["source_atomic_contract"] = frame["host_source_atomic_contract"]
+        if frame.get("host_runtime_value_inputs"):
+            semantic["runtime_value_inputs"] = frame["host_runtime_value_inputs"]
         diagnostics = [row["javac_diagnostic"] for row in _payloads(original_messages) if row.get("javac_diagnostic")]
         if diagnostics:
             intent += "\nRepair actual compiler diagnostic: " + str(diagnostics[-1])[:1500]
@@ -430,7 +446,12 @@ class HostTypedMemberCompiler:
                 task_id="host_member_" + _hash([self.path, key, data_name, frame])[:20],
                 requirement_ids=(str(record or "host_member_" + _hash(intent)[:20]),),
                 kind="logic", intent=intent, target_path=self.path, owner_symbol=key,
-                output_symbols=(key,), effects=intent, allowed_writes=(self.path,),
+                output_symbols=(key,),
+                trigger=str(behavior.get("trigger") or ""),
+                effects=str(behavior.get("effects") or intent),
+                state_reads=tuple(behavior.get("state_reads") or ()),
+                state_writes=tuple(behavior.get("state_writes") or ()),
+                allowed_writes=(self.path,),
                 behavior_id=str(record or key) if require_effect else "")
             def validate(value):
                 if not isinstance(value, dict) or set(value) != {"nodes"} or not isinstance(value["nodes"], list):
@@ -468,7 +489,8 @@ class HostTypedMemberCompiler:
                 context = {
                     "symbols": symbols, "source_pages": {},
                     "authoring_contract": {**{k: v for k, v in self.contract.items() if k != "binding_pages"},
-                        "responsibility": intent, "typed_member_only": True},
+                        "responsibility": intent, "typed_member_only": True,
+                        "original_member_contract": semantic},
                     "owned_runtime_records": ([frame["host_source_record_payload"]]
                         if frame.get("host_source_record_payload") else []),
                     "construction_declaration_ids": [ref for ref, row in symbols.items()

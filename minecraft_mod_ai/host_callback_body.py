@@ -18,21 +18,6 @@ from .host_verified_callback_ops import verified_callback_choices
 from .structured_json_schema import closed_object_schema as _object
 
 
-_EXPRESSION = {"type": "string", "minLength": 1, "maxLength": 2048}
-_EXPRESSION_SCHEMA = _object({"expression": _EXPRESSION})
-_SCHEMAS = {
-    "call": _object({"receiver": _EXPRESSION,
-                     "method": {"type": "string", "minLength": 1,
-                                "maxLength": 128, "pattern": r"^[A-Za-z_$][A-Za-z0-9_$]*$"},
-                     "arguments": {"type": "array", "maxItems": 16, "items": _EXPRESSION}}),
-    "assign": _object({"target": _EXPRESSION,
-                       "operator": {"type": "string", "enum": ["=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^="]},
-                       "value": _EXPRESSION}),
-    "declare": _EXPRESSION_SCHEMA,
-    "if": _EXPRESSION_SCHEMA,
-    "while": _EXPRESSION_SCHEMA,
-    "foreach": _EXPRESSION_SCHEMA,
-}
 _FORBIDDEN = frozenset({"lambda_expression", "class_body", "class_declaration",
                         "method_declaration", "assignment_expression", "update_expression",
                         "switch_expression", "block", "return_statement", "yield_statement"})
@@ -310,27 +295,26 @@ def _complete_required_state_effects(
     for name in missing:
         slot = slots[name]
         owner = slot["owner"]
-        sources = {}
-        if typed_backend is None:
-            from .host_typed_state_values import (
-                callback_value_sources, lower_typed_java_value, typed_value_schema,
-            )
-            sources = callback_value_sources(scoped, frame, slot["value_type"],
-                                             state_context=state_context)
-            sources = {key: value for key, value in sources.items()
-                       if not value.startswith(owner + ".readState_" + name + "(")}
-        schema = typed_value_schema(slot["value_type"]) if typed_backend is None else None
+        from .host_typed_state_values import (
+            callback_value_sources, lower_typed_java_value, typed_value_schema,
+        )
+        sources = callback_value_sources(scoped, frame, slot["value_type"],
+                                         state_context=state_context)
+        sources = {key: value for key, value in sources.items()
+                   if not value.startswith(owner + ".readState_" + name + "(")}
+        options = []
         if sources:
-            source_schema = _object({"source_id": {"type": "string", "enum": list(sources)}})
-            schema = {"oneOf": [schema, source_schema]}
+            options.append(_object({"source_id": {"type": "string", "enum": list(sources)}}))
+        try:
+            options.append(typed_value_schema(slot["value_type"]))
+        except ValueError:
+            if typed_backend is None and not options:
+                raise
+        if typed_backend is not None:
+            options.append(_object({"compute": {"type": "string", "enum": ["typed_graph"]}}))
+        schema = options[0] if len(options) == 1 else {"oneOf": options}
 
-        def lower(row, *, state_name=name, state_owner=owner):
-            if "source_id" in row:
-                expression = sources[row["source_id"]]
-            else:
-                expression = lower_typed_java_value(row, slot["value_type"])
-            # Reading a variable and writing it back is a semantic no-op;
-            # it cannot satisfy a requested gameplay state transition.
+        def lower_expression(expression, *, state_name=name, state_owner=owner):
             if _direct_self_state_read(expression, state_owner, state_name):
                 raise ValueError("CALLBACK_CANONICAL_STATE_WRITE_NOOP: " + state_name)
             arguments = expression + (", " + state_context if slot["contextual"] else "")
@@ -339,46 +323,42 @@ def _complete_required_state_effects(
             validate_generated_java_source(trial, frame, frame["prefix"], frame["suffix"])
             _validate_state(trial, frame)
             return operation
-        if typed_backend is not None:
-            extra = [(state_context, "java.util.Map<java.lang.String, java.lang.Object>")] if context_code else []
-            def validate_value(expression):
-                if _direct_self_state_read(expression, owner, name):
-                    raise ValueError("CALLBACK_CANONICAL_STATE_WRITE_NOOP: " + name)
-            expression = typed_backend.value(router, scoped,
-                data_name=data_name + "_required_state_" + name, frame=frame,
-                java_type=slot["value_type"], extra=extra, validate=validate_value,
-                purpose="Compute the new value for the exact canonical state " + name + ": "
-                        + str((frame.get("host_behavior_contract") or {}).get("effects") or ""))
-            arguments = expression + (", " + state_context if slot["contextual"] else "")
-            statement = owner + ".writeState_" + name + "(" + arguments + ");"
-            trial = frame["prefix"] + "\n".join([*statements, *context_code, statement]) + frame["suffix"]
-            validate_generated_java_source(trial, frame, frame["prefix"], frame["suffix"])
-            _validate_state(trial, frame)
-        else:
-            statement = _ask(
-                router, _checked_value_messages(scoped),
+
+        def lower(row):
+            if row.get("compute") == "typed_graph":
+                return None
+            expression = (sources[row["source_id"]] if "source_id" in row
+                          else lower_typed_java_value(row, slot["value_type"]))
+            return lower_expression(expression)
+
+        statement = _ask(
+            router, _checked_value_messages(scoped),
             name=data_name + "_required_state_" + name,
             schema=schema,
             context={
                 "instruction": (
-                    "Choose the verified source_id when this state depends on a "
-                    "callback input or world observation. Use a JSON value only "
-                    "for a constant specified by the original behavior. The host "
-                    "renders all Java calls, arguments and literals."
-                    if typed_values else
-                    "Produce ONLY the value expression for this exact required "
-                    "canonical state write. The host owns the call, state name "
-                    "and receiver. Use current verified callback or state values "
-                    "to implement the original assigned behavior, not a no-op."
+                    "Choose the verified source_id for an existing runtime value. "
+                    "Use a JSON literal only for a constant required by the original behavior. "
+                    "Choose compute=typed_graph when an actual calculation or transformation is needed."
                 ),
                 "state_name": name, "verified_writer": slot["signature"],
-                "verified_writer_owner": owner,
-                "required_java_value_type": slot["value_type"],
+                "verified_writer_owner": owner, "required_java_value_type": slot["value_type"],
                 **({"verified_value_sources": sources} if sources else {}),
                 "assigned_behavior": frame.get("host_behavior_contract"),
                 "accepted_host_statements": semantic_statements,
             }, lower=lower,
         )
+        if statement is None:
+            if typed_backend is None:
+                raise ValueError("CALLBACK_TYPED_BACKEND_REQUIRED")
+            extra = [(state_context, "java.util.Map<java.lang.String, java.lang.Object>")] if context_code else []
+            expression = typed_backend.value(
+                router, scoped, data_name=data_name + "_required_state_graph_" + name,
+                frame=frame, java_type=slot["value_type"], extra=extra,
+                validate=lower_expression,
+                purpose="Compute the new value for the exact canonical state " + name + ": "
+                        + str((frame.get("host_behavior_contract") or {}).get("effects") or ""))
+            statement = lower_expression(expression)
         writes.append(statement)
         semantic_statements.append(statement)
     statements.extend(context_code)

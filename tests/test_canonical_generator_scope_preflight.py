@@ -122,11 +122,12 @@ def test_non_llama_model_still_receives_observed_failure(monkeypatch):
     observation = {"acceptance_test": "feature toggles"}
     result = generate(
         {"identity": "feature", "spec": spec}, leaf_id="minecraft/event/callback",
-        router=object(), authority=authority, runtime_repair_feedback=observation,
+        router=object(), authority=authority,
+        construction_context={"symbols": {}}, runtime_repair_feedback=observation,
     )
     assert result == {"source": expected}
-    assert not calls
-    assert any("runtime_failure" in row.get("content", "") for row in messages)
+    assert calls == [{"symbols": {}, "runtime_repair_feedback": observation}]
+    assert not messages
 
 
 def test_missing_construction_context_fails_with_owned_contract_error(monkeypatch):
