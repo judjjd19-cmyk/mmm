@@ -335,7 +335,22 @@ def _assert_source_presentation(source: str, bindings: Mapping[str, Any]) -> Non
                                   reaching_values=reaching_values,
                                   local_methods=local_methods,
                                   reachable_nodes=reachable_nodes)
-    if not any(item["record_ref"].startswith("resources_and_ui.displayed_state[") for item in records):
+    # A split cross-side asset also promises server-backed presentation,
+    # regardless of whether the worksheet classified it as a registry or
+    # a displayed_state. Its rendering path must actually read live values.
+    from .source_platform_partitions import validate_partition
+    split_live = False
+    for item in records:
+        partition = item.get("source_partition")
+        if partition is None:
+            continue
+        if partition.get("side") != "CLIENT":
+            raise ValueError("SOURCE_PRESENTATION_PARTITION_SIDE_MISMATCH")
+        plan = {key: value for key, value in partition.items() if key != "side"}
+        validate_partition(item["record"], plan)
+        split_live |= "COMMON_CLIENT" in plan["routes"]
+    if not split_live and not any(item["record_ref"].startswith(
+            "resources_and_ui.displayed_state[") for item in records):
         return
 
     imports = {}

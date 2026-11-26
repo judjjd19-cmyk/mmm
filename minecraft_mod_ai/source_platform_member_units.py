@@ -324,7 +324,9 @@ def required_source_platform_units(spec, *, host_mode):
     bindings = spec.get("bindings") or {}
     if not isinstance(bindings, Mapping):
         raise ValueError("SOURCE_PLATFORM_UNIT_BINDINGS_INVALID")
-    if not (bindings.get("request_feature_entrypoint")
+    if not ((bindings.get("request_feature_entrypoint")
+             or (str(spec.get("side") or "").upper() == "CLIENT"
+                 and bindings.get("source_presentation_entrypoint")))
             and bindings.get("source_platform_records_json")):
         return []
     return source_platform_units(
@@ -351,7 +353,8 @@ def verify_source_platform_source(source, spec, *, runtime_bindings=None, runtim
     side = str(spec.get("side") or "").upper()
     if (not isinstance(bindings, Mapping)
             or side not in {"COMMON", "CLIENT"}
-            or not bindings.get("request_feature_entrypoint")
+            or not (bindings.get("request_feature_entrypoint")
+                    or (side == "CLIENT" and bindings.get("source_presentation_entrypoint")))
             or not bindings.get("source_platform_records_json")):
         return None
     required = source_platform_units(
@@ -365,9 +368,15 @@ def verify_source_platform_source(source, spec, *, runtime_bindings=None, runtim
                 or (
                     unit["source_platform_record_ref"].startswith(
                         "resources_and_ui.assets[")
-                    and str(unit["source_platform_record"].get("kind") or "")
-                    .casefold().replace("-", "_").replace(" ", "_")
-                    in {"ui", "ui_contract", "screen_contract"}
+                    and (
+                        # source_platform_units already validates the exact
+                        # record digest, side and assigned indices. A split
+                        # registry/data asset may have real client work.
+                        unit.get("source_platform_partition") is not None
+                        or str(unit["source_platform_record"].get("kind") or "")
+                        .casefold().replace("-", "_").replace(" ", "_")
+                        in {"ui", "ui_contract", "screen_contract"}
+                    )
                 )
             ) for unit in required):
         # A common/server data resource does not become a client rendering

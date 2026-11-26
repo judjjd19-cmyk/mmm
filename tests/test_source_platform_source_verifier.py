@@ -318,3 +318,28 @@ def test_structured_source_record_without_purpose_has_real_implementation_duty()
     assert atom["start"] == atom["end"] == 0
     assert json.loads(atom["responsibility"]) == {
         "state": "value", "recipients": ["Observer"], "trigger": "update"}
+
+
+def test_partitioned_registry_client_obligation_cannot_disappear_from_verification():
+    from minecraft_mod_ai.source_platform_partitions import record_digest
+    from minecraft_mod_ai.source_platform_member_units import required_source_platform_units
+    record = {"kind": "registry", "purpose": "Publish shared device state",
+              "source_requirement_id": "r"}
+    rows = [{"record_ref": "resources_and_ui.assets[0]", "record": record,
+             "source_partition": {"record_sha256": record_digest(record),
+                                  "routes": ["COMMON_CLIENT"], "side": "CLIENT"}}]
+    spec = {"side": "CLIENT", "bindings": {
+        "class_name": "View", "source_presentation_entrypoint": "example.View",
+        "source_platform_records_json": json.dumps(rows)}}
+    unit, = required_source_platform_units(spec, host_mode=True)
+    assert unit["source_platform_atomic"]["atomic_ref"].endswith("#client")
+    with pytest.raises(ValueError, match="SOURCE_PLATFORM_REQUIRED_MEMBER_MISSING"):
+        verify_source_platform_source(
+            "package example; class View { public void onInitializeClient() {} }", spec)
+    method = unit["name"]
+    java = ("package example; class View { public void onInitializeClient() {"
+            + method + "();} private void " + method
+            + "() { ExternalUi.register(\"fixture\"); }}")
+    proof = verify_source_platform_source(java, spec)
+    assert proof["records"][0]["atomic_ref"] == unit["source_platform_atomic"]["atomic_ref"]
+    assert proof["runtime_verified"] is False
