@@ -737,8 +737,10 @@ def test_grouped_plan_rejects_missing_required_field_before_java(monkeypatch):
                 del result["interfaces"]
             return result
 
+    from minecraft_mod_ai.structured_output import StructuredOutputValidationError
+
     router = IncompleteRouter()
-    with pytest.raises(ValueError):
+    with pytest.raises(StructuredOutputValidationError, match="interfaces"):
         compose_first_pass_java(router, SPEC, [])
     assert not router.source_calls
     assert "submit_java_declaration_1" not in _data_names(router)
