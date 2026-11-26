@@ -295,8 +295,12 @@ def validate_complete_source_member(raw: Any, frame: Mapping[str, Any],
         from .source_producer_abi import verify_storage_write
         verify_storage_write(body, frame["host_source_storage"],
                              frame["host_source_producer_owner"])
-    from .source_producer_abi import verify_required_source_reads
-    verify_required_source_reads(body, frame)
+    # Deferred synchronization already validates actual value transfer,
+    # including its host-owned producer prelude. The initializer-only gate
+    # cannot see those fixed locals and must not reclassify the same body.
+    if not frame.get("host_source_sync_callback"):
+        from .source_producer_abi import verify_required_source_reads
+        verify_required_source_reads(body, frame)
     _reject_unverified_source_self_dispatch(body, frame)
     _validate_verified_prerequisite_calls(
         source, frame.get("host_verified_prerequisite_api", ()),
