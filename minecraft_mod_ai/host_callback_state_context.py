@@ -53,6 +53,8 @@ def _receivers(api, inputs, types):
 
 
 def _identity(api, inputs, scope):
+    if scope == "custom_team":
+        return _identity(api, inputs, "player")
     types = _PLAYERS if scope in {"player", "team"} else _LEVELS
     direct = _receivers(api, inputs, types)
     sources = [(kind, name) for kind, name in inputs if kind in _SOURCES]
@@ -125,7 +127,7 @@ def callback_state_owner_conflicts(event, behavior, owners, api):
     # source adapter, even if its label resembles a Minecraft class.
     return tuple(sorted(
         scope for scope in scoped
-        if scope not in {"player", "world", "dimension", "team"}
+        if scope not in {"player", "world", "dimension", "team", "custom_team"}
         or _identity(api, inputs, scope) is None
     ))
 
@@ -147,7 +149,7 @@ def require_callback_state_write_accessors(event, behavior, owners, api, contrac
     scoped = {owners[name] for name in names if name in owners}
     contexts = {
         scope: evidence
-        for scope in sorted(scoped & {"player", "world", "dimension", "team"})
+        for scope in sorted(scoped & {"player", "world", "dimension", "team", "custom_team"})
         if (evidence := _identity(api, inputs, scope)) is not None
     }
     from .host_callback_body import _required_state_write_slots
@@ -181,7 +183,7 @@ def bind_callback_state_context(frame, api, *, owners=None):
     inputs = [(kind, name) for kind, name in _callback_parameters(frame) if name not in runtime_values]
     contexts = {}
     for scope in sorted({owners[name] for name in relevant if name in owners}):
-        if scope in {"world", "dimension", "player", "team"}:
+        if scope in {"world", "dimension", "player", "team", "custom_team"}:
             identity = _identity(api, inputs, scope)
             if identity is not None:
                 contexts[scope] = identity
@@ -203,12 +205,17 @@ def render_callback_state_context(frame):
         return name
 
     code, entries, receivers = [], [], {}
+    seen_keys = set()
     for scope, (expression, getter) in contexts.items():
+        key = "player" if scope == "custom_team" else scope
+        if key in seen_keys:
+            continue
+        seen_keys.add(key)
         receiver = receivers.get(expression)
         if receiver is None:
             receiver = receivers[expression] = local("__mmmStateOwner")
             code.extend([f"final var {receiver} = {expression};", f"if ({receiver} == null) return false;"])
-        entries.append(f"java.util.Map.entry({json.dumps(scope)}, {receiver}.{getter})")
+        entries.append(f"java.util.Map.entry({json.dumps(key)}, {receiver}.{getter})")
     context = local("__mmmStateContext")
     code.append(f"final var {context} = java.util.Map.<String, Object>ofEntries({', '.join(entries)});")
     return code, context

@@ -14,14 +14,14 @@ def render_ui_delivery_members(routes):
     if not routes:
         return {"server_members": "", "client_members": "", "join": "", "tick": "",
                 "receive": "update(parsed);", "disconnect": ""}
-    groups, accept, getters = [], [], []
+    groups, accept, getters, providers = [], [], [], []
     for route in routes.values():
         identity = json.dumps(route["route_id"])
         trigger = json.dumps(route["trigger_state"])
         fields = route["fields"]
         scopes = _scope_fields(fields)
         context = ['        Map<String, Object> context = new java.util.HashMap<>();']
-        if "player" in scopes:
+        if "player" in scopes or "custom_team" in scopes:
             context.append('        context.put("player", player.getUUID().toString());')
         if scopes & {"world", "dimension"}:
             context.append('        String dimension = player.level().dimension().identifier().toString();')
@@ -31,26 +31,47 @@ def render_ui_delivery_members(routes):
             context.extend(['        var team = player.getTeam();',
                 f'        if (team == null) {{ clearUiRoute(player, {identity}); return; }}',
                 '        context.put("team", team.getName());'])
+        dynamic = [name for name, field in fields.items() if field.get("runtime_provider")]
+        if dynamic:
+            method = "registerUiProvider_" + route["route_id"][:24]
+            variable = "uiProvider_" + route["route_id"][:24]
+            providers.append(f"""    private static java.util.function.Function<ServerPlayer, Map<String,Object>> {variable};
+    public static synchronized void {method}(java.util.function.Function<ServerPlayer, Map<String,Object>> provider) {{
+        if ({variable} != null) throw new IllegalStateException("UI producer already registered");
+        {variable} = java.util.Objects.requireNonNull(provider);
+    }}""")
+            context.extend([f'        if ({variable} == null) {{ clearUiRoute(player, {identity}); return; }}'])
         writes, checks = [], []
+        if "custom_team" in scopes:
+            writes.extend(['            String customTeam = AuthoredStateModel.readState_custom_team_id(context);',
+                f'            if (customTeam == null || customTeam.isBlank()) {{ clearUiRoute(player, {identity}); return; }}',
+                '            context.put("custom_team", customTeam);'])
+        if dynamic:
+            keys = ", ".join(json.dumps(name) for name in dynamic)
+            writes.extend([f"            var liveValues = {variable}.apply(player);",
+                f"            if (liveValues == null || !liveValues.keySet().equals(java.util.Set.of({keys}))) {{ clearUiRoute(player, {identity}); return; }}"])
         for name, field in fields.items():
             key = json.dumps(name)
-            if "projection" in field:
+            if field.get("runtime_provider"):
+                expression = f"liveValues.get({key})"
+            elif "projection" in field:
                 expression = f"AuthoredStateModel.{field['getter']}(context)"
             else:
                 args = "" if field["scope"] in {"server", "global", "system"} else "context"
                 expression = f"AuthoredStateModel.readState_{name}({args})"
             writes.append(f"            values.add({key}, encodeUiValue({expression}, 1, budget, new java.util.IdentityHashMap<>()));")
             checks.append(f"values.has({key}) && validUiType(values.get({key}), {json.dumps(field['type'])})")
+        lock = "AuthoredStateModel.class" if any(not field.get("runtime_provider") for field in fields.values()) else "uiPrevious"
         groups.append(f"""    private static void publish_{route["route_id"][:24]}(ServerPlayer player, boolean initial) {{
 {chr(10).join(context)}
         try {{
             JsonObject values = new JsonObject();
             int[] budget = {{1}};
-            synchronized (AuthoredStateModel.class) {{
+            synchronized ({lock}) {{
 {chr(10).join(writes)}
             }}
             publishUi(player, {identity}, {trigger}, context, values, initial);
-        }} catch (IllegalArgumentException | ArithmeticException invalidValue) {{
+        }} catch (IllegalArgumentException | ArithmeticException | NullPointerException invalidValue) {{
             clearUiRoute(player, {identity});
         }}
     }}""")
@@ -104,6 +125,7 @@ def render_ui_delivery_members(routes):
         previous.put(route, new UiPrevious(Map.copyOf(context), values.deepCopy()));
     }}
 
+{chr(10).join(providers)}
 {chr(10).join(groups)}
 """ + _SERVER_CODEC
     client = f"""    private static final java.util.Map<String, JsonObject> uiSnapshots = new java.util.HashMap<>();
@@ -218,6 +240,7 @@ _CLIENT_CODEC = r"""
     }
 
     private static boolean validUiType(com.google.gson.JsonElement value, String type) {
+        if (type.equals("dynamic")) return !value.isJsonNull();
         if (type.equals("list")) return value.isJsonArray();
         if (type.equals("map")) return value.isJsonObject();
         if (!value.isJsonPrimitive()) return false;

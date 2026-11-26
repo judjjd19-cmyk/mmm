@@ -21,7 +21,7 @@ _STATE_SCALAR_TYPES = ("boolean", "int", "long", "double", "string", "list", "ma
 # input types. A UI name, Java class, team or entity ID is *not* by itself
 # an instance identity for a state write. Canonical stored designs may retain
 # custom owners, but automatic small-model authoring cannot invent one.
-CALLBACK_STATE_SCOPE_CHOICES = ("server", "world", "dimension", "player", "team")
+CALLBACK_STATE_SCOPE_CHOICES = ("server", "world", "dimension", "player", "team", "custom_team")
 CALLBACK_STATE_GLOBAL_SCOPES = frozenset({"server", "global", "system"})
 CALLBACK_STATE_REACHABLE_SCOPES = frozenset(CALLBACK_STATE_SCOPE_CHOICES) | CALLBACK_STATE_GLOBAL_SCOPES
 
@@ -36,8 +36,10 @@ def model_callback_state_owner_schema(schema):
         "server is global, world/dimension require an actual world receiver, "
         "player requires a verified player receiver. team means the actual "
         "Minecraft scoreboard team of a verified player, not an invented "
-        "custom guild/party ID. A custom entity or team system requires a "
-        "separately verified identity producer."
+        "custom guild/party ID. custom_team is a separate server-managed group "
+        "scope: declare custom_team_id as a player-owned string with an empty "
+        "default, and author the actual membership transitions in the original "
+        "gameplay. An unrelated custom entity requires a verified identity producer."
     )
     return result
 _STATE_INTEGER_PATTERN = r"[-+]?[0-9]+"
@@ -1560,6 +1562,16 @@ def validate_state_concern(
         return
 
 
+def validate_custom_team_membership(variables):
+    """A reserved host scope with an actual canonical per-player membership ABI."""
+    if not any(row.get("owner") == "custom_team" for row in variables):
+        return
+    membership = [row for row in variables if row.get("name") == "custom_team_id"]
+    if (len(membership) != 1 or membership[0].get("owner") != "player"
+            or membership[0].get("type") != "string" or membership[0].get("default") != ""):
+        raise ValueError("CUSTOM_TEAM_MEMBERSHIP_STATE_REQUIRED")
+
+
 def validate_structured_state_section(specification: Mapping[str, Any]) -> None:
     """Validate one canonical state specification mapping and no alternate shape."""
 
@@ -1568,6 +1580,7 @@ def validate_structured_state_section(specification: Mapping[str, Any]) -> None:
 
     variables = specification.get("variables", ())
     validate_state_concern("variables", variables)
+    validate_custom_team_membership(variables)
     symbols = StateSymbolTable(variables)
 
     for concern in (
@@ -1702,6 +1715,7 @@ private static final java.util.Map<String, Object> $mmmDefaults =
         new java.util.concurrent.ConcurrentHashMap<>();
 private static final java.util.Map<String, String> $mmmScopedOwners =
         new java.util.concurrent.ConcurrentHashMap<>();
+private static final Object $mmmImportOwnerToken = new Object();
 private static final java.util.Map<String, String> $mmmDeclaredTypes =
         new java.util.concurrent.ConcurrentHashMap<>();
 private static final java.util.Map<String, java.util.Map<String, Object>> $mmmScopedState =
@@ -2084,6 +2098,15 @@ private static String $mmmOwnerIdentity(
         String name, String owner, java.util.Map<String, Object> context
 ) {
     Object value = context == null ? null : context.get(owner);
+    if ("custom_team".equals(owner)
+            && (context == null || context.get("__mmm_import_owner_token") != $mmmImportOwnerToken)) {
+        // A caller-supplied custom_team key never establishes membership.
+        // Resolve the actual authenticated player through canonical server state.
+        Object player = context == null ? null : context.get("player");
+        if (!(player instanceof String || player instanceof java.util.UUID) || player.toString().isBlank())
+            throw new IllegalArgumentException("Custom team player identity required");
+        value = $mmmRead("custom_team_id", java.util.Map.of("player", player));
+    }
     if (!(value instanceof String || value instanceof java.util.UUID)
             || value.toString().isBlank()) {
         throw new IllegalArgumentException("State owner identity required: " + name + " (" + owner + ")");
@@ -2168,6 +2191,7 @@ public static synchronized void importState(String name, Object value) {
             for (String identity : identities) {
                 var context = new java.util.HashMap<String, Object>();
                 context.put(owner, identity);
+                if ("custom_team".equals(owner)) context.put("__mmm_import_owner_token", $mmmImportOwnerToken);
                 var failures = $mmmChangedInvariantFailures(
                         java.util.Set.of(name), context);
                 if (!failures.isEmpty()) {

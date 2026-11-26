@@ -62,7 +62,7 @@ class Router:
     def generate_structured_data(self, role, messages, *, data_name, parameters):
         self.calls.append((role, messages, data_name, parameters))
         assert parameters["properties"]["owner"]["enum"] == [
-            "server", "world", "dimension", "player", "team", "requires_runtime_owner"
+            "server", "world", "dimension", "player", "team", "custom_team", "requires_runtime_owner"
         ]
         return {"owner": self.scope}
 

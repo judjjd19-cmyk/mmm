@@ -40,7 +40,7 @@ def _guarded_nodes(value, event=None):
 
 def bind_player_state_context(plan, state_section, capabilities):
     variables = (state_section or {}).get("specification", {}).get("variables", ())
-    scoped = {row["name"] for row in variables if row.get("owner") == "player"}
+    scoped = {row["name"] for row in variables if row.get("owner") in {"player", "custom_team"}}
     if not scoped:
         return plan, capabilities
     result, contracts = deepcopy(plan), dict(capabilities or {})
@@ -282,6 +282,8 @@ def validate_scoped_state_identity(plan, state_section) -> None:
                 continue
             name = str(key.get("value") or "").strip()
             owner = scoped.get(name)
+            if owner == "custom_team":
+                owner = "player"
             if not owner:
                 continue
             context = node.get("context")

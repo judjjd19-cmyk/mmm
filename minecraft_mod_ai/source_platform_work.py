@@ -174,7 +174,7 @@ def source_platform_work(plan, adapter, *, deterministic_kinds=None) -> tuple[So
                       and r.requirement_id in eligible}
             if not expected <= actual or delivery["requirement_id"] not in eligible:
                 raise ValueError("SOURCE_UI_DELIVERY_PRESENTATION_OWNER_REQUIRED: " + delivery["record_ref"])
-        if delivery is not None and not delivery["common_recipients"]:
+        if delivery is not None and not delivery["common_recipients"] and not delivery.get("runtime_provider"):
             # Host transport owns the complete synchronization row. The
             # existing client presentation jobs own each named endpoint.
             continue

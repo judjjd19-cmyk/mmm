@@ -839,8 +839,10 @@ def _network_policy_files(
     if not stateful and not ui_deliveries:
         return _server_only_network_policy_files(package_name)
 
-    state_contracts = _state_variable_contracts(state_section)
-    if not state_contracts and synchronization_records is None:
+    from .source_ui_delivery import ui_delivery_requires_state
+    dynamic_only = bool(ui_deliveries) and not ui_delivery_requires_state(ui_deliveries) and not stateful
+    state_contracts = () if dynamic_only and not state_section else _state_variable_contracts(state_section)
+    if not state_contracts and synchronization_records is None and not dynamic_only:
         raise ValueError(
             "TYPED_NETWORK_STATE_REQUIRED: implicit packet synchronization "
             "requires at least one canonical state variable."
@@ -854,9 +856,8 @@ def _network_policy_files(
     # A scoped owner other than the recipient player requires an independently
     # verified owner identity and membership policy, which this transport does
     # not have. Do not silently globalize or leak that state.
-    canonical_variables = normalize_structured_state_section(
-        state_section
-    )["specification"]["variables"]
+    canonical_variables = ([] if dynamic_only and not state_section else
+        normalize_structured_state_section(state_section)["specification"]["variables"])
     declared = {
         str(row["name"]).strip(): row
         for row in canonical_variables
@@ -1351,7 +1352,7 @@ def validate_typed_plan_generation_contract(
             )
         )
 
-    from .source_ui_delivery import ui_delivery_contracts
+    from .source_ui_delivery import ui_delivery_contracts, ui_delivery_requires_state
     named_ui = ui_delivery_contracts(structured, minecraft_version=str(config.get("minecraft_version") or ""),
         recipient_bindings=config.get("typed_ui_recipient_bindings", {}),
         asset_partitions=config.get("typed_ui_asset_partitions", {}))
@@ -1361,7 +1362,7 @@ def validate_typed_plan_generation_contract(
     if raw_network_sync is not None:
         if not isinstance(raw_network_sync, Mapping):
             raise ValueError("TYPED_NETWORK_SYNC_CONFIG_INVALID")
-        network_sync_needs_state = bool(named_ui) or network_sync_requires_state(
+        network_sync_needs_state = ui_delivery_requires_state(named_ui) or network_sync_requires_state(
             tuple(raw_network_sync.get("__covers", ()))
         )
         if network_sync_needs_state and not state_authority_present:
@@ -1564,7 +1565,7 @@ def generate_typed_plan_module(
             )
         )
 
-    from .source_ui_delivery import ui_delivery_contracts
+    from .source_ui_delivery import ui_delivery_contracts, ui_delivery_requires_state
     named_ui = ui_delivery_contracts(structured, minecraft_version=str(config.get("minecraft_version") or ""),
         recipient_bindings=config.get("typed_ui_recipient_bindings", {}),
         asset_partitions=config.get("typed_ui_asset_partitions", {}))
@@ -1574,7 +1575,7 @@ def generate_typed_plan_module(
     if raw_network_sync is not None:
         if not isinstance(raw_network_sync, Mapping):
             raise ValueError("TYPED_NETWORK_SYNC_CONFIG_INVALID")
-        network_sync_needs_state = bool(named_ui) or network_sync_requires_state(
+        network_sync_needs_state = ui_delivery_requires_state(named_ui) or network_sync_requires_state(
             tuple(raw_network_sync.get("__covers", ()))
         )
         if network_sync_needs_state and not state_authority_present:

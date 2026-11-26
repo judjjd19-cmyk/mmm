@@ -13,7 +13,7 @@ import re
 from collections.abc import Mapping
 
 _TYPES = {"boolean", "int", "long", "double", "string", "list", "map"}
-_MEMBERSHIP = {"world", "dimension", "team"}
+_MEMBERSHIP = {"world", "dimension", "team", "custom_team"}
 _GLOBAL = {"server", "system", "global"}
 _UI = {"ui", "ui_contract", "screen_contract"}
 _IDENTIFIER = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*")
@@ -225,6 +225,8 @@ def ui_delivery_contracts(sections, *, minecraft_version, recipient_bindings=Non
         # Membership-bound routes require an explicitly saved, record-hash
         # bound recipient decision. A free-form name is not a permission.
         explicit = ref in recipient_bindings
+        from .structured_state_runtime import validate_custom_team_membership
+        validate_custom_team_membership(states.values())
         def allowed(name, state):
             scope = state.get("owner")
             return (state.get("type") in _TYPES and
@@ -243,9 +245,20 @@ def ui_delivery_contracts(sections, *, minecraft_version, recipient_bindings=Non
                 fields[name] = {"type": state["type"], "scope": state["owner"]}
                 continue
             projection = formula_projection(name, requirement_id=owner, states=states, formulae=formulae)
-            if projection is None or not all(allowed(key, states[key]) for key in projection["dependencies"]):
+            if projection is not None:
+                if not all(allowed(key, states[key]) for key in projection["dependencies"]):
+                    break
+                fields[name] = projection
+            elif (explicit and not any(
+                    re.match(r"^\s*" + re.escape(name) + r"\s*=", str(formula.get("expression") or ""))
+                    for formula in formulae if formula.get("source_requirement_id") == owner)
+                  and all(isinstance(assigned.get(recipient), Mapping)
+                                  for recipient in work["recipients"])):
+                # An exact named UI delivery obligation without a canonical
+                # formula needs a real runtime producer, not a default.
+                fields[name] = {"type": "dynamic", "scope": "player", "runtime_provider": True}
+            else:
                 break
-            fields[name] = projection
         if set(fields) != set(names):
             continue
         # Explicit generic change means any field in the exact snapshot
@@ -280,14 +293,25 @@ def ui_delivery_contracts(sections, *, minecraft_version, recipient_bindings=Non
                        "route_id": identity, "requirement_id": owner, "fields": fields,
                        "trigger_state": trigger_state, "trigger": work["trigger"],
                        "recipients": recipients,
+                       **({"runtime_provider": True} if any(
+                           field.get("runtime_provider") for field in fields.values()) else {}),
                        "common_recipients": [name for name in work["recipients"]
                             if name not in {r["recipient"] for r in recipients}]}
     return result
 
 
+def ui_delivery_requires_state(routes):
+    return any(not field.get("runtime_provider")
+               for route in routes.values() for field in route["fields"].values())
+
+
 def validate_delivery_fields(routes, declared):
     for route in routes.values():
         for name, field in route["fields"].items():
+            if field.get("runtime_provider"):
+                if field != {"type": "dynamic", "scope": "player", "runtime_provider": True}:
+                    raise ValueError("SOURCE_UI_RUNTIME_FIELD_INVALID")
+                continue
             dependencies = field.get("dependencies", {name: field})
             for dependency, contract in dependencies.items():
                 row = declared.get(dependency, {})

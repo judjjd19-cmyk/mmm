@@ -366,6 +366,8 @@ def repair_compiler_member(router, source: str, diagnostic: str, *,
             frame["host_source_sync_callback"] = True
             sync_plan = (source_sync_plans or {}).get(ref)
             if sync_plan is not None:
+                if sync_plan.get("ui_runtime_provider"):
+                    raise ValueError("SOURCE_UI_RUNTIME_PROVIDER_REAUTHOR_REQUIRED: " + ref)
                 frame["host_state_access"] = sync_plan["state_reads"]
                 frame["host_sync_state_names"] = sync_plan["work"]["state_names"]
                 from .source_sync_callback import install_sync_value_frame

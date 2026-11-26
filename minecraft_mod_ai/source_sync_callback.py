@@ -30,6 +30,10 @@ def plan_sync_callback(router, atom, candidates, *, state_contracts=(), symbols=
         return None
     from .source_sync_change import bind_work, select_change_event
     record, change = bind_work(record, state_section)
+    if ui_delivery is not None and ui_delivery.get("runtime_provider"):
+        from .source_ui_runtime_provider import plan_ui_runtime_provider
+        return plan_ui_runtime_provider(atom, record, ui_delivery, candidates,
+            symbols=symbols or {}, target_path=target_path, owner=owner, state_contracts=state_contracts)
     from .source_ui_delivery import remaining_sync_work
     record = remaining_sync_work(record, ui_delivery)
     # A synchronization observer must not change a cancellable callback's
@@ -133,6 +137,11 @@ def materialize_sync_values(router, plan, *, source_readers=(), source_atoms=(),
     from .runtime_source_graph import RuntimeSourceWorkRequired
 
     work, atom = plan["work"], plan["atom"]
+    if plan.get("ui_runtime_provider"):
+        from .source_ui_runtime_provider import materialize_ui_runtime_provider
+        return materialize_ui_runtime_provider(router, plan, symbols=symbols or {},
+            source_records=source_records, prerequisite_api=prerequisite_api,
+            original_requirement=original_requirement, runtime_bindings=runtime_bindings)
     values = {name: {**row, "kind": "canonical_state"}
               for name, row in plan["bound_state_reads"].items()}
     by_ref = {row["atomic_ref"]: row for row in source_atoms}
@@ -215,13 +224,16 @@ def sync_callback_parts(plan):
     from .first_pass_java_declarations import callback_parameter_metadata
     event = plan.get("callback_event", plan["event"])
     return {"name": plan["method"], "visibility": "private", "static": True,
-            "return_type": "void", "type_parameters": "",
+            "return_type": "java.util.Map<String, Object>" if plan.get("ui_runtime_provider") else "void", "type_parameters": "",
             "parameters": callback_parameter_metadata(event),
             "throws": list(event.get("throws") or ()), "annotations": [],
             "host_source_auxiliary": True, "host_source_sync_callback": plan}
 
 
 def sync_registration(owner, plan):
+    if plan.get("ui_runtime_provider"):
+        from .source_ui_runtime_provider import provider_registration
+        return provider_registration(owner, plan)
     if plan.get("change_observation") is not None:
         from .source_sync_change import change_registration
         return change_registration(owner, plan)
@@ -278,6 +290,9 @@ def verify_sync_binding(raw, nested, producer, atom, *, state_contracts=(), expe
                         required_readers=(), state_section=None, ui_delivery=None):
     """Re-prove the lifecycle connection and actual callback from Java source."""
     from .java_region_parser import _name, _text, _modifiers
+    if ui_delivery is not None and ui_delivery.get("runtime_provider"):
+        from .source_ui_runtime_provider import verify_ui_runtime_provider
+        return verify_ui_runtime_provider(raw, nested, producer, atom, expected_plan, ui_delivery)
     owner = _name(nested, raw)
     expected = sync_callback_name(atom)
     body = producer.child_by_field_name("body")

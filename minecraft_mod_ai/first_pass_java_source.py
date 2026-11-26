@@ -1671,6 +1671,15 @@ def compose_first_pass_java(
                                     *json.loads(bindings.get("owned_runtime_records_json") or "[]")],
                     prerequisite_api=frame.get("host_verified_prerequisite_api") or (),
                     original_requirement=task["requirement"], runtime_bindings=runtime_bindings)
+                if sync_plan.get("ui_runtime_provider"):
+                    from .source_ui_runtime_provider import provider_body
+                    # This return value is itself the host transport's input.
+                    # Do not ask the Java author to invent another transfer.
+                    frame["host_state_access"] = []
+                    parts["source"] = validate_generated_java_source(
+                        frame["prefix"] + provider_body(sync_plan) + frame["suffix"],
+                        frame, frame["prefix"], frame["suffix"])
+                    return
                 from .source_sync_callback import install_sync_value_frame
                 value_locals = install_sync_value_frame(frame, value_sources)
                 current["verified_event_callback"] = sync_plan.get("callback_event", sync_plan["event"])
