@@ -1433,6 +1433,10 @@ def test_collection_producer_can_materialize_live_values_in_reachable_control_fl
 @pytest.mark.parametrize("body", [
     "for (var value : java.util.List.of()) { FIELD.add(value); }",
     "while (false) { FIELD.add(1); }",
+    "if (!true) { FIELD.add(1); }",
+    "if (false && Source.ready()) { FIELD.add(1); }",
+    "while (true && false) { FIELD.add(1); }",
+    "for (; !true;) { FIELD.add(1); }",
     "for (var value : Source.values()) { continue; FIELD.add(value); }",
     "if (Source.ready()) { return; } else { throw new RuntimeException(); } FIELD.add(1);",
     "Runnable ignored = () -> FIELD.add(1);",

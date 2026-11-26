@@ -1210,6 +1210,40 @@ def project_owned_members(members, *, owner, signature, readers=(), storage=None
     return result
 
 
+def _constant_java_truth(raw, node):
+    from .java_region_parser import _text
+    if node is None:
+        return None
+    if node.type == "parenthesized_expression" and len(node.named_children) == 1:
+        return _constant_java_truth(raw, node.named_children[0])
+    if node.type == "true":
+        return True
+    if node.type == "false":
+        return False
+    if node.type == "unary_expression":
+        operator = node.child_by_field_name("operator")
+        operand = node.child_by_field_name("operand")
+        if operator is not None and _text(raw, operator) == "!":
+            value = _constant_java_truth(raw, operand)
+            return None if value is None else not value
+    if node.type == "binary_expression":
+        operator = node.child_by_field_name("operator")
+        op = _text(raw, operator) if operator is not None else ""
+        left = _constant_java_truth(raw, node.child_by_field_name("left"))
+        right = _constant_java_truth(raw, node.child_by_field_name("right"))
+        if op == "&&":
+            if left is False or right is False:
+                return False
+            if left is True and right is True:
+                return True
+        if op == "||":
+            if left is True or right is True:
+                return True
+            if left is False and right is False:
+                return False
+    return None
+
+
 def verify_storage_write(body, plan, owner):
     """Prove an admitted body reaches its exact allocated field.
 
@@ -1339,12 +1373,11 @@ def verify_storage_write(body, plan, owner):
             return calls, True
         if kind == "if_statement":
             condition = node.child_by_field_name("condition")
-            literal = _without_space(_text(raw, condition)).strip("()") if condition is not None else ""
-            # Only literal branches are statically certain. Both other
-            # branches need their own reachable path analysis.
-            if literal == "true":
+            truth = _constant_java_truth(raw, condition)
+            # Unknown predicates retain both possible paths.
+            if truth is True:
                 return reachable_calls(node.child_by_field_name("consequence"))
-            if literal == "false":
+            if truth is False:
                 return reachable_calls(node.child_by_field_name("alternative"))
             yes, yes_live = reachable_calls(node.child_by_field_name("consequence"))
             no, no_live = reachable_calls(node.child_by_field_name("alternative"))
@@ -1357,13 +1390,13 @@ def verify_storage_write(body, plan, owner):
             return calls, True
         if kind in {"for_statement", "while_statement", "do_statement"}:
             condition = node.child_by_field_name("condition")
-            literal = _without_space(_text(raw, condition)).strip("()") if condition is not None else ""
-            if kind != "do_statement" and literal == "false":
+            truth = _constant_java_truth(raw, condition)
+            if kind != "do_statement" and truth is False:
                 return [], True
             calls, live = reachable_calls(node.child_by_field_name("body"))
             # Do not claim a later write reachable after a statically
             # infinite loop; the separate compiler still checks Java flow.
-            if literal == "true" or (kind == "for_statement" and condition is None):
+            if truth is True or (kind == "for_statement" and condition is None):
                 return calls, False
             return calls, live if kind == "do_statement" else True
         if kind == "expression_statement":
@@ -1555,36 +1588,7 @@ def _consumes_source_output(raw, body, *, owner, plan, consumer_owner,
         expected_expression = tokens(expression_raw, expression_node)
 
     def constant_truth(node):
-        if node is None:
-            return None
-        if node.type == "parenthesized_expression" and len(node.named_children) == 1:
-            return constant_truth(node.named_children[0])
-        if node.type == "true":
-            return True
-        if node.type == "false":
-            return False
-        if node.type == "unary_expression":
-            operator = node.child_by_field_name("operator")
-            operand = node.child_by_field_name("operand")
-            if operator is not None and _text(raw, operator) == "!":
-                value = constant_truth(operand)
-                return None if value is None else not value
-        if node.type == "binary_expression":
-            operator = node.child_by_field_name("operator")
-            op = _text(raw, operator) if operator is not None else ""
-            left = constant_truth(node.child_by_field_name("left"))
-            right = constant_truth(node.child_by_field_name("right"))
-            if op == "&&":
-                if left is False or right is False:
-                    return False
-                if left is True and right is True:
-                    return True
-            if op == "||":
-                if left is True or right is True:
-                    return True
-                if left is False and right is False:
-                    return False
-        return None
+        return _constant_java_truth(raw, node)
 
     def depends(node, aliases):
         if node is None or node.type in {"lambda_expression", "class_body",
