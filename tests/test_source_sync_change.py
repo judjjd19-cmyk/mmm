@@ -43,3 +43,101 @@ def test_player_scoped_change_uses_checked_iteration_and_guard():
     assert java.index("Owner.syncSourcePartX(serverPlayer)") < java.rindex("__mmmSyncSeenX.put")
     from minecraft_mod_ai.java_region_parser import _parse
     _parse("class Owner { void f() { " + java + " } }")
+
+
+def test_generated_observer_compiles_and_executes_per_player(tmp_path):
+    """Execute the actual emitted Java observer against a minimal fake platform.
+
+    This is deliberately not a Minecraft runtime certificate: the test isolates
+    the host-owned change detector from any model or real network delivery.
+    """
+    import shutil
+    import subprocess
+    import pytest
+    if not shutil.which("javac") or not shutil.which("java"):
+        pytest.skip("Java compiler and runtime are required for observer execution")
+    event = {**EVENT, "event_owner": "net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents"}
+    callback = {**event, "parameters": [PLAYER]}
+    plan = {"event": event, "callback_event": callback,
+            "observation_adapter": {"collection": "getPlayerList().getPlayers()", "player_type": PLAYER},
+            "method": "syncSourcePartX", "change_observation": {"state_name": "current_phase", "scope": "player"},
+            "bound_state_reads": {"current_phase": {"java_type": "java.lang.String",
+                "expression": 'State.readState_current_phase(java.util.Map.of("player", serverPlayer.getUUID()))'}}}
+    from minecraft_mod_ai.source_sync_change import observer_field
+    from minecraft_mod_ai.first_pass_java_declarations import declaration_header
+    field = observer_field(plan)
+    registration = sync_registration("Owner", plan)
+    field_source = declaration_header("field", field["name"], field) + " = " + field["initializer"] + ";"
+    sources = {
+        "net/minecraft/server/level/ServerPlayer.java": """package net.minecraft.server.level;
+public final class ServerPlayer {
+    private final java.util.UUID id = java.util.UUID.randomUUID();
+    public java.util.UUID getUUID() { return id; }
+}""",
+        "net/minecraft/server/MinecraftServer.java": """package net.minecraft.server;
+import net.minecraft.server.level.ServerPlayer;
+public final class MinecraftServer {
+    public final java.util.List<ServerPlayer> players = new java.util.ArrayList<>();
+    public PlayerList getPlayerList() { return new PlayerList(); }
+    public final class PlayerList {
+        public java.util.List<ServerPlayer> getPlayers() { return players; }
+    }
+}""",
+        "net/fabricmc/fabric/api/event/lifecycle/v1/ServerTickEvents.java": """package net.fabricmc.fabric.api.event.lifecycle.v1;
+import net.minecraft.server.MinecraftServer;
+public final class ServerTickEvents {
+    public static final Event END_SERVER_TICK = new Event();
+    public static final class Event {
+        private java.util.function.Consumer<MinecraftServer> callback;
+        public void register(java.util.function.Consumer<MinecraftServer> c) { callback = c; }
+        public void fire(MinecraftServer s) { callback.accept(s); }
+    }
+}""",
+        "Owner.java": """
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerPlayer;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
+public class Owner {
+""" + field_source + """
+    private static final java.util.Map<java.util.UUID,Integer> delivered = new java.util.HashMap<>();
+    private static void syncSourcePartX(ServerPlayer p) { delivered.merge(p.getUUID(), 1, Integer::sum); }
+    private static void register() { """ + registration + """ }
+    static void check(boolean b) { if (!b) throw new AssertionError(); }
+    public static void main(String[] args) {
+        MinecraftServer s = new MinecraftServer();
+        ServerPlayer a = new ServerPlayer(), b = new ServerPlayer();
+        s.players.add(a); s.players.add(b);
+        State.values.put(a.getUUID(), "a"); State.values.put(b.getUUID(), "b");
+        register();
+        ServerTickEvents.END_SERVER_TICK.fire(s);
+        check(delivered.isEmpty());
+        State.values.put(a.getUUID(), "c");
+        ServerTickEvents.END_SERVER_TICK.fire(s);
+        check(delivered.get(a.getUUID()) == 1 && !delivered.containsKey(b.getUUID()));
+        ServerTickEvents.END_SERVER_TICK.fire(s);
+        check(delivered.get(a.getUUID()) == 1);
+        State.values.put(b.getUUID(), "a");
+        ServerTickEvents.END_SERVER_TICK.fire(s);
+        check(delivered.get(a.getUUID()) == 1 && delivered.get(b.getUUID()) == 1);
+        State.values.put(a.getUUID(), "a");
+        ServerTickEvents.END_SERVER_TICK.fire(s);
+        check(delivered.get(a.getUUID()) == 2 && delivered.get(b.getUUID()) == 1);
+    }
+}
+class State {
+    static final java.util.Map<java.util.UUID,String> values = new java.util.HashMap<>();
+    static String readState_current_phase(java.util.Map<String,Object> context) {
+        return values.get(context.get("player"));
+    }
+}"""
+    }
+    files = []
+    for name, source in sources.items():
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(source, encoding="utf-8")
+        files.append(str(path))
+    subprocess.run(["javac", "-encoding", "UTF-8", "-d", str(tmp_path), *files],
+                   check=True, capture_output=True, text=True, timeout=60)
+    subprocess.run(["java", "-cp", str(tmp_path), "Owner"],
+                   check=True, capture_output=True, text=True, timeout=30)

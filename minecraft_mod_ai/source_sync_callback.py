@@ -297,7 +297,7 @@ def verify_sync_binding(raw, nested, producer, atom, *, state_contracts=(), expe
         if class_body_token_identity("void f() {" + _text(raw, statements[0]) + "}") != (
                 class_body_token_identity("void f() {" + sync_registration(owner, expected_plan) + "}")):
             raise ValueError("SOURCE_SYNC_CHANGE_OBSERVER_DRIFT")
-        verify_observer_field(raw, nested, expected_plan)
+        verify_observer_field(raw, nested, expected_plan, producer)
     elif (args.named_children[0].type != "method_reference"
           or "".join(_text(raw, args.named_children[0]).split()) != owner + "::" + expected):
         raise ValueError("SOURCE_SYNC_REGISTRATION_INVALID")
@@ -328,6 +328,8 @@ def verify_sync_binding(raw, nested, producer, atom, *, state_contracts=(), expe
             original, change = bind_work(original, state_section)
             if change != expected_plan.get("change_observation"):
                 raise ValueError("SOURCE_SYNC_CHANGE_TRANSITION_DRIFT")
+            if original != expected_plan.get("work") or atom.get("record") != expected_plan.get("atom", {}).get("record"):
+                raise ValueError("SOURCE_SYNC_ORIGINAL_WORK_DRIFT")
             if original is None or set(expected_plan["value_sources"]) != set(original["state_names"]):
                 raise ValueError("SOURCE_SYNC_VALUE_COVERAGE_DRIFT")
             # Compare Java tokens, ignoring source assembly indentation.

@@ -142,7 +142,7 @@ def change_registration(owner, plan):
             + (" }" if adapter else "") + " });")
 
 
-def verify_observer_field(raw, nested, plan):
+def verify_observer_field(raw, nested, plan, producer):
     from .java_region_parser import _parse, _text
     from .first_pass_java_declarations import declaration_header
     field = observer_field(plan)
@@ -162,3 +162,19 @@ def verify_observer_field(raw, nested, plan):
                   for child in node.named_children)]
     if len(fields) != 1 or tokens(fields[0], raw) != tokens(expected_node, expected_raw):
         raise ValueError("SOURCE_SYNC_CHANGE_OBSERVER_FIELD_DRIFT")
+    # No other member may mutate the baseline or call the transfer directly.
+    # Otherwise a source author could bypass the host's original trigger.
+    for member in nested.child_by_field_name("body").named_children:
+        if member == producer or member == fields[0]:
+            continue
+        pending = [member]
+        while pending:
+            node = pending.pop()
+            if node.type == "identifier" and _text(raw, node) == field["name"]:
+                raise ValueError("SOURCE_SYNC_CHANGE_BASELINE_FOREIGN_ACCESS")
+            if node.type in {"method_invocation", "method_reference"}:
+                name = (node.child_by_field_name("name") if node.type == "method_invocation"
+                        else node.named_children[-1] if node.named_children else None)
+                if name is not None and _text(raw, name) == plan["method"]:
+                    raise ValueError("SOURCE_SYNC_CHANGE_TRANSFER_BYPASS")
+            pending.extend(node.named_children)
