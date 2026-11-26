@@ -253,9 +253,15 @@ class HostTypedMemberCompiler:
                 "enclosing_owner": "" if full == self.outer else self.outer,
                 "host_nest_host": self.outer, "provenance": "host_declaration_abi"}
         if frame.get("host_single_source_record"):
+            recipient_owners = {unit["name"] for unit in frame.get(
+                "host_presentation_recipient_units", ())}
+            recipient_constructors = [entry for entry in declared
+                                      if entry["owner"] in recipient_owners
+                                      and entry["kind"] == "constructor"]
             declared = project_owned_members(
                 declared, owner=owner, signature=current["declaration"].removesuffix(" { ... }"),
                 readers=frame.get("host_source_readers", ()), storage=frame.get("host_source_storage"))
+            declared.extend(recipient_constructors)
         for entry in declared:
             full = self._qualify(entry["owner"], local)
             if full not in result:
@@ -421,13 +427,18 @@ class HostTypedMemberCompiler:
             "event_binding") if field in behavior}
         for payload in payloads:
             for field in ("source_quote", "requirement", "trigger", "effects",
-                          "assigned_behavior", "source_obligations", "host_source_atomic_contract"):
+                          "assigned_behavior", "source_obligations", "host_source_atomic_contract",
+                          "source_authoring_work", "source_cross_side_delivery",
+                          "host_presentation_recipients", "host_presentation_recipient"):
                 if field in payload and field not in semantic:
                     semantic[field] = payload[field]
         if frame.get("host_source_atomic_contract"):
             semantic["source_atomic_contract"] = frame["host_source_atomic_contract"]
         if frame.get("host_runtime_value_inputs"):
             semantic["runtime_value_inputs"] = frame["host_runtime_value_inputs"]
+        for field in ("host_presentation_recipient", "host_presentation_recipient_units"):
+            if frame.get(field):
+                semantic[field] = frame[field]
         diagnostics = [row["javac_diagnostic"] for row in _payloads(original_messages) if row.get("javac_diagnostic")]
         if diagnostics:
             intent += "\nRepair actual compiler diagnostic: " + str(diagnostics[-1])[:1500]

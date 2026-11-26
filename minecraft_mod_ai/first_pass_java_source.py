@@ -1237,6 +1237,11 @@ def compose_first_pass_java(
         atom for producer in source_support_units
         for atom in producer["host_source_producer"]["atoms"]
     ]
+    for atom in atom_catalogue:
+        recipients = [unit for unit in recipient_units
+                      if unit["host_presentation_recipient"]["presentation_ref"] == atom["record_ref"]]
+        if recipients:
+            atom["presentation_recipients"] = recipients
     dependency_graph = None
     atom_api_catalogue = {}
     if host_mode and atom_catalogue:
@@ -1674,6 +1679,9 @@ def compose_first_pass_java(
             frame["host_single_source_record"] = reference
             frame["host_source_record_payload"] = dict(record)
             frame["host_source_producer_owner"] = owner
+            frame["host_presentation_recipient_units"] = [
+                unit for unit in recipient_units
+                if unit["host_presentation_recipient"]["presentation_ref"] == reference]
             frame["host_source_auxiliary"] = True
             frame["host_inspected_source_api"] = [
                 row for atom in support["host_source_producer"]["atoms"]
@@ -1782,6 +1790,7 @@ def compose_first_pass_java(
             frame["host_single_source_record"] = producer_atom["atomic_ref"]
             frame["host_source_record_payload"] = dict(producer_atom["record"])
             frame["host_source_producer_owner"] = owner
+            frame["host_presentation_recipient_units"] = producer_atom.get("presentation_recipients", [])
             owner_parts = next(parts for unit, parts in declarations if unit["name"] == owner)
             frame["host_completed_owner_auxiliaries"] = [
                 child["source"] for child in owner_parts["methods"]

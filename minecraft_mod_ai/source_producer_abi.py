@@ -568,6 +568,13 @@ def plan_source_dependency_graph(router, atoms, prerequisites, *, symbols=None, 
     # Make all role decisions before resolving any producer/consumer edge.
     # A consumer can occur BEFORE its producer in the original worksheet.
     for pos, atom in enumerate(atoms):
+        if atom.get("presentation_recipients"):
+            # The transport has already allocated an exact client consumer.
+            # This atom implements the activation/connection, not a new data store.
+            if atom.get("execution_side") not in (None, "CLIENT"):
+                raise ValueError("SOURCE_PRESENTATION_RECIPIENT_SIDE_INVALID")
+            planned[atom["atomic_ref"]] = {"mode": "authored_operation"}
+            continue
         evidence = (atom_api_catalogue or {}).get(atom["atomic_ref"], {})
         work = evidence.get("source_operation_work")
         if work is not None:
