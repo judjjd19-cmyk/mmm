@@ -58,34 +58,6 @@ def _repair_payload(context, source, original, frame, diagnostic):
     }
 
 
-def _write_repair(router, payload, frame, original, attempt):
-    instruction = (
-        "Fix only this authored Java member using the concrete compiler diagnostic. "
-        "Return one JSON implementation string: only the method body or field "
-        "initializer expression. The host preserves its signature and every other "
-        "declaration. Preserve the original assigned behaviors, existing UI action "
-        "ownership, shared state APIs and all required effects. Implement missing "
-        "logic against the declared members and actual target APIs; do not search "
-        "for a pre-existing gameplay implementation or request proof records. "
-        "No package/import directives, additional declarations or placeholders."
-    )
-    fingerprint = hashlib.sha256((original + payload["javac_diagnostic"]).encode()).hexdigest()[:16]
-    for retry in range(2):
-        task = dict(payload)
-        if retry:
-            task["rejected_member"] = original
-            task["correction_obligation"] = "The prior response made no change; fix the displayed compiler error."
-        revised = router.generate_java_source(
-            "coder", java_body_messages([{"role": "system", "content": instruction},
-                      {"role": "user", "content": json.dumps(task, ensure_ascii=False, default=str)}], frame),
-            data_name=f"repair_direct_feature_member_{attempt}_{retry}_{fingerprint}",
-            source_frame=frame)
-        validate_source_frame(revised, frame)
-        if revised.strip() != original.strip():
-            return revised
-    raise ValueError("JAVA_HOST_REPAIR_NO_MEMBER_PROGRESS")
-
-
 def repair_direct_feature_member(router, source, diagnostic, *, context):
     """Use the actual failed member and original feature context for source repair."""
     filename = context["filename"]
@@ -99,7 +71,21 @@ def repair_direct_feature_member(router, source, diagnostic, *, context):
     if context.get("state_access"):
         frame["host_state_access"] = list(context["state_access"])
     payload = _repair_payload(context, source, original, frame, focused)
-    revised = _write_repair(router, payload, frame, original, context["attempt"])
+    from .host_typed_member_author import HostTypedMemberCompiler, parsed_member_inventory
+    from .java_region_parser import _name
+    declarations, headers = parsed_member_inventory(source)
+    compiler = HostTypedMemberCompiler(context["symbols"], outer_owner=context["owner"],
+        target_path=context["target_path"], prerequisites=context.get("prerequisite_api", ()),
+        state_contracts=context.get("state_access", ()),
+        authoring_contract=(context.get("source_api_context") or {}).get("authoring_contract", {}))
+    fingerprint = hashlib.sha256((original + focused).encode()).hexdigest()[:16]
+    revised = compiler.author(router, [{"role": "user", "content": json.dumps(
+            payload, ensure_ascii=False, default=str)}],
+        data_name=f"typed_direct_member_repair_{context['attempt']}_{fingerprint}",
+        frame=frame, owner=_name(node.parent.parent, raw),
+        purpose=context.get("original_requirement") or "Preserve the original member behavior and resolve the actual compiler diagnostic.",
+        declarations=declarations, class_headers=headers, rejected_source=original,
+        require_effect=frame["kind"] == "method" and bool(re.search(r"\bvoid\s+\w+\s*\(", frame["prefix"])))
     updated = (raw[:node.start_byte] + revised.encode() + raw[node.end_byte:]).decode()
     updated = re.sub(r"(?m)^import\s+(?:static\s+)?[\w.$*]+\s*;\s*\n", "", updated)
     return host_add_verified_imports(

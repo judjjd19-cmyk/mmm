@@ -130,6 +130,7 @@ class _ObservedFailureRouter:
 class JournaledConstructionRouter:
     def __init__(self, router, project_root, spec, context):
         from .construction_implementation import construction_implementation_fingerprint
+        self.typed_java_only = bool(context.get("typed_java_only"))
         observed = context.get("runtime_repair_feedback")
         self.router = (
             _ObservedFailureRouter(router, observed)
@@ -137,6 +138,7 @@ class JournaledConstructionRouter:
         )
         base_binding = _sha({
             "runtime_repair_feedback": observed,
+            "typed_java_only": self.typed_java_only,
             "source_generation_recovery": context.get("source_generation_recovery"),
             "schema": "mmm/construction-inference-v1",
             "construction_protocol": PROTOCOL_VERSION,
@@ -221,6 +223,8 @@ class JournaledConstructionRouter:
                 self.rows = disk_rows
 
     def __getattr__(self, name):
+        if self.typed_java_only and name in {"generate_source_member_candidate", "generate_text"}:
+            raise AttributeError("CONSTRUCTION_RAW_JAVA_ROUTE_RETIRED: " + name)
         return getattr(self.router, name)
 
     def generate_structured_data(self, role, messages, *, data_name, parameters, **kwargs):
@@ -324,6 +328,8 @@ class JournaledConstructionRouter:
         A source frame, prompt, or project change changes the identity and cannot
         silently reuse a different member. Failed decoding/validation is never saved.
         """
+        if self.typed_java_only:
+            raise ValueError("CONSTRUCTION_RAW_JAVA_ROUTE_RETIRED")
         identity = _sha({"role": role, "messages": _canonical_messages(messages),
                          "data_name": data_name, "source_frame": source_frame,
                          "kwargs": kwargs})

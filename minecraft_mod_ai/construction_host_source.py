@@ -168,7 +168,8 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
     # picker to prove that its state, event or original source method already
     # exists before allowing the source writer to create it.
     direct_feature = bool(spec.get("bindings", {}).get("request_feature_entrypoint"))
-    context = {**context, "host_direct_feature_source": direct_feature}
+    context = {**context, "host_direct_feature_source": direct_feature,
+               "host_typed_operation_members": True, "typed_java_only": True}
     if (direct_feature and context.get("namespace")
             and (context.get("target") or {}).get("java_version")):
         # Reconcile the event catalogue from this project's *resolved* Fabric

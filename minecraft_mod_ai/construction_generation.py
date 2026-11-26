@@ -26,7 +26,7 @@ def compose(router, spec, *, source_context=(), construction_context=None,
         raise ValueError('CONSTRUCTION_RENDERER_EXTENSION_REQUIRED: Java fragment/identity')
     if not construction_context or 'symbols' not in construction_context:
         raise ValueError('CONSTRUCTION_TARGET_CONTEXT_REQUIRED')
-    context = dict(construction_context)
+    context = {**construction_context, "typed_java_only": True}
     context['authoring_contract'] = dict(authoring_contract or {})
     if context.get("runtime_repair_feedback") is not None:
         # Separate progress and inference journals from pre-repair accepted

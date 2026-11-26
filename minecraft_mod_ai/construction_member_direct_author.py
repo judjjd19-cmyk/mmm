@@ -1,9 +1,4 @@
-"""Complete Java method author for known, host-owned declarations.
-
-This replaces the one-operation-per-model-call loop for independent canonical
-Java methods. Stateful jobs retain the typed author until a grounded state
-scaffold makes them eligible.
-"""
+"""Checked typed replacement for the historical independent member API."""
 from __future__ import annotations
 
 import hashlib
@@ -11,10 +6,7 @@ import json
 import re
 from pathlib import Path
 
-from .construction_direct_writer import (
-    _claim_checkpoint, _digest, _evidence, _read_checkpoint, _save_checkpoint,
-)
-from .first_pass_java_declarations import declaration_frame, render_declaration
+from .first_pass_java_declarations import declaration_frame
 
 
 
@@ -58,134 +50,73 @@ def _verify_direct_member(source: str, member: dict, context: dict) -> bool:
 
 
 def eligible_method(member_task, symbols, context, *, owned_records=()) -> bool:
-    member = symbols.get(member_task.owner_symbol, {})
-    if member.get("kind") not in {"METHOD", "FIELD"}:
-        return False
-    if owned_records or context.get("direct_method_forbidden"):
-        return False
-    if member_task.state_reads or member_task.state_writes:
-        return False
-    if member.get("body_owner") == "host_lifecycle":
-        return False
-    # The host must already own a complete declaration signature. No guessed
-    # Java types, no model-selected overload lists.
-    if (not member.get("name") or not member.get("return_type")
-            or (member.get("kind") == "METHOD" and
-                not isinstance(member.get("parameters"), (list, tuple)))):
-        return False
-    return True
+    """There is no independently selectable raw-source member engine."""
+    return False
 
 
 def compose_method(router, member_task, context, *, owner_name: str) -> str:
+    from .construction_journal import JournaledConstructionRouter
+    from .host_typed_member_author import HostTypedMemberCompiler
+    from .java_operation_ir import parameter_records
+    if not context.get("java_classpath") or not context.get("project_root"):
+        raise ValueError("CONSTRUCTION_DIRECT_TARGET_CLASSPATH_REQUIRED")
     member = context["symbols"][member_task.owner_symbol]
-    metadata = {
-        "visibility": member.get("visibility", "private"),
-        "static": bool(member.get("static", False)),
-        "final": bool(member.get("final", False)),
-        "return_type": member["return_type"],
-        "parameters": list(member.get("parameters", ())),
-        "throws": list(member.get("throws", ())),
-        "annotations": list(member.get("annotations", ())),
-        "type_parameters": member.get("type_parameters", ""),
-    }
-    kind = "field" if member["kind"] == "FIELD" else "method"
-    if kind == "field":
-        metadata["type"] = member["return_type"]
-    frame = declaration_frame(kind, member["name"], metadata,
-                              allow_uninitialized=False)
-    spec = {
-        "task": member_task.to_dict(),
-        "owner": member["owner"],
-        "declaration": metadata,
-        "target": context["target"],
-        "prerequisites": context["prerequisite_hashes"],
-        "authoring_contract": context.get("authoring_contract", {}),
-        "feature_work_order_sha256": context.get("feature_work_order_sha256", ""),
-        "implementation": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
-    }
-    identity = _digest(spec)
-    root = Path(context["project_root"]).resolve()
-    checkpoint = root / ".mmm" / "construction_direct_methods" / (identity + ".json")
-    with _claim_checkpoint(checkpoint):
-        saved = _read_checkpoint(checkpoint, identity)
-        if saved:
-            if set(saved) != {member_task.owner_symbol}:
-                raise ValueError("CONSTRUCTION_METHOD_CHECKPOINT_FOREIGN_DECLARATION")
-            _verify_direct_member(saved[member_task.owner_symbol], member, context)
-            return saved[member_task.owner_symbol]
-        index = context["evidence_index"]
-        snippets = _evidence(index, member_task.intent, context.get("source_pages", {}))
-        payload = {
-            "implementation_task": member_task.intent,
-            "required_effects": member_task.effects,
-            "host_declaration": {
-                "symbol_ref": member_task.owner_symbol,
-                "signature": frame["prefix"],
-            },
-            "target": context["target"],
-            "bounded_inspected_apis": snippets["target_api"],
-            "typed_input_producers": snippets.get("typed_input_producers", []),
-            "installed_source": snippets["source"],
-            "feature_work_order": context.get("feature_work_order"),
-            "prerequisite_sha256": context["prerequisite_hashes"],
-            "previous_sibling_sources": [
-                row.get("code", "")[:4000] for ref, units in
-                list(context.get("source_pages", {}).items())[-2:]
-                for row in units if row.get("kind") == "accepted_java_member"
-            ][:2],
+    owner = str(member["owner"])
+    if owner.rsplit(".", 1)[-1] != owner_name:
+        raise ValueError("CONSTRUCTION_DIRECT_OWNER_INVALID")
+
+    def frame_of(row):
+        kind = {"FIELD": "field", "METHOD": "method", "CONSTRUCTOR": "constructor"}[row["kind"]]
+        metadata = {
+            "visibility": row.get("visibility", "private"),
+            "static": bool(row.get("static", False)),
+            "final": bool(row.get("final", False)),
+            "return_type": row.get("generic_return_type", row.get("return_type", "void")),
+            "parameters": parameter_records(row),
+            "throws": list(row.get("throws", ())),
+            "annotations": list(row.get("annotations", ())),
+            "type_parameters": row.get("type_parameters", ""),
         }
-        messages = [
-            {"role": "system", "content": (
-                "Implement exactly ONE complete Java method or initialized field "
-                "for the real target. The host owns the class, declaration type, "
-                "signature, target version and import scope. "
-                "Return JSON with one implementation string containing only the body; "
-                "the host assembles the fixed-frame declaration. "
-                "Implement the required gameplay or registration effect. Use ONLY actual "
-                "inspected compatible target APIs and materialized prerequisite symbols. "
-                "Do not invent a magic method, stub, TODO, empty action, null success "
-                "or unrelated registration. Do not search all API symbols. "
-                "If a specific value is needed, construct it using verified target "
-                "types and real inputs, not a guessed provider.")
-            },
-            {"role": "user", "content": json.dumps(payload, ensure_ascii=False, default=str)},
-        ]
-        # One authored method; at most one tightly scoped syntax correction.
-        for attempt in range(2):
-            candidate = None
-            try:
-                candidate = router.generate_java_source(
-                    "coder", messages,
-                    data_name="construction_unit_" + member_task.task_id[:64],
-                    source_frame=frame,
-                )
-                if (not isinstance(candidate, str)
-                        or not candidate.startswith(frame["prefix"])
-                        or not candidate.endswith(frame["suffix"])):
-                    raise ValueError("CONSTRUCTION_UNIT_SIGNATURE_INVALID")
-                body = candidate[len(frame["prefix"]):-len(frame["suffix"])].strip()
-                if (not body or body in {"return;", ";"}
-                        or re.search(r"\b(?:TODO|FIXME|UnsupportedOperationException)\b", body)):
-                    raise ValueError("CONSTRUCTION_UNIT_BODY_INCOMPLETE")
-                source = render_declaration(
-                    kind, member["name"], {**metadata, "source": candidate},
-                    owner=owner_name,
-                )
-                target_symbols_verified = _verify_direct_member(source, member, context)
-            except ValueError as error:
-                from .construction_source_repair import preserve_failed_java, java_correction_message
-                candidate = preserve_failed_java(error, candidate, kind=kind, name=member["name"],
-                                                 owner=owner_name, phase="direct_author")
-                if attempt:
-                    raise
-                messages.append(java_correction_message(error, candidate, frame))
-                continue
-            _save_checkpoint(checkpoint, identity, {member_task.owner_symbol: source})
-            print("CONSTRUCTION DIRECT MEMBER: " + json.dumps({
-                "owner_symbol": member_task.owner_symbol,
-                "model_attempts": attempt + 1, "source_bytes": len(source.encode()),
-                "checkpointed": True, "target_symbols_verified": target_symbols_verified,
-                "target_compiled": False,
-            }, ensure_ascii=False), flush=True)
-            return source
-        raise ValueError("CONSTRUCTION_UNIT_NOT_AUTHORED")
+        if kind == "field":
+            metadata["type"] = metadata["return_type"]
+        name = owner_name if kind == "constructor" else row["name"]
+        return declaration_frame(kind, name, metadata, allow_uninitialized=False)
+
+    frame = frame_of(member)
+    declarations = []
+    for row in context["symbols"].values():
+        if row.get("owner") != owner or row.get("kind") not in {"FIELD", "METHOD", "CONSTRUCTOR"}:
+            continue
+        sibling = frame_of(row)
+        if sibling["kind"] == "field":
+            signature = sibling["prefix"].rstrip().removesuffix("=").rstrip() + ";"
+        else:
+            signature = sibling["prefix"].rstrip().removesuffix("{").rstrip() + " { ... }"
+        declarations.append({"kind": sibling["kind"], "owner": owner_name,
+            "name": row["name"], "signature": signature})
+    header = "public class " + owner_name
+    if member.get("class_superclass"):
+        header += " extends " + member["class_superclass"]
+    if member.get("class_interfaces"):
+        header += " implements " + ", ".join(member["class_interfaces"])
+    spec = {"target_path": member_task.target_path, "task": member_task.to_dict(),
+            "bindings": {"package_name": owner.rpartition(".")[0], "class_name": owner_name}}
+    journal = router if isinstance(router, JournaledConstructionRouter) else JournaledConstructionRouter(
+        router, context["project_root"], spec, context)
+    compiler = HostTypedMemberCompiler(context["symbols"], outer_owner=owner,
+        target_path=member_task.target_path, prerequisites=context.get("host_verified_prerequisite_api", ()),
+        state_contracts=context.get("host_state_access", ()),
+        source_pages=context.get("source_pages", {}),
+        authoring_contract=context.get("authoring_contract", {}))
+    frame["host_state_access"] = list(context.get("host_state_access", ()))
+    messages = [{"role": "user", "content": json.dumps({
+        "assigned_task": member_task.to_dict(),
+        "target": context["target"], "declared_member_api": declarations,
+        "materialized_prerequisite_api": list(context.get("host_verified_prerequisite_api", ())),
+    }, ensure_ascii=False, default=str)}]
+    return compiler.author(journal, messages, data_name="typed_independent_member",
+        frame=frame, owner=owner_name, purpose=member_task.intent,
+        declarations=declarations, class_headers={owner_name: {"declaration": header}},
+        require_effect=member.get("return_type") == "void" and member["kind"] == "METHOD",
+        source_validator=lambda source: _verify_direct_member(source, member, context),
+        validation_identity="typed-independent-member-v1")
