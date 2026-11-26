@@ -363,8 +363,9 @@ def source_atom_api_catalogue(context, router, atoms, *, target_path, owner):
         # free-text API query. A name such as "selection" must not retrieve
         # desktop widgets, SSL protocol selection or loader internals.
         if sync is not None:
-            evidence = {"target_api": [], "typed_input_producers": [],
-                        "source_units": []}
+            # Retrieve the actual transfer/recipient APIs as well as the
+            # native event ABI. Registration alone cannot implement a sink.
+            evidence = scoped_evidence(index, intent, context["source_pages"])
             reads = source_sync_read_contracts(
                 atom["record"], atom["record_ref"], context.get("host_state_access") or ())
             from .host_typed_state_access import verified_state_accessor_symbols

@@ -285,7 +285,10 @@ def validate_complete_source_member(raw: Any, frame: Mapping[str, Any],
     body = response["implementation"]
     source = frame["prefix"] + body + frame["suffix"]
     validate_generated_java_source(source, frame, frame["prefix"], frame["suffix"])
-    if require_effect and not _executable_effect(
+    if require_effect and frame.get("host_source_sync_callback"):
+        from .source_sync_callback import validate_sync_callback_body
+        validate_sync_callback_body(body, frame)
+    elif require_effect and not _executable_effect(
             body, source_connection=bool(frame.get("host_single_source_record"))):
         raise ValueError("JAVA_MEMBER_RECOVERY_EFFECT_REQUIRED")
     if frame.get("host_source_storage") is not None:

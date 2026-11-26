@@ -209,7 +209,7 @@ def merge_source_owner_auxiliaries(unit, base, authored):
                 raise ValueError("SOURCE_OWNER_DECLARATION_INVALID")
             name = row.get("name")
             if (not isinstance(name, str) or not re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$]*", name)
-                    or name in reserved or name.startswith(("__mmmSourceSlot", "readSourcePart", "produceSourcePart"))
+                    or name in reserved or name.startswith(("__mmmSourceSlot", "readSourcePart", "produceSourcePart", "syncSourcePart"))
                     or row.get("static") is not True or row.get("visibility") != "private"):
                 raise ValueError("SOURCE_OWNER_DECLARATION_COLLISION: " + str(name))
             reserved.add(name)

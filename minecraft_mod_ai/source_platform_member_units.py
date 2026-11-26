@@ -522,6 +522,12 @@ def verify_source_platform_source(source, spec, *, runtime_bindings=None, runtim
                                             if storage_plans is not None else None),
                     "requirement_id": unit["source_platform_record"].get("source_requirement_id"),
                 })
+        sync_proof = None
+        if structured_source_sync(unit["source_platform_record"], unit["source_platform_record_ref"]) is not None:
+            if producer_owner is None:
+                raise ValueError("SOURCE_SYNC_CALLBACK_OWNER_REQUIRED: " + name)
+            from .source_sync_callback import verify_sync_binding
+            sync_proof = verify_sync_binding(raw, nested[0], producers[0], unit["source_platform_atomic"])
         if producer_owner is not None:
             from .source_owned_producers import verify_source_owner_effect
             has_effect = verify_source_owner_effect(raw, nested[0], producers[0])
@@ -558,6 +564,7 @@ def verify_source_platform_source(source, spec, *, runtime_bindings=None, runtim
             "source_present": True,
             "lifecycle_called": True,
             "effect_structurally_present": True,
+            **({"sync_callback": sync_proof} if sync_proof is not None else {}),
             **({"storage_output": True} if storage is not None else {}),
             **({"storage_plan_sha256": storage_digest} if storage_digest else {}),
             **({"materialized_data_verified": True,

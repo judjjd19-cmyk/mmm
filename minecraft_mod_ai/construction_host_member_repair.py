@@ -205,7 +205,12 @@ def repair_compiler_member(router, source: str, diagnostic: str, *,
         frame["host_source_producer_owner"] = expected_owner
         frame["host_verified_prerequisite_api"] = list(prerequisite_api)
         frame["host_source_record_payload"] = dict(selected["source_platform_record"])
-        from .source_platform_member_units import source_sync_read_contracts
+        from .source_platform_member_units import source_sync_read_contracts, structured_source_sync
+        if structured_source_sync(selected["source_platform_record"], selected["source_platform_record_ref"]) is not None:
+            # This registration is rendered from a verified event ABI, not
+            # an editable body. A compiler failure requires rebinding the
+            # upstream event contract instead of inventing a new operation.
+            raise ValueError("SOURCE_SYNC_REGISTRATION_BACKEND_COMPILER_ERROR: " + member_name)
         scoped_reads = source_sync_read_contracts(
             selected["source_platform_record"], selected["source_platform_record_ref"],
             frame.get("host_state_access") or ())
@@ -340,6 +345,10 @@ def repair_compiler_member(router, source: str, diagnostic: str, *,
             "coder", scoped, data_name=f"repair_source_auxiliary_{attempt}_{member_name}",
             source_frame=frame)
         revised = validate_generated_java_source(revised, frame, frame["prefix"], frame["suffix"])
+        from .source_sync_callback import sync_callback_name, validate_sync_callback_body
+        if any(sync_callback_name(atom) == member_name for atom in scoped_atoms):
+            prefix, suffix = frame["prefix"], frame["suffix"]
+            validate_sync_callback_body(revised[len(prefix):len(revised)-len(suffix)], frame)
         if revised == original:
             raise ValueError("SOURCE_OWNER_AUXILIARY_REPAIR_NO_PROGRESS: " + member_name)
         updated = (raw[:node.start_byte] + revised.encode("utf-8") +

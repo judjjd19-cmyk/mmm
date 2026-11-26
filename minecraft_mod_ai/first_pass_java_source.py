@@ -1287,6 +1287,26 @@ def compose_first_pass_java(
             symbols=(construction_context or {}).get("symbols") or {},
             recovery=(construction_context or {}).get("source_generation_recovery"),
             atom_api_catalogue=atom_api_catalogue)
+    # Structured runtime synchronization is a real callback job, not
+    # model-authored registration text. Its exact SAM exists before any body.
+    sync_callbacks = {}
+    if dependency_graph is not None:
+        from .source_sync_callback import plan_sync_callback, sync_callback_parts
+        from .host_fabric_callback_abi import callback_interfaces
+        sync_atoms = [atom for atom in atom_catalogue
+                      if atom_api_catalogue.get(atom["atomic_ref"], {}).get("source_operation_work")]
+        if sync_atoms:
+            candidates = callback_interfaces(
+                (construction_context or {}).get("symbols") or {}, side=task["side"])
+            for support in source_support_units:
+                for atom in support["host_source_producer"]["atoms"]:
+                    if atom not in sync_atoms:
+                        continue
+                    plan = plan_sync_callback(
+                        router, atom, candidates,
+                        state_contracts=(construction_context or {}).get("host_state_access") or ())
+                    sync_callbacks[atom["atomic_ref"]] = plan
+                    source_declarations[support["name"]]["methods"].append(sync_callback_parts(plan))
     declarations: list[tuple[dict[str, Any], dict[str, Any]]] = []
     for index, unit in enumerate(units, 1):
         if host_mode:
@@ -1533,7 +1553,11 @@ def compose_first_pass_java(
                 implement("field", child["name"], child, owner=name, action=f"{action}_field_{index}", purpose=purpose)
             for index, child in enumerate(parts["constructors"], 1):
                 implement("constructor", name, child, owner=name, action=f"{action}_constructor_{index}", purpose=purpose)
-            for index, child in enumerate(parts["methods"], 1):
+            # Complete callback/helper bodies before the producer links
+            # that depend on them. Keep stable action IDs from declarations.
+            indexed = list(enumerate(parts["methods"], 1))
+            indexed.sort(key=lambda pair: not bool(pair[1].get("host_source_auxiliary")))
+            for index, child in indexed:
                 implement("method", child["name"], child, owner=name, action=f"{action}_method_{index}", purpose=purpose)
             return
         # No static initializer blocks are authored by this protocol. A final
@@ -1601,15 +1625,39 @@ def compose_first_pass_java(
                            "class_members": [row for atom in support["host_source_producer"]["atoms"]
                                              for row in atom_api_catalogue.get(atom["atomic_ref"], {}).get("class_members", ())],
                        }}
-            body_messages = scoped_java_member_messages(
-                [*focused, {"role": "user", "content": json.dumps(current, ensure_ascii=False, default=str)}],
-                frame)
-            result = router.generate_java_source("coder", body_messages,
-                                                  data_name=action, source_frame=frame)
+            sync_plan = parts.get("host_source_sync_callback")
+            if sync_plan is not None:
+                frame["host_source_sync_callback"] = True
+                current["member_role"] = "source_sync_callback"
+                current["requirement"] = sync_plan["atom"]["responsibility"]
+                current["implementation_requirements"] = sync_plan["atom"]["responsibility"]
+                current["source_operation_work"] = {**sync_plan["work"],
+                    "event": sync_plan["event"],
+                    "callback_inputs": parts["parameters"],
+                    "contract": "Implement the original trigger and transfer the live state to each original recipient. Registration is already host-owned."}
+                from .host_java_statement_author import author_java_callback_statements
+                result = author_java_callback_statements(
+                    router, [*focused, {"role": "user", "content": json.dumps(
+                        current, ensure_ascii=False, default=str)}],
+                    data_name=action, frame=frame, require_effect=True)
+            else:
+                body_messages = scoped_java_member_messages(
+                    [*focused, {"role": "user", "content": json.dumps(current, ensure_ascii=False, default=str)}],
+                    frame)
+                result = router.generate_java_source("coder", body_messages,
+                                                      data_name=action, source_frame=frame)
             parts["source"] = validate_generated_java_source(
                 result, frame, frame["prefix"], frame["suffix"])
             return
         if host_mode and producer_atom is not None:
+            if producer_atom["atomic_ref"] in sync_callbacks:
+                from .source_sync_callback import sync_registration
+                from .construction_source_repair import validate_generated_java_source
+                body = sync_registration(owner, sync_callbacks[producer_atom["atomic_ref"]])
+                parts["source"] = validate_generated_java_source(
+                    frame["prefix"] + body + frame["suffix"], frame,
+                    frame["prefix"], frame["suffix"])
+                return
             # Author the REAL source producer within its declared owner. This
             # is independently syntax/effect/API-validated before the host
             # emits a lifecycle connection. A missing producer cannot be

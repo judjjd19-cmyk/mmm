@@ -156,7 +156,7 @@ def _top_level_terminates_method(fragment: str) -> bool:
 
 
 def _executable_effect(source: str, *, source_connection: bool = False,
-                       owned_method_effect=None) -> bool:
+                       owned_method_effect=None, transfer_only: bool = False) -> bool:
     """Require an external mutation on a syntactically reachable path.
 
     Traversal is in statement order: a direct return/throw makes subsequent
@@ -291,6 +291,19 @@ def _executable_effect(source: str, *, source_connection: bool = False,
             operation = {"method_invocation": "call",
                          "assignment_expression": "assign"}.get(expression.type)
             if operation and _effect_operation(operation, _text(raw, node)):
+                if transfer_only and operation == "call":
+                    method = expression.child_by_field_name("name")
+                    receiver = expression.child_by_field_name("object")
+                    args = expression.child_by_field_name("arguments")
+                    name = _text(raw, method) if method is not None else ""
+                    if (receiver is None or _text(raw, receiver) == "this"
+                            or args is None or not args.named_children
+                            or name.startswith(("register", "bind", "attach", "install"))):
+                        return False, True
+                if transfer_only and operation == "assign":
+                    target = expression.child_by_field_name("left")
+                    if target is None or target.type not in {"field_access", "array_access"}:
+                        return False, True
                 if not source_connection:
                     return True, True
                 if operation == "assign":
@@ -473,6 +486,13 @@ def author_java_callback_statements(
     statements: list[str] = []
     statement_identities: set[tuple] = set()
     def has_required_effect(body: str) -> bool:
+        if frame.get("host_source_sync_callback"):
+            from .source_sync_callback import validate_sync_callback_body
+            try:
+                validate_sync_callback_body(body, frame)
+            except ValueError:
+                return False
+            return True
         if not _executable_effect(
                 body, source_connection=bool(frame.get("host_single_source_record"))):
             return False

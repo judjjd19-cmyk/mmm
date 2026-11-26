@@ -1241,7 +1241,9 @@ def verify_materialized_storage(raw, nested, atom, producer_node):
     return plan
 
 
-def _consumes_source_output(raw, body, *, owner, plan, consumer_owner):
+def _consumes_source_output(raw, body, *, owner, plan, consumer_owner,
+                            reader_arities=(0,), reader_owners=None,
+                            require_transfer_value=False):
     """Conservative receiver-specific dataflow into reachable effects.
 
     A similarly named call elsewhere in a dead branch cannot certify a read
@@ -1314,10 +1316,10 @@ def _consumes_source_output(raw, body, *, owner, plan, consumer_owner):
             receiver = node.child_by_field_name("object")
             args = node.child_by_field_name("arguments")
             if (name is not None and _text(raw, name) == reader
-                    and args is not None and not args.named_children
-                    and ((receiver is not None and _text(raw, receiver) == owner)
+                    and args is not None and len(args.named_children) in reader_arities
+                    and ((receiver is not None and _text(raw, receiver) in (reader_owners or {owner}))
                          or (receiver is None and consumer_owner == owner))
-                    and owner not in aliases):
+                    and (receiver is None or _text(raw, receiver) not in aliases)):
                 return True
         # Method/field identifiers are names, not variable uses.
         ignored = []
@@ -1472,7 +1474,7 @@ def _consumes_source_output(raw, body, *, owner, plan, consumer_owner):
             if left is not None and left.type in {"field_access", "array_access"}:
                 receiver = left.child_by_field_name("object" if left.type == "field_access" else "array")
                 if receiver is not None and external_receiver(receiver, aliases):
-                    return (guard or depends(right, aliases)) and _effect_operation(
+                    return ((not require_transfer_value and guard) or depends(right, aliases)) and _effect_operation(
                         "assign", _text(raw, node)), True
         if expression.type == "method_invocation":
             receiver = expression.child_by_field_name("object")
@@ -1480,10 +1482,13 @@ def _consumes_source_output(raw, body, *, owner, plan, consumer_owner):
             args = expression.child_by_field_name("arguments")
             if (receiver is not None and name is not None and args is not None
                     and external_receiver(receiver, aliases)
-                    and _text(raw, name).startswith(("register", "bind", "attach", "add",
-                        "put", "set", "write", "store", "persist", "publish", "draw", "install"))
+                    and ((require_transfer_value and not _text(raw, name).startswith(
+                            ("register", "bind", "attach", "install")))
+                         or (not require_transfer_value and _text(raw, name).startswith(
+                            ("register", "bind", "attach", "add", "put", "set", "write",
+                             "store", "persist", "publish", "draw", "install"))))
                     and _effect_operation("call", _text(raw, node))):
-                return guard or depends(args, aliases), True
+                return (not require_transfer_value and guard) or depends(args, aliases), True
         return False, True
 
     return visit(body, {})[0]
