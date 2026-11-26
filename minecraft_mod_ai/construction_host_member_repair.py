@@ -172,6 +172,8 @@ def repair_compiler_member(router, source: str, diagnostic: str, *,
         source_platform_records=source_platform_records,
         owned_runtime_records=owned_runtime_records,
         runtime_value_producer_plans=runtime_value_producer_plans,
+        typed_source_members=typed_source_members, outer_owner=owner,
+        source_api_context=source_api_context,
     )
     if callback_repair is not None:
         updated = (raw[:node.start_byte] + callback_repair.encode("utf-8")

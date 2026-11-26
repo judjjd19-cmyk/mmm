@@ -1573,7 +1573,7 @@ def compose_first_pass_java(
     source_data_receipts: list[dict[str, Any]] = list(source_data_plans.values())
     typed_compiler = None
 
-    def author_member(member_messages, *, frame, owner, action, purpose, require_effect=False):
+    def get_typed_compiler():
         nonlocal typed_compiler
         if host_mode and (construction_context or {}).get("host_typed_operation_members"):
             if typed_compiler is None:
@@ -1585,7 +1585,13 @@ def compose_first_pass_java(
                     state_contracts=construction_context.get("host_state_access", ()),
                     source_pages=construction_context.get("source_pages", {}),
                     authoring_contract=construction_context.get("authoring_contract", {}))
-            return typed_compiler.author(
+            return typed_compiler
+        return None
+
+    def author_member(member_messages, *, frame, owner, action, purpose, require_effect=False):
+        compiler = get_typed_compiler()
+        if compiler is not None:
+            return compiler.author(
                 router, member_messages, data_name=action, frame=frame,
                 owner=owner, purpose=purpose, declarations=signature_index,
                 class_headers=owner_types, require_effect=require_effect)
@@ -2240,12 +2246,16 @@ def compose_first_pass_java(
             # values. The host compiles all statement/control-flow syntax;
             # effects can never emit a callback result or return statement.
             from .host_callback_body import author_indexed_callback_body
+            from .host_typed_callback import CallbackTypedBackend
+            compiler = get_typed_compiler()
+            typed_backend = (CallbackTypedBackend(compiler, owner=owner, declarations=signature_index,
+                             class_headers=owner_types) if compiler is not None else None)
             parts["source"] = author_indexed_callback_body(
                 router, body_messages, data_name=action, frame=frame,
                 api_index=callback_api_index, task=body_task,
                 predicate=bool(selected_host_unit.get("host_condition_behavior")),
                 effect_receipt=bool(selected_host_unit.get("host_effect_behavior")),
-                state_owners=canonical_state_owners,
+                state_owners=canonical_state_owners, typed_backend=typed_backend,
             )
             if selected_host_unit.get("host_condition_behavior") and frame.get("host_clock_time_binding"):
                 bound_cycle_time_by_behavior[owned_behavior_id] = frame["host_clock_time_binding"]

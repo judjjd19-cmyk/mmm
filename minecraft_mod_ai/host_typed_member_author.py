@@ -389,7 +389,8 @@ class HostTypedMemberCompiler:
         return result, key, prelude
 
     def author(self, router, messages, *, data_name, frame, owner, purpose,
-               declarations=(), class_headers=None, require_effect=False, rejected_source=None):
+               declarations=(), class_headers=None, require_effect=False, rejected_source=None,
+               source_validator=None, graph_validator=None, validation_identity=""):
         from .construction_journal import JournaledConstructionRouter
         from .construction_author import author_task_operations
         from .construction_java import render_task_member
@@ -399,9 +400,9 @@ class HostTypedMemberCompiler:
         from .generation_source_recovery import SourceDependencyFailure
         from .java_region_parser import class_body_token_identity
 
+        from .source_consumer_inputs import source_input_bindings
         frame = dict(frame)
         if frame.get("host_required_source_readers") and not frame.get("host_source_sync_callback") and not frame.get("host_source_storage"):
-            from .source_consumer_inputs import source_input_bindings
             frame["host_source_input_bindings"] = source_input_bindings(frame["host_required_source_readers"])
         original_messages = list(messages)
         messages = list(scoped_java_member_messages(original_messages, frame))
@@ -434,6 +435,8 @@ class HostTypedMemberCompiler:
             def validate(value):
                 if not isinstance(value, dict) or set(value) != {"nodes"} or not isinstance(value["nodes"], list):
                     raise ValueError("CONSTRUCTION_TYPED_MEMBER_GRAPH_INVALID")
+                if graph_validator is not None:
+                    graph_validator(value["nodes"])
                 body = render_task_member(task, value["nodes"], symbols, body_only=True, host_source=True)
                 body = prelude + body
                 source = frame["prefix"] + body + frame["suffix"]
@@ -443,6 +446,8 @@ class HostTypedMemberCompiler:
                     source = frame["prefix"] + checked["implementation"] + frame["suffix"]
                 if rejected_source is not None and class_body_token_identity(source) == class_body_token_identity(rejected_source):
                     raise ValueError("CONSTRUCTION_TYPED_MEMBER_COMPILER_NO_PROGRESS")
+                if source_validator is not None:
+                    source_validator(source)
                 return source
             def validate_completion(nodes):
                 try:
@@ -453,7 +458,8 @@ class HostTypedMemberCompiler:
                       "required": ["nodes"], "additionalProperties": False}
             # Bind exact symbols + frame, not an unverified Java candidate.
             identity = [{"role": "user", "content": json.dumps({
-                "protocol": "mmm/host-typed-member-v1", "task": task.to_dict(),
+                "protocol": "mmm/host-typed-member-v2", "task": task.to_dict(),
+                "validation_identity": validation_identity,
                 "frame": frame, "scope_sha256": _hash(symbols), "expanded": expanded,
                 "rejected_sha256": _hash(rejected_source), "source_messages_sha256": _hash(messages),
             }, ensure_ascii=False, sort_keys=True, default=str)}]

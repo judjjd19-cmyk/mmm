@@ -36,7 +36,8 @@ def repair_callback_body(router, *, raw, node, original, frame, diagnostic,
                          prerequisite_api, neighbor_signatures, attempt,
                          runtime_state_bindings=(), source_platform_records="[]",
                          owned_runtime_records="[]",
-                         runtime_value_producer_plans=None):
+                         runtime_value_producer_plans=None, typed_source_members=False,
+                         outer_owner="", source_api_context=None):
     """Return an operation-compiled replacement or None for other members."""
     name = _text(raw, node.child_by_field_name("name"))
     selected = None
@@ -185,11 +186,22 @@ def repair_callback_body(router, *, raw, node, original, frame, diagnostic,
     if predicate and runtime_inputs:
         frame["host_callback_api"] = api
     revised_receipts = _prepare_native_repair(api, task, frame, predicate)
+    typed_backend = None
+    if typed_source_members:
+        from .host_typed_member_author import HostTypedMemberCompiler, parsed_member_inventory
+        from .host_typed_callback import CallbackTypedBackend
+        from .java_region_parser import _name
+        declarations, headers = parsed_member_inventory(raw.decode("utf-8"))
+        compiler = HostTypedMemberCompiler(symbols, outer_owner=outer_owner, target_path=target_path,
+            prerequisites=prerequisite_api, state_contracts=frame.get("host_state_access", ()),
+            authoring_contract=(source_api_context or {}).get("authoring_contract", {}))
+        typed_backend = CallbackTypedBackend(compiler, owner=_name(node.parent.parent, raw),
+                                             declarations=declarations, class_headers=headers)
     revised = author_callback_body(router, messages,
                                    data_name=f"repair_callback_{attempt}_{name}",
                                    frame=frame, predicate=predicate, effect_receipt=not predicate,
                                    rejected_compiler_member=original,
-                                   compiler_diagnostic=diagnostic)
+                                   compiler_diagnostic=diagnostic, typed_backend=typed_backend)
     if revised == original:
         raise ValueError("JAVA_HOST_REPAIR_NO_MEMBER_PROGRESS")
     if runtime_inputs:

@@ -275,7 +275,7 @@ def _required_state_write_slots(frame):
 
 def _complete_required_state_effects(
     router, scoped, *, data_name, frame, statements, semantic_statements,
-    receipt_name, effect_receipt, slots, typed_values=False,
+    receipt_name, effect_receipt, slots, typed_values=False, typed_backend=None,
 ):
     """Lower each missing mandatory write through one verified typed-value slot.
 
@@ -311,7 +311,7 @@ def _complete_required_state_effects(
         slot = slots[name]
         owner = slot["owner"]
         sources = {}
-        if typed_values:
+        if typed_values and typed_backend is None:
             from .host_typed_state_values import (
                 callback_value_sources, lower_typed_java_value, typed_value_schema,
             )
@@ -319,7 +319,7 @@ def _complete_required_state_effects(
                                              state_context=state_context)
             sources = {key: value for key, value in sources.items()
                        if not value.startswith(owner + ".readState_" + name + "(")}
-        schema = typed_value_schema(slot["value_type"]) if typed_values else _EXPRESSION_SCHEMA
+        schema = typed_value_schema(slot["value_type"]) if typed_values and typed_backend is None else _EXPRESSION_SCHEMA
         if sources:
             source_schema = _object({"source_id": {"type": "string", "enum": list(sources)}})
             schema = {"oneOf": [schema, source_schema]}
@@ -340,8 +340,24 @@ def _complete_required_state_effects(
             validate_generated_java_source(trial, frame, frame["prefix"], frame["suffix"])
             _validate_state(trial, frame)
             return operation
-        statement = _ask(
-            router, _checked_value_messages(scoped) if typed_values else scoped,
+        if typed_backend is not None:
+            extra = [(state_context, "java.util.Map<java.lang.String, java.lang.Object>")] if context_code else []
+            def validate_value(expression):
+                if _direct_self_state_read(expression, owner, name):
+                    raise ValueError("CALLBACK_CANONICAL_STATE_WRITE_NOOP: " + name)
+            expression = typed_backend.value(router, scoped,
+                data_name=data_name + "_required_state_" + name, frame=frame,
+                java_type=slot["value_type"], extra=extra, validate=validate_value,
+                purpose="Compute the new value for the exact canonical state " + name + ": "
+                        + str((frame.get("host_behavior_contract") or {}).get("effects") or ""))
+            arguments = expression + (", " + state_context if slot["contextual"] else "")
+            statement = owner + ".writeState_" + name + "(" + arguments + ");"
+            trial = frame["prefix"] + "\n".join([*statements, *context_code, statement]) + frame["suffix"]
+            validate_generated_java_source(trial, frame, frame["prefix"], frame["suffix"])
+            _validate_state(trial, frame)
+        else:
+            statement = _ask(
+                router, _checked_value_messages(scoped) if typed_values else scoped,
             name=data_name + "_required_state_" + name,
             schema=schema,
             context={
@@ -573,7 +589,7 @@ def validate_runtime_observation_predicate(scoped, expression):
             )
 
 
-def _author_predicate(router, scoped, name, frame, correction, verified, rejected):
+def _author_predicate(router, scoped, name, frame, correction, verified, rejected, typed_backend=None):
     def check_original_trigger(source):
         from .host_source_callback_values import verify_callback_trigger_value_uses
         verify_callback_trigger_value_uses(
@@ -669,6 +685,8 @@ def _author_predicate(router, scoped, name, frame, correction, verified, rejecte
     from .host_source_callback_values import (
         required_trigger_runtime_identifiers, _identifiers,
     )
+    if typed_backend is not None and not runtime_inputs:
+        return typed_backend.predicate(router, scoped, data_name=name, frame=frame, rejected=rejected)
     required = required_trigger_runtime_identifiers(behavior, runtime_inputs)
     expression_references = {}
 
@@ -691,7 +709,7 @@ def _author_predicate(router, scoped, name, frame, correction, verified, rejecte
     by_id = {row["id"]: row["expression"] for row in verified
              if covers_trigger(row["expression"])}
     options = ([_object({"verified_call_id": {"type": "string", "enum": list(by_id)}})]
-               if by_id else ([] if runtime_inputs else [_EXPRESSION_SCHEMA]))
+               if by_id else ([] if runtime_inputs or typed_backend is not None else [_EXPRESSION_SCHEMA]))
     numbers = {}
     observed = {row["name"] for row in runtime_inputs}
     producer_by_input = {row["name"]: row.get("producer_value_ref", row["name"]) for row in runtime_inputs}
@@ -799,6 +817,8 @@ def _author_predicate(router, scoped, name, frame, correction, verified, rejecte
         check_original_trigger(source)
         return validate_generated_java_source(source, frame, frame["prefix"], frame["suffix"])
     if not options:
+        if typed_backend is not None:
+            return typed_backend.predicate(router, scoped, data_name=name, frame=frame, rejected=rejected)
         raise ValueError("CALLBACK_PREDICATE_VALUE_SOURCE_REQUIRED")
     schema = options[0] if len(options) == 1 else {"oneOf": options}
 
@@ -879,7 +899,7 @@ def _native_callback_choices(scoped, frame, runtime_targets, verified_calls):
 
 
 def author_indexed_callback_body(router, messages, *, data_name, frame, api_index,
-                                 task, predicate=False, effect_receipt=False, state_owners=None):
+                                 task, predicate=False, effect_receipt=False, state_owners=None, typed_backend=None):
     """Attach host authority after message serialization, then author one body."""
     behavior = frame["host_behavior_contract"]
     if predicate and frame.get("host_runtime_value_inputs"):
@@ -892,12 +912,12 @@ def author_indexed_callback_body(router, messages, *, data_name, frame, api_inde
         frame["host_verified_runtime_mutation_candidates"] = cached_runtime_mutation_catalog(
             api_index, task, frame)
     return author_callback_body(router, messages, data_name=data_name, frame=frame,
-                                predicate=predicate, effect_receipt=effect_receipt)
+                                predicate=predicate, effect_receipt=effect_receipt, typed_backend=typed_backend)
 
 
 def author_callback_body(router, messages, *, data_name, frame, predicate=False,
                          effect_receipt=False, rejected_compiler_member=None,
-                         compiler_diagnostic="") -> str:
+                         compiler_diagnostic="", typed_backend=None) -> str:
     """Author expressions and operation parameters, never Java statements."""
     from .construction_java_context import scoped_java_member_messages
     scoped = list(scoped_java_member_messages(messages, frame))
@@ -930,7 +950,7 @@ def author_callback_body(router, messages, *, data_name, frame, predicate=False,
     verified = verified_callback_choices(scoped, frame, predicate=predicate)
     if predicate:
         return _author_predicate(router, scoped, data_name, frame, correction,
-                                 verified, rejected_compiler_member)
+                                 verified, rejected_compiler_member, typed_backend)
 
     # Resolve the mandatory state ABI before asking the model for ANY
     # free-form operations. Unmaterialized state is a planning defect, not
@@ -981,14 +1001,14 @@ def author_callback_body(router, messages, *, data_name, frame, predicate=False,
     # of unrelated Java calls. The previous path accepted repeated
     # source.getPlayer().removeAllEffects() as a "gameplay effect" before
     # asking a 9B model to supply a boolean using arbitrary Java source.
-    if effect_receipt and evidence_bound and (state_slots or runtime_targets):
+    if effect_receipt and (evidence_bound or typed_backend is not None) and (state_slots or runtime_targets):
         completed = list(statements)
         if state_slots:
             _complete_required_state_effects(
                 router, scoped, data_name=data_name, frame=frame,
                 statements=completed, semantic_statements=semantic_statements,
                 receipt_name=receipt_name, effect_receipt=True, slots=state_slots,
-                typed_values=True,
+                typed_values=True, typed_backend=typed_backend,
             )
         if runtime_targets:
             from .runtime_mutation_author import author_runtime_mutation_calls
@@ -998,7 +1018,7 @@ def author_callback_body(router, messages, *, data_name, frame, predicate=False,
                 typed_candidates=typed_mutation_candidates,
                 targets=runtime_targets, statements=completed,
                 semantic_statements=semantic_statements,
-                effect_receipt=True, receipt_name=receipt_name,
+                effect_receipt=True, receipt_name=receipt_name, typed_backend=typed_backend,
             )
         completed.append(f"return {receipt_name};")
         source = frame["prefix"] + "\n".join(completed) + frame["suffix"]
@@ -1011,6 +1031,10 @@ def author_callback_body(router, messages, *, data_name, frame, predicate=False,
         return validate_generated_java_source(
             source, frame, frame["prefix"], frame["suffix"]
         )
+
+    if typed_backend is not None:
+        return typed_backend.effect(router, scoped, data_name=data_name, frame=frame,
+                                    receipt=effect_receipt, rejected=rejected_compiler_member)
 
     effects = 0
     blocked_operations: set[str] = set()

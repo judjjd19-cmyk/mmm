@@ -97,7 +97,14 @@ def _choose_native_argument(router, scoped, data_name, state_name, selected, arg
     raise ValueError("CALLBACK_RUNTIME_ARGUMENT_UNRESOLVED: " + state_name + "/" + str(offset))
 
 
-def _author_native_scalar(router, scoped, data_name, state_name, selected, argument, offset, behavior):
+def _author_native_scalar(router, scoped, data_name, state_name, selected, argument, offset, behavior,
+                          *, frame=None, typed_backend=None):
+    if typed_backend is not None:
+        return typed_backend.value(router, scoped, data_name=data_name + "_native_value_"
+            + hashlib.sha256(state_name.encode("utf-8")).hexdigest()[:12] + "_" + str(offset),
+            frame=frame, java_type=argument["type"], purpose="Compute argument " + str(offset)
+            + " for " + selected["signature"] + " implementing " + state_name + ": "
+            + str((behavior or {}).get("effects") or ""))
     from .host_callback_body import _ask, parse_expression
 
     return _ask(router, scoped,
@@ -119,7 +126,8 @@ def _author_native_scalar(router, scoped, data_name, state_name, selected, argum
     )
 
 
-def _native_mutation_expression(router, scoped, data_name, state_name, selected, behavior):
+def _native_mutation_expression(router, scoped, data_name, state_name, selected, behavior,
+                                *, frame=None, typed_backend=None):
     if selected["kind"] == "bound":
         return str(selected["expression"])
     args = []
@@ -130,7 +138,8 @@ def _native_mutation_expression(router, scoped, data_name, state_name, selected,
                                             selected, argument, offset)
         elif value is None:
             value = _author_native_scalar(router, scoped, data_name, state_name,
-                                          selected, argument, offset, behavior)
+                                          selected, argument, offset, behavior,
+                                          frame=frame, typed_backend=typed_backend)
         args.append(value)
     return selected["receiver"] + "." + selected["name"] + "(" + ", ".join(args) + ")"
 
@@ -140,6 +149,7 @@ def author_runtime_mutation_calls(
     verified_calls: Sequence[Mapping], typed_candidates: Sequence[Mapping],
     targets: Sequence[str], statements: list[str],
     semantic_statements: list[str], effect_receipt: bool, receipt_name: str,
+    typed_backend=None,
 ) -> None:
     """Resolve every native obligation against the complete inspected catalogue.
 
@@ -202,6 +212,10 @@ def author_runtime_mutation_calls(
             if choice == "unavailable":
                 return None  # Absence on this page is not catalogue exhaustion.
             selected = options[choice]
+            if typed_backend is not None:
+                # Journal the exact catalogue selection first; do not perform
+                # nested graph inference inside a replay validator.
+                return selected
             expression = _native_mutation_expression(
                 router, scoped, data_name, name, selected, frame.get("host_behavior_contract"))
             code = lower_operation_from_host_verified_call(
@@ -234,6 +248,12 @@ def author_runtime_mutation_calls(
             raise ValueError(
                 "CALLBACK_OPERATION_INVALID: CALLBACK_RUNTIME_MUTATION_TARGET_UNRESOLVED: "
                 + name + "; inspected all " + str(len(ordered)) + " callable candidates")
+        if typed_backend is not None:
+            selected = selected_result
+            expression = _native_mutation_expression(router, scoped, data_name, name, selected,
+                frame.get("host_behavior_contract"), frame=frame, typed_backend=typed_backend)
+            selected_result = {"statement": lower_operation_from_host_verified_call(
+                expression, frame, statements, []), "signature": selected["signature"]}
         # Signature is carried directly from the selected checked ID, not
         # rediscovered with a text-prefix search (which conflates overloads).
         used_signatures.add(selected_result["signature"])
