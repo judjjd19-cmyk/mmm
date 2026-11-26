@@ -20,11 +20,39 @@ class Backend:
         self.calls = 0
         self.error = error
 
-    def generate_java_source(self, role, messages, *, data_name, source_frame):
+    def generate_structured_data(self, role, messages, *, data_name, parameters):
         self.calls += 1
         if self.error:
             raise self.error
-        return source_frame["prefix"] + "    return;" + source_frame["suffix"]
+        return {"nodes": [{"node_id": "done", "op": "return", "typed_result": "void",
+                           "input_refs": [], "attributes": {}}]}
+
+
+def member(router, role, messages, *, data_name, source_frame):
+    from minecraft_mod_ai.construction_java import render_task_member
+    from minecraft_mod_ai.construction_task import ConstructionTask
+    owner = "example.Ping"
+    key = owner + "#ping()"
+    task = ConstructionTask("ping", ("ping",), "logic", "Return from ping",
+                            target_path=SPEC["target_path"], owner_symbol=key)
+    symbols = {
+        owner: {"kind": "CLASS", "owner": owner, "name": "Ping", "access": 1,
+                "superclass": "java.lang.Object", "interfaces": []},
+        "java.lang.Object": {"kind": "CLASS", "owner": "java.lang.Object",
+                             "name": "Object", "access": 1, "superclass": "", "interfaces": []},
+        key: {"kind": "METHOD", "owner": owner, "name": "ping",
+              "return_type": "void", "parameters": [], "access": 1},
+    }
+    schema = {"type": "object", "properties": {"nodes": {"type": "array",
+              "items": {"type": "object"}}}, "required": ["nodes"], "additionalProperties": False}
+    def lower(value):
+        return source_frame["prefix"] + render_task_member(
+            task, value["nodes"], symbols, body_only=True, host_source=True) + source_frame["suffix"]
+    def infer(backend):
+        value = backend.generate_structured_data(role, messages, data_name=data_name, parameters=schema)
+        return value, lower(value)
+    return router.generate_validated_structured_data(role, messages, data_name=data_name,
+        parameters=schema, validate=lower, infer=infer)
 
 
 def journal(tmp_path, backend):
@@ -36,10 +64,10 @@ def test_completed_member_replays_without_model_call(tmp_path, monkeypatch):
         "minecraft_mod_ai.construction_implementation.construction_implementation_fingerprint",
         lambda: "test-fingerprint")
     first_backend = Backend()
-    output = journal(tmp_path, first_backend).generate_java_source(
+    output = member(journal(tmp_path, first_backend), 
         "coder", MESSAGES, data_name="ping_body", source_frame=FRAME)
     second_backend = Backend(error=AssertionError("model must not run"))
-    assert journal(tmp_path, second_backend).generate_java_source(
+    assert member(journal(tmp_path, second_backend), 
         "coder", MESSAGES, data_name="ping_body", source_frame=FRAME) == output
     assert first_backend.calls == 1
     assert second_backend.calls == 0
@@ -49,10 +77,10 @@ def test_member_replay_rejects_changed_prompt(tmp_path, monkeypatch):
     monkeypatch.setattr(
         "minecraft_mod_ai.construction_implementation.construction_implementation_fingerprint",
         lambda: "test-fingerprint")
-    journal(tmp_path, Backend()).generate_java_source(
+    member(journal(tmp_path, Backend()), 
         "coder", MESSAGES, data_name="ping_body", source_frame=FRAME)
     with pytest.raises(ValueError, match="CONSTRUCTION_INFERENCE_REPLAY_DRIFT"):
-        journal(tmp_path, Backend()).generate_java_source(
+        member(journal(tmp_path, Backend()), 
             "coder", [{"role": "user", "content": "Different behavior"}],
             data_name="ping_body", source_frame=FRAME)
 
@@ -63,10 +91,10 @@ def test_failed_member_is_not_checkpointed(tmp_path, monkeypatch):
         lambda: "test-fingerprint")
     first = journal(tmp_path, Backend(error=RuntimeError("degenerate output")))
     with pytest.raises(RuntimeError, match="degenerate output"):
-        first.generate_java_source(
+        member(first, 
             "coder", MESSAGES, data_name="ping_body", source_frame=FRAME)
     second = Backend()
-    assert "return;" in journal(tmp_path, second).generate_java_source(
+    assert "return;" in member(journal(tmp_path, second), 
         "coder", MESSAGES, data_name="ping_body", source_frame=FRAME)
     assert second.calls == 1
 
@@ -78,9 +106,9 @@ def test_failed_member_can_retry_on_the_same_journal_without_a_cursor_gap(tmp_pa
     backend = Backend(error=RuntimeError("invalid model response"))
     current = journal(tmp_path, backend)
     with pytest.raises(RuntimeError, match="invalid model response"):
-        current.generate_java_source("coder", MESSAGES, data_name="ping_body", source_frame=FRAME)
+        member(current, "coder", MESSAGES, data_name="ping_body", source_frame=FRAME)
     backend.error = None
-    assert "return;" in current.generate_java_source(
+    assert "return;" in member(current, 
         "coder", MESSAGES, data_name="ping_body", source_frame=FRAME)
     assert backend.calls == 2
 
@@ -102,29 +130,19 @@ def test_failed_structured_transport_can_retry_without_advancing_the_cursor(tmp_
     assert current.generate_structured_data("coder", MESSAGES, **kwargs) == {"value": 42}
 
 
-def test_callback_correction_replays_only_the_accepted_value(tmp_path):
-    from minecraft_mod_ai.host_callback_body import author_callback_body
+def test_typed_graph_rejection_does_not_publish_raw_source(tmp_path):
+    class InvalidGraph(Backend):
+        def generate_structured_data(self, *args, **kwargs):
+            return {"nodes": [{"node_id": "bad", "op": "raw_java",
+                               "typed_result": "void", "input_refs": [],
+                               "attributes": {"source": "return;"}}]}
+    current = journal(tmp_path, InvalidGraph())
+    with pytest.raises(ValueError):
+        member(current, "coder", MESSAGES, data_name="ping_body", source_frame=FRAME)
+    assert current.rows == []
+    assert "return;" in member(journal(tmp_path, Backend()), "coder", MESSAGES,
+                               data_name="ping_body", source_frame=FRAME)
 
-    class Backend:
-        def __init__(self, replies):
-            self.replies = iter(replies)
-            self.calls = []
-
-        def generate_structured_data(self, *args, data_name, **kwargs):
-            self.calls.append(data_name)
-            return next(self.replies)
-
-    frame = {**FRAME, "prefix": "private boolean check(Target target) {\n"}
-    backend = Backend([{"expression": "return true;"}, {"expression": "target.active"}])
-    current = journal(tmp_path, backend)
-    expected = author_callback_body(current, [], data_name="predicate", frame=frame, predicate=True)
-    assert backend.calls == ["predicate_predicate_try_0", "predicate_predicate_try_1"]
-    assert len(current.rows) == 1
-    assert "return true;" not in current.rows[0]["response_json"]
-    reloaded = Backend([])
-    assert author_callback_body(journal(tmp_path, reloaded), [], data_name="predicate",
-                                frame=frame, predicate=True) == expected
-    assert reloaded.calls == []
 
 
 def test_metadata_key_order_after_reload_does_not_change_member_request_identity(tmp_path, monkeypatch):
@@ -134,20 +152,22 @@ def test_metadata_key_order_after_reload_does_not_change_member_request_identity
 
     class MetadataBackend(Backend):
         def generate_structured_data(self, *args, **kwargs):
-            return {"visibility": "public", "static": False, "return_type": "void"}
+            if kwargs.get("data_name") == "metadata":
+                return {"visibility": "public", "static": False, "return_type": "void"}
+            return super().generate_structured_data(*args, **kwargs)
 
     parameters = {"type": "object"}
     first = journal(tmp_path, MetadataBackend())
     metadata = first.generate_structured_data(
         "coder", MESSAGES, data_name="metadata", parameters=parameters)
-    expected = first.generate_java_source("coder", [{"role": "user", "content": json.dumps(metadata)}],
+    expected = member(first, "coder", [{"role": "user", "content": json.dumps(metadata)}],
         data_name="ping_body", source_frame=FRAME)
     backend = MetadataBackend(error=AssertionError("completed member must replay"))
     second = journal(tmp_path, backend)
     reloaded = second.generate_structured_data(
         "coder", MESSAGES, data_name="metadata", parameters=parameters)
     assert list(metadata) != list(reloaded)  # Durable JSON is key-sorted.
-    assert second.generate_java_source("coder", [{"role": "user", "content": json.dumps(reloaded)}],
+    assert member(second, "coder", [{"role": "user", "content": json.dumps(reloaded)}],
         data_name="ping_body", source_frame=FRAME) == expected
     assert backend.calls == 0
 
@@ -189,12 +209,12 @@ def test_stale_member_journal_reloads_other_process_source(tmp_path):
     first = journal(tmp_path, Backend())
     stale_backend = Backend(error=AssertionError("must reuse committed source"))
     stale = journal(tmp_path, stale_backend)
-    accepted = first.generate_java_source(
+    accepted = member(first, 
         "coder", MESSAGES, data_name="ping_body", source_frame=FRAME)
-    assert stale.generate_java_source(
+    assert member(stale, 
         "coder", MESSAGES, data_name="ping_body", source_frame=FRAME) == accepted
     assert stale_backend.calls == 0
-    assert journal(tmp_path, Backend(error=AssertionError("replayed"))).generate_java_source(
+    assert member(journal(tmp_path, Backend(error=AssertionError("replayed"))), 
         "coder", MESSAGES, data_name="ping_body", source_frame=FRAME) == accepted
 
 
@@ -238,19 +258,16 @@ def test_known_decoder_repetition_forks_failed_journal_without_dropping_prior_by
         "minecraft_mod_ai.construction_implementation.construction_implementation_fingerprint",
         lambda: "test-fingerprint")
     original = journal(tmp_path, Backend())
-    accepted = original.generate_java_source(
+    accepted = member(original, 
         "coder", MESSAGES, data_name="ping_body", source_frame=FRAME)
     original_bytes = original.path.read_bytes()
 
     class Degenerate:
-        def generate_java_source(self, *args, **kwargs):
-            raise AssertionError("the prefix should replay")
-
         def generate_structured_data(self, *args, **kwargs):
             raise LlamaDegenerateOutputError("LLAMA_DEGENERATE_REPEATED_OUTPUT")
 
     failed = journal(tmp_path, Degenerate())
-    assert failed.generate_java_source(
+    assert member(failed, 
         "coder", MESSAGES, data_name="ping_body", source_frame=FRAME) == accepted
     with pytest.raises(LlamaDegenerateOutputError):
         failed.generate_structured_data(
@@ -262,7 +279,7 @@ def test_known_decoder_repetition_forks_failed_journal_without_dropping_prior_by
     retried = journal(tmp_path, retried_backend)
     assert retried.path != original.path
     assert retried.rows == []
-    assert retried.generate_java_source(
+    assert member(retried, 
         "coder", [{"role": "user", "content": "Changed after decoder failure"}],
         data_name="ping_body", source_frame=FRAME) == accepted
     assert retried_backend.calls == 1

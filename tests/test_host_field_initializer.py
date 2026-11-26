@@ -6,29 +6,28 @@ from minecraft_mod_ai.host_field_initializer import (
 )
 
 
-def test_host_compiles_field_expression_without_freeform_source():
+def test_host_compiles_field_expression_without_freeform_source(monkeypatch):
     field = {"kind": "field", "prefix": "private static final long count = ",
              "suffix": ";"}
 
-    class Recorder:
-        def __init__(self):
-            self.calls = []
-        def generate_java_source(self, role, messages, *, data_name, source_frame):
-            self.calls.append((role, messages, data_name, source_frame))
-            return "private static final long count = 42L;"
+    from minecraft_mod_ai.host_typed_member_author import HostTypedMemberCompiler
+    from minecraft_mod_ai import construction_author
+    from test_host_typed_member_author import cls, node
 
-    router = Recorder()
+    def graph(router, task, context):
+        nodes = [node("count", "literal", "long", value=42)]
+        context["completion_validator"](nodes)
+        return nodes
+
+    monkeypatch.setattr(construction_author, "author_task_operations", graph)
+    compiler = HostTypedMemberCompiler({"java.lang.Object": cls("java.lang.Object")},
+        outer_owner="example.Feature", target_path="src/main/java/example/Feature.java")
     source = author_host_field_initializer(
-        router, data_name="one_field", frame=field,
+        object(), data_name="one_field", frame=field, typed_compiler=compiler,
         field_name="count", field_type="long",
         owner="Feature", obligation="Store the declared counter",
     )
     assert source == "private static final long count = 42L;"
-    assert len(router.calls) == 1
-    assert router.calls[0][0] == "coder"
-    assert router.calls[0][2] == "one_field_field_source"
-    assert router.calls[0][3]["host_native_field_grammar"] is True
-    assert router.calls[0][3]["host_native_field_max_initializer_chars"] == 1024
 
 
 @pytest.mark.parametrize("injection", [

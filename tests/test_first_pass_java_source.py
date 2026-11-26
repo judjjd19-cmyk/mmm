@@ -23,6 +23,16 @@ SPEC = {
 }
 
 
+@pytest.fixture(autouse=True)
+def _isolate_scaffold_from_graph_author(monkeypatch):
+    # These tests inspect the first-pass declaration/prompt boundary.
+    # The independent typed graph compiler is covered by its own tests.
+    from minecraft_mod_ai.host_typed_member_author import HostTypedMemberCompiler
+    def render(self, router, messages, *, data_name, frame, **kwargs):
+        return router.render_fixture_member("coder", messages, data_name=data_name, source_frame=frame)
+    monkeypatch.setattr(HostTypedMemberCompiler, "author", render)
+
+
 class RecordingJavaRouter:
     """Answer each typed plan page, then complete its immutable source frame."""
 
@@ -67,7 +77,7 @@ class RecordingJavaRouter:
             }
         raise AssertionError("Unexpected first-pass Java data page: " + data_name)
 
-    def generate_java_source(self, role, messages, *, data_name, source_frame):
+    def render_fixture_member(self, role, messages, *, data_name, source_frame):
         self.source_calls.append((data_name, source_frame))
         if self.fail_on == data_name:
             raise RuntimeError("synthetic model failure")
@@ -98,12 +108,12 @@ def test_inspected_target_evidence_reaches_every_authoring_stage(stage):
                 assert evidence in "\n".join(row["content"] for row in messages)
             return super().generate_structured_data(role, messages, **kwargs)
 
-        def generate_java_source(self, role, messages, **kwargs):
+        def render_fixture_member(self, role, messages, **kwargs):
             expected = ("submit_java_entrypoint_source" if stage == "lifecycle"
                         else "submit_java_implementation_1")
             if stage != "metadata" and kwargs["data_name"] == expected:
                 assert evidence in "\n".join(row["content"] for row in messages)
-            return super().generate_java_source(role, messages, **kwargs)
+            return super().render_fixture_member(role, messages, **kwargs)
 
     source = compose_first_pass_java(
         EvidenceRouter(), {**SPEC, "side": "CLIENT"},
@@ -279,7 +289,7 @@ def test_host_mode_owns_imports_entrypoint_and_all_behavior_registrars(plain_hea
             return super().generate_structured_data(
                 role, messages, data_name=data_name, parameters=parameters)
 
-        def generate_java_source(self, role, messages, *, data_name, source_frame):
+        def render_fixture_member(self, role, messages, *, data_name, source_frame):
             self.source_calls.append((data_name, source_frame))
             assert data_name.startswith("submit_java_implementation_")
             import json
@@ -348,7 +358,7 @@ def test_host_body_payload_does_not_duplicate_full_verified_source():
             return super().generate_structured_data(
                 role, messages, data_name=data_name, parameters=parameters)
 
-        def generate_java_source(self, role, messages, *, data_name, source_frame):
+        def render_fixture_member(self, role, messages, *, data_name, source_frame):
             self.captured_bodies.append(list(messages))
             return source_frame["prefix"] + " return; " + source_frame["suffix"]
 
@@ -531,9 +541,9 @@ def test_field_type_echo_is_normalized_in_actual_host_source_path():
             return super().generate_structured_data(
                 role, messages, data_name=data_name, parameters=parameters)
 
-        def generate_java_source(self, role, messages, *, data_name, source_frame):
+        def render_fixture_member(self, role, messages, *, data_name, source_frame):
             assert role == "coder"
-            assert data_name == "submit_java_implementation_1_field_source"
+            assert data_name == "submit_java_implementation_1"
             assert source_frame["kind"] == "field"
             assert source_frame["host_native_field_grammar"] is True
             assert source_frame["host_native_field_max_initializer_chars"] == 1024
@@ -682,7 +692,7 @@ def test_host_source_data_record_generates_real_java_reader_not_model_statements
             return super().generate_structured_data(
                 role, messages, data_name=data_name, parameters=parameters)
 
-        def generate_java_source(self, role, messages, *, data_name, source_frame):
+        def render_fixture_member(self, role, messages, *, data_name, source_frame):
             if not data_name.startswith("submit_java_implementation_"):
                 raise AssertionError("Unexpected Java source action: " + data_name)
             scoped = json.loads(messages[-1]["content"])

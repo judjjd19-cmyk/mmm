@@ -176,7 +176,7 @@ def test_materialized_immutable_data_does_not_invent_a_source_producer_type():
     assert "host_source_producer_link" not in units[0]
 
 
-def test_first_pass_emits_checked_producer_owner_before_lifecycle_links(tmp_path):
+def test_first_pass_emits_checked_producer_owner_before_lifecycle_links(tmp_path, monkeypatch):
     """Exercise the actual generator, not merely a hand-assembled AST receipt."""
     import re
     from minecraft_mod_ai.first_pass_java_source import compose_first_pass_java
@@ -192,12 +192,6 @@ def test_first_pass_emits_checked_producer_owner_before_lifecycle_links(tmp_path
             if data_name.startswith("source_dependency_mode_"):
                 assert "native_operation" in parameters["properties"]["mode"]["enum"]
                 return {"mode": "native_operation"}
-            if "_statement_" in data_name:
-                match = re.search(r"_method_(\d+)_statement_(\d+)_try_", data_name)
-                assert match is not None, data_name
-                part, step = map(int, match.groups())
-                return {"statement": ('ExternalSource.put("bound", ' + str(part) + ');')
-                        if step == 0 else ""}
             if data_name.startswith("submit_java_declaration_"):
                 properties = parameters["properties"]
                 if "count" in properties:
@@ -212,9 +206,17 @@ def test_first_pass_emits_checked_producer_owner_before_lifecycle_links(tmp_path
                 return {field: values[field] for field in properties}
             raise AssertionError("unexpected data action: " + data_name)
 
-        def generate_java_source(self, role, messages, *, data_name, source_frame):
-            assert data_name.startswith("submit_java_implementation_")
-            return source_frame["prefix"] + "return;" + source_frame["suffix"]
+        def generate_java_source(self, *args, **kwargs):
+            raise AssertionError("raw Java route retired")
+
+    from minecraft_mod_ai.host_typed_member_author import HostTypedMemberCompiler
+    def render_fixture(self, router, messages, *, data_name, frame, **kwargs):
+        router.actions.append(data_name + "_typed_graph")
+        part = re.search(r"_method_(\d+)", data_name)
+        body = ('ExternalSource.put("bound", ' + part.group(1) + ');'
+                if part else "return;")
+        return frame["prefix"] + body + frame["suffix"]
+    monkeypatch.setattr(HostTypedMemberCompiler, "author", render_fixture)
 
     spec = {
         "language": "java", "side": "COMMON",
@@ -242,7 +244,7 @@ def test_first_pass_emits_checked_producer_owner_before_lifecycle_links(tmp_path
     receipt = verify_source_platform_source(source, spec)
     assert all(row["producer_owner"] == owner for row in receipt["records"])
     assert all(row["producer_body_checked"] for row in receipt["records"])
-    assert any("_statement_1_try_0" in action for action in router.actions)
+    assert any(action.endswith("_typed_graph") for action in router.actions)
     # Other legitimate Java owners may still request helper methods.
     # The source producer's zero-cardinality ABI is tested independently below.
 

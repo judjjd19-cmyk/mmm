@@ -159,45 +159,7 @@ def test_real_source_payload_keeps_the_member_grammar_with_and_without_decode_wr
     assert not _accepted(payload["grammar"], "package example; public final class Feature {}")
 
 
-def test_production_native_sampler_excludes_wrappers_and_still_emits_executable_java(tmp_path, monkeypatch):
-    from test_direct_feature_source import SourceCoder, _fixture, _run_java
-    from test_first_pass_java_data_transport import DataRouter
-
-    from minecraft_mod_ai import llama_exact_context
-    from minecraft_mod_ai.first_pass_java_source import compose_first_pass_java
-    from minecraft_mod_ai.model_adapters import llama_cpp_adapter
-    from minecraft_mod_ai.model_adapters.llama_cpp_adapter import LlamaCppAdapter
-
-    monkeypatch.setattr("minecraft_mod_ai.model_context_budget.fit_messages_to_context",
-                        lambda messages, **kwargs: messages)
-    monkeypatch.setattr(llama_exact_context, "capacity_safe_payload", lambda url, payload, **kwargs: dict(payload))
-    bad = 'package example; import java.util.Set; public final class Feature { public Feature self; }'
-    payloads = []
-
-    class SamplerCoder(SourceCoder):
-        def generate_java_source(self, role, messages, *, data_name, source_frame):
-            adapter = LlamaCppAdapter(AdapterConfig(role="coder", adapter="llama_cpp", model_id="MiMo",
-                max_context=32768, max_new_tokens=8192, extra={"runtime_contract": "mimo"}))
-            monkeypatch.setattr(adapter, "_server_url", lambda request: "http://local/v1")
-            monkeypatch.setattr(adapter, "input_context_accounting", lambda request: SimpleNamespace(
-                input_tokens=1000, context_tokens=32768, remaining_tokens=31768))
-
-            def completion(url, payload):
-                payloads.append(payload)
-                assert not _accepted(payload["grammar"], bad)
-                task = next(m for m in reversed(payload["messages"]) if m["role"] == "user")
-                source = SourceCoder.generate_java_source(
-                    self, role, [task], data_name=data_name, source_frame=source_frame)
-                body = source[len(source_frame["prefix"]):-len(source_frame["suffix"])]
-                assert _accepted(payload["grammar"], body)
-                return {"content": json.dumps({"implementation": body})}
-
-            monkeypatch.setattr(llama_cpp_adapter, "_completion_message", completion)
-            return DataRouter(adapter).generate_java_source(
-                role, messages, data_name=data_name, source_frame=source_frame)
-
-    behavior, spec, context = _fixture()
-    source = compose_first_pass_java(SamplerCoder(), spec, [], construction_context=context, behaviors=[behavior])
-    _run_java(tmp_path, source)
-    assert len(payloads) == 4
-    assert all("json_schema" not in payload for payload in payloads)
+def test_production_model_router_has_no_raw_java_completion():
+    from minecraft_mod_ai.model_router import ModelRouter
+    assert not hasattr(ModelRouter, "generate_java_source")
+    assert not hasattr(ModelRouter, "generate_source_member_candidate")

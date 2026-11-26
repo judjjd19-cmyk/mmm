@@ -114,23 +114,16 @@ class _ObservedFailureRouter:
             role, self._messages(messages), **kwargs
         )
 
-    def generate_java_source(self, role, messages, **kwargs):
-        return self.router.generate_java_source(
-            role, self._messages(messages), **kwargs
-        )
-
     def __getattr__(self, name):
-        delegate = getattr(self.router, name)
-        if name == "generate_source_member_candidate":
-            return lambda role, messages, **kwargs: delegate(
-                role, self._messages(messages), **kwargs)
-        return delegate
+        if name in {"generate_java_source", "generate_source_member_candidate"}:
+            raise AttributeError("CONSTRUCTION_RAW_JAVA_ROUTE_RETIRED: " + name)
+        return getattr(self.router, name)
 
 
 class JournaledConstructionRouter:
     def __init__(self, router, project_root, spec, context):
         from .construction_implementation import construction_implementation_fingerprint
-        self.typed_java_only = bool(context.get("typed_java_only"))
+        self.typed_java_only = True
         observed = context.get("runtime_repair_feedback")
         self.router = (
             _ObservedFailureRouter(router, observed)
@@ -223,7 +216,7 @@ class JournaledConstructionRouter:
                 self.rows = disk_rows
 
     def __getattr__(self, name):
-        if self.typed_java_only and name in {"generate_source_member_candidate", "generate_text"}:
+        if name in {"generate_java_source", "generate_source_member_candidate", "generate_text"}:
             raise AttributeError("CONSTRUCTION_RAW_JAVA_ROUTE_RETIRED: " + name)
         return getattr(self.router, name)
 
@@ -321,48 +314,3 @@ class JournaledConstructionRouter:
                 tmp.unlink(missing_ok=True)
         self.rows = rows
         self.position += 1
-
-    def generate_java_source(self, role, messages, *, data_name, source_frame, **kwargs):
-        """Replay a previously validated declaration without consuming another LLM call.
-
-        A source frame, prompt, or project change changes the identity and cannot
-        silently reuse a different member. Failed decoding/validation is never saved.
-        """
-        if self.typed_java_only:
-            raise ValueError("CONSTRUCTION_RAW_JAVA_ROUTE_RETIRED")
-        identity = _sha({"role": role, "messages": _canonical_messages(messages),
-                         "data_name": data_name, "source_frame": source_frame,
-                         "kwargs": kwargs})
-        with _LOCK:
-            self._refresh_rows()
-            index = self.position
-            if index < len(self.rows):
-                row = self.rows[index]
-                if row.get("input_sha256") != identity:
-                    raise ValueError("CONSTRUCTION_INFERENCE_REPLAY_DRIFT: " + str(index))
-                source = json.loads(row["response_json"])
-                if not isinstance(source, str):
-                    raise ValueError("CONSTRUCTION_INFERENCE_SOURCE_CORRUPT")
-                from .construction_source_repair import validate_generated_java_source
-                validated = validate_generated_java_source(source, source_frame,
-                    source_frame["prefix"], source_frame["suffix"])
-                self.position += 1
-                return validated
-            if index != len(self.rows):
-                raise ValueError("CONSTRUCTION_INFERENCE_GAP")
-        try:
-            source = self.router.generate_java_source(role, messages,
-                data_name=data_name, source_frame=source_frame, **kwargs)
-        except Exception as exc:
-            self._record_decode_failure(exc)
-            raise
-        if not isinstance(source, str):
-            raise ValueError("CONSTRUCTION_INFERENCE_SOURCE_REQUIRED")
-        from .construction_source_repair import validate_generated_java_source
-        validate_generated_java_source(source, source_frame,
-            source_frame["prefix"], source_frame["suffix"])
-        with _LOCK:
-            if len(self.rows) != index:
-                raise ValueError("CONSTRUCTION_INFERENCE_CONCURRENT_CONFLICT")
-            self._publish(identity, _json(source))
-        return source
