@@ -357,6 +357,7 @@ def preflight_source_runtime_producers(
             checkpoint_path, checkpoint_identity, graph,
             plans, resolved, derived_clock_plans,
         )
+    blocked_sources = []
     for job in jobs:
         owner = job["consumer_behavior_id"]
         behavior = rows_by_id[owner]
@@ -438,11 +439,13 @@ def preflight_source_runtime_producers(
                 "pending_runtime_source_work", {},
             )
             pending[job["producer_task_id"]] = deepcopy(exc.graph)
-            # The original actionable producer DAG is preserved together with
-            # ALL other pending consumers, not replaced by a last exception.
-            raise RuntimeSourceWorkRequired({
-                **exc.graph, "producer_preflight": deepcopy(graph),
-            }) from exc
+            # A missing source on this independent producer is not evidence
+            # that other producer jobs are invalid. Keep collecting exact
+            # failures and checkpoint successful siblings before failing the
+            # preflight transaction. Consumers are still not emitted until
+            # every required producer has a valid result.
+            blocked_sources.append((job["producer_task_id"], exc))
+            continue
         except (ValueError, RuntimeError) as exc:
             job["status"] = "blocked"
             job["blocking_reason"] = (
@@ -529,13 +532,18 @@ def preflight_source_runtime_producers(
                         "status": "blocked",
                         "runtime_verified": False,
                     }
-                    graph["derived_clock_jobs"].append(clock_job)
+                    existing = next((row for row in graph["derived_clock_jobs"]
+                                     if row["producer_task_id"] == clock_job["producer_task_id"]), None)
+                    if existing is None:
+                        graph["derived_clock_jobs"].append(clock_job)
+                        blocked_sources.append((clock_job["producer_task_id"],
+                                                RuntimeSourceWorkRequired(waiting)))
+                    elif job["producer_task_id"] not in existing["depends_on"]:
+                        existing["depends_on"].append(job["producer_task_id"])
                     persist()
                     incremental_state.setdefault("pending_runtime_source_work", {})[
                         clock_job["producer_task_id"]] = waiting
-                    raise RuntimeSourceWorkRequired({
-                        **waiting, "producer_preflight": deepcopy(graph),
-                    })
+                    continue
                 clock_plan = {
                     **clock,
                     "name": runtime_value_method(owner, clock_name),
@@ -562,6 +570,14 @@ def preflight_source_runtime_producers(
                 derived_clock_plans[owner] = clock_plan
                 graph["derived_clock_jobs"].append(clock_job)
         persist()
+    if blocked_sources:
+        first_id, first_error = blocked_sources[0]
+        raise RuntimeSourceWorkRequired({
+            **first_error.graph, "producer_preflight": deepcopy(graph),
+            "blocked_producer_task_ids": [task_id for task_id, _ in blocked_sources],
+            "blocked_producer_work": {task_id: deepcopy(error.graph)
+                                      for task_id, error in blocked_sources},
+        }) from first_error
     return amended, {
         "schema": graph["schema"],
         "graph": deepcopy(graph),

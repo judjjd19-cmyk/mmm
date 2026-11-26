@@ -102,9 +102,10 @@ def test_unresolved_source_preserves_complete_graph_without_fake_receipt(monkeyp
     pending = state["runtime_producer_preflight"]
     assert len(pending["jobs"]) == 2
     assert pending["jobs"][0]["status"] == "blocked"
-    assert pending["jobs"][1]["status"] == "pending"
+    assert pending["jobs"][1]["status"] == "blocked"
     assert caught.value.graph["producer_preflight"] == pending
-    assert len(state["pending_runtime_source_work"]) == 1
+    assert len(state["pending_runtime_source_work"]) == 2
+    assert len(caught.value.graph["blocked_producer_work"]) == 2
 
 
 def test_shared_source_type_conflict_rejected_with_full_pending_plan(monkeypatch):
@@ -797,3 +798,25 @@ def test_all_clock_policy_parents_and_full_producer_contract_survive_replay(monk
     extra["one"]["unplanned"] = extra["one"]["first"]
     with pytest.raises(ValueError, match="PRODUCER_PLAN_COVERAGE_DRIFT"):
         verify_producer_preflight(graph, extra, derived_plans=derived)
+
+
+def test_blocked_first_producer_does_not_discard_independent_success(monkeypatch):
+    calls = []
+    inputs = [_behavior("a", "unavailable"), _behavior("b", "available")]
+    def author(router, *, behavior, source_name, **kwargs):
+        calls.append(source_name)
+        if source_name == "unavailable":
+            raise RuntimeSourceWorkRequired(pending_runtime_source_work(
+                behavior, source_name, required_java_type=None,
+                binding=None, inspected_callback=[], source_record_refs=[]))
+        return {"java_type": "int", "expression": "world.getValue()",
+                "provenance": "checked", "runtime_verified": False}
+    state = {}
+    with pytest.raises(RuntimeSourceWorkRequired) as caught:
+        _call(monkeypatch, inputs, producer=author, state=state)
+    assert calls == ["unavailable", "available"]
+    graph = caught.value.graph["producer_preflight"]
+    assert graph["jobs"][0]["status"] == "blocked"
+    assert graph["jobs"][1]["status"] == "expression_authored_unverified"
+    assert graph["jobs"][1]["runtime_verified"] is False
+    assert len(caught.value.graph["blocked_producer_work"]) == 1
