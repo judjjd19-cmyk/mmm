@@ -43,42 +43,12 @@ def compile_host_field_value(response: Mapping[str, Any],
     return source
 
 
-def author_host_field_initializer(
-    router: Any, *, data_name: str, frame: Mapping[str, Any],
-    field_name: str, field_type: str, obligation: str, owner: str,
-    declared_members: Sequence[Mapping[str, Any]] = (),
-) -> str:
-    """Author one immutable-frame field using the native Java grammar.
-
-    A JSON string schema can constrain length but not Java syntax: production
-    repeatedly emitted import declarations inside an initializer. The actual
-    Java grammar constrains the model's token choices, and the existing parser,
-    type/compiler gates and journal still verify the complete host-owned field.
-    No fallback value or unrelated declaration is synthesized.
-    """
-    task = {
-        "target": {
-            "kind": "field", "name": field_name, "type": field_type,
-            "owner": owner, "initializer_optional": "empty_value" in frame,
-        },
-        "responsibility": str(obligation),
-        "declared_members": list(declared_members)[:32],
-    }
-    messages = [{"role": "user", "content": json.dumps(
-        task, ensure_ascii=False, default=str, sort_keys=True)}]
-    fixed_frame = {
-        **frame,
-        "host_native_field_grammar": True,
-        "host_native_field_max_initializer_chars":
-            _FIELD_VALUE["properties"]["initializer"]["maxLength"],
-    }
-    # The existing construction journal stores only a parser-validated full
-    # declaration. Reuse that transactional path rather than committing a raw
-    # JSON value that might be an 'import', extra field, or other Java statement.
-    source = router.generate_java_source(
-        "coder", messages, data_name=data_name + "_field_source",
-        source_frame=fixed_frame,
-    )
-    from .construction_source_repair import validate_generated_java_source
-    return validate_generated_java_source(
-        source, fixed_frame, fixed_frame["prefix"], fixed_frame["suffix"])
+def author_host_field_initializer(router, *, data_name, frame, field_name, field_type,
+                                  obligation, owner, declared_members=(),
+                                  typed_compiler=None, class_headers=None):
+    """Field initializers use exactly the same typed graph as other members."""
+    if typed_compiler is None:
+        raise ValueError("CONSTRUCTION_TYPED_MEMBER_CONTEXT_REQUIRED")
+    return typed_compiler.author(router, [], data_name=data_name,
+        frame=frame, owner=owner, purpose=obligation,
+        declarations=declared_members, class_headers=class_headers)

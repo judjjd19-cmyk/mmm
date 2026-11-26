@@ -367,10 +367,6 @@ def compose_first_pass_java(
     package_name, class_name = identity
 
     host_mode = construction_context is not None
-    typed_authority = bool(host_mode and (
-        construction_context.get("typed_java_only")
-        or construction_context.get("java_classpath")
-        or construction_context.get("host_typed_operation_members")))
     direct_feature = direct_feature_mode(spec, construction_context)
     callback_api_index = None
     task = {
@@ -1579,31 +1575,23 @@ def compose_first_pass_java(
 
     def get_typed_compiler():
         nonlocal typed_compiler
-        if typed_authority:
-            if typed_compiler is None:
-                from .host_typed_member_author import HostTypedMemberCompiler
-                typed_compiler = HostTypedMemberCompiler(
-                    construction_context["symbols"], outer_owner=package_name + "." + class_name,
-                    target_path=task["target_path"],
-                    prerequisites=construction_context.get("host_verified_prerequisite_api", ()),
-                    state_contracts=construction_context.get("host_state_access", ()),
-                    source_pages=construction_context.get("source_pages", {}),
-                    authoring_contract=construction_context.get("authoring_contract", {}))
-            return typed_compiler
-        return None
+        if typed_compiler is None:
+            from .host_typed_member_author import HostTypedMemberCompiler
+            checked_context = construction_context or {}
+            typed_compiler = HostTypedMemberCompiler(
+                checked_context.get("symbols", {}), outer_owner=package_name + "." + class_name,
+                target_path=task["target_path"],
+                prerequisites=checked_context.get("host_verified_prerequisite_api", ()),
+                state_contracts=checked_context.get("host_state_access", ()),
+                source_pages=checked_context.get("source_pages", {}),
+                authoring_contract=checked_context.get("authoring_contract", {}))
+        return typed_compiler
 
     def author_member(member_messages, *, frame, owner, action, purpose, require_effect=False):
-        compiler = get_typed_compiler()
-        if compiler is not None:
-            return compiler.author(
-                router, member_messages, data_name=action, frame=frame,
-                owner=owner, purpose=purpose, declarations=signature_index,
-                class_headers=owner_types, require_effect=require_effect)
-        if require_effect:
-            from .host_java_statement_author import author_java_callback_statements
-            return author_java_callback_statements(
-                router, member_messages, data_name=action, frame=frame, require_effect=True)
-        return router.generate_java_source("coder", member_messages, data_name=action, source_frame=frame)
+        return get_typed_compiler().author(
+            router, member_messages, data_name=action, frame=frame,
+            owner=owner, purpose=purpose, declarations=signature_index,
+            class_headers=owner_types, require_effect=require_effect)
 
     def implement(kind, name, parts, *, owner, action, purpose):
         nonlocal callback_api_index
@@ -1746,8 +1734,7 @@ def compose_first_pass_java(
                     "bound_state_reads": sync_plan["bound_state_reads"],
                     "value_producers": value_locals,
                     "contract": "Implement the original trigger and transfer the live state to each original recipient. Registration is already host-owned. Use the exact bound read expressions for declared state; missing values must come from materialized source producers, never a fabricated scalar."}
-                from .host_java_statement_author import author_java_callback_statements
-                result = author_member(
+                    result = author_member(
                     [*focused, {"role": "user", "content": json.dumps(
                         current, ensure_ascii=False, default=str)}],
                     action=action, frame=frame, owner=owner,
@@ -1774,7 +1761,6 @@ def compose_first_pass_java(
             # is independently syntax/effect/API-validated before the host
             # emits a lifecycle connection. A missing producer cannot be
             # concealed by a syntactically valid link to an invented class.
-            from .host_java_statement_author import author_java_callback_statements
             from .source_platform_member_units import inspected_source_record_apis
             from .construction_java_context import scoped_java_member_messages
             frame["host_single_source_record"] = producer_atom["atomic_ref"]
@@ -2239,7 +2225,6 @@ def compose_first_pass_java(
             {"role": "user", "content": json.dumps(body_task, ensure_ascii=False, default=str)},
         ]
         if host_mode and selected_host_unit.get("source_platform_record"):
-            from .host_java_statement_author import author_java_callback_statements
             # One bounded statement at a time, not a whole registry/presentation
             # owner dumped into an arbitrary Java implementation blob.
             parts["source"] = author_member(
@@ -2253,8 +2238,8 @@ def compose_first_pass_java(
             from .host_callback_body import author_indexed_callback_body
             from .host_typed_callback import CallbackTypedBackend
             compiler = get_typed_compiler()
-            typed_backend = (CallbackTypedBackend(compiler, owner=owner, declarations=signature_index,
-                             class_headers=owner_types) if compiler is not None else None)
+            typed_backend = CallbackTypedBackend(compiler, owner=owner, declarations=signature_index,
+                                                class_headers=owner_types)
             parts["source"] = author_indexed_callback_body(
                 router, body_messages, data_name=action, frame=frame,
                 api_index=callback_api_index, task=body_task,
@@ -2264,22 +2249,6 @@ def compose_first_pass_java(
             )
             if selected_host_unit.get("host_condition_behavior") and frame.get("host_clock_time_binding"):
                 bound_cycle_time_by_behavior[owned_behavior_id] = frame["host_clock_time_binding"]
-        elif host_mode and not direct_feature and kind == "field" and not typed_authority:
-            # Host-planned fields use a typed single-value compiler. Direct
-            # feature authoring instead has its own grammar-bound Java member
-            # compiler: it supports complete Java initializers (including
-            # lambdas/anonymous classes), and a structured-data decision here
-            # would break that producer ABI rather than add source validation.
-            from .host_field_initializer import author_host_field_initializer
-            parts["source"] = author_host_field_initializer(
-                router, data_name=action, frame=frame,
-                field_name=name, field_type=parts["type"],
-                obligation=purpose, owner=owner,
-                declared_members=[
-                    member for member in signature_index
-                    if member.get("owner") == owner
-                ],
-            )
         else:
             parts["source"] = author_member(
                 java_body_messages(body_messages, frame), action=action,

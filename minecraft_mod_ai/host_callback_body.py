@@ -311,7 +311,7 @@ def _complete_required_state_effects(
         slot = slots[name]
         owner = slot["owner"]
         sources = {}
-        if typed_values and typed_backend is None:
+        if typed_backend is None:
             from .host_typed_state_values import (
                 callback_value_sources, lower_typed_java_value, typed_value_schema,
             )
@@ -319,7 +319,7 @@ def _complete_required_state_effects(
                                              state_context=state_context)
             sources = {key: value for key, value in sources.items()
                        if not value.startswith(owner + ".readState_" + name + "(")}
-        schema = typed_value_schema(slot["value_type"]) if typed_values and typed_backend is None else _EXPRESSION_SCHEMA
+        schema = typed_value_schema(slot["value_type"]) if typed_backend is None else None
         if sources:
             source_schema = _object({"source_id": {"type": "string", "enum": list(sources)}})
             schema = {"oneOf": [schema, source_schema]}
@@ -328,8 +328,7 @@ def _complete_required_state_effects(
             if "source_id" in row:
                 expression = sources[row["source_id"]]
             else:
-                expression = (lower_typed_java_value(row, slot["value_type"])
-                              if typed_values else parse_expression(row["expression"]))
+                expression = lower_typed_java_value(row, slot["value_type"])
             # Reading a variable and writing it back is a semantic no-op;
             # it cannot satisfy a requested gameplay state transition.
             if _direct_self_state_read(expression, state_owner, state_name):
@@ -357,7 +356,7 @@ def _complete_required_state_effects(
             _validate_state(trial, frame)
         else:
             statement = _ask(
-                router, _checked_value_messages(scoped) if typed_values else scoped,
+                router, _checked_value_messages(scoped),
             name=data_name + "_required_state_" + name,
             schema=schema,
             context={
@@ -709,7 +708,7 @@ def _author_predicate(router, scoped, name, frame, correction, verified, rejecte
     by_id = {row["id"]: row["expression"] for row in verified
              if covers_trigger(row["expression"])}
     options = ([_object({"verified_call_id": {"type": "string", "enum": list(by_id)}})]
-               if by_id else ([] if runtime_inputs or typed_backend is not None else [_EXPRESSION_SCHEMA]))
+               if by_id else [])
     numbers = {}
     observed = {row["name"] for row in runtime_inputs}
     producer_by_input = {row["name"]: row.get("producer_value_ref", row["name"]) for row in runtime_inputs}
@@ -844,7 +843,7 @@ def _author_predicate(router, scoped, name, frame, correction, verified, rejecte
             value = lower_typed_java_value({"value": row["value"]}, kind)
             expression = f"{source} {row['operator']} {value}"
         else:
-            expression = parse_expression(row["expression"], predicate=True)
+            raise ValueError("CALLBACK_PREDICATE_TYPED_CHOICE_REQUIRED")
         if not runtime_inputs:
             validate_runtime_observation_predicate(scoped, expression)
         setup = "\n".join(context_code) + "\n" if context_code and state_context in expression else ""
@@ -868,25 +867,6 @@ def _author_predicate(router, scoped, name, frame, correction, verified, rejecte
                     **({"runtime_flags": observed_flags} if observed_flags else {}),
                     **({"runtime_strings": strings} if strings else {})},
                 lower=lower)
-
-
-def _author_operation(router, scoped, name, index, action, context, verified_calls,
-                      frame, statements, blocks, new_local, lower_operation):
-    if action == "call" and verified_calls:
-        expressions = {row["id"]: row["expression"] for row in verified_calls}
-        selected = _ask(
-            router, scoped, name=f"{name}_operation_{index}_verified_call",
-            schema=_object({"verified_call_id": {
-                "type": "string", "enum": list(expressions)}}),
-            context={**context, "action": action,
-                     "verified_candidates": verified_calls},
-            lower=lambda row: expressions[row["verified_call_id"]],
-        )
-        return lower_operation_from_host_verified_call(selected, frame, statements, blocks)
-    return _ask(router, scoped, name=f"{name}_operation_{index}_{action}",
-                schema=_SCHEMAS[action], context={**context, "action": action,
-                    "host_local_name": new_local if action in {"declare", "foreach"} else None},
-                lower=lower_operation)
 
 
 def _native_callback_choices(scoped, frame, runtime_targets, verified_calls):
@@ -1001,7 +981,7 @@ def author_callback_body(router, messages, *, data_name, frame, predicate=False,
     # of unrelated Java calls. The previous path accepted repeated
     # source.getPlayer().removeAllEffects() as a "gameplay effect" before
     # asking a 9B model to supply a boolean using arbitrary Java source.
-    if effect_receipt and (evidence_bound or typed_backend is not None) and (state_slots or runtime_targets):
+    if effect_receipt and (state_slots or runtime_targets):
         completed = list(statements)
         if state_slots:
             _complete_required_state_effects(
@@ -1036,148 +1016,7 @@ def author_callback_body(router, messages, *, data_name, frame, predicate=False,
         return typed_backend.effect(router, scoped, data_name=data_name, frame=frame,
                                     receipt=effect_receipt, rejected=rejected_compiler_member)
 
-    effects = 0
-    blocked_operations: set[str] = set()
-    for index in range(64):
-        # A gameplay transition with mandatory writes is an atomic EFFECT.
-        # Its activation and preconditions live in the separately authored
-        # predicate/observer methods. Allowing the model to wrap required
-        # mutations in local if/while branches caused false success or late
-        # unconditional writes. Prohibit that unbounded control flow here.
-        supported_actions = (
-            ("call", "assign", "declare")
-            if state_slots or runtime_targets else
-            ("call", "assign", "declare", "if", "while", "foreach")
-        )
-        choices = [kind for kind in supported_actions
-                   if kind not in blocked_operations
-                   and (kind != "call" or verified_calls or not evidence_bound)]
-        if blocks:
-            choices.append("end")
-            if blocks[-1] == "if":
-                choices.append("else")
-        if any(b in {"while", "foreach"} for b in blocks):
-            choices.extend(["break", "continue"])
-        if (effects or state_slots or runtime_targets) and not blocks:
-            choices.append("complete")
-        context = {**correction, "accepted_host_statements": semantic_statements, "host_locals": locals_,
-                   "open_blocks": blocks, "next_operation": index,
-                   "blocked_non_effect_operations": sorted(blocked_operations)}
-        action = _ask(router, scoped, name=f"{data_name}_operation_{index}",
-                      schema=_object({"action": {"type": "string", "enum": choices}}),
-                      context=context, lower=lambda row: row["action"])
-        if action == "complete":
-            completed = [*statements]
-            if state_slots:
-                _complete_required_state_effects(
-                    router, scoped, data_name=data_name, frame=frame,
-                    statements=completed, semantic_statements=semantic_statements,
-                    receipt_name=receipt_name, effect_receipt=effect_receipt,
-                    slots=state_slots,
-                )
-            if runtime_targets:
-                # Appending mutations after an authored branch would silently
-                # execute writes even when its condition was false. This must
-                # become a separate host-authored guarded effect work item,
-                # not a source repair through unconditional invocation.
-                if any(
-                    statement.lstrip().startswith((
-                        "if (", "while (", "for (", "} else", "switch ("))
-                    for statement in semantic_statements
-                ):
-                    raise ValueError(
-                        "CALLBACK_RUNTIME_MUTATION_CONTROL_FLOW_UNRESOLVED: "
-                        + ", ".join(runtime_targets))
-                from .runtime_mutation_author import author_runtime_mutation_calls
-                author_runtime_mutation_calls(
-                    router, scoped, data_name=data_name, frame=frame,
-                    verified_calls=native_verified_calls,
-                    typed_candidates=typed_mutation_candidates,
-                    targets=runtime_targets,
-                    statements=completed,
-                    semantic_statements=semantic_statements,
-                    effect_receipt=effect_receipt, receipt_name=receipt_name,
-                )
-            if effect_receipt:
-                completed.append(f"return {receipt_name};")
-            source = frame["prefix"] + "\n".join(completed) + frame["suffix"]
-            if rejected_compiler_member is not None and _same_compiled_member(source, rejected_compiler_member):
-                raise ValueError("CALLBACK_COMPILER_REJECTED_MEMBER_REPEATED")
-            if state_slots:
-                _require_canonical_state_effects(source, frame)
-            return validate_generated_java_source(source, frame, frame["prefix"], frame["suffix"])
-        new_local = f"mmmValue{len(locals_)}"
-
-        def lower_operation(row, action=action, new_local=new_local):
-            if action == "call":
-                receiver = parse_expression(row["receiver"])
-                method = identifier(row["method"])
-                arguments = ", ".join(parse_expression(v) for v in row["arguments"])
-                code = f"{receiver}.{method}({arguments});"
-            elif action == "assign":
-                target = parse_expression(row["target"])
-                value = parse_expression(row["value"])
-                code = f"{target} {row['operator']} {value};"
-            else:
-                expression = (parse_initializer(row["expression"], host_local=new_local)
-                              if action == "declare" else parse_expression(
-                                  row["expression"], predicate=action in {"if", "while"}))
-                if action == "declare":
-                    code = f"var {new_local} = {expression};"
-                elif action == "foreach":
-                    code = f"for (var {new_local} : {expression}) {{"
-                else:
-                    code = f"{action} ({expression}) {{"
-            # Check a balanced trial, including all already accepted blocks.
-            trial_blocks = len(blocks) + int(action in {"if", "while", "foreach"})
-            source = (frame["prefix"] + "\n".join([*statements, code])
-                      + "\n}" * trial_blocks + frame["suffix"])
-            validate_generated_java_source(source, frame, frame["prefix"], frame["suffix"])
-            _validate_state(source, frame)
-            return code
-
-        if action in _SCHEMAS:
-            try:
-                code = _author_operation(
-                    router, scoped, data_name, index, action, context, verified_calls,
-                    frame, statements, blocks, new_local, lower_operation)
-            except ValueError as exc:
-                if (action == "declare"
-                        and "CALLBACK_HOST_RECEIPT_NOT_AN_EFFECT" in str(exc)):
-                    # A captured 9B response repeatedly declared the private
-                    # effect receipt instead of mutating game state. Repeating
-                    # the same value-only slot cannot solve that ownership
-                    # mismatch. Disallow this non-effect action and ask for a
-                    # different semantic operation; never mark success here.
-                    blocked_operations.add("declare")
-                    continue
-                raise
-            statements.append(code)
-            semantic_statements.append(code)
-            # A local declaration is an intermediate value, never a
-            # gameplay write. Previously `var temp = player.someMethod()`
-            # could set the host success receipt and terminate the feature
-            # without mutating its requested game state.
-            effect_attempted = action in {"call", "assign"} and _effect_operation(action, code)
-            effects += int(effect_attempted)
-            if effect_receipt and effect_attempted:
-                statements.append(f"{receipt_name} = true;")
-            if action in {"declare", "foreach"}:
-                locals_.append(new_local)
-            if action in {"if", "while", "foreach"}:
-                blocks.append(action)
-        elif action == "end":
-            blocks.pop()
-            statements.append("}")
-            semantic_statements.append("}")
-        elif action == "else":
-            blocks[-1] = "else"
-            statements.append("} else {")
-            semantic_statements.append("} else {")
-        else:
-            statements.append(action + ";")
-            semantic_statements.append(action + ";")
-    raise ValueError("CALLBACK_OPERATION_LIMIT: assigned effect requires decomposition")
+    raise ValueError("CALLBACK_TYPED_BACKEND_REQUIRED: effect has no verified typed graph compiler")
 
 
 __all__ = ["author_callback_body", "parse_expression"]

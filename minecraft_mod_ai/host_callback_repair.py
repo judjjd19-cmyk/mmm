@@ -186,17 +186,15 @@ def repair_callback_body(router, *, raw, node, original, frame, diagnostic,
     if predicate and runtime_inputs:
         frame["host_callback_api"] = api
     revised_receipts = _prepare_native_repair(api, task, frame, predicate)
-    typed_backend = None
-    if typed_source_members:
-        from .host_typed_member_author import HostTypedMemberCompiler, parsed_member_inventory
-        from .host_typed_callback import CallbackTypedBackend
-        from .java_region_parser import _name
-        declarations, headers = parsed_member_inventory(raw.decode("utf-8"))
-        compiler = HostTypedMemberCompiler(symbols, outer_owner=outer_owner, target_path=target_path,
-            prerequisites=prerequisite_api, state_contracts=frame.get("host_state_access", ()),
-            authoring_contract=(source_api_context or {}).get("authoring_contract", {}))
-        typed_backend = CallbackTypedBackend(compiler, owner=_name(node.parent.parent, raw),
-                                             declarations=declarations, class_headers=headers)
+    from .host_typed_member_author import HostTypedMemberCompiler, parsed_member_inventory
+    from .host_typed_callback import CallbackTypedBackend
+    from .java_region_parser import _name
+    declarations, headers = parsed_member_inventory(raw.decode("utf-8"))
+    compiler = HostTypedMemberCompiler(symbols, outer_owner=outer_owner, target_path=target_path,
+        prerequisites=prerequisite_api, state_contracts=frame.get("host_state_access", ()),
+        authoring_contract=(source_api_context or {}).get("authoring_contract", {}))
+    typed_backend = CallbackTypedBackend(compiler, owner=_name(node.parent.parent, raw),
+                                         declarations=declarations, class_headers=headers)
     revised = author_callback_body(router, messages,
                                    data_name=f"repair_callback_{attempt}_{name}",
                                    frame=frame, predicate=predicate, effect_receipt=not predicate,

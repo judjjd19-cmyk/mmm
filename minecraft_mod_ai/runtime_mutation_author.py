@@ -105,25 +105,7 @@ def _author_native_scalar(router, scoped, data_name, state_name, selected, argum
             frame=frame, java_type=argument["type"], purpose="Compute argument " + str(offset)
             + " for " + selected["signature"] + " implementing " + state_name + ": "
             + str((behavior or {}).get("effects") or ""))
-    from .host_callback_body import _ask, parse_expression
-
-    return _ask(router, scoped,
-        name=(data_name + "_native_value_" + hashlib.sha256(
-            state_name.encode("utf-8")).hexdigest()[:12] + "_" + str(offset)),
-        schema={"type": "object", "properties": {"expression": {
-            "type": "string", "minLength": 1, "maxLength": 2048}},
-            "required": ["expression"], "additionalProperties": False},
-        context={
-            "instruction": (
-                "Supply ONLY a Java value expression of the exact declared type "
-                "for the checked native mutator. Use verified callback/world inputs. "
-                "Do not author a statement, class, import or different target state. "
-                "The host owns the receiver and method overload."),
-            "required_native_state": state_name, "verified_method": selected["signature"],
-            "argument_index": offset, "required_java_type": argument["type"],
-            "assigned_behavior": behavior,
-        }, lower=lambda value: parse_expression(value["expression"]),
-    )
+    raise ValueError("CALLBACK_TYPED_BACKEND_REQUIRED: " + state_name + " " + argument["type"])
 
 
 def _native_mutation_expression(router, scoped, data_name, state_name, selected, behavior,

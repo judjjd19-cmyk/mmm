@@ -134,34 +134,34 @@ def repair_compiler_member(router, source: str, diagnostic: str, *,
         return host_add_verified_imports(
             checked_constructor, symbols=symbols, owner=owner, target_path=target_path)
 
-    raw, node, original, frame = _failing_member(
-        source, diagnostic, filename=filename)
+    try:
+        raw, node, original, frame = _failing_member(source, diagnostic, filename=filename)
+    except ValueError as exc:
+        if "NOT_A_MEMBER_DIAGNOSTIC" not in str(exc):
+            raise
+        # A field initializer is the same immutable typed value slot.
+        from .direct_feature_repair import _field_initializer
+        raw, node, original, frame = _field_initializer(source, diagnostic, filename)
     if state_access:
         frame["host_state_access"] = list(state_access)
     focused_diagnostic = _first_compiler_error(
         diagnostic, filename=filename)
-    def reauthor(member_messages, *, data_name, frame, purpose, require_effect=False, legacy_statement=False):
-        if typed_source_members:
-            from .host_typed_member_author import HostTypedMemberCompiler, parsed_member_inventory
-            from .java_region_parser import _name
-            declarations, headers = parsed_member_inventory(source)
-            compiler = HostTypedMemberCompiler(
-                symbols, outer_owner=owner, target_path=target_path,
-                prerequisites=prerequisite_api, state_contracts=state_access,
-                source_pages=(source_api_context or {}).get("source_pages", {}),
-                authoring_contract=(source_api_context or {}).get("authoring_contract", {}))
-            return compiler.author(router, member_messages, data_name=data_name,
-                frame=frame, owner=_name(node.parent.parent, raw), purpose=purpose,
-                declarations=declarations, class_headers=headers,
-                require_effect=require_effect, rejected_source=original)
-        if legacy_statement:
-            from .host_java_statement_author import author_java_callback_statements
-            return author_java_callback_statements(router, member_messages, data_name=data_name,
-                frame=frame, require_effect=require_effect)
-        return router.generate_java_source("coder", member_messages, data_name=data_name, source_frame=frame)
+    def reauthor(member_messages, *, data_name, frame, purpose, require_effect=False):
+        from .host_typed_member_author import HostTypedMemberCompiler, parsed_member_inventory
+        from .java_region_parser import _name
+        declarations, headers = parsed_member_inventory(source)
+        compiler = HostTypedMemberCompiler(
+            symbols, outer_owner=owner, target_path=target_path,
+            prerequisites=prerequisite_api, state_contracts=state_access,
+            source_pages=(source_api_context or {}).get("source_pages", {}),
+            authoring_contract=(source_api_context or {}).get("authoring_contract", {}))
+        return compiler.author(router, member_messages, data_name=data_name,
+            frame=frame, owner=_name(node.parent.parent, raw), purpose=purpose,
+            declarations=declarations, class_headers=headers,
+            require_effect=require_effect, rejected_source=original)
 
     from .host_callback_repair import repair_callback_body
-    callback_repair = repair_callback_body(
+    callback_repair = None if frame["kind"] == "field" else repair_callback_body(
         router, raw=raw, node=node, original=original, frame=frame,
         diagnostic=focused_diagnostic, target_path=target_path, symbols=symbols,
         behaviors=behaviors, api_evidence=api_evidence,
@@ -172,7 +172,7 @@ def repair_compiler_member(router, source: str, diagnostic: str, *,
         source_platform_records=source_platform_records,
         owned_runtime_records=owned_runtime_records,
         runtime_value_producer_plans=runtime_value_producer_plans,
-        typed_source_members=typed_source_members, outer_owner=owner,
+        typed_source_members=True, outer_owner=owner,
         source_api_context=source_api_context,
     )
     if callback_repair is not None:
@@ -185,7 +185,11 @@ def repair_compiler_member(router, source: str, diagnostic: str, *,
     # an unscoped Java body: that can remove the registry/data connection while
     # compiling successfully.
     from .java_region_parser import _text
-    member_name = _text(raw, node.child_by_field_name("name"))
+    if frame["kind"] == "field":
+        variable = next(child for child in node.named_children if child.type == "variable_declarator")
+        member_name = _text(raw, variable.child_by_field_name("name"))
+    else:
+        member_name = _text(raw, node.child_by_field_name("name"))
     for entry in (source_storage_plans or {}).values():
         plan = entry["plan"]
         if member_name not in {plan["method"], plan["reader"]}:
@@ -211,7 +215,6 @@ def repair_compiler_member(router, source: str, diagnostic: str, *,
         from .source_platform_member_units import source_platform_units, inspected_source_record_apis
         from .source_owned_producers import source_producer_method, source_producer_owner
         from .java_region_parser import _name
-        from .host_java_statement_author import author_java_callback_statements
         from .source_producer_abi import verify_required_source_reads
         units = source_platform_units(source_platform_records, side=source_platform_side)
         matched = [unit for unit in units
@@ -305,7 +308,7 @@ def repair_compiler_member(router, source: str, diagnostic: str, *,
             "materialized_prerequisite_api": list(prerequisite_api),
         }, ensure_ascii=False, default=str)}]
         revised = reauthor(scoped, data_name=f"repair_source_producer_{attempt}_{member_name}",
-            frame=frame, purpose=atom["responsibility"], require_effect=True, legacy_statement=True)
+            frame=frame, purpose=atom["responsibility"], require_effect=True)
         from .java_region_parser import class_body_token_identity
         if class_body_token_identity(revised) == class_body_token_identity(original):
             raise SourceDependencyFailure("SOURCE_MEMBER_RECOVERY_NO_PROGRESS",
@@ -425,7 +428,6 @@ def repair_compiler_member(router, source: str, diagnostic: str, *,
         if return_type is not None and _text(raw, return_type) != "void":
             raise ValueError("SOURCE_RUNTIME_REUSE_HOST_OWNED_COMPILER_ERROR: " + member_name)
         from .source_platform_member_units import source_platform_units
-        from .host_java_statement_author import author_java_callback_statements
 
         units = source_platform_units(
             source_platform_records, side=source_platform_side)
@@ -496,7 +498,7 @@ def repair_compiler_member(router, source: str, diagnostic: str, *,
                 source, selected_name=original.split("{", 1)[0].strip()),
         }, ensure_ascii=False, default=str)}]
         revised = reauthor(scoped, data_name=f"repair_platform_record_{attempt}_{member_name}",
-            frame=frame, purpose=selected["purpose"], require_effect=True, legacy_statement=True)
+            frame=frame, purpose=selected["purpose"], require_effect=True)
         if revised == original:
             raise ValueError("SOURCE_PLATFORM_REPAIR_NO_PROGRESS")
         updated = (raw[:node.start_byte] + revised.encode("utf-8")
@@ -533,43 +535,8 @@ def repair_compiler_member(router, source: str, diagnostic: str, *,
         (original + diagnostic).encode("utf-8")).hexdigest()[:16]
     revised = reauthor(messages, data_name=f"repair_compiler_member_{attempt}_{fingerprint}",
         frame=frame, purpose=original_requirement or "Preserve the member contract and address the compiler diagnostic")
-    if revised == original and not typed_source_members:
-        # The decoder just repeated the invalid member byte-for-byte. A
-        # second identical request cannot make compiler progress. Issue one
-        # DIFFERENT focused request with the exact javac error and immutable
-        # signature; fail closed if it still emits the same member.
-        focused = {
-            "javac_diagnostic": focused_diagnostic,
-            "rejected_member": original,
-            "immutable_source_frame": frame,
-            "host_declared_neighbor_signatures": _host_declared_neighbor_signatures(
-                source, selected_name=original.split("{", 1)[0].strip()),
-            "selected_inspected_api": api_evidence.get("target_api", ()),
-            "materialized_prerequisite_api": list(prerequisite_api),
-            "host_state_access": list(state_access),
-            "correction_obligation": (
-                "The first correction returned the ORIGINAL member without "
-                "addressing the javac diagnostic. Replace the actual invalid "
-                "expression or call; preserve the complete requested effects. "
-                "Return only one implementation body using exact verified "
-                "APIs, not a different declaration or a TODO."
-            ),
-        }
-        revised = router.generate_java_source(
-            "coder", [
-                {"role": "system", "content": (
-                    "Repair exactly the failing Java member using the concrete "
-                    "compiler diagnostic. The previous attempt made NO change. "
-                    "Do not repeat that unchanged implementation. The host "
-                    "owns the class and signature; all outputs must still pass "
-                    "the actual javac compiler.")},
-                {"role": "user", "content": json.dumps(
-                    focused, ensure_ascii=False, default=str)},
-            ], data_name=f"repair_compiler_member_no_progress_{attempt}_{fingerprint}",
-            source_frame=frame,
-        )
-        if revised == original:
-            raise ValueError("JAVA_HOST_REPAIR_NO_MEMBER_PROGRESS")
+    if revised == original:
+        raise ValueError("JAVA_HOST_REPAIR_NO_MEMBER_PROGRESS")
     updated = (raw[:node.start_byte] + revised.encode("utf-8") +
                raw[node.end_byte:]).decode("utf-8")
     # The host reconstructs imports after a member edit; never delegate that
