@@ -43,6 +43,7 @@ def compile_and_repair_feature(
     target_path: str,
     edit: Callable[[str, tuple[dict[str, Any], ...], int], str],
     max_repairs: int = 2,
+    validate_compiled: Callable[[str], Any] | None = None,
     compile_target: Callable[..., Mapping[str, Any]] = run_generation_target_compile,
 ) -> dict[str, Any]:
     """Compile and fix only the currently owned Java file.
@@ -75,6 +76,13 @@ def compile_and_repair_feature(
                 "diagnostics": owned,
             })
             if raw == "PASS":
+                if validate_compiled is not None:
+                    try:
+                        validate_compiled(path.read_text(encoding="utf-8"))
+                    except (ValueError, RuntimeError, OSError) as exc:
+                        status = "TYPED_REPAIR_VALIDATION_FAILED"
+                        details[-1]["typed_validation_error"] = str(exc)
+                        break
                 status = "COMPILED"
                 break
             if raw != "FAIL" or not owned:

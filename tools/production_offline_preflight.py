@@ -103,6 +103,7 @@ _PRODUCTION_SMOKE_TESTS = (
     "tests/test_source_producer_abi.py",
     "tests/test_incremental_java_producer_route.py",
     "tests/test_host_typed_member_author.py",
+    "tests/test_typed_repair_context.py",
     "tests/test_typed_callback_and_incremental_types.py",
     "tests/test_incremental_java_calls.py",
     "tests/test_construction_host_member_repair.py",

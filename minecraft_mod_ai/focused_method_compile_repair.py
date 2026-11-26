@@ -75,11 +75,10 @@ def repair_staged_java_with_model(
         candidate = (reauthor(router, source, focused, attempt) if callable(reauthor)
                      else repair_compiler_member(router, source, focused,
                                                  **{**context, "attempt": attempt}))
-        if callable(validate):
-            validate(candidate)
         return candidate
 
     return compile_and_repair_feature(
         project_root, target_path=target_path, edit=rewrite,
         max_repairs=max_repairs,
+        **({"validate_compiled": validate} if callable(validate) else {}),
     )

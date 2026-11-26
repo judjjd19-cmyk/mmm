@@ -985,6 +985,18 @@ def plan_runtime_value(
         from .runtime_source_scheduler import _author_new_checked_producer
         exact = unique_inspected_runtime_read(source_name, callback_params, symbols or {},
                                               required_java_type, binding=binding)
+        if exact is None:
+            from .runtime_source_scheduler import _inspected_chain_candidates
+            chains = _inspected_chain_candidates(
+                source_name, callback_params, symbols or {}, required_java_type,
+                inspected_planner=inspected_planner)
+            pinned = (binding or {}).get("verified_symbol_ref")
+            if pinned:
+                chains = [row for row in chains if pinned in row.get("source_symbol_refs", ())]
+            if len(chains) == 1:
+                exact = chains[0]
+            elif len(chains) > 1 or pinned:
+                raise ValueError("SOURCE_RUNTIME_VALUE_SEMANTIC_UNVERIFIED: " + source_name)
         if exact is not None:
             value_plan = exact
         else:

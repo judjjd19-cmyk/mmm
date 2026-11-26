@@ -92,8 +92,13 @@ def repair_failed_build_with_model(
         receipt["status"] = "TYPED_REPAIR_CONTEXT_REQUIRED"
         return receipt
     from .focused_method_compile_repair import repair_staged_java_with_model
-    repair = repair_staged_java_with_model(router, root, target_path=paths[0],
-                                          typed_repair_context=repair_context)
+    try:
+        repair = repair_staged_java_with_model(router, root, target_path=paths[0],
+                                              typed_repair_context=repair_context)
+    except (ValueError, RuntimeError, OSError) as exc:
+        receipt["status"] = "REPAIR_FAILED"
+        receipt["diagnostic"] = str(exc)
+        return receipt
     receipt["repair"] = repair
     if repair.get("status") == "COMPILED" and repair.get("compile_passed") is True:
         # Rebind source authorship to the exact now-compiled bytes. Preserve

@@ -1022,7 +1022,7 @@ def test_native_clock_with_legacy_provisional_binding_cannot_be_authored_constan
         callback_params=[{"name": "server", "type": "example.Server"}],
         symbols=symbols,
     )
-    assert result["provenance"] == "checked_callback_member_type_unverified"
+    assert result["provenance"] == "host_composed_inspected_source_unverified"
     assert result["java_type"] == "long"
     assert result["expression"] == "server.overworld().getGameTime()"
     assert not any(name.startswith("runtime_value_kind_")
