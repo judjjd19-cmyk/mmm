@@ -363,6 +363,22 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                 source_platform_records=json.loads(
                     bindings.get("source_platform_records_json") or "[]"),
             )
+            timeout_recovery = context.get("artifact_timeout_recovery")
+            if timeout_recovery is not None:
+                if (not isinstance(timeout_recovery, dict)
+                        or timeout_recovery.get("target_path") != spec["target_path"]
+                        or timeout_recovery.get("next_engine") != "host_members"):
+                    raise HostJavaConstructionError("ARTIFACT_TIMEOUT_RECOVERY_SCOPE_INVALID")
+                if source_route is None:
+                    from .incremental_java_work_order import build_host_member_source_graph
+                    source_route = build_host_member_source_graph(
+                        behavior_rows, prompt["runtime_state_bindings"],
+                        context.get("symbols") or {}, prompt["available_fabric_callbacks"],
+                        source_platform_records=json.loads(
+                            bindings.get("source_platform_records_json") or "[]"))
+                if source_route is None:
+                    raise HostJavaConstructionError("ARTIFACT_TIMEOUT_RECOVERY_GRAPH_UNAVAILABLE")
+                prompt["rejected_authoring_engine"] = timeout_recovery["rejected_engine"]
             if source_route is not None:
                 incremental_state["engine"] = "host_members"
                 context["host_source_owned"] = True
@@ -553,7 +569,9 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
             platform_proof = None
             for attempt in compile_attempts(incremental_author, budget):
                 try:
-                    _verify_full_source(source, spec, context, package=package,
+                    verification_context = ({**context, "host_direct_feature_source": False}
+                                            if incremental_state.get("engine") == "host_members" else context)
+                    _verify_full_source(source, spec, verification_context, package=package,
                                         name=name, source_context=source_context)
                 except (RuntimeError, ValueError, OSError) as compiler_error:
                     # A rejected rule has no incremental operation graph to
@@ -723,6 +741,12 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                             source_sha256=data_proof["source_sha256"])
                     break
         except (RuntimeError, ValueError, OSError) as exc:
+            from .model_concurrency import ModelExecutionDeadlineExceeded
+            if isinstance(exc, ModelExecutionDeadlineExceeded) and direct_feature:
+                exc.source_authoring_engine = (
+                    "host_members" if incremental_state.get("engine") == "host_members"
+                    else "checked_host_rule_template" if locals().get("rule_template_used", False)
+                    else "incremental_java_operations")
             trace = root / ".mmm" / "construction_host_failures"
             trace.mkdir(parents=True, exist_ok=True)
             (trace / (identifier + ".json")).write_text(json.dumps({

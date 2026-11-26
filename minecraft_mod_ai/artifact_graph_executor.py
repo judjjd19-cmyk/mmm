@@ -6,6 +6,7 @@ import heapq
 import os
 import time
 from collections.abc import Callable, Iterable
+from contextvars import copy_context
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from pathlib import Path
 from typing import Any
@@ -16,6 +17,7 @@ from .artifact_ports import PortRegistry
 from .model_completion_trace import completion_trace_context, report_active_completions
 from .model_concurrency import (
     ModelExecutionBudget,
+    ModelExecutionDeadlineExceeded,
     planning_work_unit_timeout_seconds,
     run_with_model_execution_deadline,
 )
@@ -356,6 +358,43 @@ def _validate_completed_job(
             )
 
 
+def _timeout_recovery_context(job, context, error, *, base_dir):
+    """Retry only a completed worker's rejected source authoring strategy."""
+    from .implementation_identity import ExecutorType
+    if (base_dir is None or job.executor_type is not ExecutorType.PYTHON_GENERATOR
+            or not isinstance(error, ModelExecutionDeadlineExceeded)
+            or getattr(error, "source_authoring_engine", None) not in {
+                "incremental_java_operations", "checked_host_rule_template"}):
+        return None
+    from .integrity_dispatcher import _canonical_inputs_for_job
+    from .task_template_catalog import load_template
+    inputs = _canonical_inputs_for_job(job, context)
+    if not isinstance(inputs, dict):
+        return None
+    manifest = load_template(job.canonical_leaf)
+    spec = inputs.get(next(row["name"] for row in manifest["inputs"] if row["type"] == "specification"))
+    if (not isinstance(spec, dict) or spec.get("language") != "java"
+            or not spec.get("bindings", {}).get("request_feature_entrypoint")):
+        return None
+    return {**context, "_artifact_timeout_recovery": {
+        "job_id": job.job_id, "owner_module": job.owner_module,
+        "target_path": spec["target_path"],
+        "rejected_engine": error.source_authoring_engine,
+        "next_engine": "host_members",
+    }}
+
+
+def _artifact_failure_evidence(job, error, *, stage, validated, dependency_ids):
+    from .root_cause_trace import emit_root_cause
+    emit_root_cause("artifact_job_failure", stage="generation", operation=stage,
+        result="FAIL", exc=error, details={
+            "job_id": job.job_id, "owner_module": job.owner_module,
+            "target_path": job.target_path,
+            "dependency_job_ids": sorted(dependency_ids[job.job_id]),
+            "validated_job_ids": sorted(validated),
+        })
+
+
 def execute_artifact_graph(
     jobs: Iterable[ArtifactJob],
     *,
@@ -382,9 +421,8 @@ def execute_artifact_graph(
         raise ArtifactGraphError("ARTIFACT_DUPLICATE_JOB_ID")
     # Unlike the approval-time graph validator, this public execution
     # boundary accepts externally published ports. It still must reject
-    # every intrinsic producer/consumer cycle. In particular the optimized
-    # single-job path below previously bypassed indegree scheduling and
-    # executed a job that required its own not-yet-produced output.
+    # every intrinsic producer/consumer cycle. Single and multiple jobs
+    # use the same watchdog and publication fencing.
     for job in ordered_jobs:
         overlap = sorted(set(job.requires) & set(job.produces))
         if overlap:
@@ -424,39 +462,12 @@ def execute_artifact_graph(
     if missing_external:
         raise ArtifactGraphError(f"ARTIFACT_GRAPH_MISSING_PRODUCER: {missing_external}")
 
-    # Both the optimized and concurrent paths admit the same approved graph.
+    # Every execution uses the same approved graph.
     from .generation_source_recovery import approved_source_job_edges
     try:
         source_edges = approved_source_job_edges(ordered_jobs)
     except ValueError as exc:
         raise ArtifactGraphError(str(exc)) from exc
-
-    if len(ordered_jobs) == 1:
-        job = ordered_jobs[0]
-        deadline = time.monotonic() + planning_work_unit_timeout_seconds()
-        receipt = run_with_model_execution_deadline(
-            deadline,
-            _execute_one,
-            job,
-            context=context,
-            router=router,
-            registry=registry,
-            base_dir=base_dir,
-        )
-        _validate_completed_job(
-            job,
-            receipt,
-            context=context,
-            registry=registry,
-            base_dir=base_dir,
-        )
-        _wire_validated_java_startup([job], [receipt], context=context, base_dir=base_dir)
-        return {
-            "status": "PASS",
-            "completed_jobs": [job.job_id],
-            "receipts": [receipt],
-            "ports": {name: port.to_dict() for name, port in registry.all_ports().items()},
-        }
 
     order = {job.job_id: index for index, job in enumerate(ordered_jobs)}
     by_id = {job.job_id: job for job in ordered_jobs}
@@ -488,6 +499,7 @@ def execute_artifact_graph(
     future_deadlines: dict[Future[Any], ModelExecutionBudget] = {}
     results: dict[str, dict[str, Any]] = {}
     validated_jobs: set[str] = set()
+    retry_contexts: dict[str, dict[str, Any]] = {}
     generation_workers = _generation_parallelism(len(ordered_jobs), router)
     validation_workers = _validation_parallelism(len(ordered_jobs), generation_workers)
 
@@ -502,11 +514,11 @@ def execute_artifact_graph(
             job = by_id[job_id]
             deadline = ModelExecutionBudget(time.monotonic() + planning_work_unit_timeout_seconds())
             future = pool.submit(
-                run_with_model_execution_deadline,
+                copy_context().run, run_with_model_execution_deadline,
                 deadline,
                 _execute_one,
                 job,
-                context=context,
+                context=retry_contexts.get(job_id, context),
                 router=router,
                 registry=registry,
                 base_dir=base_dir,
@@ -567,19 +579,47 @@ def execute_artifact_graph(
                 for future in expired:
                     future_deadlines[future].cancel()
                     future.cancel()
-                raise ArtifactGraphError(f"ARTIFACT_GRAPH_WORK_TIMEOUT: {owners}")
+                # An uncooperative worker may still hold a publication/target
+                # lock. Never run its replacement concurrently. A finished
+                # cooperative deadline failure can be rerouted below.
+                done = {future for future in expired if future.done() and not future.cancelled()}
+                if len(done) != len(expired):
+                    error = ArtifactGraphError(f"ARTIFACT_GRAPH_WORK_TIMEOUT: {owners}")
+                    for future in expired:
+                        job = (generation_futures[future] if future in generation_futures
+                               else validation_futures[future][0])
+                        _artifact_failure_evidence(job, error,
+                            stage="generation_timeout" if future in generation_futures else "validation_timeout",
+                            validated=validated_jobs, dependency_ids=dependency_ids)
+                    raise error
 
             newly_validated: list[str] = []
             for future in done:
                 future_deadlines.pop(future, None)
                 if future in generation_futures:
                     job = generation_futures.pop(future)
-                    receipt = future.result(timeout=0)
+                    try:
+                        receipt = future.result(timeout=0)
+                    except Exception as error:
+                        recovery = (None if job.job_id in retry_contexts else
+                                    _timeout_recovery_context(job, context, error, base_dir=base_dir))
+                        _artifact_failure_evidence(job, error, stage="generation",
+                            validated=validated_jobs, dependency_ids=dependency_ids)
+                        if recovery is None:
+                            raise
+                        # The old future has finished, including rollback of
+                        # unpublished artifacts. Only this job gets a new
+                        # lease and different source authoring representation.
+                        retry_contexts[job.job_id] = recovery
+                        job.status = "PENDING"
+                        pending_ids.add(job.job_id)
+                        heapq.heappush(ready_heap, (order[job.job_id], job.job_id))
+                        continue
                     validation_deadline = ModelExecutionBudget(
                         time.monotonic() + planning_work_unit_timeout_seconds()
                     )
                     validation_future = validation_pool.submit(
-                        run_with_model_execution_deadline,
+                        copy_context().run, run_with_model_execution_deadline,
                         validation_deadline,
                         _validate_completed_job,
                         job,
@@ -592,7 +632,12 @@ def execute_artifact_graph(
                     future_deadlines[validation_future] = validation_deadline
                 else:
                     job, receipt = validation_futures.pop(future)
-                    future.result(timeout=0)
+                    try:
+                        future.result(timeout=0)
+                    except Exception as error:
+                        _artifact_failure_evidence(job, error, stage="validation",
+                            validated=validated_jobs, dependency_ids=dependency_ids)
+                        raise
                     validated_jobs.add(job.job_id)
                     results[job.job_id] = receipt
                     newly_validated.append(job.job_id)

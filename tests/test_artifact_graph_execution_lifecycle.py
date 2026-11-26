@@ -154,3 +154,41 @@ def test_cancellation_between_staging_and_publication_is_fenced(monkeypatch, tmp
         assert stopped.wait(2)
     assert not target.exists()
     assert not list(tmp_path.rglob('*.tmp'))
+
+
+def test_single_job_has_same_timeout_and_cancellation_fence(monkeypatch):
+    started, release, stopped = threading.Event(), threading.Event(), threading.Event()
+    def execute(job, **kwargs):
+        started.set()
+        try:
+            assert release.wait(2)
+            remaining_model_execution_seconds()
+            raise AssertionError("late execution was not fenced")
+        finally:
+            stopped.set()
+    monkeypatch.setattr(executor, "_execute_one", execute)
+    try:
+        with pytest.raises(executor.ArtifactGraphError, match="ARTIFACT_GRAPH_WORK_TIMEOUT"):
+            executor.execute_artifact_graph([_jobs()[0]])
+        assert started.is_set()
+    finally:
+        release.set()
+        assert stopped.wait(2)
+
+
+def test_completed_timeout_worker_retries_only_its_job_with_new_context(monkeypatch, tmp_path):
+    from minecraft_mod_ai.model_concurrency import ModelExecutionDeadlineExceeded
+    calls = []
+    def execute(job, *, context, **kwargs):
+        calls.append((job.job_id, bool(context.get("_artifact_timeout_recovery"))))
+        if job.job_id == "slow" and not context.get("_artifact_timeout_recovery"):
+            raise ModelExecutionDeadlineExceeded("cooperative deadline")
+        return {"status": "PASS"}
+    def recover(job, context, error, *, base_dir):
+        assert isinstance(error, ModelExecutionDeadlineExceeded)
+        return {**context, "_artifact_timeout_recovery": {"job_id": job.job_id}}
+    monkeypatch.setattr(executor, "_execute_one", execute)
+    monkeypatch.setattr(executor, "_timeout_recovery_context", recover)
+    result = executor.execute_artifact_graph(_jobs(), base_dir=tmp_path)
+    assert result["status"] == "PASS"
+    assert sorted(calls) == [("peer", False), ("slow", False), ("slow", True)]
