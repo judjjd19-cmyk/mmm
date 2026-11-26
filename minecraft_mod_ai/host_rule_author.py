@@ -722,6 +722,29 @@ class RuleAuthor:
         literal = self.ask("rule_literal", purpose, {"value": schema})["value"]
         return self.p.value("literal", type=kind, value=literal, purpose=purpose)
 
+    def _value_checkpoint(self):
+        # A failed recursive operand build is not a completed typed value.
+        # Keep all previously accepted nodes, but make this operation atomic.
+        p = self.p
+        return (set(p.values), set(p.active), len(p.ir),
+                {scope: list(values) for scope, values in p.scope_values.items()},
+                set(p.read_states))
+
+    def _restore_value_checkpoint(self, checkpoint):
+        values, active, ir_size, scopes, reads = checkpoint
+        p = self.p
+        for ref in set(p.values) - values:
+            del p.values[ref]
+            p.checker.nodes.pop(ref, None)
+            p.checker.types.pop(ref, None)
+        p.active.clear()
+        p.active.update(active)
+        del p.ir[ir_size:]
+        p.scope_values.clear()
+        p.scope_values.update(scopes)
+        p.read_states.clear()
+        p.read_states.update(reads)
+
     def value(self, purpose, *, expected=None, depth=0, require_grounded=False):
         if depth > 8:
             raise ValueError("RULE_VALUE_DEPTH: " + purpose)
@@ -758,6 +781,7 @@ class RuleAuthor:
                 }],
             )
         diagnostic = ""
+        rejected_operations = {}
         repeated_failure = {}
         for _step in range(48):
             usable = [row["id"] for row in self.p.menu()
@@ -796,13 +820,24 @@ class RuleAuthor:
                 if not comparable:
                     operations = [kind for kind in operations
                                   if kind != "binary"]
+            frontier = tuple(sorted(self.p.active))
+            rejected = rejected_operations.setdefault(frontier, {})
+            operations = [op for op in operations if op not in rejected]
+            if not operations:
+                raise ValueError("RULE_VALUE_UNFINISHED: " + purpose
+                                 + "; RULE_VALUE_NONPROGRESS: " + repr(rejected))
             op = self.ask("rule_value_operation", purpose,
                 {"operation": {"type": "string", "enum": operations}},
-                expected_type=expected, last_diagnostic=diagnostic)["operation"]
+                expected_type=expected, last_diagnostic=diagnostic,
+                **({"rejected_operations": rejected} if rejected else {}))["operation"]
+            checkpoint = self._value_checkpoint()
             before_count = len(self.p.values)
             try:
                 if op == "use":
-                    return self.ref(purpose, expected=expected, candidates=usable, depth=depth)
+                    chosen = self.ref(purpose, expected=expected, candidates=usable, depth=depth)
+                    if chosen not in usable:
+                        raise ValueError("RULE_VALUE_SELECTION_NOT_IN_CHECKED_FRONTIER")
+                    return chosen
                 if op == "observe":
                     self._observe(purpose)
                 elif op == "literal":
@@ -857,18 +892,36 @@ class RuleAuthor:
                     self.p.value(op, refs, purpose=purpose)
                 if len(self.p.values) == before_count:
                     raise ValueError("RULE_VALUE_NO_NEW_TYPED_EXPRESSION")
+                # Do not manufacture progress by appending the same typed
+                # expression repeatedly. This applies within rule authoring;
+                # separate native occurrence samples retain their own identity.
+                old = checkpoint[0]
+                fresh = set(self.p.values) - old
+                def key(ref):
+                    node = self.p.checker.nodes[ref]
+                    return json.dumps([node["op"], node["input_refs"],
+                                       node["typed_result"], node["attributes"]],
+                                      sort_keys=True, default=str)
+                prior = {key(ref) for ref in old}
+                if fresh and all(key(ref) in prior for ref in fresh):
+                    raise ValueError("RULE_VALUE_DUPLICATE_TYPED_EXPRESSION")
                 diagnostic = ""
             except ValueError as exc:
+                self._restore_value_checkpoint(checkpoint)
                 diagnostic = str(exc)
-                # When a model repeats a failed operation without adding a
-                # typed value, do not spend 48 identical inferences. A new
-                # input value resets this identity and permits real progress.
-                identity = (op, diagnostic, len(self.p.values))
+                from .host_rule_provenance import RuleMissingRuntimeProducer
+                if isinstance(exc, RuleMissingRuntimeProducer):
+                    raise
+                # Reject a repeatedly failed operation only on this exact
+                # value frontier. A new proven operand opens it again.
+                identity = (frontier, op, diagnostic)
                 repeated_failure[identity] = repeated_failure.get(identity, 0) + 1
-                if repeated_failure[identity] >= 3:
-                    raise ValueError(
-                        "RULE_VALUE_UNFINISHED: " + purpose
-                        + "; RULE_VALUE_NONPROGRESS: " + diagnostic) from exc
+                if repeated_failure[identity] >= 2:
+                    rejected[op] = diagnostic
+                    diagnostic = "RULE_VALUE_NONPROGRESS: " + diagnostic
+            except BaseException:
+                self._restore_value_checkpoint(checkpoint)
+                raise
         raise ValueError(
             "RULE_VALUE_UNFINISHED: " + purpose
             + "; RULE_VALUE_NO_COMPLETE_TYPED_PREDICATE: "

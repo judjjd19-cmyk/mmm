@@ -525,7 +525,7 @@ def test_typed_inventory_membership_observation_is_not_mistaken_for_mutation():
 
 
 
-def test_impossible_observation_aborts_after_three_identical_failures():
+def test_impossible_observation_is_removed_from_unchanged_frontier():
     from minecraft_mod_ai.host_rule_program import RuleProgram
     from minecraft_mod_ai.host_rule_author import RuleAuthor
 
@@ -545,12 +545,15 @@ def test_impossible_observation_aborts_after_three_identical_failures():
         def generate_structured_data(self, role, messages, *, data_name, parameters):
             if data_name == "rule_value_operation":
                 counts["operations"] += 1
+                allowed = parameters["properties"]["operation"]["enum"]
+                if "observe" not in allowed:
+                    raise ValueError("alternate checked operation offered")
                 return {"operation": "observe"}
             if data_name == "rule_checked_observation":
                 return {"observation_id": "o0"}
             raise AssertionError(data_name)
 
-    with pytest.raises(ValueError, match="RULE_VALUE_NONPROGRESS"):
+    with pytest.raises(ValueError, match="alternate checked operation offered"):
         RuleAuthor(Router(), p).value(
             "Live boolean inventory condition", expected="boolean",
             require_grounded=True)
@@ -821,3 +824,30 @@ def test_typed_map_key_provenance_prevents_false_numeric_lookup():
         RuleAuthor(None, p)._complete_runtime_predicate(
             "A time value must not serve as a string map key")
     assert len(p.values) == 2
+
+
+def test_failed_rule_operation_rolls_back_partial_operand_and_offers_alternative(monkeypatch):
+    from minecraft_mod_ai.host_rule_author import RuleAuthor
+    p = program()
+    prior = p.value("literal", type="long", value=7)
+    author = RuleAuthor(None, p)
+    menus = []
+    def ask(name, purpose, properties, **kwargs):
+        if name == "rule_value_operation":
+            menu = properties["operation"]["enum"]
+            menus.append(list(menu))
+            return {"operation": "call" if "call" in menu else "use"}
+        if name == "rule_operand":
+            return {"value_ref": prior}
+        raise AssertionError(name)
+    def failing_symbol(*args, **kwargs):
+        p.value("literal", type="long", value=42)
+        raise ValueError("unresolved checked receiver")
+    monkeypatch.setattr(author, "ask", ask)
+    monkeypatch.setattr(author, "symbol", failing_symbol)
+    before = set(p.values)
+    assert author.value("Compute value", expected="long") == prior
+    assert set(p.values) == before
+    assert "call" not in menus[-1]
+    assert len(menus) == 3
+    assert set(p.checker.nodes) == before
