@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Mapping
 import re
 from pathlib import Path
 
@@ -325,6 +326,23 @@ def _evidence(context: dict, intent: str, *, target_path: str, owner: str, route
     return _project_file_evidence(evidence, members, context['symbols'], intent)
 
 
+def source_atom_retrieval_intent(atom):
+    """Retrieve from the exact source span or original structured duty.
+
+    Never include host-added side restrictions in API ranking. Access to
+    CLIENT-only members remains enforced by the actual target source set.
+    """
+    fragment = atom.get("source_text")
+    if isinstance(fragment, str) and fragment.strip():
+        return fragment.strip()
+    record = atom.get("record")
+    if not isinstance(record, Mapping) or not record:
+        raise ValueError("SOURCE_ATOM_RETRIEVAL_IDENTITY_REQUIRED")
+    return json.dumps({key: value for key, value in record.items()
+                       if key != "source_requirement_id"},
+                      ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
 def source_atom_api_catalogue(context, router, atoms, *, target_path, owner):
     """Retrieve callable evidence for each original source obligation.
 
@@ -349,7 +367,13 @@ def source_atom_api_catalogue(context, router, atoms, *, target_path, owner):
                               by_owner=index.by_owner)
     result = {}
     for atom in atoms:
-        intent = atom.get("responsibility") or atom["source_text"]
+        # The execution-side responsibility includes host policy sentences
+        # such as "Do not implement ... rendering". Those are access
+        # restrictions, NOT requested API action verbs. Searching them
+        # activates root-action filtering for prohibited methods and can
+        # eliminate the real producer/consumer ABI. Keep policy in the
+        # authoring contract, not the lexical retrieval query.
+        intent = source_atom_retrieval_intent(atom)
         native = inspected_source_record_apis(
             atom["record"], symbols, record_ref=atom["record_ref"])
         sync = structured_source_sync(atom["record"], atom["record_ref"])

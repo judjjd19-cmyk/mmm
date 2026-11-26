@@ -101,6 +101,7 @@ _PRODUCTION_SMOKE_TESTS = (
     # installs too, not only in the remote CI runner.
     "tests/test_generation_source_recovery.py",
     "tests/test_source_producer_abi.py",
+    "tests/test_source_atom_retrieval_scope.py",
     "tests/test_incremental_java_producer_route.py",
     "tests/test_host_typed_member_author.py",
     "tests/test_typed_repair_context.py",
