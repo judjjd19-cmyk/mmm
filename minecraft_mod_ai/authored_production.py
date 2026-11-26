@@ -1220,6 +1220,8 @@ def compile_authored_design(
     from .source_platform_partitions import PARTITION_KEY, author_asset_partitions
     prior_partitions = plan.content_design.get(PARTITION_KEY, {})
     partitions = author_asset_partitions(router, plan, prior=prior_partitions)
+    from .source_cross_side_reads import author_cross_side_read_bindings
+    partitions = author_cross_side_read_bindings(router, plan, partitions)
     if partitions != prior_partitions:
         from dataclasses import replace
         design_content = dict(plan.content_design)

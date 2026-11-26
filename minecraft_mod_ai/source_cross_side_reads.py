@@ -1,0 +1,218 @@
+"""Bind cross-side source obligations to actual typed state and client getters."""
+from __future__ import annotations
+
+import hashlib
+import json
+from collections.abc import Mapping
+from copy import deepcopy
+
+
+def _digest(value):
+    return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True,
+        separators=(",", ":"), allow_nan=False).encode("utf-8")).hexdigest()
+
+
+def validate_read_bindings(record, partition):
+    from .source_platform_member_units import _atomic_source_spans
+    value = partition["read_bindings"]
+    spans = _atomic_source_spans(record)
+    if (not isinstance(value, Mapping) or set(value) != {"catalogue_sha256", "atoms"}
+            or not isinstance(value["catalogue_sha256"], str)
+            or len(value["catalogue_sha256"]) != 64
+            or not isinstance(value["atoms"], Mapping)):
+        raise ValueError("SOURCE_CROSS_SIDE_READ_MANIFEST_INVALID")
+    expected = {str(i) for i, route in enumerate(partition["routes"]) if route == "COMMON_CLIENT"}
+    if set(value["atoms"]) != expected:
+        raise ValueError("SOURCE_CROSS_SIDE_READ_ATOM_COVERAGE_DRIFT")
+    for key, row in value["atoms"].items():
+        start, end = spans[int(key)]
+        quote = str(record.get("purpose") or "")[start:end]
+        if (not isinstance(row, Mapping) or set(row) != {"source_sha256", "mode", "fields"}
+                or row["source_sha256"] != _digest(quote)
+                or row["mode"] not in {"snapshot", "operation", "unresolved"}
+                or not isinstance(row["fields"], list)):
+            raise ValueError("SOURCE_CROSS_SIDE_READ_ATOM_DRIFT")
+        fields = row["fields"]
+        if bool(fields) != (row["mode"] == "snapshot"):
+            raise ValueError("SOURCE_CROSS_SIDE_READ_MODE_INVALID")
+        if any(not isinstance(f, Mapping) or set(f) != {"name", "sha256"}
+               or not isinstance(f["name"], str) or not isinstance(f["sha256"], str)
+               or len(f["sha256"]) != 64 for f in fields):
+            raise ValueError("SOURCE_CROSS_SIDE_READ_FIELD_INVALID")
+        if len({f["name"] for f in fields}) != len(fields):
+            raise ValueError("SOURCE_CROSS_SIDE_READ_FIELD_DUPLICATE")
+    return value
+
+
+def _catalogue(sections):
+    from .authored_structured_design import active_concern_records
+    from .typed_plan_production import _typed_sync_recipient_scope
+    from .source_ui_delivery import _GLOBAL, _MEMBERSHIP, _TYPES, _IDENTIFIER
+    from .structured_state_runtime import validate_custom_team_membership
+    states = {}
+    for row in active_concern_records(sections, "state_model").get("variables", ()):
+        name = row.get("name")
+        if not isinstance(name, str) or not _IDENTIFIER.fullmatch(name):
+            continue
+        if name in states:
+            raise ValueError("SOURCE_CROSS_SIDE_STATE_OWNER_AMBIGUOUS: " + name)
+        states[name] = row
+    validate_custom_team_membership(states.values())
+    public = {str(row["state"]).strip() for row in active_concern_records(
+        sections, "authority_and_network").get("synchronization", ())
+        if _typed_sync_recipient_scope(row, states) == "all"}
+    return {name: row for name, row in sorted(states.items())
+            if row.get("type") in _TYPES and
+            (row.get("owner") == "player" or row.get("owner") in _MEMBERSHIP
+             or row.get("owner") in _GLOBAL and name in public)}
+
+
+def author_cross_side_read_bindings(router, plan, partitions, *, budget=None):
+    from .source_platform_member_units import _atomic_source_spans
+    from .source_platform_partitions import asset_records, validate_partition
+    from .fixed_template_generation import generate_fixed_template_value
+    if not any("COMMON_CLIENT" in p["routes"] for p in partitions.values()):
+        return partitions
+    catalogue = _catalogue(plan.structured_sections)
+    can_author = callable(getattr(router, "generate_text", None)) or callable(
+        getattr(router, "generate_tool_decision", None))
+    assets = asset_records(plan)
+    features = {row["requirement_id"]: row for row in plan.request_scope.get("requirements", ())}
+    result = deepcopy(partitions)
+    catalogue_hash = _digest(catalogue)
+    for ref, partition in result.items():
+        record = assets[ref]
+        validate_partition(record, partition)
+        indices = [i for i, route in enumerate(partition["routes"]) if route == "COMMON_CLIENT"]
+        if not indices:
+            continue
+        saved = partition.get("read_bindings")
+        if saved is not None and saved["catalogue_sha256"] == catalogue_hash:
+            if all(field["name"] in catalogue and field["sha256"] == _digest(catalogue[field["name"]])
+                   for atom in saved["atoms"].values() for field in atom["fields"]):
+                continue
+        if not can_author:
+            partition.pop("read_bindings", None)
+            continue
+        spans = _atomic_source_spans(record)
+        feature = features[record["source_requirement_id"]]
+        atoms = {}
+        for index in indices:
+            start, end = spans[index]
+            quote = str(record.get("purpose") or "")[start:end]
+            task = {"record_ref": ref, "original_record": record, "exact_clause": quote,
+                    "requirement": feature.get("statement"),
+                    "original_source_span": feature.get("source_span"),
+                    "available_state_fields": list(catalogue.values())}
+            def ask(properties, data, instruction):
+                schema = {"type": "object", "properties": properties,
+                          "required": list(properties), "additionalProperties": False}
+                if budget is not None:
+                    budget.consume("source_platform.cross_side_read")
+                answer = generate_fixed_template_value(router, "planner", (
+                    {"role": "system", "content": instruction},
+                    {"role": "user", "content": json.dumps({**task, **data},
+                        ensure_ascii=False, separators=(",", ":"))},
+                ), response_schema=schema, enable_tools=False)
+                if (not isinstance(answer, Mapping) or set(answer) != set(properties)
+                        or any(answer[k] not in field["enum"] for k, field in properties.items())):
+                    raise ValueError("SOURCE_CROSS_SIDE_READ_DECISION_INVALID: " + ref)
+                return answer
+            modes = ["operation", "unresolved"]
+            if catalogue:
+                modes.insert(0, "snapshot")
+            mode = ask({"mode": {"type": "string", "enum": modes}}, {},
+                "Classify the exact cross-side clause: snapshot = client reads declared state; "
+                "operation = action/connection without such a read; unresolved = required value "
+                "has no declared producer. Never invent state, recipients or permissions.")["mode"]
+            selected = []
+            if mode == "snapshot":
+                remaining = list(catalogue)
+                while remaining:
+                    picked = ask({"field": {"type": "string", "enum": [*remaining, "__done__"]}},
+                        {"already_selected": selected},
+                        "Choose one additional exact declared state field actually needed by "
+                        "the original client clause, or __done__. Do not select unrelated values.")["field"]
+                    if picked == "__done__":
+                        break
+                    selected.append(picked)
+                    remaining.remove(picked)
+                if not selected:
+                    mode = "unresolved"
+            atoms[str(index)] = {"source_sha256": _digest(quote), "mode": mode,
+                                 "fields": [{"name": name, "sha256": _digest(catalogue[name])}
+                                            for name in selected]}
+        partition["read_bindings"] = {"catalogue_sha256": catalogue_hash, "atoms": atoms}
+        validate_partition(record, partition)
+    return result
+
+
+def cross_side_ui_routes(sections, partitions, recipient_bindings, existing):
+    """Compile real state accessors to existing per-recipient snapshot transport."""
+    if not any("read_bindings" in p for p in partitions.values()):
+        return {}
+    from .authored_structured_design import active_concern_records
+    from .source_platform_partitions import validate_partition
+    from .source_ui_delivery import _ui_candidates, _validated_bindings
+    from .source_platform_member_units import structured_source_sync
+    catalogue = _catalogue(sections)
+    catalogue_hash = _digest(catalogue)
+    assets = active_concern_records(sections, "resources_and_ui").get("assets", ())
+    candidates = _ui_candidates(sections, partitions)
+    sync_rows = active_concern_records(sections, "authority_and_network").get("synchronization", ())
+    named = {}
+    for i, row in enumerate(sync_rows):
+        ref = f"authority_and_network.synchronization[{i}]"
+        if ref not in recipient_bindings:
+            continue
+        work = structured_source_sync(row, ref)
+        assigned = _validated_bindings(row, work["recipients"], candidates, recipient_bindings[ref])
+        for name, binding in assigned.items():
+            if isinstance(binding, Mapping):
+                named.setdefault(binding["presentation_ref"], set()).add(name)
+    covered = {(r["presentation_ref"], r["recipient"], name)
+               for route in existing.values() for r in route["recipients"] for name in route["fields"]}
+    result = {}
+    for i, record in enumerate(assets):
+        ref = f"resources_and_ui.assets[{i}]"
+        partition = partitions.get(ref)
+        if partition is None or "read_bindings" not in partition:
+            continue
+        validate_partition(record, partition)
+        binding = partition["read_bindings"]
+        if binding["catalogue_sha256"] != catalogue_hash:
+            raise ValueError("SOURCE_CROSS_SIDE_STATE_CATALOGUE_DRIFT: " + ref)
+        recipients = sorted(named.get(ref) or {ref})
+        for atom, plan in sorted(binding["atoms"].items(), key=lambda item: int(item[0])):
+            if plan["mode"] != "snapshot":
+                continue
+            fields = {}
+            for f in plan["fields"]:
+                name = f["name"]
+                row = catalogue.get(name)
+                if row is None or f["sha256"] != _digest(row):
+                    raise ValueError("SOURCE_CROSS_SIDE_STATE_FIELD_DRIFT: " + name)
+                fields[name] = {"type": row["type"], "scope": row["owner"]}
+            for recipient in recipients:
+                missing = {name: value for name, value in fields.items()
+                           if (ref, recipient, name) not in covered}
+                if not missing:
+                    continue
+                route_id = _digest({"source": ref, "atomic_index": atom,
+                    "record": record, "read_binding": plan, "recipient": recipient,
+                    "fields": missing})
+                class_name = "MmmUiRecipient" + _digest({"recipient": recipient,
+                    "presentation_ref": ref})[:24]
+                getters = {name: "readUi_" + _digest({"route": route_id,
+                    "recipient": recipient, "state": name})[:24] for name in missing}
+                key = "cross_side:" + ref + "#part" + atom + ":" + route_id[:24]
+                result[key] = {"record_ref": ref, "record_sha256": _digest(record),
+                    "route_id": route_id, "requirement_id": record.get("source_requirement_id"),
+                    "fields": missing, "trigger_state": "", "trigger": "change",
+                    "recipients": [{"recipient": recipient, "class_name": class_name,
+                        "presentation_ref": ref, "presentation_sha256": _digest(record),
+                        "getters": getters}], "common_recipients": [],
+                    "source_cross_side_atom": {"index": int(atom),
+                        "source_sha256": plan["source_sha256"]}}
+                covered.update((ref, recipient, name) for name in missing)
+    return result

@@ -297,6 +297,9 @@ def ui_delivery_contracts(sections, *, minecraft_version, recipient_bindings=Non
                            field.get("runtime_provider") for field in fields.values()) else {}),
                        "common_recipients": [name for name in work["recipients"]
                             if name not in {r["recipient"] for r in recipients}]}
+    from .source_cross_side_reads import cross_side_ui_routes
+    result.update(cross_side_ui_routes(
+        sections, asset_partitions or {}, recipient_bindings, result))
     return result
 
 

@@ -25,13 +25,17 @@ def record_digest(record):
 def validate_partition(record, partition):
     from .source_platform_member_units import _atomic_source_spans
     if (not isinstance(partition, Mapping)
-            or set(partition) != {"record_sha256", "routes"}
+            or not {"record_sha256", "routes"} <= set(partition)
+            or set(partition) - {"record_sha256", "routes", "read_bindings"}
             or partition["record_sha256"] != record_digest(record)
             or not isinstance(partition["routes"], list)
             or len(partition["routes"]) != len(_atomic_source_spans(record))
             or any(not isinstance(route, str) or route not in _ROUTES
                    for route in partition["routes"])):
         raise ValueError("SOURCE_PLATFORM_PARTITION_INVALID")
+    if "read_bindings" in partition:
+        from .source_cross_side_reads import validate_read_bindings
+        validate_read_bindings(record, partition)
     if "source_value" in record and partition["routes"] != ["COMMON"]:
         raise ValueError("SOURCE_PLATFORM_IMMUTABLE_DATA_SIDE_INVALID")
     return partition

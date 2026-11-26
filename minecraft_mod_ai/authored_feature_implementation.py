@@ -267,6 +267,13 @@ def compile_request_feature_jobs(
         if residual:
             bindings["source_ui_delivery_routes_json"] = json.dumps(
                 residual, ensure_ascii=False, separators=(",", ":"))
+        common_refs = {row.record_ref for row in common_records}
+        cross_side = {key: route for key, route in routes.items()
+                      if route.get("source_cross_side_atom") is not None
+                      and route["record_ref"] in common_refs}
+        if cross_side:
+            bindings["source_cross_side_delivery_json"] = json.dumps(
+                cross_side, ensure_ascii=False, separators=(",", ":"))
         behavior_rows = [
             admitted_behaviors[row["behavior_id"]]
             for row in plan.request_scope.get("behavior_requirements", ())

@@ -423,6 +423,9 @@ class CompleteGameDesignPlanner:
         previous_partitions = content_design.get(PARTITION_KEY, prior_content_design.get(PARTITION_KEY, {}))
         partitions = author_asset_partitions(
             self.router, planning_plan, prior=previous_partitions, budget=budget)
+        from .source_cross_side_reads import author_cross_side_read_bindings
+        partitions = author_cross_side_read_bindings(
+            self.router, planning_plan, partitions, budget=budget)
         if partitions:
             content_design[PARTITION_KEY] = partitions
         else:

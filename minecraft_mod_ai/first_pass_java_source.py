@@ -1875,6 +1875,11 @@ def compose_first_pass_java(
                 },
                 "source_platform_producer_owner": owner,
                 "source_authoring_work": producer_atom.get("authoring_work"),
+                "source_cross_side_delivery": [
+                    route for route in json.loads(bindings.get(
+                        "source_cross_side_delivery_json") or "{}").values()
+                    if route["record_ref"] == producer_atom["record_ref"]
+                ],
                 "source_storage_contract": frame.get("host_source_storage"),
                 "host_signature": declaration_header(kind, name, parts),
                 "declared_member_api": signature_index,
