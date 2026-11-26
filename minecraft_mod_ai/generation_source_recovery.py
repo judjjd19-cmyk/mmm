@@ -13,13 +13,16 @@ from pathlib import Path, PurePosixPath
 
 _META = "source_dependency_recovery_v1"
 
-_SOURCE_ATOM_FAILURES = frozenset({
-    "SOURCE_PRODUCER_ABI_UNRESOLVED",
-    "SOURCE_STORAGE_POPULATION_UNRESOLVED",
-    "SOURCE_STORAGE_CONSUMER_UNCONNECTED",
-    "SOURCE_MEMBER_RECOVERY_NO_PROGRESS",
-    "SOURCE_MEMBER_PRODUCER_UNRESOLVED",
-})
+# Each stage has a distinct repair responsibility. A compiler/member failure
+# is not another attempt at the same data-population selection.
+_SOURCE_REPAIR_STAGES = {
+    "SOURCE_PRODUCER_ABI_UNRESOLVED": "abi",
+    "SOURCE_STORAGE_POPULATION_UNRESOLVED": "population",
+    "SOURCE_STORAGE_CONSUMER_UNCONNECTED": "consumer",
+    "SOURCE_MEMBER_RECOVERY_NO_PROGRESS": "member",
+    "SOURCE_MEMBER_PRODUCER_UNRESOLVED": "member",
+}
+_SOURCE_ATOM_FAILURES = frozenset(_SOURCE_REPAIR_STAGES)
 
 
 def source_recovery_for_atom(recovery, atomic_ref):
@@ -29,21 +32,38 @@ def source_recovery_for_atom(recovery, atomic_ref):
     history = recovery.get("atom_failures", [recovery])
     if not isinstance(history, list):
         raise ValueError("SOURCE_RECOVERY_HISTORY_INVALID")
-    for row in reversed(history):
-        if (isinstance(row, dict) and row.get("atomic_ref") == atomic_ref
-                and row.get("code") in _SOURCE_ATOM_FAILURES):
-            return {"reason": "approved_source_recovery", "code": row["code"],
-                    "atomic_ref": atomic_ref,
-                    **({"diagnostic": row["diagnostic"]}
-                       if isinstance(row.get("diagnostic"), str) and row["diagnostic"] else {})}
-    return None
+    applicable = []
+    for row in history:
+        if not isinstance(row, dict) or row.get("code") not in _SOURCE_ATOM_FAILURES:
+            continue
+        if row.get("atomic_ref") == atomic_ref:
+            item = {"code": row["code"], "atomic_ref": atomic_ref}
+            if row.get("consumer_atomic_ref"):
+                item["consumer_atomic_ref"] = row["consumer_atomic_ref"]
+        elif (row["code"] == "SOURCE_STORAGE_CONSUMER_UNCONNECTED"
+                and row.get("consumer_atomic_ref") == atomic_ref):
+            # The failure is a missing transfer in this consumer, not a
+            # request to regenerate an unrelated producer's data.
+            item = {"code": row["code"], "atomic_ref": atomic_ref,
+                    "producer_atomic_ref": row["atomic_ref"]}
+        else:
+            continue
+        if isinstance(row.get("diagnostic"), str) and row["diagnostic"]:
+            item["diagnostic"] = row["diagnostic"]
+        applicable.append(item)
+    if not applicable:
+        return None
+    return {"reason": "approved_source_recovery", **applicable[-1],
+            **({"previous_failures": applicable[:-1]} if len(applicable) > 1 else {})}
 
 
 class SourceDependencyFailure(ValueError):
-    def __init__(self, code, *, path=None, atomic_ref=None, detail=None):
+    def __init__(self, code, *, path=None, atomic_ref=None, detail=None,
+                 consumer_atomic_ref=None):
         self.code = code
         self.path = path
         self.atomic_ref = atomic_ref
+        self.consumer_atomic_ref = consumer_atomic_ref
         # This is diagnostic data, not authority to select a different job.
         # Bound the diagnostic before persisting it or presenting it to the model.
         self.detail = str(detail)[:2048] if detail is not None else ""
@@ -68,6 +88,8 @@ def failure_record(error):
         return None
     return {"code": failure.code, "path": failure.path,
             "atomic_ref": failure.atomic_ref, "job_id": failure.job_id,
+            **({"consumer_atomic_ref": failure.consumer_atomic_ref}
+               if failure.consumer_atomic_ref else {}),
             **({"diagnostic": failure.detail} if failure.detail else {})}
 
 
@@ -209,6 +231,7 @@ def select_recovery_requests(plan, approved_jobs, failures, project_root):
         if module_nodes.get(consumers[origin][0]) not in allowed:
             continue
         code = failure.get("code")
+        consumer_ref = None
         if code in {"ARTIFACT_REQUIRED_JAVA_SOURCE_NOT_MATERIALIZED",
                     "ARTIFACT_REQUIRED_SOURCE_NOT_MATERIALIZED",
                     "ARTIFACT_APPROVED_PRODUCER_SOURCE_MISSING"}:
@@ -248,9 +271,19 @@ def select_recovery_requests(plan, approved_jobs, failures, project_root):
             units = source_platform_units(
                 (spec.get("bindings") or {}).get("source_platform_records_json", "[]"),
                 side=spec.get("side") or "COMMON")
-            if failure.get("atomic_ref") not in {
-                    unit["source_platform_atomic"]["atomic_ref"] for unit in units}:
+            by_atom = {unit["source_platform_atomic"]["atomic_ref"]: unit
+                       for unit in units}
+            if failure.get("atomic_ref") not in by_atom:
                 continue
+            if code == "SOURCE_STORAGE_CONSUMER_UNCONNECTED":
+                consumer_ref = failure.get("consumer_atomic_ref")
+                if consumer_ref is not None:
+                    source = by_atom[failure["atomic_ref"]]
+                    target = by_atom.get(consumer_ref)
+                    owner = source["source_platform_record"].get("source_requirement_id")
+                    if (target is None or consumer_ref == failure["atomic_ref"] or not owner
+                            or target["source_platform_record"].get("source_requirement_id") != owner):
+                        continue
         else:
             continue
         seed = module_nodes.get(jobs[job_id][0])
@@ -265,6 +298,7 @@ def select_recovery_requests(plan, approved_jobs, failures, project_root):
             "seed_node_id": seed, "failed_node_id": failed_node,
             "source_path": path, "code": code,
             "atomic_ref": failure.get("atomic_ref"),
+            **({"consumer_atomic_ref": consumer_ref} if consumer_ref else {}),
             **({"diagnostic": failure["diagnostic"][:2048]}
                if isinstance(failure.get("diagnostic"), str) and failure["diagnostic"] else {}),
         }
@@ -305,6 +339,8 @@ def load_source_recovery_intents(ledger):
         history = list(previous.get("atom_failures", ()))
         if row.get("code") in _SOURCE_ATOM_FAILURES:
             history.append({"atomic_ref": row["atomic_ref"], "code": row["code"],
+                            **({"consumer_atomic_ref": row["consumer_atomic_ref"]}
+                               if row.get("consumer_atomic_ref") else {}),
                             **({"diagnostic": row["diagnostic"]}
                                if isinstance(row.get("diagnostic"), str) and row["diagnostic"] else {})})
         result[job] = {**row, "atom_failures": history}
@@ -319,12 +355,13 @@ def invalidate_source_recovery(ledger, plan, requests, *, max_attempts=None):
         connection.execute("BEGIN IMMEDIATE")
         attempts = _read_attempts(connection, ledger)
         seen = {row["fingerprint"] for row in attempts}
-        # One replan per exact approved atom, not one per entire feature.
-        # Missing-source restoration remains bounded per producer job. No
-        # repeated attempt for the same atom under a different error code.
+        # At most one structural recovery per approved atom and distinct
+        # backend stage. A changed diagnostic or synonymous member error
+        # cannot buy another attempt at the same failed strategy. Missing
+        # artifact restoration remains bounded once per producer job.
         def scope(row):
-            return (row["job_id"], row.get("atomic_ref")
-                    if row.get("code") in _SOURCE_ATOM_FAILURES else None)
+            stage = _SOURCE_REPAIR_STAGES.get(row.get("code"))
+            return (row["job_id"], row.get("atomic_ref") if stage else None, stage)
         scopes_seen = {scope(row) for row in attempts}
         jobs_in_batch = set()
         novel = []

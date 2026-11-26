@@ -148,8 +148,9 @@ def test_member_recovery_is_bound_to_exact_approved_atom_and_keeps_other_failure
     ledger.begin("producer", worker_id="test")
     ledger.succeed("producer", {"status": "PASS"})
 
-    def request(ref, code):
+    def request(ref, code, consumer=None):
         failure = SourceDependencyFailure(code, atomic_ref=ref,
+                                          consumer_atomic_ref=consumer,
                                           detail="Exact failure for " + ref)
         failure.job_id = "c"
         return select_recovery_requests(plan, [job], {"consumer": failure_record(failure)}, tmp_path)
@@ -168,8 +169,22 @@ def test_member_recovery_is_bound_to_exact_approved_atom_and_keeps_other_failure
     assert source_recovery_for_atom(recovery, b)["diagnostic"] == "Exact failure for " + b
     ledger.begin("consumer", worker_id="test")
     ledger.fail("consumer", "unresolved")
+    assert request(a, "SOURCE_STORAGE_CONSUMER_UNCONNECTED", "invented[0]") == []
+    assert invalidate_source_recovery(
+        ledger, plan, request(a, "SOURCE_STORAGE_CONSUMER_UNCONNECTED", b)) == ("consumer",)
+    recovery = load_source_recovery_intents(ledger)["c"]
+    producer = source_recovery_for_atom(recovery, a)
+    assert producer["code"] == "SOURCE_STORAGE_CONSUMER_UNCONNECTED"
+    assert producer["previous_failures"][0]["code"] == "SOURCE_STORAGE_POPULATION_UNRESOLVED"
+    consumer = source_recovery_for_atom(recovery, b)
+    assert consumer["producer_atomic_ref"] == a
+    assert consumer["previous_failures"][0]["code"] == "SOURCE_MEMBER_RECOVERY_NO_PROGRESS"
+    ledger.begin("consumer", worker_id="test")
+    ledger.fail("consumer", "same stage")
     assert not invalidate_source_recovery(
-        ledger, plan, request(a, "SOURCE_STORAGE_CONSUMER_UNCONNECTED"))
+        ledger, plan, request(a, "SOURCE_STORAGE_CONSUMER_UNCONNECTED", b))
+    assert not invalidate_source_recovery(
+        ledger, plan, request(b, "SOURCE_MEMBER_PRODUCER_UNRESOLVED"))
 
 
 def test_source_diagnostic_is_bounded_and_survives_wrapped_failure():

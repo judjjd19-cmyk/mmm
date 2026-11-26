@@ -974,7 +974,9 @@ def plan_source_producer(router, unit, prerequisites, *, symbols=None, recovery=
             }}
 
         previous = recovery_for(atom)
-        if can_author_population and previous and previous["code"] == "SOURCE_STORAGE_POPULATION_UNRESOLVED":
+        if can_author_population and previous and any(
+                row.get("code") == "SOURCE_STORAGE_POPULATION_UNRESOLVED"
+                for row in [*previous.get("previous_failures", ()), previous]):
             plan = checked_population_work(SourceDependencyFailure(
                 "SOURCE_STORAGE_POPULATION_UNRESOLVED", atomic_ref=atom["atomic_ref"]))
         else:
@@ -1734,6 +1736,7 @@ def verify_connected_storage_consumers(raw, root, storage_outputs, source_consum
             from .generation_source_recovery import SourceDependencyFailure
             raise SourceDependencyFailure(
                 "SOURCE_STORAGE_CONSUMER_UNCONNECTED", atomic_ref=plan["atomic_ref"],
+                consumer_atomic_ref=output.get("consumer_atomic_ref"),
                 detail="Expected lifecycle-ordered consumer "
                 + str(output.get("consumer_atomic_ref") or "(same requirement)")
                 + " to carry " + owner + "." + plan["reader"]
