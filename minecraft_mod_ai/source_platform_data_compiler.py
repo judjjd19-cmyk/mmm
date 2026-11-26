@@ -119,6 +119,7 @@ def _collect_source_data_pages(
     partial page. No stringified JSON can cross this boundary.
     """
     from .fixed_template_generation import _validate_native_arguments
+    from .structured_output import StructuredOutputValidationError
     from .model_output_atomicity_contract import (
         effective_model_transport_schema, structured_output_token_ceiling,
     )
@@ -217,11 +218,20 @@ def _collect_source_data_pages(
             if correction:
                 name += "_repair_" + str(correction)
             name += "_page_" + str(page_idx)
-            page = delegate.generate_structured_data(
-                "coder", request_messages, data_name=name,
-                parameters=schema,
-            )
-            page = _validate_native_arguments(page, schema)
+            # A rejected native response is a failure of this page, not of
+            # the already accepted prefix. Keep the same bounded grammar
+            # and repair using the actual decoder/schema diagnostic.
+            try:
+                page = delegate.generate_structured_data(
+                    "coder", request_messages, data_name=name,
+                    parameters=schema,
+                )
+                page = _validate_native_arguments(page, schema)
+            except (StructuredOutputValidationError, json.JSONDecodeError) as exc:
+                rejected = {"error": "SOURCE_DATA_PAGE_SCHEMA_INVALID",
+                            "diagnostic": str(exc)[:1200],
+                            "requested_page": page_idx}
+                continue
             try:
                 page = _canonical_source_data_page(page)
             except ValueError as exc:

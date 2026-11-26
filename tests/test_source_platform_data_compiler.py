@@ -570,3 +570,25 @@ def test_transaction_budget_allows_valid_continuation_after_repair():
         router, [], "bounded", _source_data_from_nodes)
     assert data == {"value": 1, "next": 2, "last": 3}
     assert len(router.calls) == 4
+
+
+def test_native_schema_failure_repairs_only_unaccepted_continuation():
+    class Pages:
+        def __init__(self):
+            self.names = []
+        def generate_structured_data(self, *args, **kwargs):
+            self.names.append(kwargs["data_name"])
+            if len(self.names) == 1:
+                return {"root_kind": "map", "root_text": "", "has_more": True,
+                        "nodes": [{"path": "/first", "kind": "string", "text": "saved"}]}
+            if len(self.names) == 2:
+                return {"root_kind": "not_a_type", "root_text": "", "has_more": False, "nodes": []}
+            context = json.loads(args[1][-1]["content"])
+            assert context["accepted_node_paths"] == ["/first"]
+            assert context["rejected_page"]["error"] == "SOURCE_DATA_PAGE_SCHEMA_INVALID"
+            return {"root_kind": "map", "root_text": "", "has_more": False,
+                    "nodes": [{"path": "/second", "kind": "string", "text": "new"}]}
+    model = Pages()
+    result = _collect_source_data_pages(model, [], "native", transaction_retry_budget=[1])
+    assert _source_data_from_nodes(result) == {"first": "saved", "second": "new"}
+    assert model.names == ["native_page_0", "native_page_1", "native_repair_1_page_1"]
