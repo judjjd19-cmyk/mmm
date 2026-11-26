@@ -487,6 +487,7 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                         ], source_context=source_context,
                         construction_context={
                             **context, "host_state_access": state_access,
+                            "host_typed_operation_members": True,
                             "host_verified_prerequisite_api": prompt["materialized_prerequisite_api"],
                             "host_state_work_order_scope": prompt["host_state_work_order_scope"],
                             "runtime_mutation_receipts": mutation_receipts,

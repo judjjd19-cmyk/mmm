@@ -323,7 +323,8 @@ class JavaOperations:
             access = row["access"]
             declaring = row.get('declaring_owner') or row['owner']
             same_package = owner_package(self.symbols, declaring) == owner_package(self.symbols, current)
-            if access & 2 and row["owner"] != current:
+            from .construction_type_contracts import same_host_nest
+            if access & 2 and row["owner"] != current and not same_host_nest(self.symbols, row["owner"], current):
                 raise ValueError("CONSTRUCTION_SYMBOL_ACCESS")
             if not access & 7 and not same_package:
                 raise ValueError("CONSTRUCTION_SYMBOL_ACCESS")

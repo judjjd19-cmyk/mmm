@@ -30,7 +30,7 @@ def _flatten(template):
     return "".join(parts)
 
 
-def render_task_member(task, nodes, symbols):
+def render_task_member(task, nodes, symbols, *, body_only=False, host_source=False):
     graph = JavaOperations(task, nodes, symbols)
     expressions, statements, raw_calls = {}, {}, {}
 
@@ -65,22 +65,29 @@ def render_task_member(task, nodes, symbols):
                 else:
                     receiver = ("new ", qualified_name(row["owner"]))
             elif row.get("static"):
-                receiver = qualified_name(row["owner"])
+                receiver = qualified_name(row.get("host_render_owner", row["owner"]) if host_source else row["owner"])
             else:
                 value = values.pop(0)
                 # Resolve against the inspected owner, retaining subclass types where protected
                 # access requires them. Formal argument casts fix overload selection.
                 protected = row.get("access", 0) & 4 and owner_package(symbols, row.get('declaring_owner') or row['owner']) != owner_package(symbols, graph.declaration['owner'])
-                receiver = ("(", value, ")") if protected else ("((", row["owner"], ") ", value, ")")
+                receiver = value if host_source else (("(", value, ")") if protected else ("((", row["owner"], ") ", value, ")"))
             if op == "field":
                 return (receiver, ".", identifier(row["name"]))
-            args = [("((", type_, ") ", value, ")") for type_, value in zip(parameter_types(row), values, strict=True)]
+            formal = parameter_types(row)
+            generic = row.get("generic_parameters", ())
+            args = [value if host_source and (
+                        (index < len(generic) and generic[index] != type_)
+                        or graph.types[refs[index + (0 if op == "new" or row.get("static") else 1)
+                                               + int(op == "new" and bool(row.get("enclosing_instance_type")))] == type_)
+                    else ("((", type_, ") ", value, ")")
+                    for index, (type_, value) in enumerate(zip(formal, values, strict=True))]
             call = (receiver, "" if op == "new" else "." + identifier(row["name"]), "(", _join(", ", args), ")")
             if op == "new":
                 return call
             raw_calls[key] = call
             # Keep the descriptor's erased result type despite generic source inference.
-            return call if row["return_type"] == "void" else ("((", row["return_type"], ") ", call, ")")
+            return call if row["return_type"] == "void" or host_source else ("((", row["return_type"], ") ", call, ")")
         if op == "binary":
             return ("(", values[0], " " + attrs["operator"] + " ", values[1], ")")
         if op == "unary":
@@ -170,6 +177,13 @@ def render_task_member(task, nodes, symbols):
         if op in STATEMENTS:
             statements[key] = build_stmt(key)
     row = graph.declaration
+    if body_only:
+        # The current Java declaration may have generic types, annotations,
+        # or host-owned synthetic inputs which are not formal Java parameters.
+        # Keep its original frame; the IR owns only the initializer/body.
+        if row["kind"] == "FIELD":
+            return _flatten(expr(graph.roots[0]))
+        return _flatten(_join("\n", (stmt(root) for root in graph.body_roots)))
     visibility = row.get("visibility", "public")
     if visibility not in {"public", "protected", "private", ""}:
         raise ValueError("CONSTRUCTION_VISIBILITY")

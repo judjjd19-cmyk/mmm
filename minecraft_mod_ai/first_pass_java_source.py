@@ -1571,6 +1571,30 @@ def compose_first_pass_java(
 
     finished: list[str] = []
     source_data_receipts: list[dict[str, Any]] = list(source_data_plans.values())
+    typed_compiler = None
+
+    def author_member(member_messages, *, frame, owner, action, purpose, require_effect=False):
+        nonlocal typed_compiler
+        if host_mode and (construction_context or {}).get("host_typed_operation_members"):
+            if typed_compiler is None:
+                from .host_typed_member_author import HostTypedMemberCompiler
+                typed_compiler = HostTypedMemberCompiler(
+                    construction_context["symbols"], outer_owner=package_name + "." + class_name,
+                    target_path=task["target_path"],
+                    prerequisites=construction_context.get("host_verified_prerequisite_api", ()),
+                    state_contracts=construction_context.get("host_state_access", ()),
+                    source_pages=construction_context.get("source_pages", {}),
+                    authoring_contract=construction_context.get("authoring_contract", {}))
+            return typed_compiler.author(
+                router, member_messages, data_name=action, frame=frame,
+                owner=owner, purpose=purpose, declarations=signature_index,
+                class_headers=owner_types, require_effect=require_effect)
+        if require_effect:
+            from .host_java_statement_author import author_java_callback_statements
+            return author_java_callback_statements(
+                router, member_messages, data_name=action, frame=frame, require_effect=True)
+        return router.generate_java_source("coder", member_messages, data_name=action, source_frame=frame)
+
     def implement(kind, name, parts, *, owner, action, purpose):
         nonlocal callback_api_index
         if kind in {"class", "record", "enum"}:
@@ -1713,16 +1737,17 @@ def compose_first_pass_java(
                     "value_producers": value_locals,
                     "contract": "Implement the original trigger and transfer the live state to each original recipient. Registration is already host-owned. Use the exact bound read expressions for declared state; missing values must come from materialized source producers, never a fabricated scalar."}
                 from .host_java_statement_author import author_java_callback_statements
-                result = author_java_callback_statements(
-                    router, [*focused, {"role": "user", "content": json.dumps(
+                result = author_member(
+                    [*focused, {"role": "user", "content": json.dumps(
                         current, ensure_ascii=False, default=str)}],
-                    data_name=action, frame=frame, require_effect=True)
+                    action=action, frame=frame, owner=owner,
+                    purpose=sync_plan["atom"]["responsibility"], require_effect=True)
             else:
                 body_messages = scoped_java_member_messages(
                     [*focused, {"role": "user", "content": json.dumps(current, ensure_ascii=False, default=str)}],
                     frame)
-                result = router.generate_java_source("coder", body_messages,
-                                                      data_name=action, source_frame=frame)
+                result = author_member(body_messages, action=action, frame=frame,
+                                       owner=owner, purpose=purpose)
             parts["source"] = validate_generated_java_source(
                 result, frame, frame["prefix"], frame["suffix"])
             return
@@ -1875,9 +1900,9 @@ def compose_first_pass_java(
                 {"role": "user", "content": json.dumps(
                     current, ensure_ascii=False, default=str)},
             ]
-            parts["source"] = author_java_callback_statements(
-                router, prompt, data_name=action, frame=frame,
-                require_effect=True,
+            parts["source"] = author_member(
+                prompt, action=action, frame=frame, owner=owner,
+                purpose=producer_atom["responsibility"], require_effect=True,
             )
             return
         if host_mode and host_unit.get("host_source_runtime_binding"):
@@ -2206,9 +2231,9 @@ def compose_first_pass_java(
             from .host_java_statement_author import author_java_callback_statements
             # One bounded statement at a time, not a whole registry/presentation
             # owner dumped into an arbitrary Java implementation blob.
-            parts["source"] = author_java_callback_statements(
-                router, body_messages, data_name=action, frame=frame,
-                require_effect=True,
+            parts["source"] = author_member(
+                body_messages, action=action, frame=frame, owner=owner,
+                purpose=purpose, require_effect=True,
             )
         elif host_mode and unit_event and owned_behavior_id and kind == "method":
             # The small coder chooses semantic operations and expression
@@ -2224,7 +2249,8 @@ def compose_first_pass_java(
             )
             if selected_host_unit.get("host_condition_behavior") and frame.get("host_clock_time_binding"):
                 bound_cycle_time_by_behavior[owned_behavior_id] = frame["host_clock_time_binding"]
-        elif host_mode and not direct_feature and kind == "field":
+        elif host_mode and not direct_feature and kind == "field" and not (
+                construction_context or {}).get("host_typed_operation_members"):
             # Host-planned fields use a typed single-value compiler. Direct
             # feature authoring instead has its own grammar-bound Java member
             # compiler: it supports complete Java initializers (including
@@ -2241,8 +2267,9 @@ def compose_first_pass_java(
                 ],
             )
         else:
-            parts["source"] = router.generate_java_source("coder", java_body_messages(body_messages, frame),
-                data_name=action, source_frame=frame)
+            parts["source"] = author_member(
+                java_body_messages(body_messages, frame), action=action,
+                frame=frame, owner=owner, purpose=purpose)
     for index, (unit, parts) in enumerate(declarations, 1):
         kind, member_name = unit["kind"], unit["name"]
         implement(kind, member_name, parts, owner=class_name,
@@ -2322,8 +2349,9 @@ def compose_first_pass_java(
                 "    this." + name + "();\n" for name in calls
             ).rstrip("\n") + frame["suffix"]
         else:
-            lifecycle["source"] = router.generate_java_source("coder", lifecycle_messages,
-                data_name="submit_java_entrypoint_source", source_frame=frame)
+            lifecycle["source"] = author_member(
+                lifecycle_messages, action="submit_java_entrypoint_source", frame=frame,
+                owner=class_name, purpose=task["requirement"])
         finished.append(render_declaration("method", entrypoint_method, lifecycle, owner=class_name))
 
     source = (

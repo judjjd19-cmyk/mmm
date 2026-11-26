@@ -34,6 +34,15 @@ def _source_set_owner_accessible(owner: str, target_path: str, row=None) -> bool
     ))
 
 
+def same_host_nest(symbols, left, right):
+    # Only the host's parsed current compilation unit can grant nestmate
+    # visibility; ordinary indexed or prerequisite classes cannot opt in.
+    a, b = symbols.get(left, {}), symbols.get(right, {})
+    return (a.get("provenance") == b.get("provenance") == "host_declaration_abi"
+            and bool(a.get("host_nest_host"))
+            and a.get("host_nest_host") == b.get("host_nest_host"))
+
+
 def class_accessible(symbols, owner, current, target_path):
     """Check the inspected leaf and every enclosing type from this caller."""
     seen = set()
@@ -48,7 +57,7 @@ def class_accessible(symbols, owner, current, target_path):
             return False
         access = row.get('access', 1)
         same_package = owner_package(symbols, owner) == owner_package(symbols, current)
-        if access & 2 and owner != current:
+        if access & 2 and owner != current and not same_host_nest(symbols, owner, current):
             return False
         if not access & 7 and not same_package:
             return False

@@ -120,6 +120,8 @@ def author_task_operations(router, task, context):
         # gameplay effect. Prevent old return-only bodies bypassing this gate.
         if task.behavior_id and not _has_observable_effect(nodes, task.owner_symbol):
             raise ValueError('CONSTRUCTION_BEHAVIOR_EFFECT_MISSING: ' + task.task_id)
+        if callable(context.get("completion_validator")):
+            context["completion_validator"](tuple(nodes))
         return tuple(nodes)
     from .construction_feedback import graph_digest, replace_node, rejection, admission
     validator = JavaOperations(task, (), symbols, partial=True)
@@ -372,7 +374,11 @@ def author_task_operations(router, task, context):
         'before complete. Finish only after all effects and return paths are represented. '
         'Only the supported typed operations can be authored; the host validates operation/type/access '
         'and complete behavior contracts before rendering. No raw Java or placeholder success. ' + STATE_INSTRUCTION)
+    steps = 0
     while True:
+        steps += 1
+        if context.get("operation_step_budget") is not None and steps > context["operation_step_budget"]:
+            raise ValueError("CONSTRUCTION_TYPED_OPERATION_STEP_BUDGET")
         observation = state.validation_observation or {}
         if observation and observation['graph_sha256'] != graph_digest(nodes):
             raise ValueError('CONSTRUCTION_OBSERVATION_GRAPH_MISMATCH')
@@ -497,6 +503,8 @@ def author_task_operations(router, task, context):
         if action == 'complete':
             try:
                 validator.validate(nodes, partial=False)
+                if callable(context.get("completion_validator")):
+                    context["completion_validator"](tuple(nodes))
             except ValueError as error:
                 reject_candidate(error, phase='complete')
                 continue

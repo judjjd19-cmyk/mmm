@@ -550,7 +550,8 @@ class ConstructionEvidenceIndex:
             return False
         access = row.get('access')
         if access is not None:
-            if access & 2 and row['owner'] != self.owner:
+            from .construction_type_contracts import same_host_nest
+            if access & 2 and row['owner'] != self.owner and not same_host_nest(self.symbols, row['owner'], self.owner):
                 return False
             if not access & 7 and not same_package:
                 return False
