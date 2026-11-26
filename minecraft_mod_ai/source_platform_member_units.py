@@ -535,6 +535,7 @@ def verify_source_platform_source(source, spec, *, runtime_bindings=None, runtim
                 "requirement_id": unit["source_platform_record"].get("source_requirement_id"),
             })
             if storage is not None:
+                source_consumers[-1]["storage_plan"] = storage
                 storage_ref = storage["atomic_ref"]
                 observed_storage.add(storage_ref)
                 if storage_plans is not None:
@@ -574,7 +575,12 @@ def verify_source_platform_source(source, spec, *, runtime_bindings=None, runtim
             source_consumers[-1]["method"] = callback_method
             source_consumers[-1]["deferred_transfer"] = True
             observed_sync.add(reference)
-        if producer_owner is not None:
+        if storage is not None:
+            # Exact storage writes were independently checked above.
+            # Their effect is proven only by the connected downstream DAG
+            # below, including a scalar assignment to a private owned slot.
+            has_effect = True
+        elif producer_owner is not None:
             from .source_owned_producers import verify_source_owner_effect
             has_effect = verify_source_owner_effect(raw, nested[0], producers[0])
         else:

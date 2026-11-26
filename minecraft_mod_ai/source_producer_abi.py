@@ -690,14 +690,26 @@ def plan_source_dependency_graph(router, atoms, prerequisites, *, symbols=None, 
             # data edge. Give the original obligation to the checked source
             # author without allocating a detached storage object.
             planned[ref] = author_work(atom, "missing_source_implementation")
-    # An output needs an actual planned endpoint. A same-owner collection
-    # cannot consume itself or authorize an invented native operation.
+    # An output may feed another checked producer, not only the final
+    # effect. Every admitted edge is same-requirement and cannot introduce
+    # a cycle. The final DAG still has to reach an actual effect.
+    def would_cycle(source, target):
+        visited = {source}
+        while target is not None:
+            if target in visited:
+                return True
+            visited.add(target)
+            target = planned[target].get("consumer_atomic_ref")
+        return False
+
     for pos, atom in enumerate(atoms):
         route = planned[atom["atomic_ref"]]
         if route["mode"] in _EFFECT_MODES:
             continue
         candidates = [row for row in same_owner_candidates(pos)
-                      if planned[row["atomic_ref"]]["mode"] in _EFFECT_MODES]
+                      if (planned[row["atomic_ref"]]["mode"] in _EFFECT_MODES
+                          or (can_author and planned[row["atomic_ref"]]["mode"] in _MODES
+                              and not would_cycle(atom["atomic_ref"], row["atomic_ref"]))) ]
         if not candidates:
             if can_author:
                 # A rejected storage shape is not evidence of a required
@@ -723,9 +735,10 @@ def plan_source_dependency_graph(router, atoms, prerequisites, *, symbols=None, 
             "collection_kind": route["mode"], "candidate_effect_consumers": consumers,
             "previous_work_role": role_votes.get(atom["atomic_ref"]),
             "consumer_contract": (
-                "Select only an effect that actually consumes this original obligation's "
-                "owned output. A new authored effect is an unimplemented work order, "
-                "not an existing callable. Use -1 if no offered edge is semantically valid."
+                "Select only an operation that actually consumes this original obligation's "
+                "owned output. Another typed producer may transform it into its own output "
+                "before an eventual effect. An authored operation is an unimplemented work "
+                "order, not an existing callable. Use -1 if no offered edge is semantically valid."
             ),
         })["consumer_index"]
         if chosen == -1:
@@ -771,7 +784,7 @@ def source_dependency_order(atoms, graph):
         if (mode not in _STORAGE and mode not in _NESTED and mode not in {"source_required", "scalar"}
                 or target not in by_ref or target == ref or not requirement
                 or by_ref[target]["record"].get("source_requirement_id") != requirement
-                or graph[target].get("mode") not in _EFFECT_MODES):
+                or graph[target].get("mode") not in _MODES):
             raise ValueError("SOURCE_PRODUCER_CONSUMER_ROUTE_INVALID")
         dependencies[target].add(ref)
     consumers = {ref: [] for ref in refs}
@@ -928,13 +941,18 @@ def plan_source_producer(router, unit, prerequisites, *, symbols=None, recovery=
                           "available_types": list(enumerate(types)),
                           **catalogue,
                       })["mode"]
-        needs_typed_population = False
+        # A registered constant population cannot discharge an incoming
+        # producer dependency. Preserve the exact incoming ABI and require
+        # a checked transformation body, not unrelated catalogue entries.
+        incoming = [p for _, p in [*prior_outputs, *((unit["name"], p) for p in plans)]
+                    if p.get("consumer_atomic_ref") == atom["atomic_ref"]]
+        needs_typed_population = bool(incoming)
         if mode == "source_required":
             target = route.get("consumer_atomic_ref") if route is not None else None
             if route is not None and (
                     target not in by_ref or by_ref[target] <= by_ref[atom["atomic_ref"]]
                     or not same_requirement(atom, atom_by_ref[target])
-                    or dependency_graph.get(target, {}).get("mode") not in _EFFECT_MODES):
+                    or dependency_graph.get(target, {}).get("mode") not in _MODES):
                 raise ValueError("SOURCE_PRODUCER_CONSUMER_ROUTE_INVALID")
             previous = recovery_for(atom)
             prior_codes = {row["code"] for row in (
@@ -942,7 +960,7 @@ def plan_source_producer(router, unit, prerequisites, *, symbols=None, recovery=
             # After a registered-source failure use a different backend,
             # not another selection of registered values which do not exist.
             recovered = None
-            if not (can_author and target and prior_codes & {
+            if not incoming and not (can_author and target and prior_codes & {
                     "SOURCE_PRODUCER_ABI_UNRESOLVED", "SOURCE_STORAGE_POPULATION_UNRESOLVED"}):
                 try:
                     recovered = recover_materialized_source(atom, fields, choose,
@@ -999,7 +1017,7 @@ def plan_source_producer(router, unit, prerequisites, *, symbols=None, recovery=
             target = route.get("consumer_atomic_ref")
             if (target not in by_ref or by_ref[target] <= by_ref[atom["atomic_ref"]]
                     or not same_requirement(atom, atom_by_ref[target])
-                    or dependency_graph.get(target, {}).get("mode") not in _EFFECT_MODES):
+                    or dependency_graph.get(target, {}).get("mode") not in _MODES):
                 raise ValueError("SOURCE_PRODUCER_CONSUMER_ROUTE_INVALID")
             plan["consumer_atomic_ref"] = target
         # Storage ABI and the selected consumer are already fixed. A failed
@@ -1463,8 +1481,8 @@ def verify_materialized_storage(raw, nested, atom, producer_node):
 
 def _consumes_source_output(raw, body, *, owner, plan, consumer_owner,
                             reader_arities=(0,), reader_owners=None,
-                            require_transfer_value=False):
-    """Conservative receiver-specific dataflow into reachable effects.
+                            require_transfer_value=False, consumer_storage=None):
+    """Conservative receiver-specific dataflow into reachable effects or exact owned outputs.
 
     A similarly named call elsewhere in a dead branch cannot certify a read
     by a different receiver. Only exact getter/field identities and aliases
@@ -1704,6 +1722,13 @@ def _consumes_source_output(raw, body, *, owner, plan, consumer_owner,
         if expression.type == "assignment_expression":
             left = expression.child_by_field_name("left")
             right = expression.child_by_field_name("right")
+            if consumer_storage is not None:
+                field = consumer_storage["field"]
+                if (consumer_storage["kind"] == "scalar" and left is not None
+                        and _without_space(_text(raw, left)) in {field, consumer_owner + "." + field}):
+                    return depends(right, aliases), True
+                if left is None or left.type != "identifier" or _text(raw, left) not in aliases:
+                    return False, True
             if left is not None and left.type == "identifier":
                 name = _text(raw, left)
                 if name in aliases:
@@ -1718,6 +1743,27 @@ def _consumes_source_output(raw, body, *, owner, plan, consumer_owner,
             receiver = expression.child_by_field_name("object")
             name = expression.child_by_field_name("name")
             args = expression.child_by_field_name("arguments")
+            if consumer_storage is not None:
+                if receiver is None or name is None or args is None:
+                    return False, True
+                field = consumer_storage["field"]
+                targets = {field, consumer_owner + "." + field}
+                kind = consumer_storage["kind"]
+                method = _text(raw, name)
+                allowed = {"list": {"add", "addAll"}, "set": {"add", "addAll"},
+                           "map": {"put", "putAll", "putIfAbsent"},
+                           "map_list": {"put", "putAll", "putIfAbsent"},
+                           "map_set": {"put", "putAll", "putIfAbsent"}}.get(kind, set())
+                if _without_space(_text(raw, receiver)) in targets and method in allowed:
+                    return depends(args, aliases), True
+                if kind in _NESTED and method == "add" and receiver.type == "method_invocation":
+                    nested_owner = receiver.child_by_field_name("object")
+                    nested_name = receiver.child_by_field_name("name")
+                    if (nested_owner is not None and nested_name is not None
+                            and _without_space(_text(raw, nested_owner)) in targets
+                            and _text(raw, nested_name) == "computeIfAbsent"):
+                        return depends(receiver, aliases) or depends(args, aliases), True
+                return False, True
             if (receiver is not None and name is not None and args is not None
                     and external_receiver(receiver, aliases)
                     and ((require_transfer_value and not _text(raw, name).startswith(
@@ -1815,7 +1861,8 @@ def verify_required_source_reads(body, frame):
         if not _consumes_source_output(
                 raw, method.child_by_field_name("body"), owner=reader["owner"],
                 plan={"reader": reader["name"], "field": reader["field"]},
-                consumer_owner=frame["host_source_producer_owner"]):
+                consumer_owner=frame["host_source_producer_owner"],
+                consumer_storage=frame.get("host_source_storage")):
             raise ValueError("SOURCE_STORAGE_CONSUMER_UNCONNECTED: " + reader["atomic_ref"])
 
 
@@ -1831,7 +1878,8 @@ def verify_connected_storage_consumers(raw, root, storage_outputs, source_consum
             and _consumes_source_output(
                 raw, consumer["method"].child_by_field_name("body"),
                 owner=owner, plan=plan, consumer_owner=consumer["owner"],
-                require_transfer_value=bool(consumer.get("deferred_transfer")))
+                require_transfer_value=bool(consumer.get("deferred_transfer")),
+                consumer_storage=consumer.get("storage_plan"))
             for consumer in source_consumers
         ):
             from .generation_source_recovery import SourceDependencyFailure

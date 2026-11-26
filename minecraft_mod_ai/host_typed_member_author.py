@@ -288,7 +288,7 @@ class HostTypedMemberCompiler:
         key = current_owner + "#" + current_row["name"] + "(" + ",".join(parameter_types(current_row)) + ")"
         prelude = ""
         extra = []
-        if frame.get("host_required_source_readers") and not frame.get("host_source_sync_callback") and not frame.get("host_source_storage"):
+        if frame.get("host_required_source_readers") and not frame.get("host_source_sync_callback"):
             bindings = source_input_bindings(frame["host_required_source_readers"])
             if frame.get("host_source_input_bindings", bindings) != bindings:
                 raise ValueError("CONSTRUCTION_TYPED_SOURCE_INPUT_DRIFT")
@@ -408,7 +408,7 @@ class HostTypedMemberCompiler:
 
         from .source_consumer_inputs import source_input_bindings
         frame = dict(frame)
-        if frame.get("host_required_source_readers") and not frame.get("host_source_sync_callback") and not frame.get("host_source_storage"):
+        if frame.get("host_required_source_readers") and not frame.get("host_source_sync_callback"):
             frame["host_source_input_bindings"] = source_input_bindings(frame["host_required_source_readers"])
         original_messages = list(messages)
         messages = list(scoped_java_member_messages(original_messages, frame))

@@ -1380,3 +1380,40 @@ def test_immutable_scalar_output_requires_a_real_single_writer():
     assert verify_materialized_storage(raw, nested, ATOM, producer) == plan
     with pytest.raises(ValueError, match="SCALAR_TYPE_UNSUPPORTED"):
         compile_storage(ATOM, "scalar", ("example.Mutable",), [0])
+
+
+def test_source_graph_allows_typed_intermediate_producer_but_rejects_cycles():
+    from minecraft_mod_ai.source_producer_abi import source_dependency_order
+    atoms = [{"atomic_ref": name, "record": {"source_requirement_id": "r"}}
+             for name in ("publish", "intermediate", "source")]
+    graph = {"publish": {"mode": "authored_operation"},
+             "source": {"mode": "list", "consumer_atomic_ref": "intermediate"},
+             "intermediate": {"mode": "scalar", "consumer_atomic_ref": "publish"}}
+    assert [row["atomic_ref"] for row in source_dependency_order(atoms, graph)] == [
+        "source", "intermediate", "publish"]
+    with pytest.raises(ValueError, match="SOURCE_PRODUCER_DEPENDENCY_CYCLE"):
+        source_dependency_order(atoms, {**graph, "intermediate": {
+            "mode": "scalar", "consumer_atomic_ref": "source"}})
+
+
+@pytest.mark.parametrize("kind,indices,mutation", [
+    ("scalar", [2], "SLOT = value.size();"),
+    ("list", [2], "SLOT.add(value.size());"),
+    ("map", [0, 2], 'SLOT.put("key", value.size());'),
+    ("map_list", [0, 2], 'SLOT.computeIfAbsent("key", k -> new java.util.ArrayList<>()).add(value.size());'),
+])
+def test_intermediate_producer_must_transfer_actual_upstream_value_into_own_output(kind, indices, mutation):
+    from minecraft_mod_ai.java_region_parser import _parse
+    from minecraft_mod_ai.source_producer_abi import _consumes_source_output
+    first = compile_storage(ATOM, "list", storage_types([]), [2])
+    other = {"method": "produceSourcePartabcdef0123456789abcd", "atomic_ref": "records[1]"}
+    second = compile_storage(other, kind, storage_types([]), indices)
+    def connected(body):
+        raw, root = _parse("class Consumer { void run() { final var value = Producer."
+            + first["reader"] + "(); " + body.replace("SLOT", second["field"]) + "} }")
+        method = root.named_children[0].child_by_field_name("body").named_children[0]
+        return _consumes_source_output(raw, method.child_by_field_name("body"),
+            owner="Producer", plan=first, consumer_owner="Consumer", consumer_storage=second)
+    assert connected(mutation)
+    assert not connected("External.publish(value);")
+    assert not connected(mutation.replace("value.size()", "7"))

@@ -1819,13 +1819,15 @@ def compose_first_pass_java(
                 if reader.get("consumer_atomic_ref") == producer_atom["atomic_ref"]
             ]
             if (frame["host_required_source_readers"]
-                    and not frame.get("host_source_sync_callback")
-                    and not parts.get("host_storage_write")):
+                    and not frame.get("host_source_sync_callback")):
                 from .source_consumer_inputs import source_input_bindings
                 frame["host_source_input_bindings"] = source_input_bindings(
                     frame["host_required_source_readers"])
             if parts.get("host_storage_write"):
                 frame["host_source_storage"] = parts["host_storage_write"]
+                if frame["host_required_source_readers"] and any(
+                        parts["host_storage_write"].get(key) for key in ("mixed_writes", "registered_writes")):
+                    raise ValueError("SOURCE_STORAGE_INCOMING_DEPENDENCY_NOT_COMPILED")
                 if parts["host_storage_write"].get("mixed_writes"):
                     from .source_producer_values import compile_mixed_population
                     from .source_producer_abi import registered_population_candidates, verify_storage_write
