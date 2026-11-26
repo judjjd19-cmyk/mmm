@@ -131,7 +131,10 @@ def change_registration(owner, plan):
     field = observer_field(plan)["name"]
     expr = member["expression"]
     # All readers and callback arguments come from the same actual owner.
-    body = ("final var __mmmObserved = " + expr + "; "
+    guards = " ".join(member.get("guard", ()))
+    if adapter:
+        guards = guards.replace("return;", "continue;")
+    body = (guards + " " + "final var __mmmObserved = " + expr + "; "
             + "if (!" + field + ".containsKey(" + arg + ")) { "
             + field + ".put(" + arg + ", __mmmObserved); "
             + "} else if (!java.util.Objects.equals(" + field + ".get(" + arg + "), __mmmObserved)) { "

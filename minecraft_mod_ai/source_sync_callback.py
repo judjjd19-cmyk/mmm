@@ -17,6 +17,37 @@ def sync_callback_name(atom):
         str(atom["atomic_ref"]).encode("utf-8")).hexdigest()[:20]
 
 
+def _scoped_sync_read(name, member, scope, identity, *, membership=None):
+    """Sample an actual receiver and owner identity before any state transfer.
+
+    Scoped state must never be read through a null owner or a fabricated key.
+    A custom team uses the canonical player membership, not a caller-supplied
+    custom-team identifier.
+    """
+    receiver, getter = identity
+    suffix = hashlib.sha256(name.encode("utf-8")).hexdigest()[:20]
+    local = "__mmmSyncOwner" + suffix
+    key_local = "__mmmSyncIdentity" + suffix
+    key = "player" if scope == "custom_team" else scope
+    context = "java.util.Map.of(" + json.dumps(key) + ", " + key_local + ")"
+    guard = [
+        "final var " + local + " = " + receiver + ";",
+        "if (" + local + " == null) return;",
+        "final var " + key_local + " = " + local + "." + getter + ";",
+        "if (" + key_local + " == null || " + key_local + ".toString().isBlank()) return;",
+    ]
+    if scope == "custom_team":
+        if membership is None:
+            raise ValueError("SOURCE_SYNC_CUSTOM_TEAM_MEMBERSHIP_ABI_REQUIRED")
+        membership_local = "__mmmSyncMembership" + suffix
+        guard.extend([
+            "final var " + membership_local + " = " + membership["owner"] + "." + membership["name"] + "(" + context + ");",
+            "if (" + membership_local + " == null || " + membership_local + ".isBlank()) return;",
+        ])
+    return {"expression": member["owner"] + "." + member["name"] + "(" + context + ")",
+            "java_type": member["return_type"], "scope": scope, "guard": guard}
+
+
 def plan_sync_callback(router, atom, candidates, *, state_contracts=(), symbols=None,
                        target_path="src/main/java/", owner="", state_section=None,
                        ui_delivery=None):
@@ -86,30 +117,46 @@ def plan_sync_callback(router, atom, candidates, *, state_contracts=(), symbols=
         callback_event = event
     inputs = [(row["type"], row["name"]) for row in callback_parameter_metadata(callback_event)]
     bound_reads = {}
+    # Only add the exact membership reader as a guard dependency. It is not
+    # another payload field, and must not authorize arbitrary state reads.
+    guard_membership = None
+    if "custom_team" in owners.values():
+        reads = source_sync_read_contracts(atom["record"], atom["record_ref"], state_contracts,
+            state_names=[*record["state_names"], "custom_team_id"]) or []
+        membership_owners = {row["owner"] for row in reads
+                             if row.get("state_owners", {}).get("custom_team_id") == "player"}
+        candidates = [row for row in verified_state_accessor_symbols(reads).values()
+                      if row.get("name") == "readState_custom_team_id"
+                      and row.get("owner") in membership_owners
+                      and row.get("parameters") == ["java.util.Map"]
+                      and row.get("return_type") == "java.lang.String"]
+        if len(candidates) != 1:
+            raise SourceDependencyFailure("SOURCE_SYNC_CUSTOM_TEAM_MEMBERSHIP_ABI_REQUIRED",
+                                          atomic_ref=atom["atomic_ref"])
+        guard_membership = candidates[0]
     available = verified_state_accessor_symbols(reads)
     for name in record["state_names"]:
         candidates = [row for row in available.values() if row.get("kind") == "METHOD"
                       and row.get("name") == "readState_" + name]
-        if not candidates:
-            continue
         scope = owners.get(name)
         for member in candidates:
             if scope in {"server", "global", "system"} and not member["parameters"]:
-                expression = member["owner"] + "." + member["name"] + "()"
-            elif scope in {"world", "dimension", "player"} and member["parameters"] == ["java.util.Map"]:
-                context = _identity(api, inputs, scope)
-                if context is None:
+                binding = {"expression": member["owner"] + "." + member["name"] + "()",
+                           "java_type": member["return_type"], "scope": scope}
+            elif scope in {"world", "dimension", "player", "team", "custom_team"} and member["parameters"] == ["java.util.Map"]:
+                identity = _identity(api, inputs, scope)
+                if identity is None:
                     continue
-                receiver, getter = context
-                expression = (member["owner"] + "." + member["name"] + "(java.util.Map.of("
-                              + json.dumps(scope) + ", (" + receiver + ")." + getter + "))")
+                if scope == "custom_team" and guard_membership["owner"] != member["owner"]:
+                    continue
+                binding = _scoped_sync_read(name, member, scope, identity,
+                                            membership=guard_membership)
             else:
                 continue
             if name in bound_reads:
                 raise SourceDependencyFailure("SOURCE_SYNC_STATE_READER_AMBIGUOUS",
                                               atomic_ref=atom["atomic_ref"], detail=name)
-            bound_reads[name] = {"expression": expression, "java_type": member["return_type"],
-                                 "scope": scope}
+            bound_reads[name] = binding
         if scope is not None and name not in bound_reads:
             raise SourceDependencyFailure("SOURCE_SYNC_STATE_READER_UNREACHABLE",
                                           atomic_ref=atom["atomic_ref"], detail=name)
@@ -208,8 +255,10 @@ def sync_value_prelude(values):
              "java_type": values[name]["java_type"],
              "expression": values[name]["expression"]}
             for index, name in enumerate(sorted(values))]
-    return rows, "".join("final var " + row["local"] + " = " + row["expression"] + ";\n"
-                         for row in rows)
+    return rows, "".join(
+        "".join(statement + "\n" for statement in values[row["name"]].get("guard", ()))
+        + "final var " + row["local"] + " = " + row["expression"] + ";\n"
+        for row in rows)
 
 
 def install_sync_value_frame(frame, values):
@@ -254,15 +303,18 @@ def validate_sync_callback_body(body, frame):
     contracts = frame.get("host_state_access") or ()
     symbols = verified_state_accessor_symbols(contracts)
     required = {}
+    sources = frame.get("host_sync_value_sources") or {}
     for row in symbols.values():
         if row.get("kind") == "METHOD" and row["name"].startswith("readState_"):
+            # A host membership guard is not a payload obligation.
+            if sources and row["name"] == "readState_custom_team_id" and "custom_team_id" not in sources:
+                continue
             required.setdefault((row["owner"], row["name"]), set()).add(len(row["parameters"]))
     # Source-owned collection/data outputs can be the real producer of a
     # derived state even when no scalar accessor was declared. Enforce every
     # selected edge here rather than requiring a meaningless initializer read.
     for reader in frame.get("host_required_source_readers", ()):
         required.setdefault((reader["owner"], reader["name"]), set()).add(0)
-    sources = frame.get("host_sync_value_sources") or {}
     if not required and not sources:
         return
     raw, root = _parse("class MmmSyncFlow { void f() {\n" + body + "\n} }")
@@ -372,7 +424,8 @@ def verify_sync_binding(raw, nested, producer, atom, *, state_contracts=(), expe
                     for left, right in zip(expected_body.named_children, statements)):
                 raise ValueError("SOURCE_SYNC_VALUE_PRELUDE_DRIFT")
             for name, value in expected_plan["value_sources"].items():
-                if value["kind"] == "canonical_state" and value["expression"] != expected_plan["bound_state_reads"][name]["expression"]:
+                if value["kind"] == "canonical_state" and value != {
+                        **expected_plan["bound_state_reads"][name], "kind": "canonical_state"}:
                     raise ValueError("SOURCE_SYNC_STATE_EXPRESSION_DRIFT")
                 if value["kind"] == "runtime_producer":
                     producer = value["producer"]

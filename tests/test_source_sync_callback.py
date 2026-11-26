@@ -155,3 +155,41 @@ def test_host_fixed_sync_read_prelude_is_consumed():
     validate_sync_callback_body("Panel.update(__mmmSyncValue0);", frame)
     with pytest.raises(ValueError, match="SOURCE_SYNC_VALUE_NOT_DELIVERED"):
         validate_sync_callback_body("Panel.update(0);", frame)
+
+
+@pytest.mark.parametrize("scope", ["team", "custom_team"])
+def test_scoped_sync_uses_guarded_exact_owner_and_membership(monkeypatch, scope):
+    from minecraft_mod_ai import host_callback_state_context
+    from minecraft_mod_ai.source_sync_callback import materialize_sync_values, sync_value_prelude
+    event = {**EVENT, "parameters": ["net.minecraft.server.level.ServerPlayer"]}
+    contract = {"owner": "example.State", "state_owners": {"score": scope, "custom_team_id": "player"},
+                "methods": [{"name": "readState_score", "signature":
+                             "public static int readState_score(java.util.Map<String,Object> context);"},
+                            {"name": "readState_custom_team_id", "signature":
+                             "public static String readState_custom_team_id(java.util.Map<String,Object> context);"}]}
+    monkeypatch.setattr(host_callback_state_context, "_identity", lambda api, inputs, value:
+        ("player.getTeam()", "getName()") if value == "team" else ("player", "getUUID()"))
+    class Router:
+        def generate_structured_data(self, *args, **kwargs):
+            return {"event_binding": event["event_id"]}
+    plan = plan_sync_callback(Router(), ATOM, [event], state_contracts=[contract])
+    values = materialize_sync_values(Router(), plan)
+    _, prelude = sync_value_prelude(values)
+    assert "== null) return;" in prelude
+    assert ('java.util.Map.of("team",' if scope == "team" else 'java.util.Map.of("player",') in prelude
+    if scope == "custom_team":
+        assert "readState_custom_team_id" in prelude
+        assert "isBlank()) return;" in prelude
+    else:
+        assert "readState_custom_team_id" not in prelude
+    assert "readState_score" in prelude
+
+
+def test_declared_state_without_materialized_reader_is_not_replaced_by_other_source():
+    from minecraft_mod_ai.generation_source_recovery import SourceDependencyFailure
+    class Router:
+        def generate_structured_data(self, *args, **kwargs):
+            return {"event_binding": EVENT["event_id"]}
+    with pytest.raises(SourceDependencyFailure, match="SOURCE_SYNC_STATE_READER_UNREACHABLE"):
+        plan_sync_callback(Router(), ATOM, [EVENT], state_contracts=[
+            {"owner": "example.State", "state_owners": {"score": "server"}, "methods": []}])
