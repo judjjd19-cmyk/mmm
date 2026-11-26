@@ -1000,13 +1000,15 @@ def project_owned_members(members, *, owner, signature, readers=(), storage=None
             if (item.get("owner"), name, item.get("signature")) in allowed:
                 result.append(item)
             continue
-        if ((str(item.get("signature") or "") == signature
-             and (not owner or same_owner))
-                or (same_owner and (kind == "field" or
-                     (kind == "method" and (name.startswith(_READER_PREFIX)
-                                            or item.get("source_owner_auxiliary") is True)))))
-                or (kind == "method" and
-                    (item.get("owner"), name, item.get("signature")) in allowed)):
+        is_current = (str(item.get("signature") or "") == signature
+                      and (not owner or same_owner))
+        is_owned_member = (same_owner and (
+            kind == "field" or (kind == "method" and (
+                name.startswith(_READER_PREFIX)
+                or item.get("source_owner_auxiliary") is True))))
+        is_reader = (kind == "method" and
+                     (item.get("owner"), name, item.get("signature")) in allowed)
+        if is_current or is_owned_member or is_reader:
             result.append(item)
     return result
 
