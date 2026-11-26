@@ -1592,7 +1592,8 @@ def verify_connected_storage_consumers(raw, root, storage_outputs, source_consum
                  or consumer.get("atomic_ref") == output["consumer_atomic_ref"])
             and _consumes_source_output(
                 raw, consumer["method"].child_by_field_name("body"),
-                owner=owner, plan=plan, consumer_owner=consumer["owner"])
+                owner=owner, plan=plan, consumer_owner=consumer["owner"],
+                require_transfer_value=bool(consumer.get("deferred_transfer")))
             for consumer in source_consumers
         ):
             from .generation_source_recovery import SourceDependencyFailure

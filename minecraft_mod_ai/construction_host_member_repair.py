@@ -331,13 +331,42 @@ def repair_compiler_member(router, source: str, diagnostic: str, *,
                      "class_members": [row for evidence in catalogue.values()
                                        for row in evidence.get("class_members", ())]}
         frame["host_inspected_source_api"] = inspected["target_api"]
+        members = source_owner_member_api(raw, nested)
+        from .source_sync_callback import sync_callback_name
+        sync_atoms = [atom for atom in scoped_atoms if sync_callback_name(atom) == member_name]
+        if sync_atoms:
+            if len(sync_atoms) != 1:
+                raise ValueError("SOURCE_SYNC_CALLBACK_REPAIR_AMBIGUOUS")
+            ref = sync_atoms[0]["atomic_ref"]
+            required = []
+            atoms_by_ref = {u["source_platform_atomic"]["atomic_ref"]: u for u in units}
+            for entry in (source_storage_plans or {}).values():
+                plan = entry["plan"]
+                if plan.get("consumer_atomic_ref") != ref:
+                    continue
+                original_unit = atoms_by_ref.get(plan["atomic_ref"])
+                if original_unit is None:
+                    raise ValueError("SOURCE_STORAGE_REPAIR_RECORD_MISSING")
+                reader = {"owner": entry["owner"], "kind": "method",
+                          "name": plan["reader"], "field": plan["field"],
+                          "atomic_ref": plan["atomic_ref"],
+                          "java_type": plan["java_type"],
+                          "source_definition": original_unit["source_platform_atomic"]["responsibility"],
+                          "requirement_id": original_unit["source_platform_record"].get("source_requirement_id"),
+                          "consumer_atomic_ref": ref,
+                          "signature": "public static " + plan["java_type"] + " " + plan["reader"] + "()"}
+                members.append(reader)
+                required.append(reader)
+            frame["host_source_readers"] = required
+            frame["host_required_source_readers"] = required
+            frame["host_source_sync_callback"] = True
         scoped = scoped_java_member_messages([{"role": "user", "content": json.dumps({
             "target_path": target_path, "response_source_frame": frame,
             "source_platform_record": record, "source_platform_record_ref": reference,
             "member_role": "source_owned_auxiliary",
             "source_platform_producer_owner": frame["host_source_producer_owner"],
             "host_signature": original.split("{", 1)[0].strip(),
-            "declared_member_api": source_owner_member_api(raw, nested),
+            "declared_member_api": members,
             "javac_diagnostic": focused_diagnostic, "previous_implementation": original,
             "inspected_target_api": inspected, "materialized_prerequisite_api": list(prerequisite_api),
         }, ensure_ascii=False, default=str)}], frame)

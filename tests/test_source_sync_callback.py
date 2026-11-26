@@ -54,3 +54,37 @@ def test_replay_requires_actual_registered_callback_body():
         else:
             with pytest.raises(ValueError, match="SOURCE_SYNC_CALLBACK_TRANSFER_REQUIRED"):
                 verify_sync_binding(raw, nested, producer, ATOM)
+
+
+def test_deferred_callback_consumes_actual_upstream_storage_value():
+    frame = {"host_source_producer_owner": "Consumer",
+             "host_required_source_readers": [
+                 {"owner": "Producer", "name": "readSourcePartA", "atomic_ref": "a"}]}
+    validate_sync_callback_body(
+        "var v = Producer.readSourcePartA(); Panel.update(v);", frame)
+    with pytest.raises(ValueError, match="SOURCE_SYNC_STATE_NOT_DELIVERED"):
+        validate_sync_callback_body(
+            "var v = Producer.readSourcePartA(); Panel.update(0);", frame)
+
+
+def test_storage_graph_consumes_deferred_callback_not_registration():
+    from minecraft_mod_ai.source_producer_abi import verify_connected_storage_consumers
+    raw, root = _parse("""class Example {
+        static class Producer {
+            static java.util.List<String> readSourcePartA() { return java.util.List.of("a"); }
+        }
+        static class Consumer {
+            static void register() { Event.register(Consumer::callback); }
+            static void callback() { Panel.update(Producer.readSourcePartA()); }
+        }
+    }""")
+    outer = root.named_children[0]
+    consumer = next(n for n in outer.child_by_field_name("body").named_children if _name(n, raw) == "Consumer")
+    methods = { _name(n, raw): n for n in consumer.child_by_field_name("body").named_children }
+    outputs = [{"owner": "Producer", "plan": {"field": "__mmmSourceSlotA", "reader": "readSourcePartA",
+                  "atomic_ref": "a"}, "index": 0, "requirement_id": "r", "consumer_atomic_ref": "b"}]
+    row = {"owner": "Consumer", "method": methods["callback"], "index": 1,
+           "atomic_ref": "b", "requirement_id": "r", "deferred_transfer": True}
+    verify_connected_storage_consumers(raw, root, outputs, [row])
+    with pytest.raises(ValueError, match="SOURCE_STORAGE_CONSUMER_UNCONNECTED"):
+        verify_connected_storage_consumers(raw, root, outputs, [{**row, "method": methods["register"]}])

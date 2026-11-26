@@ -1631,6 +1631,18 @@ def compose_first_pass_java(
             sync_plan = parts.get("host_source_sync_callback")
             if sync_plan is not None:
                 frame["host_source_sync_callback"] = True
+                ref = sync_plan["atom"]["atomic_ref"]
+                # The actual consumer is the deferred callback, NOT its
+                # registration method. Supply the existing graph's exact
+                # readers, including producer owners declared in this file.
+                frame["host_source_readers"] = [
+                    reader for reader in source_readers
+                    if source_order[reader["atomic_ref"]] < source_order[ref]
+                    and reader["requirement_id"] == record.get("source_requirement_id")]
+                frame["host_required_source_readers"] = [
+                    reader for reader in frame["host_source_readers"]
+                    if reader.get("consumer_atomic_ref") == ref]
+                current["verified_event_callback"] = sync_plan["event"]
                 current["member_role"] = "source_sync_callback"
                 current["requirement"] = sync_plan["atom"]["responsibility"]
                 current["implementation_requirements"] = sync_plan["atom"]["responsibility"]

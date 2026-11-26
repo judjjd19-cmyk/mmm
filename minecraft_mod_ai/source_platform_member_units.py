@@ -535,6 +535,14 @@ def verify_source_platform_source(source, spec, *, runtime_bindings=None, runtim
             sync_proof = verify_sync_binding(
                 raw, nested[0], producers[0], sync_atom, state_contracts=state_contracts,
                 expected_plan=sync_plans.get(reference) if sync_plans is not None else None)
+            # Storage verification must inspect the actual callback, not the
+            # registration expression. The callback's execution starts only
+            # after this host-owned lifecycle registration is installed.
+            callback_method = next(node for node in nested_body.named_children
+                                   if node.type == "method_declaration"
+                                   and _name(node, raw) == sync_proof["callback"])
+            source_consumers[-1]["method"] = callback_method
+            source_consumers[-1]["deferred_transfer"] = True
             observed_sync.add(reference)
         if producer_owner is not None:
             from .source_owned_producers import verify_source_owner_effect

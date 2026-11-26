@@ -76,6 +76,11 @@ def validate_sync_callback_body(body, frame):
     for row in symbols.values():
         if row.get("kind") == "METHOD" and row["name"].startswith("readState_"):
             required.setdefault((row["owner"], row["name"]), set()).add(len(row["parameters"]))
+    # Source-owned collection/data outputs can be the real producer of a
+    # derived state even when no scalar accessor was declared. Enforce every
+    # selected edge here rather than requiring a meaningless initializer read.
+    for reader in frame.get("host_required_source_readers", ()):
+        required.setdefault((reader["owner"], reader["name"]), set()).add(0)
     if not required:
         return
     raw, root = _parse("class MmmSyncFlow { void f() {\n" + body + "\n} }")
@@ -90,7 +95,8 @@ def validate_sync_callback_body(body, frame):
             raise ValueError("SOURCE_SYNC_STATE_NOT_DELIVERED: " + name)
 
 
-def verify_sync_binding(raw, nested, producer, atom, *, state_contracts=(), expected_plan=None):
+def verify_sync_binding(raw, nested, producer, atom, *, state_contracts=(), expected_plan=None,
+                        required_readers=()):
     """Re-prove the lifecycle connection and actual callback from Java source."""
     from .java_region_parser import _name, _text, _modifiers
     owner = _name(nested, raw)
@@ -133,6 +139,7 @@ def verify_sync_binding(raw, nested, producer, atom, *, state_contracts=(), expe
     from .source_platform_member_units import source_sync_read_contracts
     reads = source_sync_read_contracts(atom.get("record"), atom.get("record_ref"), state_contracts)
     validate_sync_callback_body(_text(raw, callback), {
-        "host_state_access": reads or (), "host_source_producer_owner": owner})
+        "host_state_access": reads or (), "host_source_producer_owner": owner,
+        "host_required_source_readers": required_readers})
     return {"callback": expected, "registration": _text(raw, receiver),
             "transfer_structurally_present": True, "runtime_verified": False}
