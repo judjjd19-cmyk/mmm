@@ -76,12 +76,20 @@ def render_task_member(task, nodes, symbols, *, body_only=False, host_source=Fal
                 return (receiver, ".", identifier(row["name"]))
             formal = parameter_types(row)
             generic = row.get("generic_parameters", ())
-            args = [value if host_source and (
-                        (index < len(generic) and generic[index] != type_)
-                        or graph.types[refs[index + (0 if op == "new" or row.get("static") else 1)
-                                               + int(op == "new" and bool(row.get("enclosing_instance_type")))] == type_)
-                    else ("((", type_, ") ", value, ")")
-                    for index, (type_, value) in enumerate(zip(formal, values, strict=True))]
+            # Receiver and enclosing-instance inputs precede the formal
+            # arguments in the IR. Keep their indices out of the argument loop.
+            offset = int(op != "new" and not row.get("static"))
+            if op == "new" and row.get("enclosing_instance_type"):
+                offset += 1
+            argument_refs = refs[offset:]
+            args = []
+            for index, (type_, value, ref) in enumerate(
+                    zip(formal, values, argument_refs, strict=True)):
+                preserve_type = host_source and (
+                    (index < len(generic) and generic[index] != type_)
+                    or graph.types[ref] == type_
+                )
+                args.append(value if preserve_type else ("((", type_, ") ", value, ")"))
             call = (receiver, "" if op == "new" else "." + identifier(row["name"]), "(", _join(", ", args), ")")
             if op == "new":
                 return call
