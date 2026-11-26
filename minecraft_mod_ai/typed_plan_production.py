@@ -826,11 +826,13 @@ def _network_policy_files(
     config: Mapping[str, Any],
     minecraft_version: str = "",
     synchronization_records: Sequence[Mapping[str, Any]] | None = None,
+    ui_deliveries: Mapping[str, Any] | None = None,
 ) -> dict[str, str]:
+    ui_deliveries = ui_deliveries or {}
     stateful = network_sync_requires_state(
         tuple(config.get("__covers", ()))
     )
-    if not stateful:
+    if not stateful and not ui_deliveries:
         return _server_only_network_policy_files(package_name)
 
     state_contracts = _state_variable_contracts(state_section)
@@ -855,7 +857,12 @@ def _network_policy_files(
         str(row["name"]).strip(): row
         for row in canonical_variables
     }
-    if synchronization_records is None:
+    if ui_deliveries:
+        from .source_ui_delivery import validate_delivery_fields
+        validate_delivery_fields(ui_deliveries, declared)
+    if not stateful:
+        field_types = {}
+    elif synchronization_records is None:
         # Historical direct renderer use: without authored policy, restrict the
         # implicit snapshot to the receiving player's own state.
         field_types = {
@@ -888,7 +895,7 @@ def _network_policy_files(
             if scope is None:
                 continue
             requested.add(state_key)
-        if not requested:
+        if not requested and not ui_deliveries:
             # All rows describe semantic synchronization rather than packet
             # transport. Avoid fabricating player-owned state solely to satisfy
             # a broad platform concern label.
@@ -912,8 +919,11 @@ def _network_policy_files(
             field_types=field_types,
             interval=interval,
             max_bytes=max_bytes,
+            ui_deliveries=ui_deliveries,
         )
 
+    if ui_deliveries:
+        raise ValueError("SOURCE_UI_DELIVERY_TARGET_UNSUPPORTED")
     write_lines: list[str] = []
     guard_lines: list[str] = []
     for name in fields:
@@ -1337,11 +1347,17 @@ def validate_typed_plan_generation_contract(
             )
         )
 
+    from .source_ui_delivery import ui_delivery_contracts
+    named_ui = ui_delivery_contracts(structured, minecraft_version=str(config.get("minecraft_version") or ""),
+        recipient_bindings=config.get("typed_ui_recipient_bindings", {}),
+        asset_partitions=config.get("typed_ui_asset_partitions", {}))
+    if named_ui and raw_network_sync is None:
+        raw_network_sync = normalize_typed_network_sync_config({})
     network_sync_needs_state = False
     if raw_network_sync is not None:
         if not isinstance(raw_network_sync, Mapping):
             raise ValueError("TYPED_NETWORK_SYNC_CONFIG_INVALID")
-        network_sync_needs_state = network_sync_requires_state(
+        network_sync_needs_state = bool(named_ui) or network_sync_requires_state(
             tuple(raw_network_sync.get("__covers", ()))
         )
         if network_sync_needs_state and not state_authority_present:
@@ -1360,6 +1376,7 @@ def validate_typed_plan_generation_contract(
                 synchronization_records=_structured_rows(
                     structured, "authority_and_network", "synchronization"
                 ),
+                ui_deliveries=named_ui,
             )
         )
 
@@ -1542,11 +1559,17 @@ def generate_typed_plan_module(
             )
         )
 
+    from .source_ui_delivery import ui_delivery_contracts
+    named_ui = ui_delivery_contracts(structured, minecraft_version=str(config.get("minecraft_version") or ""),
+        recipient_bindings=config.get("typed_ui_recipient_bindings", {}),
+        asset_partitions=config.get("typed_ui_asset_partitions", {}))
+    if named_ui and raw_network_sync is None:
+        raw_network_sync = normalize_typed_network_sync_config({})
     network_sync_needs_state = False
     if raw_network_sync is not None:
         if not isinstance(raw_network_sync, Mapping):
             raise ValueError("TYPED_NETWORK_SYNC_CONFIG_INVALID")
-        network_sync_needs_state = network_sync_requires_state(
+        network_sync_needs_state = bool(named_ui) or network_sync_requires_state(
             tuple(raw_network_sync.get("__covers", ()))
         )
         if network_sync_needs_state and not state_authority_present:
@@ -1565,6 +1588,7 @@ def generate_typed_plan_module(
                 synchronization_records=_structured_rows(
                     structured, "authority_and_network", "synchronization"
                 ),
+                ui_deliveries=named_ui,
             )
         )
 

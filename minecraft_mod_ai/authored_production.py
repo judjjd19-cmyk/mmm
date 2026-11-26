@@ -266,6 +266,13 @@ def _compile_new_authored_modules(
         plan.structured_sections,
         "state_model",
     )
+    from .source_ui_delivery import plan_ui_delivery_contracts, RECIPIENT_BINDING_KEY
+    from .source_platform_partitions import PARTITION_KEY
+    named_ui = plan_ui_delivery_contracts(plan, minecraft_version=target.get("minecraft_version", ""))
+    if named_ui and network_sync_config is None:
+        # This is transport infrastructure for source-owned presentation,
+        # not an additional model-authored gameplay capability.
+        network_sync_config = normalize_typed_network_sync_config({})
     network_sync_covers = set(
         network_sync_config.get("__covers", ())
         if isinstance(network_sync_config, Mapping)
@@ -302,6 +309,8 @@ def _compile_new_authored_modules(
             "typed_plan_capabilities": deepcopy(bound_capabilities),
             "typed_plan_state_section": state_section,
             "typed_plan_structured_sections": deepcopy(plan.structured_sections),
+            "typed_ui_recipient_bindings": deepcopy(plan.content_design.get(RECIPIENT_BINDING_KEY, {})),
+            "typed_ui_asset_partitions": deepcopy(plan.content_design.get(PARTITION_KEY, {})),
             "typed_state_store": state_store_config,
             "typed_network_sync": network_sync_config,
             "typed_resource_policy": resource_policy_config,
@@ -1218,6 +1227,18 @@ def compile_authored_design(
             design_content[PARTITION_KEY] = partitions
         else:
             design_content.pop(PARTITION_KEY, None)
+        plan = replace(plan, content_design=design_content)
+        design["authored_plan"] = plan.to_dict()
+    from .source_ui_delivery import RECIPIENT_BINDING_KEY, author_ui_recipient_bindings
+    prior_recipients = plan.content_design.get(RECIPIENT_BINDING_KEY, {})
+    recipients = author_ui_recipient_bindings(router, plan, prior=prior_recipients)
+    if recipients != prior_recipients:
+        from dataclasses import replace
+        design_content = dict(plan.content_design)
+        if recipients:
+            design_content[RECIPIENT_BINDING_KEY] = recipients
+        else:
+            design_content.pop(RECIPIENT_BINDING_KEY, None)
         plan = replace(plan, content_design=design_content)
         design["authored_plan"] = plan.to_dict()
     platform_work = source_platform_work(plan, adapter)

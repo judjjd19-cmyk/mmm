@@ -19,7 +19,7 @@ _SEMANTIC = (
     "source_work", "fixed_members", "owner", "source_platform_record",
     "source_platform_record_ref", "source_platform_records",
     "source_platform_atomic", "source_operation_work", "source_reader_contracts",
-    "required_source_reader_contracts", "metadata_correction",
+    "required_source_reader_contracts", "metadata_correction", "source_presentation_delivery",
 )
 _BODY = _SEMANTIC + (
     "member_role", "verified_event_callback", "handler_signature", "owner_type", "owner",

@@ -119,6 +119,7 @@ def _build_host_java_prompt(router, spec: dict, context: dict, *,
         "construction_requirements": contract,
         "construction_bindings": context.get("binding_pages", {}),
         "source_platform_records": source_records,
+        "source_presentation_delivery": json.loads(bindings.get("source_presentation_delivery_json") or "[]"),
         "implementation_requirements": spec.get("bindings", {}).get(
             "java_implementation_requirements", ""),
         "inspected_target_api": _evidence(

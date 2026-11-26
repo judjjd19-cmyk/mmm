@@ -1,0 +1,297 @@
+"""Exact named UI delivery contracts backed by approved worksheet identities.
+
+A named screen is not a packet scope. Only an explicit UI owner and a declared
+player-owned scalar (or a separately authorized global value) can use this
+host route. The original row, trigger and all fields remain immutable.
+Other rows retain their source-owned producer obligations.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from collections.abc import Mapping
+
+_TYPES = {"boolean", "int", "long", "double", "string"}
+_GLOBAL = {"server", "system", "global"}
+_UI = {"ui", "ui_contract", "screen_contract"}
+_IDENTIFIER = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*")
+RECIPIENT_BINDING_KEY = "_source_ui_recipient_bindings"
+_RESERVED_RECIPIENTS = {"owner", "all", "player"}
+_NO_UI = {"common", "unresolved"}
+
+
+def _digest(value):
+    return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True,
+        separators=(",", ":"), allow_nan=False).encode("utf-8")).hexdigest()
+
+
+def _ui_candidates(sections, partitions):
+    from .authored_structured_design import active_concern_records
+    from .source_platform_partitions import validate_partition, partition_sides
+    resources = active_concern_records(sections, "resources_and_ui")
+    result = {}
+    for i, row in enumerate(resources.get("assets", ())):
+        ref = f"resources_and_ui.assets[{i}]"
+        kind = re.sub(r"[^a-z0-9]+", "_", str(row.get("kind") or "").casefold()).strip("_")
+        partition = (partitions or {}).get(ref)
+        is_client = ("CLIENT" in partition_sides(validate_partition(row, partition))
+                     if partition is not None else kind in _UI)
+        if is_client:
+            result[ref] = row
+    for i, row in enumerate(resources.get("displayed_state", ())):
+        result[f"resources_and_ui.displayed_state[{i}]"] = row
+    return result
+
+
+def _exact_ui_reference(candidates, recipient, requirement_id):
+    matches = [ref for ref, row in candidates.items()
+               if row.get("production_owner") == recipient
+               and re.sub(r"[^a-z0-9]+", "_", str(row.get("kind") or "").casefold()).strip("_") in _UI]
+    owned = [ref for ref in matches if candidates[ref].get("source_requirement_id") == requirement_id]
+    selected = owned or matches
+    return selected[0] if len(selected) == 1 else None
+
+
+def _bind_recipient(row, ref, candidates):
+    return {"presentation_ref": ref, "presentation_sha256": _digest(candidates[ref])}
+
+
+def _validated_bindings(row, names, candidates, saved):
+    if (not isinstance(saved, Mapping)
+            or saved.get("record_sha256") != _digest(row)
+            or saved.get("candidates_sha256") != _digest(candidates)
+            or not isinstance(saved.get("bindings"), Mapping)
+            or set(saved["bindings"]) != set(names)):
+        raise ValueError("SOURCE_UI_RECIPIENT_BINDING_DRIFT")
+    for name, binding in saved["bindings"].items():
+        if isinstance(binding, str) and binding in _NO_UI:
+            continue
+        if (not isinstance(binding, Mapping)
+                or binding.get("presentation_ref") not in candidates
+                or binding != _bind_recipient(row, binding["presentation_ref"], candidates)):
+            raise ValueError("SOURCE_UI_RECIPIENT_BINDING_INVALID: " + name)
+    return saved["bindings"]
+
+
+def author_ui_recipient_bindings(router, plan, *, prior=None, budget=None):
+    """Resolve named receivers against actual client work; never invent packet scope.
+
+    Semantic routing is a closed choice over approved source record identities.
+    A source service is kept common. No arbitrary Java/API names or new fields
+    are accepted from this authoring stage.
+    """
+    from .authored_structured_design import active_concern_records
+    from .source_platform_work import _source_feature_ids
+    from .source_platform_partitions import PARTITION_KEY
+    from .source_platform_member_units import structured_source_sync
+    from .fixed_template_generation import generate_fixed_template_value
+    from .typed_plan_production import _typed_sync_recipient_scope
+    eligible = _source_feature_ids(plan)
+    candidates = {ref: row for ref, row in _ui_candidates(
+        plan.structured_sections, plan.content_design.get(PARTITION_KEY, {})).items()
+                  if row.get("source_requirement_id") in eligible}
+    # Renderer replay derives the same exact candidate list from approved
+    # sections, including nonowned rows. They cannot become client jobs.
+    all_candidates = _ui_candidates(plan.structured_sections, plan.content_design.get(PARTITION_KEY, {}))
+    features = {row["requirement_id"]: row for row in plan.request_scope.get("requirements", ())}
+    states = {row["name"]: row for row in active_concern_records(
+        plan.structured_sections, "state_model").get("variables", ())}
+    rows = active_concern_records(plan.structured_sections, "authority_and_network").get("synchronization", ())
+    result = {}
+    has_author = callable(getattr(router, "generate_text", None)) or callable(
+        getattr(router, "generate_tool_decision", None))
+    for index, row in enumerate(rows):
+        rid = row.get("source_requirement_id")
+        if rid not in eligible or not candidates or _typed_sync_recipient_scope(row, states) is not None:
+            continue
+        ref = f"authority_and_network.synchronization[{index}]"
+        work = structured_source_sync(row, ref)
+        names = work["recipients"]
+        if len(names) != len(set(names)) or any(name in _RESERVED_RECIPIENTS for name in names):
+            continue
+        previous = (prior or {}).get(ref)
+        if (isinstance(previous, Mapping) and previous.get("record_sha256") == _digest(row)
+                and previous.get("candidates_sha256") == _digest(all_candidates)):
+            previous_bindings = _validated_bindings(row, names, all_candidates, previous)
+            if all(isinstance(binding, str) or binding["presentation_ref"] in candidates
+                   for binding in previous_bindings.values()):
+                result[ref] = previous
+                continue
+        assigned = {}
+        pending = []
+        for name in names:
+            exact = _exact_ui_reference(candidates, name, rid)
+            if exact is not None:
+                assigned[name] = _bind_recipient(row, exact, candidates)
+            else:
+                pending.append(name)
+        if pending and not has_author:
+            # The host can preserve exact named matches offline. Ambiguous
+            # roles remain source work; an offline caller cannot make up a UI.
+            continue
+        else:
+            for offset in range(0, len(pending), 4):
+                page = pending[offset:offset + 4]
+                keys = ["recipient" + str(i) for i in range(len(page))]
+                choices = sorted(candidates) + ["common", "unresolved"]
+                schema = {"type": "object", "properties": {
+                    key: {"type": "string", "enum": choices} for key in keys},
+                    "required": keys, "additionalProperties": False}
+                if budget is not None:
+                    budget.consume("source_platform.ui_recipient_binding")
+                response = generate_fixed_template_value(router, "planner", (
+                    {"role": "system", "content": (
+                        "Bind each exact synchronization recipient to an existing client presentation "
+                        "obligation only if the original feature and worksheet describe that UI. "
+                        "Choose the exact presentation record reference, common for a server service "
+                        "or non-client data owner, or unresolved if the source does not support either. "
+                        "Multiple named screens can share one client obligation but remain distinct recipients. "
+                        "Do not invent a recipient, network permission, state, Java method or implementation."
+                    )},
+                    {"role": "user", "content": json.dumps({
+                        "original_requirement": features[rid], "synchronization_record": row,
+                        "recipients": dict(zip(keys, page)),
+                        "client_obligations": [{"record_ref": key, "record": value}
+                                               for key, value in candidates.items()]},
+                        ensure_ascii=False, separators=(",", ":"))},
+                ), response_schema=schema, enable_tools=False)
+                if not isinstance(response, Mapping) or set(response) != set(keys):
+                    raise ValueError("SOURCE_UI_RECIPIENT_DECISION_INVALID: " + ref)
+                for key, name in zip(keys, page):
+                    selected = response[key]
+                    if selected not in choices:
+                        raise ValueError("SOURCE_UI_RECIPIENT_DECISION_INVALID: " + name)
+                    assigned[name] = (selected if selected in _NO_UI else
+                                      _bind_recipient(row, selected, candidates))
+        result[ref] = {"record_sha256": _digest(row),
+                       "candidates_sha256": _digest(all_candidates), "bindings": assigned}
+        _validated_bindings(row, names, all_candidates, result[ref])
+    return result
+
+
+def plan_ui_delivery_contracts(plan, *, minecraft_version):
+    from .source_platform_partitions import PARTITION_KEY
+    return ui_delivery_contracts(plan.structured_sections, minecraft_version=minecraft_version,
+        recipient_bindings=plan.content_design.get(RECIPIENT_BINDING_KEY, {}),
+        asset_partitions=plan.content_design.get(PARTITION_KEY, {}))
+
+
+def ui_delivery_contracts(sections, *, minecraft_version, recipient_bindings=None, asset_partitions=None):
+    """Derive only fully grounded, owner-safe, change-triggered UI routes.
+
+    A recipient is matched to the *exact* production_owner of a declared
+    client UI asset, not a suffix such as Screen or a guessed class. One
+    source row can require multiple UI recipients and multiple typed values.
+    """
+    if not str(minecraft_version).startswith("26."):
+        return {}
+    from .authored_structured_design import active_concern_records
+    from .source_platform_member_units import structured_source_sync
+    from .source_sync_change import bind_work
+    from .typed_plan_production import _typed_sync_recipient_scope
+    candidates = _ui_candidates(sections, asset_partitions or {})
+    recipient_bindings = recipient_bindings or {}
+    state_section = sections.get("state_model", {})
+    states = {row["name"]: row for row in active_concern_records(
+        sections, "state_model").get("variables", ())}
+    sync_rows = active_concern_records(sections, "authority_and_network").get("synchronization", ())
+    if set(recipient_bindings) - {f"authority_and_network.synchronization[{i}]" for i in range(len(sync_rows))}:
+        raise ValueError("SOURCE_UI_RECIPIENT_BINDING_RECORD_MISSING")
+    global_public = {str(row["state"]).strip() for row in sync_rows
+                     if _typed_sync_recipient_scope(row, states) == "all"}
+    result = {}
+    for i, row in enumerate(sync_rows):
+        if _typed_sync_recipient_scope(row, states) is not None:
+            continue
+        ref = f"authority_and_network.synchronization[{i}]"
+        original = structured_source_sync(row, ref)
+        owner = row.get("source_requirement_id")
+        if ref in recipient_bindings:
+            assigned = _validated_bindings(row, original["recipients"], candidates, recipient_bindings[ref])
+        else:
+            assigned = {}
+            for name in original["recipients"]:
+                exact = _exact_ui_reference(candidates, name, owner)
+                if exact is not None:
+                    assigned[name] = _bind_recipient(row, exact, candidates)
+        if not any(isinstance(binding, Mapping) for binding in assigned.values()):
+            continue
+        work, change = bind_work(original, state_section)
+        names = work["state_names"]
+        if not names or len(names) != len(set(names)):
+            continue
+        if not all(name in states and _IDENTIFIER.fullmatch(name)
+                   and states[name].get("type") in _TYPES
+                   and (states[name].get("owner") == "player" or
+                        (states[name].get("owner") in _GLOBAL and name in global_public))
+                   for name in names):
+            continue
+        if change is None and len(names) == 1 and work["trigger"].strip().casefold() == "change":
+            change = {"state_name": names[0], "scope": states[names[0]]["owner"],
+                      "original_trigger": work["trigger"]}
+        if change is None or change["state_name"] not in names:
+            continue
+        recipients = []
+        for name in work["recipients"]:
+            binding = assigned.get(name)
+            if not isinstance(binding, Mapping):
+                continue
+            # A human-readable label is not necessarily a valid Java name.
+            # The host allocates a stable class identity for that UI endpoint.
+            class_name = "MmmUiRecipient" + _digest({"recipient": name,
+                "presentation_ref": binding["presentation_ref"]})[:24]
+            recipients.append({"recipient": name, "class_name": class_name, **binding})
+        if not recipients:
+            continue
+        identity = _digest({"ref": ref, "record": row,
+                            "recipients": recipients, "state_names": names})
+        fields = {name: {"type": states[name]["type"], "scope": states[name]["owner"]}
+                  for name in names}
+        for recipient in recipients:
+            recipient["getters"] = {name: "readUi_" + _digest({
+                "route": identity, "recipient": recipient["recipient"], "state": name})[:24]
+                for name in names}
+        if len({recipient["recipient"] for recipient in recipients}) != len(recipients):
+            raise ValueError("SOURCE_UI_DELIVERY_DUPLICATE_RECIPIENT: " + ref)
+        result[ref] = {"record_ref": ref, "record_sha256": _digest(row),
+                       "route_id": identity, "requirement_id": owner, "fields": fields,
+                       "trigger_state": change["state_name"], "trigger": work["trigger"],
+                       "recipients": recipients,
+                       "common_recipients": [name for name in work["recipients"]
+                            if name not in {r["recipient"] for r in recipients}]}
+    return result
+
+
+def validate_delivery_fields(routes, declared):
+    for route in routes.values():
+        for name, field in route["fields"].items():
+            row = declared.get(name, {})
+            if row.get("owner") != field["scope"] or row.get("type") != field["type"]:
+                raise ValueError("SOURCE_UI_DELIVERY_STATE_ABI_DRIFT: " + name)
+
+
+def presentation_endpoints(routes, record_refs, *, package_name):
+    selected = set(record_refs)
+    return [{"record_ref": ref, "recipient": item["recipient"],
+             "presentation_ref": item["presentation_ref"], "class_name": item["class_name"],
+             "owner": package_name + ".AuthoredNetworkClient",
+             "state": name, "getter": getter, "route_id": route["route_id"]}
+            for ref, route in routes.items() for item in route["recipients"]
+            if item["presentation_ref"] in selected
+            for name, getter in item["getters"].items()]
+
+
+def remaining_sync_work(work, route):
+    if route is None:
+        return work
+    if (route["record_ref"] != work["record_ref"]
+            or set(route["fields"]) != set(work["state_names"])
+            or route["trigger"] != work["trigger"]
+            or len(work["recipients"]) != len(route["recipients"]) + len(route["common_recipients"])
+            or set(work["recipients"]) != ({r["recipient"] for r in route["recipients"]}
+                                           | set(route["common_recipients"]))):
+        raise ValueError("SOURCE_UI_DELIVERY_SYNC_CONTRACT_DRIFT")
+    if not route["common_recipients"]:
+        raise ValueError("SOURCE_UI_DELIVERY_DUPLICATE_COMMON_ROUTE")
+    return {**work, "recipients": route["common_recipients"]}

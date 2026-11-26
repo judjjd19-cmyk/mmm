@@ -427,6 +427,16 @@ class CompleteGameDesignPlanner:
             content_design[PARTITION_KEY] = partitions
         else:
             content_design.pop(PARTITION_KEY, None)
+        planning_plan = replace(planning_plan, content_design=content_design)
+        from .source_ui_delivery import RECIPIENT_BINDING_KEY, author_ui_recipient_bindings
+        recipients = author_ui_recipient_bindings(
+            self.router, planning_plan, budget=budget,
+            prior=content_design.get(RECIPIENT_BINDING_KEY,
+                        prior_content_design.get(RECIPIENT_BINDING_KEY, {})))
+        if recipients:
+            content_design[RECIPIENT_BINDING_KEY] = recipients
+        else:
+            content_design.pop(RECIPIENT_BINDING_KEY, None)
         checkpoint.save_content_design(content_catalog, content_design)
         planning_plan = replace(planning_plan, content_design=content_design)
         # Content authoring can produce a real resource artifact after source

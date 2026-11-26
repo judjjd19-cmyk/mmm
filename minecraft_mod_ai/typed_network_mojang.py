@@ -18,9 +18,15 @@ def render_mojang_network_policy_files(
     field_types: Mapping[str, str],
     interval: int,
     max_bytes: int,
+    ui_deliveries: Mapping[str, dict] | None = None,
 ) -> dict[str, str]:
-    if not field_types or interval < 1 or max_bytes < 1:
+    ui_deliveries = ui_deliveries or {}
+    if (not field_types and not ui_deliveries) or interval < 1 or max_bytes < 1:
         raise ValueError("TYPED_MOJANG_NETWORK_CONFIG_INVALID")
+    if set(field_types) & {"__mmm_ui_route", "__mmm_ui_values"}:
+        raise ValueError("SOURCE_UI_DELIVERY_RESERVED_FIELD")
+    from .source_ui_delivery_java import render_ui_delivery_members
+    ui = render_ui_delivery_members(ui_deliveries)
     package_path = package_name.replace(".", "/")
     identifier = f"{mod_id}:typed_state_sync"
     write_lines = []
@@ -86,6 +92,7 @@ public final class AuthoredNetworkSync {{
     private static final int MAX_PAYLOAD_BYTES = {max_bytes};
     private static boolean registered;
     private static int ticks;
+{ui["server_members"]}
 
     private AuthoredNetworkSync() {{}}
 
@@ -94,13 +101,14 @@ public final class AuthoredNetworkSync {{
         PayloadTypeRegistry.clientboundPlay().register(
                 AuthoredStateSyncPayload.TYPE, AuthoredStateSyncPayload.CODEC);
         ServerPlayConnectionEvents.JOIN.register(
-                (handler, sender, server) -> sync(handler.player));
+                (handler, sender, server) -> {{ {"sync(handler.player);" if field_types else ""} {ui["join"]} }});
         ServerTickEvents.END_SERVER_TICK.register(server -> {{
+            {ui["tick"]}
             ticks++;
             if (ticks < SYNC_INTERVAL_TICKS) return;
             ticks = 0;
             for (ServerPlayer player : server.getPlayerList().getPlayers()) {{
-                sync(player);
+                {"sync(player);" if field_types else ""}
             }}
         }});
         registered = true;
@@ -144,6 +152,7 @@ public final class AuthoredNetworkClient implements ClientModInitializer {{
             .setObjectToNumberStrategy(ToNumberPolicy.BIG_DECIMAL).create();
     private static final int MAX_PAYLOAD_BYTES = {max_bytes};
     private static JsonObject snapshot = new JsonObject();
+{ui["client_members"]}
 
     @Override
     public void onInitializeClient() {{
@@ -159,10 +168,10 @@ public final class AuthoredNetworkClient implements ClientModInitializer {{
                     }} catch (RuntimeException invalidPayload) {{
                         return;
                     }}
-                    context.client().execute(() -> update(parsed));
+                    context.client().execute(() -> {{ {ui["receive"]} }});
                 }});
         ClientPlayConnectionEvents.DISCONNECT.register(
-                (listener, client) -> client.execute(() -> update(new JsonObject())));
+                (listener, client) -> client.execute(() -> {{ update(new JsonObject()); {ui["disconnect"]} }}));
     }}
 
     private static synchronized void update(JsonObject value) {{

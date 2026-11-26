@@ -1317,7 +1317,8 @@ def compose_first_pass_java(
                         state_contracts=(construction_context or {}).get("host_state_access") or (),
                         symbols=(construction_context or {}).get("symbols") or {},
                         target_path=task["target_path"], owner=package_name + "." + class_name,
-                        state_section=json.loads(bindings.get("shared_state_contract_json") or "{}"))
+                        state_section=json.loads(bindings.get("shared_state_contract_json") or "{}"),
+                        ui_delivery=json.loads(bindings.get("source_ui_delivery_routes_json") or "{}").get(atom["record_ref"]))
                     sync_callbacks[atom["atomic_ref"]] = plan
                     source_declarations[support["name"]]["methods"].append(sync_callback_parts(plan))
                     if plan.get("change_observation") is not None:

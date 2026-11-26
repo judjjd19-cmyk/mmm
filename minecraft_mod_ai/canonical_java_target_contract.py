@@ -320,6 +320,14 @@ def _assert_source_presentation(source: str, bindings: Mapping[str, Any]) -> Non
                     enqueue_class(type_node.text.decode().rsplit(".", 1)[-1])
     if not registered:
         raise ValueError("SOURCE_PRESENTATION_CLIENT_HOOK_REQUIRED")
+    endpoints = json.loads(bindings.get("source_presentation_delivery_json") or "[]")
+    if endpoints:
+        from .source_ui_delivery_verification import verify_named_ui_consumers
+        verify_named_ui_consumers(raw, root, reachable, endpoints,
+                                  enclosing_class=enclosing_class,
+                                  reaching_values=reaching_values,
+                                  local_methods=local_methods,
+                                  reachable_nodes=reachable_nodes)
     if not any(item["record_ref"].startswith("resources_and_ui.displayed_state[") for item in records):
         return
 

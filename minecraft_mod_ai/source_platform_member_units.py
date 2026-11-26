@@ -554,7 +554,8 @@ def verify_source_platform_source(source, spec, *, runtime_bindings=None, runtim
             sync_proof = verify_sync_binding(
                 raw, nested[0], producers[0], sync_atom, state_contracts=state_contracts,
                 expected_plan=sync_plans.get(reference) if sync_plans is not None else None,
-                state_section=json.loads(spec.get("bindings", {}).get("shared_state_contract_json") or "{}"))
+                state_section=json.loads(spec.get("bindings", {}).get("shared_state_contract_json") or "{}"),
+                ui_delivery=json.loads(bindings.get("source_ui_delivery_routes_json") or "{}").get(unit["source_platform_record_ref"]))
             # Storage verification must inspect the actual callback, not the
             # registration expression. The callback's execution starts only
             # after this host-owned lifecycle registration is installed.

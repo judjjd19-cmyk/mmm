@@ -18,7 +18,8 @@ def sync_callback_name(atom):
 
 
 def plan_sync_callback(router, atom, candidates, *, state_contracts=(), symbols=None,
-                       target_path="src/main/java/", owner="", state_section=None):
+                       target_path="src/main/java/", owner="", state_section=None,
+                       ui_delivery=None):
 
     from .source_platform_member_units import structured_source_sync, source_sync_read_contracts
     from .host_behavior_event_binding import select_behavior_callback
@@ -29,6 +30,8 @@ def plan_sync_callback(router, atom, candidates, *, state_contracts=(), symbols=
         return None
     from .source_sync_change import bind_work, select_change_event
     record, change = bind_work(record, state_section)
+    from .source_ui_delivery import remaining_sync_work
+    record = remaining_sync_work(record, ui_delivery)
     # A synchronization observer must not change a cancellable callback's
     # return contract. Keep the actual indexed receiver and signature.
     offered = [row for row in candidates if row.get("return_type") == "void"
@@ -111,6 +114,7 @@ def plan_sync_callback(router, atom, candidates, *, state_contracts=(), symbols=
                                       atomic_ref=atom["atomic_ref"])
     return {"atom": atom, "event": event, "callback_event": callback_event,
             "change_observation": change, "observation_adapter": adapter,
+            **({"ui_delivery": ui_delivery} if ui_delivery is not None else {}),
             "method": sync_callback_name(atom),
             "work": record, "state_reads": reads, "bound_state_reads": bound_reads,
             "unbound_state_names": [name for name in record["state_names"]
@@ -271,7 +275,7 @@ def validate_sync_callback_body(body, frame):
 
 
 def verify_sync_binding(raw, nested, producer, atom, *, state_contracts=(), expected_plan=None,
-                        required_readers=(), state_section=None):
+                        required_readers=(), state_section=None, ui_delivery=None):
     """Re-prove the lifecycle connection and actual callback from Java source."""
     from .java_region_parser import _name, _text, _modifiers
     owner = _name(nested, raw)
@@ -326,6 +330,10 @@ def verify_sync_binding(raw, nested, producer, atom, *, state_contracts=(), expe
             original = structured_source_sync(atom.get("record"), atom.get("record_ref"))
             from .source_sync_change import bind_work
             original, change = bind_work(original, state_section)
+            from .source_ui_delivery import remaining_sync_work
+            original = remaining_sync_work(original, ui_delivery)
+            if expected_plan.get("ui_delivery") != ui_delivery:
+                raise ValueError("SOURCE_UI_DELIVERY_SYNC_CONTRACT_DRIFT")
             if change != expected_plan.get("change_observation"):
                 raise ValueError("SOURCE_SYNC_CHANGE_TRANSITION_DRIFT")
             if original != expected_plan.get("work") or atom.get("record") != expected_plan.get("atom", {}).get("record"):

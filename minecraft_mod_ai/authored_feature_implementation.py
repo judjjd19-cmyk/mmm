@@ -260,6 +260,13 @@ def compile_request_feature_jobs(
         bindings["parent_requirement_id"] = rid
         common_records = platform_by_owner.get((rid, "COMMON"), ())
         bind_source_platform_records(bindings, common_records)
+        from .source_ui_delivery import plan_ui_delivery_contracts
+        routes = plan_ui_delivery_contracts(plan, minecraft_version=adapter.minecraft_version)
+        residual = {row.record_ref: routes[row.record_ref] for row in common_records
+                    if row.record_ref in routes}
+        if residual:
+            bindings["source_ui_delivery_routes_json"] = json.dumps(
+                residual, ensure_ascii=False, separators=(",", ":"))
         behavior_rows = [
             admitted_behaviors[row["behavior_id"]]
             for row in plan.request_scope.get("behavior_requirements", ())
@@ -470,6 +477,21 @@ def _compile_presentation_job(plan, features, records, producers, runtime_module
     bindings["source_presentation_entrypoint"] = bindings["package_name"] + "." + bindings["class_name"]
     bindings["source_presentation_requirements_json"] = json.dumps(list(ids), separators=(",", ":"))
     bind_source_platform_records(bindings, records)
+    from .source_ui_delivery import plan_ui_delivery_contracts, presentation_endpoints
+    deliveries = plan_ui_delivery_contracts(plan, minecraft_version=adapter.minecraft_version)
+    endpoints = presentation_endpoints(deliveries, (row.record_ref for row in records),
+                                       package_name=package_name)
+    if endpoints:
+        package_path = package_name.replace(".", "/")
+        expected_network_paths = {
+            f"src/client/java/{package_path}/AuthoredNetworkClient.java",
+            f"src/main/java/{package_path}/AuthoredNetworkSync.java",
+            f"src/main/java/{package_path}/AuthoredStateSyncPayload.java",
+        }
+        if not expected_network_paths <= set(runtime_java_paths):
+            raise ValueError("SOURCE_UI_DELIVERY_RUNTIME_PRODUCER_REQUIRED")
+        bindings["source_presentation_delivery_json"] = json.dumps(
+            endpoints, ensure_ascii=False, separators=(",", ":"))
     feature_ids = {row["requirement_id"] for row in features}
     interactions = active_concern_records(plan.structured_sections, "resources_and_ui").get("interactions", ())
     bindings["source_presentation_triggers_json"] = json.dumps({
@@ -487,6 +509,14 @@ def _compile_presentation_job(plan, features, records, producers, runtime_module
         "current values as they change. Keep server writes on the authoritative owner. "
         "A planned-text screen, hard-coded values or an unrelated command cannot implement this contract."
     )
+    if endpoints:
+        bindings["java_implementation_requirements"] += (
+            " Implement each exact named UI recipient using its host-allocated class_name (a nested class is allowed). "
+            "Render every assigned state's live value by calling its exact fully qualified, zero-argument "
+            "AuthoredNetworkClient getter in source_presentation_delivery_json. A null return means no "
+            "snapshot received yet: show a pending indication, not a fabricated default. "
+            "The getter is read-only, host-owned and already connected to the server transport."
+        )
     # Ports are not available in every generation shard, and some real
     # producers publish no ports. Bind their approved source paths as well.
     # Include only typed-host files the actual renderer has promised.

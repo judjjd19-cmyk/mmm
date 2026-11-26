@@ -164,7 +164,20 @@ def source_platform_work(plan, adapter, *, deterministic_kinds=None) -> tuple[So
         str(row["name"]).strip(): row for row in state_rows
         if isinstance(row, Mapping) and row.get("name")
     }
+    from .source_ui_delivery import plan_ui_delivery_contracts
+    ui_deliveries = plan_ui_delivery_contracts(plan, minecraft_version=adapter.minecraft_version)
     for index, row in enumerate(sync_rows):
+        delivery = ui_deliveries.get(f"authority_and_network.synchronization[{index}]")
+        if delivery is not None:
+            expected = {r["presentation_ref"] for r in delivery["recipients"]}
+            actual = {r.record_ref for r in work if r.side == "CLIENT"
+                      and r.requirement_id in eligible}
+            if not expected <= actual or delivery["requirement_id"] not in eligible:
+                raise ValueError("SOURCE_UI_DELIVERY_PRESENTATION_OWNER_REQUIRED: " + delivery["record_ref"])
+        if delivery is not None and not delivery["common_recipients"]:
+            # Host transport owns the complete synchronization row. The
+            # existing client presentation jobs own each named endpoint.
+            continue
         if _typed_sync_recipient_scope(row, declared) is not None:
             continue
         owner = row.get("source_requirement_id")

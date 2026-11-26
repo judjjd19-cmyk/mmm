@@ -377,7 +377,9 @@ def repair_compiler_member(router, source: str, diagnostic: str, *,
             "source_platform_producer_owner": frame["host_source_producer_owner"],
             "host_signature": original.split("{", 1)[0].strip(),
             "declared_member_api": members,
-            "source_operation_work": {"value_producers": sync_value_locals if frame.get("host_sync_value_prelude") else []},
+            "source_operation_work": {
+                **(sync_plan["work"] if sync_atoms and sync_plan is not None else {}),
+                "value_producers": sync_value_locals if frame.get("host_sync_value_prelude") else []},
             "javac_diagnostic": focused_diagnostic, "previous_implementation": original,
             "inspected_target_api": inspected, "materialized_prerequisite_api": list(prerequisite_api),
         }, ensure_ascii=False, default=str)}], frame)
