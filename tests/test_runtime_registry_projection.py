@@ -215,3 +215,36 @@ def test_replay_rejects_changed_recurrence():
     args["behavior"]["trigger"] = "Player opens a menu"
     with pytest.raises(ValueError, match="CLOCK_REGISTRY_"):
         plan_runtime_value(router, prior_plan=plan, **args)
+
+
+def test_canonical_registry_definition_reuses_compiled_projection_without_second_model_plan():
+    from minecraft_mod_ai.producer_port_graph import checked_projection_value_port
+    from minecraft_mod_ai.source_runtime_reuse import select_source_runtime_bindings
+    from minecraft_mod_ai.source_platform_member_units import source_platform_units
+    args = fixture()
+    record = {"identifier": "token_registry",
+              "purpose": "Define token membership for each timed phase, so the active values are available.",
+              "binding_requirement": "feature-owner", "source_requirement_id": "feature-owner"}
+    args["source_records"][0]["record"] = record
+    router = Router()
+    plan = plan_runtime_value(router, **args)
+    units = source_platform_units(args["source_records"], side="COMMON")
+    assert checked_projection_value_port(units[0], plan=plan,
+                                        source_name=args["source_name"])
+    count = len(router.calls)
+    heads = select_source_runtime_bindings(
+        router, units, {"feature-observer": [{"plan": plan, "source_name": args["source_name"]}]},
+        {"feature-observer": {"parameters": ["example.World"], "return_type": "void"}})
+    assert heads == {plan["name"]: units[0]["name"]}
+    assert len(router.calls) == count
+    changed = copy.deepcopy(plan)
+    changed["expression"] = "java.util.List.of()"
+    assert checked_projection_value_port(units[0], plan=changed,
+                                        source_name=args["source_name"]) is None
+    for purpose in ("Register tokens", "Define tokens; publish a network message",
+                    "Define tokens and register a listener"):
+        alternate = copy.deepcopy(args["source_records"])
+        alternate[0]["record"]["purpose"] = purpose
+        alternate_units = source_platform_units(alternate, side="COMMON")
+        assert checked_projection_value_port(alternate_units[0], plan=plan,
+                                            source_name=args["source_name"]) is None

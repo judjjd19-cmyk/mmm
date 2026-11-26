@@ -4,7 +4,7 @@ A source value is not a lifecycle command. A value obligation may bind an
 already scheduled producer with the same original requirement. Its canonical
 link method then returns the real value and is invoked in the real callback
 chain; no empty initializer, duplicate store, or guessed Java API is emitted.
-Only an explicit, source-owned value port can discharge its own atom.
+Only an explicit or compiler-proved source-owned value port can discharge its own atom.
 """
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ def select_source_runtime_bindings(router, units, runtime_slots, events):
     can discharge an unrelated or compound obligation.
     """
     from .first_pass_java_declarations import callback_parameter_metadata
-    from .producer_port_graph import exact_value_port
+    from .producer_port_graph import checked_projection_value_port
     from .runtime_source_scheduler import verify_runtime_source_execution_receipt
     from .source_platform_data_compiler import source_data_candidate
     if not units or not runtime_slots:
@@ -58,6 +58,7 @@ def select_source_runtime_bindings(router, units, runtime_slots, events):
                 "type_parameters": ", ".join(event.get("type_parameters") or []),
                 "expression": plan["expression"],
                 "projection_sha256": plan["clock_registry_projection_sha256"],
+                "_checked_plan": plan,
             })
     chains = {}
     for unit in units:
@@ -69,11 +70,12 @@ def select_source_runtime_bindings(router, units, runtime_slots, events):
         for candidate in candidates:
             if not requirement or candidate["source_requirement_id"] != requirement:
                 continue
-            port = exact_value_port(
-                unit, source_record=candidate["source_record"],
-                source_name=candidate["source_name"], java_type=candidate["java_type"])
+            port = checked_projection_value_port(
+                unit, plan=candidate["_checked_plan"], source_name=candidate["source_name"])
             if port is not None:
-                available.append(dict(candidate, source_port_sha256=port))
+                available.append(dict(
+                    {key: value for key, value in candidate.items() if key != "_checked_plan"},
+                    source_port_sha256=port))
         # Identity is fixed by upstream source definition, never a model
         # decision about whether another obligation happens to sound similar.
         if len(available) != 1:
@@ -334,10 +336,8 @@ def verify_runtime_binding_manifest(units, reused, manifest, plans):
             raise ValueError("SOURCE_RUNTIME_REUSE_MANIFEST_OWNER_INVALID")
         plan = plans.get(owner, {}).get(source_name)
         fact = plan.get("clock_registry_projection") if isinstance(plan, Mapping) else None
-        from .producer_port_graph import exact_value_port
-        port = (exact_value_port(unit, source_record=fact.get("registry"),
-                                 source_name=source_name, java_type=plan.get("java_type"))
-                if isinstance(fact, Mapping) else None)
+        from .producer_port_graph import checked_projection_value_port
+        port = checked_projection_value_port(unit, plan=plan, source_name=source_name)
         if (port is None or entry.get("source_port_sha256") != port
                 or not isinstance(fact, Mapping)
                 or entry.get("source_requirement_id") != unit["source_platform_record"].get("source_requirement_id")

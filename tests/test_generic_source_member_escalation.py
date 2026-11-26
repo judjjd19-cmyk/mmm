@@ -373,3 +373,38 @@ def test_native_arity_checks_variable_arguments_and_ambiguous_simple_owners():
         validate_inspected_native_calls("void source() {" + body + "}", methods)
     with pytest.raises(ValueError, match="SOURCE_NATIVE_API_ARITY_MISMATCH"):
         validate_inspected_native_calls("void source() { example.Registry.register(); }", methods)
+
+
+def test_bound_source_input_is_host_lowered_and_connected():
+    from minecraft_mod_ai.source_consumer_inputs import source_input_bindings
+    suffix = "a" * 20
+    reader = {"owner": "SourceProducer", "name": "readSourcePart" + suffix,
+              "field": "__mmmSourceSlot" + suffix, "atomic_ref": "registry[0]",
+              "java_type": "java.util.List<String>",
+              "signature": "public static java.util.List<String> readSourcePart" + suffix + "()"}
+    frame = _frame("any.record[0]")
+    frame.update(host_source_producer_owner="SourceConsumer",
+                 host_required_source_readers=[reader],
+                 host_source_input_bindings=source_input_bindings([reader]))
+    router = StallingRouter([], 'example.Registry.register(registry, "demo:value", __mmmSourceInput0);')
+    source = author_java_callback_statements(
+        router, [], data_name="bound_member", frame=frame, require_effect=True)
+    assert "final var __mmmSourceInput0 = SourceProducer.readSourcePart" + suffix + "();" in source
+    assert len(router.calls) == 1
+    assert "implementation" in router.calls[0][1]["properties"]
+    bad = StallingRouter([], 'example.Registry.register(registry, "demo:value", thing);')
+    with pytest.raises(ValueError, match="SOURCE_MEMBER_RECOVERY_NO_PROGRESS"):
+        author_java_callback_statements(
+            bad, [], data_name="bound_member", frame=frame, require_effect=True)
+
+
+def test_recovery_context_binds_journal_identity(tmp_path):
+    from minecraft_mod_ai.construction_journal import JournaledConstructionRouter
+    router = StallingRouter([], "")
+    spec = {"language": "java", "target_path": "src/main/java/example/Link.java"}
+    base = {"target": {"minecraft": "26.2"}, "prerequisite_hashes": {}}
+    first = JournaledConstructionRouter(router, tmp_path, spec, base)
+    second = JournaledConstructionRouter(
+        router, tmp_path, spec, {**base, "source_generation_recovery": {"attempt": 1}})
+    assert first.path != second.path
+    assert first.binding != second.binding

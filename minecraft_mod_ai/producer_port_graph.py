@@ -127,3 +127,73 @@ def unique_argument_indices(declared, input_types, symbols):
     return unique_callback_arguments(
         declared, [{"name": "arg" + str(i), "type": typ}
                    for i, typ in enumerate(input_types)], symbols)
+
+
+def checked_projection_value_port(unit, *, plan, source_name):
+    """A compiler-owned value port for an exact canonical registry definition.
+
+    Older approved worksheets have no source_output field. Do not modify
+    that worksheet, invent a new role with the model, or equate its whole
+    requirement with one getter. A registry definition can be implemented
+    by its own already-lowered clock projection; separate operation/asset
+    atoms remain mandatory. Require the canonical definition row, complete
+    atom, independently reproducible policy and exact original source.
+    """
+    if not isinstance(unit, Mapping) or not isinstance(plan, Mapping):
+        return None
+    fact = plan.get("clock_registry_projection")
+    if not isinstance(fact, Mapping):
+        return None
+    explicit = exact_value_port(unit, source_record=fact.get("registry"),
+                                source_name=source_name, java_type=plan.get("java_type"))
+    if explicit is not None:
+        return explicit
+    record = unit.get("source_platform_record")
+    atom = unit.get("source_platform_atomic")
+    ref = unit.get("source_platform_record_ref")
+    if (not isinstance(record, Mapping) or not isinstance(atom, Mapping)
+            or not isinstance(ref, str)
+            or not re.fullmatch(r"resources_and_ui\.registries\[\d+\]", ref)
+            or unit.get("source_platform_partition") is not None
+            or set(record) != {"identifier", "purpose", "binding_requirement", "source_requirement_id"}
+            or not isinstance(record.get("identifier"), str) or not record["identifier"].strip()
+            or not isinstance(record.get("source_requirement_id"), str)
+            or not record["source_requirement_id"]
+            or record["binding_requirement"] != record["source_requirement_id"]
+            or fact.get("original_requirement_id") != record["source_requirement_id"]
+            or fact.get("source_name") != source_name
+            or fact.get("registry") != {"record_ref": ref, "record": dict(record)}
+            or atom.get("count") != 1 or atom.get("atomic_ref") != ref):
+        return None
+    purpose = record.get("purpose")
+    if (not isinstance(purpose, str) or atom.get("source_text") != purpose
+            or atom.get("start") != 0 or atom.get("end") != len(purpose)):
+        return None
+    # Only a definition, with optional subordinate purpose, is eligible.
+    # An imperative second sentence or coordinated independent duty must
+    # remain source work. This is a generic declaration grammar, not a
+    # mechanic-specific vocabulary or a model-generated success assertion.
+    sentence = purpose.strip().removesuffix(".")
+    if not re.match(r"^(?:define|declare|specify)\s+", sentence, re.I):
+        return None
+    if re.search(r"[.;!?\n]", sentence):
+        return None
+    definition = re.split(r",?\s+so(?:\s+that)?\s+", sentence, maxsplit=1, flags=re.I)[0]
+    if re.search(r"\b(?:and|then|also)\b", definition, re.I):
+        return None
+    recurrence = fact.get("recurrence_evidence")
+    if (not isinstance(recurrence, Mapping)
+            or not isinstance(recurrence.get("sources"), Mapping)
+            or recurrence["sources"].get("registry_purpose") != purpose):
+        return None
+    from .runtime_registry_projection import _lower
+    try:
+        lowered = _lower(fact)
+    except (KeyError, TypeError, ValueError):
+        return None
+    if any(key not in plan or plan[key] != value for key, value in lowered.items()):
+        return None
+    return _digest({"kind": "compiled_registry_definition", "record_ref": ref,
+                    "record": record, "atom": atom,
+                    "source_name": source_name, "java_type": lowered["java_type"],
+                    "projection_sha256": lowered["clock_registry_projection_sha256"]})

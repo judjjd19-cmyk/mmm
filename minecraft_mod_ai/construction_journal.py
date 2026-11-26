@@ -119,13 +119,12 @@ class _ObservedFailureRouter:
             role, self._messages(messages), **kwargs
         )
 
-    def generate_source_member_candidate(self, role, messages, **kwargs):
-        return self.router.generate_source_member_candidate(
-            role, self._messages(messages), **kwargs
-        )
-
     def __getattr__(self, name):
-        return getattr(self.router, name)
+        delegate = getattr(self.router, name)
+        if name == "generate_source_member_candidate":
+            return lambda role, messages, **kwargs: delegate(
+                role, self._messages(messages), **kwargs)
+        return delegate
 
 
 class JournaledConstructionRouter:
@@ -138,6 +137,7 @@ class JournaledConstructionRouter:
         )
         base_binding = _sha({
             "runtime_repair_feedback": observed,
+            "source_generation_recovery": context.get("source_generation_recovery"),
             "schema": "mmm/construction-inference-v1",
             "construction_protocol": PROTOCOL_VERSION,
             "implementation": construction_implementation_fingerprint(),
