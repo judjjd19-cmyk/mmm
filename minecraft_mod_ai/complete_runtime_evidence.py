@@ -325,6 +325,7 @@ def playtest_evidence_passed(
     last_action_index = -1
     phase_has_interaction = False
     phase_has_assertion = False
+    phase_owner = None
     matched_rows = []
     for row in results:
         if not isinstance(row, dict):
@@ -351,6 +352,12 @@ def playtest_evidence_passed(
                 if phase != current_phase or not phase_has_interaction:
                     return False
                 phase_has_assertion = True
+                owner = row.get("module_id")
+                if owner is not None:
+                    if (not isinstance(owner, str) or not owner or not row.get("acceptance_test")
+                            or (phase_owner is not None and owner != phase_owner)):
+                        return False
+                    phase_owner = owner
                 if isinstance(row.get("acceptance_test"), str):
                     matched_rows.append({"test": row["acceptance_test"], "status": "PASS",
                         "evidence": observation, "phase_id": phase, "action_index": index,
@@ -359,6 +366,8 @@ def playtest_evidence_passed(
                 expected_phase = current_phase + 1 if current_phase < 0 or phase_has_assertion else current_phase
                 if phase != expected_phase:
                     return False
+                if phase != current_phase:
+                    phase_owner = None
                 current_phase = phase
                 phase_has_interaction = True
                 phase_has_assertion = False

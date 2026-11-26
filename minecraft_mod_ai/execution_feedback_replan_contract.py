@@ -843,6 +843,27 @@ def runtime_gameplay_failure_feedback(error: BaseException) -> dict[str, Any] | 
     condition = evidence.get("condition")
     if not isinstance(condition, (str, Mapping)):
         return None
+    if "phase_id" in evidence:
+        from .complete_runtime_evidence import _valid_playtest_observation
+        phase, index = evidence.get("phase_id"), evidence.get("action_index")
+        interactions = evidence.get("prior_interactions")
+        if (type(phase) is not int or phase < 0 or type(index) is not int or index < 0
+                or not isinstance(interactions, list) or not interactions):
+            return None
+        last = -1
+        for row in interactions:
+            if not isinstance(row, Mapping):
+                return None
+            action, position = row.get("action"), row.get("action_index")
+            params = row.get("params")
+            if (row.get("phase_id") != phase or type(position) is not int
+                    or not last < position < index
+                    or not isinstance(action, str)
+                    or action in {"connect", "disconnect", "status", "inventory", "wait_for"}
+                    or not isinstance(params, dict)
+                    or not _valid_playtest_observation(action, params, row.get("result"))):
+                return None
+            last = position
     diagnostic = {
         "path": "",
         "code": "GAMEPLAY_ASSERTION_UNMET",

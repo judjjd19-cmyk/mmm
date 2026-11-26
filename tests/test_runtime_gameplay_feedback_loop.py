@@ -297,3 +297,25 @@ def test_distinct_features_do_not_share_three_attempt_budget(tmp_path, monkeypat
         modules=tuple(SimpleNamespace(module_id=owner) for owner in owners))
     assert production.execute(proposal) == "finished"
     assert production._mmm_feedback_ledger.invalidations == list(owners)
+
+
+def test_different_feature_owners_require_separate_interactions(monkeypatch):
+    class MustNotConnect(_ObservedBot):
+        def __init__(self):
+            raise AssertionError("ambiguous feature scope must fail before connecting")
+    monkeypatch.setattr(services, "MineflayerBridge", MustNotConnect)
+    actions = [*_ACTIONS,
+        {"action": "wait_for", "module_id": "storage", "acceptance_test": "store item",
+         "params": {"condition": {"type": "inventory_contains", "item": "demo:stored"}}}]
+    with pytest.raises(services.CompleteProductionError, match="PLAYTEST_FEATURE_PHASE_AMBIGUOUS"):
+        services.run_playtest(actions, ("harvest adds item", "store item"))
+
+
+def test_cross_phase_negative_observation_cannot_authorize_repair(monkeypatch):
+    monkeypatch.setattr(services, "MineflayerBridge", _ObservedBot)
+    with pytest.raises(RuntimeGameplayFailure) as raised:
+        services.run_playtest(_ACTIONS, ("harvest adds item",))
+    error = raised.value
+    assert feedback.runtime_gameplay_failure_feedback(error) is not None
+    error.observation["prior_interactions"][0]["phase_id"] = 99
+    assert feedback.runtime_gameplay_failure_feedback(error) is None

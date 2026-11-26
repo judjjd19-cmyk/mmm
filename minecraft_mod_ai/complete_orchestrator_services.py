@@ -221,6 +221,28 @@ def run_playtest(
             + ", ".join(missing)
         )
 
+    # An owner-bound assertion needs an owner-specific interaction phase.
+    # Different modules must not share the same action baseline, otherwise
+    # a failure cannot isolate their source. Multiple assertions about one
+    # module may deliberately share one interaction.
+    phase_owners = set()
+    seen_assertion = False
+    for index, (name, _params, acceptance_test) in enumerate(normalized):
+        if name == "wait_for":
+            seen_assertion = True
+            owner = scoped_assertions.get(index)
+            if owner is not None:
+                if not acceptance_test:
+                    raise CompleteProductionError("PLAYTEST_OWNER_ACCEPTANCE_REQUIRED")
+                phase_owners.add(owner)
+                if len(phase_owners) > 1:
+                    raise CompleteProductionError(
+                        "PLAYTEST_FEATURE_PHASE_AMBIGUOUS: separate interactions required for "
+                        + ", ".join(sorted(phase_owners)))
+        elif name not in observational and seen_assertion:
+            phase_owners.clear()
+            seen_assertion = False
+
     from .complete_runtime_evidence import _valid_playtest_observation
 
     bridge = MineflayerBridge()
