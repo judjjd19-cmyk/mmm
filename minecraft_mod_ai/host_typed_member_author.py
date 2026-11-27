@@ -85,6 +85,36 @@ def _contract_from_declaration(value, owner, kind, *, frame=None):
     return result
 
 
+def _parse_class_header(header, expected_name):
+    """Parse a declaration-only ABI, including the legacy open-body form.
+
+    First-pass compilation units used to retain the opening brace. Repairs
+    reconstruct headers without it. Normalize the delimiter once, never
+    remove an actual class body or allow multiple declarations.
+    """
+    from .java_region_parser import _parse, _name
+
+    header = header.strip()
+    if header.endswith(" { ... }"):
+        header = header.removesuffix(" { ... }").rstrip()
+    elif header.endswith("{"):
+        header = header[:-1].rstrip()
+    raw, tree = _parse(header + " {}")
+    declarations = [node for node in tree.named_children
+                    if node.type not in {"line_comment", "block_comment"}]
+    if (len(declarations) != 1
+            or declarations[0].type not in {
+                "class_declaration", "interface_declaration",
+                "record_declaration", "enum_declaration"}
+            or _name(declarations[0], raw) != expected_name):
+        raise ValueError("CONSTRUCTION_TYPED_CLASS_HEADER_IDENTITY")
+    node = declarations[0]
+    body = node.child_by_field_name("body")
+    if body is None or body.named_children:
+        raise ValueError("CONSTRUCTION_TYPED_CLASS_HEADER_BODY_FORBIDDEN")
+    return node, raw
+
+
 class _DecisionBudget:
     """Stop repeated semantic requests; never escape to raw Java generation."""
     def __init__(self, router, maximum=192):
@@ -235,8 +265,7 @@ class HostTypedMemberCompiler:
             header = header.get("declaration", "") if isinstance(header, Mapping) else header
             flags, parent, interfaces = {"public"} if full == self.outer else {"private", "static"}, "", []
             if header:
-                raw, tree = _parse(header.rstrip().removesuffix(" { ... }") + " {}")
-                node = next(n for n in tree.named_children if n.type.endswith("_declaration"))
+                node, raw = _parse_class_header(header, name)
                 flags = _modifiers(node, raw)
                 supers = node.child_by_field_name("superclass")
                 if supers is not None and supers.named_children:

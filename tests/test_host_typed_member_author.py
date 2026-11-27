@@ -140,3 +140,35 @@ def test_renderer_aligns_formals_after_receiver_and_enclosing_instance(
     nodes.extend([node("call", op, result_type, inputs, symbol_ref=symbol),
                   node("result", "return", "void", ["call"])])
     assert render_task_member(task, nodes, symbols, body_only=True, host_source=True) == expected
+
+
+@pytest.mark.parametrize("ending", ["", " {", " { ... }"])
+def test_class_header_forms_preserve_exact_owner_in_typed_scope(ending):
+    symbols = {
+        "java.lang.Object": cls("java.lang.Object"),
+        "example.Base": cls("example.Base"),
+        "example.Listener": cls("example.Listener"),
+    }
+    compiler = HostTypedMemberCompiler(symbols, outer_owner="example.Host",
+        target_path="src/main/java/example/Host.java")
+    frame = {"kind": "method", "prefix": "public int read() {\n", "suffix": "\n}"}
+    result, key, _ = compiler.scope([], frame, owner="Host", class_headers={
+        "Host": {"declaration": "public final class Host extends example.Base implements example.Listener" + ending},
+        "Nested": {"declaration": "private static class Nested"},
+    })
+    assert key == "example.Host#read()"
+    assert result["example.Host"]["superclass"] == "example.Base"
+    assert result["example.Host"]["interfaces"] == ["example.Listener"]
+    assert result["example.Host.Nested"]["access"] == 2
+
+
+@pytest.mark.parametrize("header", [
+    "public class Wrong",
+    "public class Host {} class Other",
+    "public class Host { int injected; }",
+    "public class Host implements",
+])
+def test_invalid_class_header_cannot_enter_typed_scope(header):
+    from minecraft_mod_ai.host_typed_member_author import _parse_class_header
+    with pytest.raises(ValueError):
+        _parse_class_header(header, "Host")

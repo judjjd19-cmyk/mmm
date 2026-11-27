@@ -1530,7 +1530,10 @@ def compose_first_pass_java(
     # calls therefore use actual parameter/return types rather than guessed APIs.
     signature_index: list[dict[str, str]] = []
     owner_types: dict[str, dict[str, Any]] = {
-        class_name: {"kind": "class", "name": class_name, "declaration": declaration},
+        # The rendered compilation-unit declaration includes the opening
+        # brace; an ABI header is a declaration without its body delimiter.
+        class_name: {"kind": "class", "name": class_name,
+                     "declaration": declaration.removesuffix(" {")},
     }
     def index_declaration(kind, name, parts, owner):
         header = declaration_header(kind, name, parts)
