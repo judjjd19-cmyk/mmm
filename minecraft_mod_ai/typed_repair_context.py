@@ -168,7 +168,9 @@ def load_typed_repair_context(root, target_path, source_hash):
         verify_materialized_runtime_values(candidate, value["runtime_value_behaviors"],
             required_manifest=value["required_manifest"],
             required_plans=state.get("runtime_value_producer_plans", {}),
-            derived_plans=state.get("derived_runtime_source_plans", {}))
+            derived_plans=state.get("derived_runtime_source_plans", {}),
+            registry_collection_writes=repair["registry_collection_writes"],
+            prerequisite_api=actual_prerequisites, state_contracts=actual_state)
 
     def reauthor(router, previous, diagnostic, attempt):
         if value["host_template"]:

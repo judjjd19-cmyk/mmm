@@ -47,7 +47,7 @@ def _canonical_targets(reference, variables):
     return tuple(sorted(matches))
 
 
-_BINDING_KINDS = frozenset({"canonical_state", "new_scalar_state", "world_state"})
+_BINDING_KINDS = frozenset({"canonical_state", "new_scalar_state", "world_state", "registry_collection"})
 
 
 def _runtime_owned_state_reference(reference):
@@ -124,6 +124,9 @@ def _validate_replayed_binding(reference, binding, variables):
             raise ValueError("BEHAVIOR_STATE_NEW_SCALAR_INVALID: " + reference)
         if not _valid_state_owner(row.get("owner")):
             raise ValueError("BEHAVIOR_STATE_OWNER_CONTROL_LABEL: " + reference)
+    elif kind == "registry_collection":
+        if not isinstance(binding.get("producer"), dict):
+            raise ValueError("REGISTRY_COLLECTION_STATE_OWNER_DRIFT: " + reference)
     else:
         raise ValueError("BEHAVIOR_STATE_BINDING_KIND_INVALID: " + reference)
 
@@ -192,6 +195,9 @@ def _declare_missing_scalar(router, name, context, variables):
         raise ValueError("BEHAVIOR_STATE_IDENTIFIER_COLLISION: " + name)
     row = {"name": target_name}
     schema = state_concern_schema("variables")["properties"]
+    from .registry_projection_contract import collection_type
+    if collection_type(name, None):
+        schema["type"] = {"type": "string", "enum": ["list"]}
     owners = ["server", "player", "world", "entity"]
     for variable in variables:
         owner = variable.get("owner")
@@ -350,11 +356,22 @@ def reconcile_behavior_state(router, plan):
     if not behaviors:
         return plan
     sections = deepcopy(plan.structured_sections)
-    if _migrate_legacy_native_scalars(scope, sections):
+    from .registry_collection_state import collection_writes, reconcile_registry_collections
+    native_migrated = _migrate_legacy_native_scalars(scope, sections)
+    projected = reconcile_registry_collections(scope, sections, plan.typed_plan_ir)
+    if native_migrated or projected:
         # The original saved plan is left untouched. State-store schema
         # and migration authority are rebuilt before the early-return path.
+        content = plan.content_design
+        if projected:
+            from .source_cross_side_reads import rebind_projected_state_fields
+            from .source_platform_partitions import PARTITION_KEY
+            if PARTITION_KEY in content:
+                content = {**content, PARTITION_KEY: rebind_projected_state_fields(
+                    content[PARTITION_KEY], plan.structured_sections, sections, projected,
+                    collection_writes(scope, sections))}
         plan = replace(plan, request_scope=scope, structured_sections=sections,
-                       typed_plan_ir=_rebind_state_stores(plan, sections))
+                       content_design=content, typed_plan_ir=_rebind_state_stores(plan, sections))
     section = sections.get("state_model") or {"specification": {"variables": []}}
     specification = section.get("specification")
     if not isinstance(specification, dict):
@@ -365,6 +382,7 @@ def reconcile_behavior_state(router, plan):
     # Old serialized plans can already contain a wrongly chosen canonical alias.
     # Audit it BEFORE the no-unresolved-references fast return.
     _audit_saved_bindings(scope, variables)
+    collection_writes(scope, sections)
     known = {row["name"] for row in variables}
     uses = {}
     for behavior in behaviors:

@@ -240,8 +240,9 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                 from .host_typed_state_access import state_access_contract
                 from .host_callback_state_context import state_owners
                 saved_state_section = json.loads(spec.get("bindings", {}).get("shared_state_contract_json") or "{}")
-                saved_state_contracts = state_access_contract(
-                    read_prerequisite_apis(context, target_path=spec["target_path"], source_context=source_context),
+                saved_prerequisites = read_prerequisite_apis(
+                    context, target_path=spec["target_path"], source_context=source_context)
+                saved_state_contracts = state_access_contract(saved_prerequisites,
                     state_owners=state_owners(saved_state_section))
                 saved_sync_plans = json.loads(platform_checkpoint.get("sync_plans_json", "{}"))
                 saved_platform = verify_source_platform_source(
@@ -293,7 +294,10 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                     saved["source"], runtime_value_behaviors,
                     required_manifest=materialized_proof["required_manifest"],
                     required_plans=required_plans,
-                    derived_plans=derived_plans)
+                    derived_plans=derived_plans,
+                    registry_collection_writes=json.loads(
+                        spec.get("bindings", {}).get("registry_collection_writes_json") or "{}"),
+                    prerequisite_api=saved_prerequisites, state_contracts=saved_state_contracts)
                 saved_data_proof["compilation_verified"] = True
                 if saved_data_proof != materialized_proof:
                     raise ValueError("SOURCE_RUNTIME_VALUE_CHECKPOINT_PROOF_INVALID")
@@ -728,7 +732,11 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                             "required_runtime_value_producers"),
                         required_plans=data_plans,
                         derived_plans=incremental_state.get(
-                            "derived_runtime_source_plans", {}))
+                            "derived_runtime_source_plans", {}),
+                        registry_collection_writes=json.loads(
+                            spec.get("bindings", {}).get("registry_collection_writes_json") or "{}"),
+                        prerequisite_api=prompt["materialized_prerequisite_api"],
+                        state_contracts=state_access)
                     data_proof["compilation_verified"] = True
                     work_graph = incremental_state.get(
                         "runtime_value_source_work_graph")
@@ -861,6 +869,8 @@ def _repair_context(spec, context, name, owner, prompt, state_access, behaviors,
             "prerequisite_api": prompt["materialized_prerequisite_api"],
             "state_access": state_access, "behaviors": behaviors,
             "runtime_state_bindings": _repair_runtime_bindings(spec, receipts),
+            "registry_collection_writes": json.loads(
+                spec.get("bindings", {}).get("registry_collection_writes_json") or "{}"),
             "source_platform_records": spec.get("bindings", {}).get("source_platform_records_json") or "[]",
             "owned_runtime_records": spec.get("bindings", {}).get("owned_runtime_records_json") or "[]",
             "runtime_value_producer_plans": context.get(

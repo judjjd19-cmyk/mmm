@@ -292,9 +292,28 @@ def _complete_required_state_effects(
     from .host_callback_state_context import render_callback_state_context
     context_code, state_context = render_callback_state_context(frame)
     writes = []
+    projected = frame.get("host_projected_state_writes") or {}
     for name in missing:
         slot = slots[name]
         owner = slot["owner"]
+
+        def lower_expression(expression, *, state_name=name, state_owner=owner):
+            if _direct_self_state_read(expression, state_owner, state_name):
+                raise ValueError("CALLBACK_CANONICAL_STATE_WRITE_NOOP: " + state_name)
+            arguments = expression + (", " + state_context if slot["contextual"] else "")
+            operation = state_owner + ".writeState_" + state_name + "(" + arguments + ");"
+            trial = frame["prefix"] + "\n".join([*statements, *context_code, operation]) + frame["suffix"]
+            validate_generated_java_source(trial, frame, frame["prefix"], frame["suffix"])
+            _validate_state(trial, frame)
+            return operation
+
+        if name in projected:
+            if slot["value_type"].partition("<")[0] != "java.util.List" or not slot["contextual"]:
+                raise ValueError("REGISTRY_COLLECTION_STATE_WRITE_ABI_DRIFT: " + name)
+            statement = lower_expression(projected[name])
+            writes.append(statement)
+            semantic_statements.append(statement)
+            continue
         from .host_typed_state_values import (
             callback_value_sources, lower_typed_java_value, typed_value_schema,
         )
@@ -313,16 +332,6 @@ def _complete_required_state_effects(
         if typed_backend is not None:
             options.append(_object({"compute": {"type": "string", "enum": ["typed_graph"]}}))
         schema = options[0] if len(options) == 1 else {"oneOf": options}
-
-        def lower_expression(expression, *, state_name=name, state_owner=owner):
-            if _direct_self_state_read(expression, state_owner, state_name):
-                raise ValueError("CALLBACK_CANONICAL_STATE_WRITE_NOOP: " + state_name)
-            arguments = expression + (", " + state_context if slot["contextual"] else "")
-            operation = state_owner + ".writeState_" + state_name + "(" + arguments + ");"
-            trial = frame["prefix"] + "\n".join([*statements, *context_code, operation]) + frame["suffix"]
-            validate_generated_java_source(trial, frame, frame["prefix"], frame["suffix"])
-            _validate_state(trial, frame)
-            return operation
 
         def lower(row):
             if row.get("compute") == "typed_graph":

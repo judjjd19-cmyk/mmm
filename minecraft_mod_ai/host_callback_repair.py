@@ -37,7 +37,7 @@ def repair_callback_body(router, *, raw, node, original, frame, diagnostic,
                          runtime_state_bindings=(), source_platform_records="[]",
                          owned_runtime_records="[]",
                          runtime_value_producer_plans=None, typed_source_members=False,
-                         outer_owner="", source_api_context=None):
+                         outer_owner="", source_api_context=None, registry_collection_writes=None):
     """Return an operation-compiled replacement or None for other members."""
     name = _text(raw, node.child_by_field_name("name"))
     selected = None
@@ -139,6 +139,10 @@ def repair_callback_body(router, *, raw, node, original, frame, diagnostic,
                 if field in producer_plan:
                     value[field] = producer_plan[field]
     frame["host_runtime_value_inputs"] = runtime_inputs
+    if registry_collection_writes and not predicate:
+        from .registry_collection_state import projected_writes
+        frame["host_projected_state_writes"] = projected_writes(
+            registry_collection_writes, selected["behavior_id"], runtime_inputs, plans, prerequisite_api)
     types = [kind for kind, _ in parameters]
     from .construction_file_api_evidence import FileAPIEvidence
     api = FileAPIEvidence(symbols, target_path=target_path, owner="")

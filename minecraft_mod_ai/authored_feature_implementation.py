@@ -54,6 +54,7 @@ def _feature_needs_source(plan, feature, context_only):
 
 def _feature_runtime_bindings(plan, bindings, rid, package_name):
     from copy import deepcopy
+    from .registry_collection_state import collection_writes
     from .source_ui_actions import source_ui_callback
     owners = plan.content_design.get("_request_runtime_owners", ())
     callbacks = [{**source_ui_callback(row, package=package_name), "source_ui_record": deepcopy(row)}
@@ -65,6 +66,10 @@ def _feature_runtime_bindings(plan, bindings, rid, package_name):
     bindings["runtime_state_bindings_json"] = json.dumps({key: value for key, value in
         plan.request_scope.get("behavior_state_bindings", {}).items() if value.get("binding") == "world_state"},
         ensure_ascii=False, separators=(",", ":"))
+    projections = {name: row for name, row in collection_writes(
+        plan.request_scope, plan.structured_sections).items() if row["requirement_id"] == rid}
+    if projections:
+        bindings["registry_collection_writes_json"] = json.dumps(projections, sort_keys=True, separators=(",", ":"))
     bindings["retained_typed_behavior_json"] = json.dumps({
         "event_bindings": plan.typed_plan_ir.get("event_bindings", ()),
         "functions": [{"id": fn["id"], "covers": fn.get("covers", ())} for fn in plan.typed_plan_ir.get("functions", ())],

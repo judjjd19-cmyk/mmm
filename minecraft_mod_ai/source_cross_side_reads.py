@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections.abc import Mapping
 from copy import deepcopy
 
@@ -67,13 +68,66 @@ def _catalogue(sections):
              or row.get("owner") in _GLOBAL and name in public)}
 
 
+def _owned_projection_reads(record, quote, catalogue, projections):
+    from .registry_projection_contract import domain_words
+
+    direct_read = re.match(
+        r"\s*(?:the\s+)?(?:client|ui)\s+(?:reads?|receives?|consumes?)\s+"
+        r"(.+?)(?:\b(?:from|through|using|to)\b|[.;]|$)", quote, re.IGNORECASE)
+    if direct_read is None:
+        return []
+    terms = domain_words(direct_read[1])
+    return [name for name, producer in projections.items()
+            if name in catalogue and producer["requirement_id"] == record.get("source_requirement_id")
+            and domain_words(producer["source_name"]) <= terms]
+
+
+def rebind_projected_state_fields(partitions, previous_sections, sections, aliases, projections):
+    """Retarget authorized reads when their generated aliases acquire a real producer."""
+    from .authored_structured_design import active_concern_records
+    from .source_platform_member_units import _atomic_source_spans
+    from .source_platform_partitions import validate_partition
+
+    previous, current = _catalogue(previous_sections), _catalogue(sections)
+    previous_hash, current_hash = _digest(previous), _digest(current)
+    updated = deepcopy(partitions)
+    records = active_concern_records(sections, "resources_and_ui").get("assets", ())
+    for index, record in enumerate(records):
+        partition = updated.get(f"resources_and_ui.assets[{index}]") or {}
+        saved = partition.get("read_bindings")
+        if not saved or saved["catalogue_sha256"] != previous_hash:
+            continue
+        validate_partition(record, partition)
+        fields = [field for atom in saved["atoms"].values() for field in atom["fields"]]
+        names = {field["name"]: aliases.get(field["name"], field["name"]) for field in fields}
+        if any(name not in current or field["name"] not in previous
+               or field["sha256"] != _digest(previous[field["name"]])
+               or previous[field["name"]]["owner"] != current[name]["owner"]
+               or (field["name"] not in aliases and previous[field["name"]] != current[name])
+               for field in fields for name in (names[field["name"]],)):
+            continue
+        spans = _atomic_source_spans(record)
+        for index, atom in saved["atoms"].items():
+            selected = dict.fromkeys(names[field["name"]] for field in atom["fields"])
+            start, end = spans[int(index)]
+            direct = _owned_projection_reads(record, record["purpose"][start:end], current, projections)
+            selected.update(dict.fromkeys(direct))
+            atom["fields"] = [{"name": name, "sha256": _digest(current[name])} for name in selected]
+            if selected:
+                atom["mode"] = "snapshot"
+        saved["catalogue_sha256"] = current_hash
+    return updated
+
+
 def author_cross_side_read_bindings(router, plan, partitions, *, budget=None):
+    from .registry_collection_state import collection_writes
     from .source_platform_member_units import _atomic_source_spans
     from .source_platform_partitions import asset_records, validate_partition
     from .fixed_template_generation import generate_fixed_template_value
     if not any("COMMON_CLIENT" in p["routes"] for p in partitions.values()):
         return partitions
     catalogue = _catalogue(plan.structured_sections)
+    projections = collection_writes(plan.request_scope, plan.structured_sections)
     can_author = callable(getattr(router, "generate_text", None)) or callable(
         getattr(router, "generate_tool_decision", None))
     assets = asset_records(plan)
@@ -86,20 +140,29 @@ def author_cross_side_read_bindings(router, plan, partitions, *, budget=None):
         indices = [i for i, route in enumerate(partition["routes"]) if route == "COMMON_CLIENT"]
         if not indices:
             continue
+        spans = _atomic_source_spans(record)
+        quotes = {index: record["purpose"][spans[index][0]:spans[index][1]] for index in indices}
+        required = {index: _owned_projection_reads(record, quote, catalogue, projections)
+                    for index, quote in quotes.items()}
         saved = partition.get("read_bindings")
         if saved is not None and saved["catalogue_sha256"] == catalogue_hash:
             if all(field["name"] in catalogue and field["sha256"] == _digest(catalogue[field["name"]])
                    for atom in saved["atoms"].values() for field in atom["fields"]):
+                for index in indices:
+                    atom = saved["atoms"][str(index)]
+                    names = {field["name"] for field in atom["fields"]}
+                    atom["fields"].extend({"name": name, "sha256": _digest(catalogue[name])}
+                                          for name in required[index] if name not in names)
+                    if atom["fields"]:
+                        atom["mode"] = "snapshot"
                 continue
         if not can_author:
             partition.pop("read_bindings", None)
             continue
-        spans = _atomic_source_spans(record)
         feature = features[record["source_requirement_id"]]
         atoms = {}
         for index in indices:
-            start, end = spans[index]
-            quote = str(record.get("purpose") or "")[start:end]
+            quote = quotes[index]
             task = {"record_ref": ref, "original_record": record, "exact_clause": quote,
                     "requirement": feature.get("statement"),
                     "original_source_span": feature.get("source_span"),
@@ -121,13 +184,13 @@ def author_cross_side_read_bindings(router, plan, partitions, *, budget=None):
             modes = ["operation", "unresolved"]
             if catalogue:
                 modes.insert(0, "snapshot")
-            mode = ask({"mode": {"type": "string", "enum": modes}}, {},
+            selected = list(required[index])
+            mode = "snapshot" if selected else ask({"mode": {"type": "string", "enum": modes}}, {},
                 "Classify the exact cross-side clause: snapshot = client reads declared state; "
                 "operation = action/connection without such a read; unresolved = required value "
                 "has no declared producer. Never invent state, recipients or permissions.")["mode"]
-            selected = []
             if mode == "snapshot":
-                remaining = list(catalogue)
+                remaining = [name for name in catalogue if name not in selected]
                 while remaining:
                     picked = ask({"field": {"type": "string", "enum": [*remaining, "__done__"]}},
                         {"already_selected": selected},

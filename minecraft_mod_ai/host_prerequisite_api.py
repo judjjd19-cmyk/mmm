@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from pathlib import Path
 
 from .java_region_parser import _parse, _text
@@ -18,6 +19,8 @@ _TYPES = frozenset({
     "class_declaration", "interface_declaration", "enum_declaration",
     "record_declaration", "annotation_type_declaration",
 })
+_IDENTIFIER_OWNERS = frozenset({"net.minecraft.resources.Identifier",
+                                "net.minecraft.resources.ResourceLocation", "net.minecraft.util.Identifier"})
 
 
 def _modifier_flags(node):
@@ -137,6 +140,42 @@ def java_api_declarations(source: str, *, path: str) -> dict:
     if any("".join(statement.split()) == "import" + owner + ";"
            for statement in imports for owner in registry_classes):
         registry_receivers.add("Registry")
+    imported = {statement.removeprefix("import ").removesuffix(";").strip().rsplit(".", 1)[-1]:
+                statement.removeprefix("import ").removesuffix(";").strip() for statement in imports}
+
+    def exact_id(value):
+        if value is None or value.type not in {"method_invocation", "object_creation_expression"}:
+            return None
+        constructor = value.type == "object_creation_expression"
+        target = value.child_by_field_name("type" if constructor else "object")
+        if target is None:
+            return None
+        receiver = _text(raw, target)
+        owner = imported.get(receiver, receiver)
+        name = "<init>" if constructor else _text(raw, value.child_by_field_name("name"))
+        args = value.child_by_field_name("arguments").named_children
+        if owner == "net.minecraft.resources.ResourceKey" and name == "create" and len(args) == 2:
+            return exact_id(args[1])
+        if (owner not in _IDENTIFIER_OWNERS or name not in {"fromNamespaceAndPath", "<init>"}
+                or len(args) != 2 or any(arg.type != "string_literal" for arg in args)):
+            return None
+        namespace, path = (_text(raw, arg)[1:-1] for arg in args)
+        if re.fullmatch(r"[a-z0-9_.-]+:[a-z0-9_./-]+", namespace + ":" + path):
+            return namespace + ":" + path
+        return None
+
+    def qualified_key(value, owner):
+        direct = exact_id(value)
+        if direct is not None:
+            return {"id": direct}
+        text = _text(raw, value)
+        if value.type == "identifier":
+            return {"ref": owner + "#" + text}
+        if value.type != "field_access" or not re.fullmatch(r"[\w$]+(?:\.[\w$]+)+", text):
+            return {}
+        receiver, field = text.rsplit(".", 1)
+        enclosing_type = imported.get(receiver, receiver if "." in receiver else package + "." + receiver)
+        return {"ref": enclosing_type + "#" + field}
 
     def visit(node, parent_owner: str, *, public_parent=True, implicit_public=False):
         if _is_private(node):
@@ -150,6 +189,7 @@ def java_api_declarations(source: str, *, path: str) -> dict:
             implicit_public or "public" in _modifier_flags(node))
         members = []
         registered_fields = []
+        registration_keys, identifier_fields = {}, {}
         for member in _members(body):
             if _is_private(member):
                 continue
@@ -180,13 +220,23 @@ def java_api_declarations(source: str, *, path: str) -> dict:
                         names.append(_text(raw, field_name) + (
                             _text(raw, dimensions) if dimensions is not None else ""))
                         value = declarator.child_by_field_name("value")
+                        field = _text(raw, field_name)
+                        if {"public", "static", "final"} <= _modifier_flags(member):
+                            identifier = exact_id(value)
+                            if identifier is not None:
+                                identifier_fields[field] = identifier
                         if value is not None and value.type == "method_invocation":
                             receiver = value.child_by_field_name("object")
                             method = value.child_by_field_name("name")
                             if (receiver is not None and method is not None
                                     and _text(raw, method) == "register"
                                     and _text(raw, receiver) in registry_receivers):
-                                registered_fields.append(_text(raw, field_name))
+                                registered_fields.append(field)
+                                args = value.child_by_field_name("arguments").named_children
+                                if len(args) == 3:
+                                    key = qualified_key(args[1], owner)
+                                    if key:
+                                        registration_keys[field] = key
                 if names:
                     members.append(prefix + " " + ", ".join(names) + ";")
             elif member.type == "enum_constant":
@@ -200,6 +250,8 @@ def java_api_declarations(source: str, *, path: str) -> dict:
             "publicly_accessible": publicly_accessible,
             **({"registered_fields": sorted(set(registered_fields))}
                if registered_fields else {}),
+            **({"registration_keys": registration_keys} if registration_keys else {}),
+            **({"identifier_fields": identifier_fields} if identifier_fields else {}),
         }
         verified_actions = _verified_typed_plan_dispatch_ids(raw, node)
         if verified_actions is not None:

@@ -900,6 +900,7 @@ def compose_first_pass_java(
     units = [dict(unit) for unit in recipient_units]
     callback_values = {}
     value_producers = {}
+    registry_collection_writes = json.loads(bindings.get("registry_collection_writes_json") or "{}")
     clock_histories = {}
     value_histories = {}
     bound_cycle_time_by_behavior = {}
@@ -1146,7 +1147,13 @@ def compose_first_pass_java(
                             "verified_event_callback": event,
                         })
                 from .host_tick_activation import select_sampled_activation
-                sampling = select_sampled_activation(router, row, event, runtime_inputs)
+                projection = next((value for value in registry_collection_writes.values()
+                                   if value["behavior_id"] == behavior_id), None)
+                if projection is None:
+                    sampling = select_sampled_activation(router, row, event, runtime_inputs)
+                else:
+                    from .registry_collection_state import projection_activation
+                    sampling = projection_activation(projection, event, runtime_inputs)
                 from .sampled_value_transition import (
                     history_field_name, resolve_activation,
                 )
@@ -2093,6 +2100,12 @@ def compose_first_pass_java(
         runtime_inputs = selected_host_unit.get("host_runtime_inputs", ())
         callback_input_types = [row["type"] for row in parts.get("parameters", ())]
         frame["host_runtime_value_inputs"] = runtime_inputs
+        if registry_collection_writes and selected_host_unit.get("host_effect_behavior"):
+            from .registry_collection_state import projected_writes
+            frame["host_projected_state_writes"] = projected_writes(
+                registry_collection_writes, owned_behavior_id, runtime_inputs,
+                {slot["source_name"]: slot["plan"] for slot in value_producers.get(owned_behavior_id, ())},
+                (construction_context or {}).get("host_verified_prerequisite_api") or ())
         atomic_source = selected_host_unit.get("source_platform_atomic") or {}
         atomic_responsibility = atomic_source.get("responsibility")
         scoped_source_record = (

@@ -1298,7 +1298,8 @@ def _reachable_handler_nodes(raw, body):
 
 def verify_materialized_runtime_values(
         source: str, behaviors, *, required_manifest=None, required_plans=None,
-        derived_plans=None) -> dict:
+        derived_plans=None, registry_collection_writes=None,
+        prerequisite_api=(), state_contracts=()) -> dict:
     """Verify actual Java producer-to-consumer wiring after compiler repair.
 
     This is a source/ABI receipt, not proof that data equals the user's
@@ -1602,6 +1603,11 @@ def verify_materialized_runtime_values(
                 # compile; none is evidence that the game world was changed.
                 raise ValueError(
                     "SOURCE_RUNTIME_VALUE_NO_GAMEPLAY_EFFECT: " + behavior_id)
+
+    if registry_collection_writes:
+        from .registry_collection_state import verify_projected_writes
+        verify_projected_writes(raw, methods, registry_collection_writes,
+                                plans, prerequisite_api, state_contracts)
 
     return {
         "schema": "mmm/source-runtime-value-materialization-v1",
