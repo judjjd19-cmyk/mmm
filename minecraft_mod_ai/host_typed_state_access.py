@@ -6,6 +6,7 @@ from collections import Counter
 from copy import deepcopy
 
 from .java_region_parser import _parse, _text
+from .construction_type_contracts import class_simple_name
 
 _HOST_STATE_INTERNALS = frozenset({"getState", "setState", "exportState", "importState", "clearScopedState", "defaultStateSnapshot"})
 
@@ -153,7 +154,8 @@ def verified_state_accessor_symbols(contracts) -> dict:
                     break
                 parameters.append(typename(_text(raw, declared)))
             else:
-                result[owner] = {"kind": "CLASS", "owner": owner, "access": 1}
+                result[owner] = {"kind": "CLASS", "owner": owner,
+                                 "name": class_simple_name(owner), "access": 1}
                 key = "materialized:" + owner + "#" + method_name + "(" + ",".join(parameters) + ")"
                 result[key] = {
                     "kind": "METHOD", "owner": owner, "name": method_name,

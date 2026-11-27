@@ -8,6 +8,16 @@ def canonical_type_name(value):
     return str(value).replace('/', '.').replace('$', '.')
 
 
+def class_simple_name(owner):
+    """Derive a lookup name from an existing qualified class identity."""
+    if not isinstance(owner, str) or not owner.strip():
+        raise ValueError("CONSTRUCTION_CLASS_OWNER_REQUIRED")
+    name = canonical_type_name(owner).rsplit(".", 1)[-1]
+    if not name:
+        raise ValueError("CONSTRUCTION_CLASS_OWNER_REQUIRED")
+    return name
+
+
 def owner_package(symbols, owner):
     return symbols.get(owner, {}).get('package', owner.rpartition('.')[0])
 

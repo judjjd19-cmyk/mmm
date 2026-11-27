@@ -12,6 +12,7 @@ import json
 from pathlib import Path
 
 from .java_region_parser import _parse, _text
+from .construction_type_contracts import class_simple_name
 
 _TYPES = frozenset({
     "class_declaration", "interface_declaration", "enum_declaration",
@@ -334,7 +335,7 @@ def inspected_prerequisite_symbols(declarations: list[dict]) -> dict:
             if owner in symbols:
                 raise ValueError("CONSTRUCTION_PREREQUISITE_OWNER_COLLISION: " + owner)
             symbols[owner] = {
-                "kind": "CLASS", "owner": owner, "access": 1,
+                "kind": "CLASS", "owner": owner, "name": class_simple_name(owner), "access": 1,
                 "provenance": "materialized_prerequisite_declaration",
                 "source_path": page.get("path"),
                 "source_hash": page.get("source_sha256"),

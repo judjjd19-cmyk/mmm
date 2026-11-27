@@ -11,6 +11,7 @@ import re
 from types import SimpleNamespace
 
 from .java_operation_ir import BOXING, JavaOperations, identifier, java_literal, parameter_types
+from .construction_type_contracts import class_simple_name
 
 
 class RuleProgram:
@@ -18,7 +19,7 @@ class RuleProgram:
         self.behavior, self.state_owners = behavior, set(state_owners)
         method = owner + "#__mmmRule"
         extra = {
-            owner: {"kind": "CLASS", "owner": owner, "access": 1},
+            owner: {"kind": "CLASS", "owner": owner, "name": class_simple_name(owner), "access": 1},
             method: {"kind": "METHOD", "owner": owner, "name": "__mmmRule",
                      "return_type": "void", "parameters": parameters, "visibility": "private"},
         }

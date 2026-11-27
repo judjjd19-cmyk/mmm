@@ -14,7 +14,7 @@ import json
 import re
 
 from .construction_file_api_evidence import FileAPIEvidence, prompt_symbol_record
-from .construction_type_contracts import canonical_type_name
+from .construction_type_contracts import canonical_type_name, class_simple_name
 from .first_pass_java_declarations import declaration_header
 from .java_operation_ir import parameter_types
 
@@ -438,8 +438,11 @@ class IncrementalJavaContext:
         owner = canonical_type_name(record.get("verified_class") or "")
         if not owner or owner in excluded:
             return
+        declaration = dict(record.get("declaration") or {})
+        if not declaration.get("name"):
+            declaration["name"] = class_simple_name(owner)
         supplemental.setdefault(owner, {"kind": "CLASS", "owner": owner, "access": 1,
-                                        **(record.get("declaration") or {})})
+                                        **declaration})
         for index, member in enumerate(record.get("members") or ()):
             supplemental[f"!inspected:{owner}#{index}"] = member
 

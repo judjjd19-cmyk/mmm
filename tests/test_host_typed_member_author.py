@@ -172,3 +172,47 @@ def test_invalid_class_header_cannot_enter_typed_scope(header):
     from minecraft_mod_ai.host_typed_member_author import _parse_class_header
     with pytest.raises(ValueError):
         _parse_class_header(header, "Host")
+
+
+def test_materialized_prerequisite_and_state_abi_reach_real_retrieval_index():
+    from minecraft_mod_ai.host_prerequisite_api import java_api_declarations, inspected_prerequisite_symbols
+    from minecraft_mod_ai.host_typed_state_access import state_access_contract, verified_state_accessor_symbols
+    from minecraft_mod_ai.construction_retrieval import ConstructionEvidenceIndex
+
+    page = java_api_declarations(
+        "package sample; public class AuthoredStateModel {"
+        "private static int value; public static int getState() { return value; }"
+        "public static int readState_count() { return value; }"
+        "public static void writeState_count(int next) { value = next; } }",
+        path="src/main/java/sample/AuthoredStateModel.java")
+    contracts = state_access_contract([page], state_owners={"count": "global"})
+    owner = "sample.AuthoredStateModel"
+    assert inspected_prerequisite_symbols([page])[owner]["name"] == "AuthoredStateModel"
+    state_symbols = verified_state_accessor_symbols(contracts)
+    assert state_symbols[owner]["name"] == "AuthoredStateModel"
+    assert any(row.get("name") == "writeState_count" for row in state_symbols.values())
+    compiler = HostTypedMemberCompiler({"java.lang.Object": cls("java.lang.Object")},
+        outer_owner="sample.Host", target_path="src/main/java/sample/Host.java",
+        prerequisites=[page], state_contracts=contracts)
+    frame = {"kind": "method", "prefix": "public int value() {\n", "suffix": "\n}",
+             "host_state_access": contracts}
+    symbols, key, _ = compiler.scope([], frame, owner="Host")
+    assert symbols[key]["owner"] == "sample.Host"
+    index = ConstructionEvidenceIndex(symbols, {}, SimpleNamespace(),
+        target_path="src/main/java/sample/Host.java", owner="sample.Host", authoring_contract={})
+    assert owner in index.aliases["authoredstatemodel"]
+    assert any(symbols[ref].get("name") == "readState_count" for ref in index.by_owner[owner])
+
+
+def test_legacy_class_lookup_uses_real_owner_without_inventing_symbols():
+    from minecraft_mod_ai.construction_retrieval import ConstructionEvidenceIndex
+
+    owners = ("sample.one.Shared", "sample.two.Shared", "sample.Outer$Nested")
+    symbols = {owner: {"kind": "CLASS", "owner": owner, "access": 1} for owner in owners}
+    original = {key: dict(value) for key, value in symbols.items()}
+    index = ConstructionEvidenceIndex(symbols, {}, SimpleNamespace(),
+        target_path="src/main/java/sample/Host.java", owner="sample.Host", authoring_contract={})
+    assert index.aliases["shared"] == set(owners[:2])
+    assert index.aliases["nested"] == {owners[2]}
+    assert index.aliases["sample.outer.nested"] == {owners[2]}
+    assert symbols == original

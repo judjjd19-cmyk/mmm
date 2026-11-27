@@ -4,7 +4,7 @@ Names are returned evidence, never a prerequisite invented by the author.
 The target inventory remains authoritative; old source is porting evidence.
 """
 from __future__ import annotations
-from .construction_type_contracts import owner_package, class_accessible
+from .construction_type_contracts import owner_package, class_accessible, class_simple_name
 from .construction_api_admission import api_goal_text, api_semantic_admissible, root_action_stems
 
 import hashlib
@@ -153,8 +153,13 @@ class ConstructionEvidenceIndex:
                     if parent:
                         self.children_by_parent[parent].add(key)
             if row.get('kind') == 'CLASS':
+                # Index the existing qualified owner, not a guessed API.
+                # Legacy source records may lack a redundant display name.
                 self.aliases[symbol_query_key(key)].add(key)
-                self.aliases[symbol_query_key(row['name'])].add(key)
+                self.aliases[symbol_query_key(row['owner'])].add(key)
+                self.aliases[symbol_query_key(class_simple_name(row['owner']))].add(key)
+                if isinstance(row.get('name'), str) and row['name'].strip():
+                    self.aliases[symbol_query_key(row['name'])].add(key)
         for type_owner in self.by_owner:
             if type_owner not in self.owner_chunks:
                 text = _words(type_owner)
