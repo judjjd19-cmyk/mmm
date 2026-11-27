@@ -210,20 +210,25 @@ class ProjectIndex:
     def update_files(self, touched_paths: Iterable[str | Path]) -> None:
         """Update only touched sorted entries and invalidate only affected caches."""
 
+        # Read and hash the whole mutation batch before publishing any
+        # changes to either view of the snapshot. A later I/O failure must
+        # not leave _by_path inconsistent with files or manifest caches.
+        prepared = []
+        for raw_path in touched_paths:
+            resolved = self._resolve_touched(raw_path)
+            if resolved is not None:
+                normalized, path = resolved
+                prepared.append((normalized, self._indexed_file(normalized, path)))
+
         files = list(self.files)
         dirty_shards: set[int] = set()
         structural_from: int | None = None
         changed = False
 
-        for raw_path in touched_paths:
-            resolved = self._resolve_touched(raw_path)
-            if resolved is None:
-                continue
-            normalized, path = resolved
+        for normalized, item in prepared:
             self._drop_source_cache(normalized)
             position, existed = self._find_position(files, normalized)
             before = files[position] if existed else None
-            item = self._indexed_file(normalized, path)
 
             if item is None:
                 if not existed:

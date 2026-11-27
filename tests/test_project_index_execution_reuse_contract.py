@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from minecraft_mod_ai import project_index_execution_reuse_contract as contract
 
 
@@ -110,3 +112,39 @@ def test_pre_generation_index_construction_is_not_cached(tmp_path) -> None:
 
     assert before_one is not before_two
     assert _FakeIndex.constructions == 2
+
+
+def test_unknown_status_evicts_but_explicit_unchanged_preserves(tmp_path):
+    @contract.execution_scoped
+    def run():
+        contract.mark_post_generation()
+        first = contract.project_index(_FakeIndex, tmp_path)
+        contract.update_from_receipt(tmp_path, {"status": "UNCHANGED"})
+        assert contract.project_index(_FakeIndex, tmp_path) is first
+        contract.update_from_receipt(tmp_path, {})
+        assert contract.project_index(_FakeIndex, tmp_path) is not first
+    run()
+
+
+def test_failed_update_evicts_all_root_policies_not_other_roots(tmp_path):
+    class BrokenIndex(_FakeIndex):
+        def update_files(self, paths):
+            super().update_files(paths)
+            raise OSError("index read failed")
+
+    policies = [object(), object()]
+    other_root = tmp_path / "other"
+
+    @contract.execution_scoped
+    def run():
+        contract.mark_post_generation()
+        first = contract.project_index(_FakeIndex, tmp_path, policy=policies[0])
+        broken = contract.project_index(BrokenIndex, tmp_path, policy=policies[1])
+        other = contract.project_index(_FakeIndex, other_root)
+        with pytest.raises(OSError, match="index read failed"):
+            contract.update_from_receipt(tmp_path, _known_receipt())
+        assert first.updated and broken.updated
+        assert contract.project_index(_FakeIndex, tmp_path, policy=policies[0]) is not first
+        assert contract.project_index(BrokenIndex, tmp_path, policy=policies[1]) is not broken
+        assert contract.project_index(_FakeIndex, other_root) is other
+    run()

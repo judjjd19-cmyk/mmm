@@ -154,9 +154,16 @@ def _update_from_receipt(project_root: str | Path, receipt: Any) -> None:
     paths = _receipt_paths(receipt)
     status = str(receipt.get("status", "")) if isinstance(receipt, dict) else ""
     if paths:
-        for index in indexes:
-            index.update_files(paths)
-    elif status not in {"", "UNCHANGED"}:
+        try:
+            for index in indexes:
+                index.update_files(paths)
+        except BaseException:
+            # One policy snapshot may already have been updated. None of
+            # this root's snapshots may be reused after an incomplete batch.
+            _evict_root(cache, project_root)
+            raise
+    elif status != "UNCHANGED":
+        # Missing status is not evidence that an unknown receipt was a no-op.
         _evict_root(cache, project_root)
 
 
@@ -173,7 +180,15 @@ def tune_gradle_resources(project_root: str | Path, *args: Any, **kwargs: Any):
     """Run canonical resource tuning and reconcile active indexes from its receipt."""
     from .resource_tuning import tune_gradle_resources as tune
 
-    receipt = tune(project_root, *args, **kwargs)
+    try:
+        receipt = tune(project_root, *args, **kwargs)
+    except BaseException:
+        # Hardening can commit individual patches before a subsequent
+        # tuning failure; never retain an execution snapshot in that case.
+        cache = _EXECUTION_INDEXES.get()
+        if cache is not None:
+            _evict_root(cache, project_root)
+        raise
     _update_from_receipt(project_root, receipt)
     return receipt
 

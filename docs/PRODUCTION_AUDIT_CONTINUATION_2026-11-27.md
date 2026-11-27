@@ -15,3 +15,11 @@ No claim of production completion or full audit. Earlier 104-log and 63-ZIP summ
 ## Candidate verification receipt
 
 Candidate commit: `b257210362c57902142010fe9e912bbd984c638b`. Pipeline 3121617106, job 18417412708: `failed / ci_quota_exceeded`; no runner, no start time, no trace. No candidate tests executed. Main remains unchanged; no verified fix or runtime completion claimed. Library-wide inventory attempt exceeded tool-call limits before returning a complete result; total historical coverage remains unknown. Resume at candidate verification and paginated original-file inventory.
+
+## Main integration and additional audit (2026-11-27)
+
+User explicitly requested direct main integration despite unavailable CI. Main cherry-picks: 9cf2284f (candidate), 6f96f881 (verification blocker record). Candidate runtime tests remain unexecuted; no success claim.
+
+INDEX-20261127-01: project_index.py:update_files previously updated _by_path before all files were read; later I/O exception could leave files, _by_path and manifest inconsistent. Stage all reads before updating views. Fault-injection regression added.
+INDEX-20261127-02: project_index_execution_reuse_contract.py:_update_from_receipt previously retained partially refreshed policy snapshots after exceptions and treated missing status as unchanged. Evict all root-specific cached instances on failure or unknown empty receipt. Wrapper also evicts after failed tuning that may have committed earlier hardening writes. Root-isolation and unknown-status regressions added.
+Remaining: canonical receipt schema consolidation; execution-feedback retry eligibility before ledger invalidation; historical archive inventory and actual model/gameplay verification. Tests for this change not yet executed.

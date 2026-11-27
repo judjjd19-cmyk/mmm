@@ -144,3 +144,30 @@ def test_resumed_process_rejects_corrupt_snapshot_before_fast_path(
     resumed = ProjectIndex(tmp_path)
     with pytest.raises(OSError, match="digest mismatch"):
         resumed.write_manifest()
+
+
+def test_later_read_failure_does_not_publish_partial_index(tmp_path, monkeypatch):
+    index = _indexed_project(tmp_path, count=2)
+    old_files = index.files
+    old_paths = dict(index._by_path)
+    old_manifest = index.write_manifest().read_bytes()
+    first, second = (tmp_path / item.path for item in old_files)
+    first.write_text("class Modified {}", encoding="utf-8")
+    second.write_text("class Other {}", encoding="utf-8")
+    original = index._indexed_file
+
+    def fail_second(normalized, path):
+        if path == second:
+            raise OSError("injected read failure")
+        return original(normalized, path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(index, "_indexed_file", fail_second)
+        with pytest.raises(OSError, match="injected read failure"):
+            index.update_files((first, second))
+    assert index.files == old_files
+    assert index._by_path == old_paths
+    assert index.write_manifest().read_bytes() == old_manifest
+    index.update_files((first, second))
+    assert index.files != old_files
+    assert index._by_path == {item.path: item for item in index.files}
