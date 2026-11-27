@@ -11,3 +11,7 @@ Checkout/install/import passed; offline preflight failed batches 2 and 9 of 10; 
 | PRE-20261127-02 | tests/test_source_atom_retrieval_scope.py:15 expected a forbidden rendering term in positive search goals; construction_api_admission.py:58–76 deliberately strips host policy; source_platform_partitions.scoped_responsibility adds restriction; production source atom retrieval uses original clause. | Correct contradictory regression assertion, retain affirmative rendering positive control, add both API regression suites to owner-work verification job. | Pending actual targeted tests. |
 
 No claim of production completion or full audit. Earlier 104-log and 63-ZIP summaries are not original-log coverage. Historical archive inventory and unresolved recovery/index atomicity findings remain open; next step: validate candidate, then integrate only verified changes and resume original-log inventory.
+
+## Candidate verification receipt
+
+Candidate commit: `b257210362c57902142010fe9e912bbd984c638b`. Pipeline 3121617106, job 18417412708: `failed / ci_quota_exceeded`; no runner, no start time, no trace. No candidate tests executed. Main remains unchanged; no verified fix or runtime completion claimed. Library-wide inventory attempt exceeded tool-call limits before returning a complete result; total historical coverage remains unknown. Resume at candidate verification and paginated original-file inventory.
