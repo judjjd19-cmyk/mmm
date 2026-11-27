@@ -1194,7 +1194,13 @@ class TypedOperationAuthor:
 def _extract_state_variable_types(
     structured_sections: Mapping[str, Any] | None,
 ) -> dict[str, str]:
+    """Read the canonical store catalogue, including host-owned collections.
+
+    Scalar semantic dispatch is a separate operation surface; its narrower
+    value grammar must not invalidate unrelated persistent state.
+    """
     from .authored_structured_design import active_concern_records
+    from .structured_state_runtime import _STATE_SCALAR_TYPES
 
     records = active_concern_records(structured_sections, "state_model")
     variables = records.get("variables", [])
@@ -1205,11 +1211,13 @@ def _extract_state_variable_types(
             if not name:
                 continue
             raw_type = str(var.get("type") or "").strip()
-            if raw_type not in {"boolean", "int", "long", "double", "string"}:
+            if raw_type not in _STATE_SCALAR_TYPES:
                 raise ValueError(
                     "TYPED_PLAN_STATE_TYPE_UNSUPPORTED: "
                     f"{name!r} declares {raw_type!r}"
                 )
+            if name in type_map and type_map[name] != raw_type:
+                raise ValueError("TYPED_PLAN_STATE_TYPE_CONFLICT: " + name)
             type_map[name] = raw_type
     return type_map
 
@@ -1357,6 +1365,11 @@ def semantic_dispatch_schema(
         raise ValueError("TYPED_SEMANTIC_TRIGGER_SET_INVALID")
     branches: list[dict[str, Any]] = []
     for state_key, state_type in sorted(state_types.items()):
+        # This dispatch authors scalar literals only. Collections must be
+        # populated by a source-owned typed transaction or verified producer,
+        # never by a guessed scalar or a model-invented registry membership.
+        if state_type in {"list", "map"}:
+            continue
         value_schema = _semantic_state_value_schema(state_type)
         branches.append({
             "type": "object",
@@ -1841,6 +1854,7 @@ def author_semantic_game_dispatch(
             "available_states": {
                 name: state_types[name]
                 for name in sorted(state_types)
+                if state_types[name] not in {"list", "map"}
             },
             "available_capabilities": {
                 cap_id: {

@@ -83,6 +83,13 @@ def _assignable(expected: str, actual: str) -> bool:
     return expected == actual or expected == "object"
 
 
+def state_value_matches(expected: str, actual: str) -> bool:
+    """Exact store family compatibility, without scalar/object coercion."""
+    return expected == actual or (
+        expected == "list" and actual.startswith("list<") and actual.endswith(">")
+    )
+
+
 def _require_type(expected: str, actual: str, where: str) -> None:
     if not _assignable(expected, actual):
         raise _error(f"{where}: type mismatch, expected {expected}, got {actual}")
@@ -288,7 +295,9 @@ class _Validator:
                 _require_type("boolean", right, where + ".right")
                 return "boolean"
             if operator in {"==", "!="}:
-                if not (_assignable(left, right) or _assignable(right, left)):
+                if not (_assignable(left, right) or _assignable(right, left)
+                        or state_value_matches(left, right)
+                        or state_value_matches(right, left)):
                     raise _error(f"{where}: type mismatch in equality")
                 return "boolean"
             if operator in {"<", "<=", ">", ">="}:
@@ -358,7 +367,10 @@ class _Validator:
             context_type = self.expression(node["context"], env, where + ".context", caller)
             if context_type != "map":
                 raise _error(f"{where}.context: type mismatch, expected map, got {context_type}")
-            return _type(node["type"], where + ".type")
+            # Aggregate values are legal store reads, not scalar literals
+            # or arbitrary method parameter types.
+            kind = node["type"]
+            return kind if kind in ("list", "map") else _type(kind, where + ".type")
         raise _error(f"{where}: unsupported expression op {op!r}")
 
     def block(self, raw: Any, env: dict[str, str], where: str, caller: str,

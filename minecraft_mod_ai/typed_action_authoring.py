@@ -200,7 +200,7 @@ def preflight_ui_action_source_abi(sections, capabilities):
     from .authored_structured_design import active_concern_records
     from .authored_ui_action_bindings import is_presentation_only_interaction
     from .typed_plan_authoring import _extract_state_variable_types
-    from .typed_plan_ir import _Validator
+    from .typed_plan_ir import _Validator, state_value_matches
 
     state = active_concern_records(sections, "state_model")
     state_types = _extract_state_variable_types(sections)
@@ -257,7 +257,7 @@ def preflight_ui_action_source_abi(sections, capabilities):
                     typ = validator.expression(
                         write["value"], inputs, "preflight.ui.value", "ui_preflight"
                     )
-                    if typ != expected:
+                    if not state_value_matches(expected, typ):
                         raise ValueError(
                             f"type mismatch: expected {expected}, got {typ}"
                         )
@@ -677,7 +677,7 @@ def _nodes(value):
 
 
 def _admit_body(function, metadata, state_types, capabilities):
-    from .typed_plan_ir import _Validator
+    from .typed_plan_ir import _Validator, state_value_matches
 
     nodes = list(_nodes(function["body"]))
     mutating = {
@@ -712,7 +712,7 @@ def _admit_body(function, metadata, state_types, capabilities):
                 actual = validator.expression(
                     statement["value"], env, "action.value", function["id"]
                 )
-                if actual != state_types[key["value"]]:
+                if not state_value_matches(state_types[key["value"]], actual):
                     raise ValueError("ACTION_STATE_TYPE_MISMATCH")
             for branch in ("then", "else", "body"):
                 if isinstance(statement.get(branch), list):

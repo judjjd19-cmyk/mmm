@@ -151,8 +151,14 @@ class _Renderer:
             return f"({node['operator']}{self.expr(node['value'])})"
         if op == "binary":
             operator = node["operator"]
+            def collection_value(value):
+                return value.get("op") in {"list", "map"} or (
+                    value.get("op") == "state_get" and value.get("type") in {"list", "map"}
+                )
+
             if operator in {"==", "!="} and (
                 self._string_value(node["left"]) or self._string_value(node["right"])
+                or collection_value(node["left"]) or collection_value(node["right"])
             ):
                 equality = (
                     "java.util.Objects.equals("

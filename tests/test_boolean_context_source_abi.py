@@ -119,3 +119,41 @@ def test_source_abi_rejects_wrong_mutation_operator_before_content_graph():
     design["state_model"]["specification"]["updates"][0]["mutation"][0]["operator"] = "+="
     with pytest.raises(ValueError, match="(ACTION_UI_VALUE_ABI_UNBOUND|STRUCTURED_STATE_MUTATION)"):
         preflight_ui_action_source_abi(design, typed_host_capability_contracts())
+
+
+@pytest.mark.parametrize("family,default,empty,expected", [
+    ("list", "empty_list", "empty_list", {"op": "list", "items": []}),
+    ("map", "empty_map", "empty_map", {"op": "map", "entries": []}),
+])
+def test_collection_state_catalogue_and_grounded_action(family, default, empty, expected):
+    from minecraft_mod_ai.typed_plan_authoring import _extract_state_variable_types
+    from minecraft_mod_ai.ui_action_source_lowering import _mutation_writes
+    from minecraft_mod_ai.typed_plan_ir import _Validator, state_value_matches
+
+    design = _design({"kind": "literal", "value": True})
+    state = design["state_model"]["specification"]
+    state["variables"].append({
+        "name": "shared_collection", "type": family, "default": default,
+        "owner": "world", "domain": "members", "unit": "members",
+    })
+    capabilities = typed_host_capability_contracts()
+    preflight_ui_action_source_abi(design, capabilities)
+    types = _extract_state_variable_types(design)
+    assert types["shared_collection"] == family
+    functions, _ = author_action_functions(
+        None, "Set launch flag", design, capabilities, first_index=0,
+        prefer_grounded=True,
+    )
+    assert functions[0]["body"][0]["value"]["type"] == "boolean"
+    writes = _mutation_writes("fixture", [{
+        "target": "shared_collection", "operator": "=", "value": {"kind": empty},
+    }], {}, types)
+    assert writes[0]["value"] == expected
+    validator = _Validator({}, {})
+    actual = validator.expression(writes[0]["value"], {}, "fixture", "fixture")
+    assert state_value_matches(family, actual)
+    with pytest.raises(ValueError, match="ACTION_HOST_COLLECTION_TYPE_MISMATCH"):
+        _mutation_writes("fixture", [{
+            "target": "shared_collection", "operator": "=",
+            "value": {"kind": "empty_map" if family == "list" else "empty_list"},
+        }], {}, types)

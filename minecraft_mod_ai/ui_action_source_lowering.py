@@ -121,6 +121,11 @@ def _expression(node, expected, inputs, state_types):
     if not isinstance(node, Mapping):
         raise ValueError("ACTION_HOST_EXPRESSION_REQUIRED: canonical state IR")
     kind = node.get("kind")
+    if kind in {"empty_list", "empty_map"}:
+        family = kind.removeprefix("empty_")
+        if expected != family:
+            raise ValueError("ACTION_HOST_COLLECTION_TYPE_MISMATCH: " + family)
+        return {"op": "list", "items": []} if family == "list" else {"op": "map", "entries": []}
     if kind == "context_ref":
         name = str(node.get("name") or "")
         if name not in inputs or (expected and inputs[name] != expected):

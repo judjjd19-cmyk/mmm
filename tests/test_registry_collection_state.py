@@ -166,3 +166,20 @@ def test_projected_write_requires_the_real_materialized_registration_keys():
         projected_writes(projections, owner, inputs, {name: observed}, [pages[0], pages[2]])
     assert projected_writes(projections, "other-writer", inputs, {name: observed}, pages) == {}
 
+
+
+def test_reconciled_registry_state_reaches_production_abi_gate():
+    from minecraft_mod_ai.authored_production import _plan_capability_contracts
+    from minecraft_mod_ai.typed_plan_authoring import (
+        _extract_state_variable_types, semantic_dispatch_schema,
+    )
+
+    plan = reconcile_behavior_state(object(), projection_plan())
+    state_types = _extract_state_variable_types(plan.structured_sections)
+    assert state_types == {"phase": "int", "redeemable_tokens": "list"}
+    _plan_capability_contracts(plan)
+    schema = semantic_dispatch_schema(state_types, {}, state_only=True)
+    # Scalar-only dispatch cannot fabricate a registry projection.
+    assert "redeemable_tokens" not in str(schema)
+    assert "phase" in str(schema)
+    assert collection_writes(plan.request_scope, plan.structured_sections)["redeemable_tokens"]
