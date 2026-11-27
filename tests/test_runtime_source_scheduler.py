@@ -799,14 +799,31 @@ def test_authenticated_but_divergent_consumer_result_is_rejected():
             plan, behavior_id="b-source", source_name="season_start_times")
 
 
-def test_scheduler_does_not_reissue_a_compiler_rejected_producer():
+@pytest.mark.parametrize("has_rejected_candidate,expected_reason", [
+    (True, "SOURCE_RUNTIME_REPAIR_NO_SEMANTIC_PROGRESS"),
+    (False, "INSPECTED_PRODUCER_PATH_NOT_MATERIALIZABLE"),
+])
+def test_scheduler_does_not_reissue_a_compiler_rejected_producer(
+    has_rejected_candidate, expected_reason,
+):
+    from copy import deepcopy
+
     graph = pending_runtime_source_work(
         _behavior(), "season_start_times", required_java_type="java.util.Map",
         binding=None, inspected_callback=_callback(), source_record_refs=[])
     graph["compiler_diagnostic"] = "rejected checked expression"
     graph["rejected_source_expression"] = "world.getSeasonCalendar().getSeasonStartTimes()"
-    with pytest.raises(SourceWorkExecutionBlocked, match="NOT_MATERIALIZABLE"):
-        execute_missing_runtime_producer(graph, callback_params=_callback(), symbols=_symbols())
+    symbols = _symbols()
+    if not has_rejected_candidate:
+        del symbols["example.Calendar#starts"]
+    original = deepcopy(graph)
+    with pytest.raises(SourceWorkExecutionBlocked) as blocked:
+        execute_missing_runtime_producer(graph, callback_params=_callback(), symbols=symbols)
+    assert blocked.value.reason == expected_reason
+    assert blocked.value.node == graph["tasks"][1]["id"]
+    assert graph == original
+    assert graph["runtime_verified"] is False
+    assert graph["tasks"][-1]["status"] == "blocked"
 
 
 def test_scheduler_can_select_fresh_inspected_path_after_rejection():
