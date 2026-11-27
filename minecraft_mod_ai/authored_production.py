@@ -1182,6 +1182,10 @@ def compile_authored_design(
             .get("specification", {}).get("variables", ())
         )
         plan = reconcile_behavior_state(router, plan)
+        # Reconciliation changes the canonical ABI after conversational
+        # preflight. Validate the new contract immediately, not after UI
+        # partition/recipient authoring or feature source construction.
+        _plan_capability_contracts(plan)
         # A model's "FarmPlotScreen"-like UI label is not a runtime owner ID.
         # Re-author only the unreachable owner binding, with a closed choice
         # and a provenance ledger, before Java, Gradle or any source work.
@@ -1217,6 +1221,7 @@ def compile_authored_design(
     # membership. The refreshed receipt must still match before compilation.
     _assert_compiled_transfer_source_bindings(plan)
     production_state_section = compile_production_state_section(plan)
+    _plan_capability_contracts(plan)
     from .source_platform_partitions import PARTITION_KEY, author_asset_partitions
     prior_partitions = plan.content_design.get(PARTITION_KEY, {})
     partitions = author_asset_partitions(router, plan, prior=prior_partitions)
