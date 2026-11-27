@@ -11,6 +11,7 @@ import json
 
 from .host_typed_member_author import _contract_from_declaration
 from .java_region_parser import _parse, _class_body, _text
+from .construction_operation_choices import OPERATION_SCOPES
 from .construction_source_repair import validate_generated_java_source
 
 
@@ -38,16 +39,13 @@ def _single_value_graph(nodes):
     roots = [n for n in nodes if n["node_id"] not in refs]
     if len(roots) != 1 or roots[0]["op"] != "return" or len(roots[0]["input_refs"]) != 1:
         raise ValueError("CALLBACK_TYPED_SINGLE_VALUE_REQUIRED")
-    if any(n["op"] in {"assign", "declare", "lambda", "constructor_call",
-                       "block", "if", "while", "do_while", "for", "foreach",
-                       "switch", "throw", "try", "synchronized", "break", "continue"}
-           for n in nodes):
+    if any(n["op"] not in OPERATION_SCOPES["single_value"] for n in nodes):
         raise ValueError("CALLBACK_TYPED_VALUE_SIDE_EFFECT")
 
 
 def _effect_graph(nodes):
     # The host alone returns the runtime effect receipt.
-    if any(n["op"] in {"return", "lambda"} for n in nodes):
+    if any(n["op"] not in OPERATION_SCOPES["callback_effect"] for n in nodes):
         raise ValueError("CALLBACK_TYPED_EFFECT_RETURN_HOST_OWNED")
 
 
@@ -127,7 +125,7 @@ class CallbackTypedBackend:
             router, messages, data_name=data_name, frame=view, owner=self.owner,
             purpose=purpose, declarations=self.declarations, class_headers=self.headers,
             graph_validator=_single_value_graph, source_validator=check,
-            validation_identity="callback-value-v1:" + java_type)
+            validation_identity="callback-value-v1:" + java_type, operation_scope="single_value")
         return _single_return(source)
 
     def predicate(self, router, messages, *, data_name, frame, rejected=None):
@@ -166,7 +164,7 @@ class CallbackTypedBackend:
             frame=view, owner=self.owner, purpose=str(behavior.get("effects") or behavior.get("intent") or "Implement the original callback effect"),
             declarations=self.declarations, class_headers=self.headers, require_effect=True,
             graph_validator=_effect_graph, source_validator=lower,
-            validation_identity="callback-effect-v1:" + str(receipt))
+            validation_identity="callback-effect-v1:" + str(receipt), operation_scope="callback_effect")
         return lower(source)
 
 def compile_standalone_value(router, messages, *, symbols, parameters, java_type,

@@ -7,15 +7,17 @@ from .construction_declaration_choices import action_schema, choice_actions
 from .construction_operation_choices import operation_context_branches
 
 
-def sequence_item(router, state, name, current, schema, values, *, nodes, source_units,
+def sequence_item(router, state, name, current, actions, values, *, nodes, source_units,
                   pinned_source, read_lookup, save_author, instruction, resolve_symbols=False):
+    """Build every sequence choice with an action before adding navigation."""
+    choices = [action_schema(action, properties) for action, properties in actions.items()]
     offset = ((len(values) - 1) // PAGE_SIZE) * PAGE_SIZE if values else 0
     while True:
         page = page_result(values, offset, field='accepted')
         offsets = ([offset - PAGE_SIZE] if offset else [])
         if page['next_offset'] is not None:
             offsets.append(page['next_offset'])
-        branches = [*schema.get('oneOf', [schema]),
+        branches = [*choices,
                     *[action_schema('sequence_page', {'offset': {'const': value}}) for value in offsets],
                     *operation_context_branches(state, nodes=nodes, source_units=source_units,
                                                 pinned_source=pinned_source,

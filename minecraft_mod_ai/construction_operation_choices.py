@@ -11,6 +11,11 @@ from .construction_operation_contracts import named_values, pending_input_contra
 from .construction_shared_inputs import shared_input_choices, input_use_count, VALUE_READS
 
 NODE_ID_ALPHABET = string.ascii_letters + string.digits + '_.:-'
+OPERATION_SCOPES = {
+    'member': frozenset(OPERATIONS),
+    'single_value': (EXPRESSIONS - {'assign', 'lambda'}) | {'return'},
+    'callback_effect': frozenset(OPERATIONS) - {'return', 'lambda'},
+}
 
 
 def dependency_revision_choices(state, nodes):
@@ -48,9 +53,10 @@ def dependency_revision_schema(state, nodes):
         'node_ref': {'enum': [row['node_id'] for row in choices]}, 'reason': ID})]
 
 
-def operation_next_schema(state, *, nodes, declaration, can_complete, context_branches=()):
+def operation_next_schema(state, *, nodes, declaration, can_complete, context_branches=(),
+                          operation_scope='member'):
     blocked = set((state.selection_goal or {}).get('excluded_operations', ())) | set(state.operation_rejections)
-    actions = set(OPERATIONS) - blocked
+    actions = set(OPERATION_SCOPES[operation_scope]) - blocked
     if declaration['kind'] != 'CONSTRUCTOR' or any(
             row['op'] == 'constructor_call'
             and row['node_id'] != (state.selection_goal or {}).get('node_id') for row in nodes):
@@ -83,7 +89,7 @@ def operation_next_schema(state, *, nodes, declaration, can_complete, context_br
         # Revisions of an existing shared leaf need the same shape constraint
         # as a missing hole, even though only missing holes can be bound.
         actions &= VALUE_READS
-    if shared and shared['placement'] and shared['binding_types']:
+    if operation_scope != 'single_value' and shared and shared['placement'] and shared['binding_types']:
         branches.insert(0, action_schema('bind_shared_input', {
             'placement_ref': {'const': shared['placement']['placement_ref']},
             'type_ref': {'enum': shared['binding_types']},
@@ -112,6 +118,10 @@ def operation_next_schema(state, *, nodes, declaration, can_complete, context_br
                 branches.append(obj({'action': {'enum': sorted(allowed)}, 'node_id': {'const': key}, 'purpose': ID}))
     else:
         root_actions = set(actions) & (EXPRESSIONS if declaration['kind'] == 'FIELD' else STATEMENTS)
+        if operation_scope == 'single_value':
+            referenced = {ref for row in nodes for ref in row['input_refs']}
+            other_roots = {row['node_id'] for row in nodes} - referenced - {slot}
+            root_actions.intersection_update(() if other_roots else ('return',))
         if root_actions:
             branches.append(obj({'action': {'enum': sorted(root_actions)}, 'node_id': {'const': slot}, 'purpose': ID}))
     if can_complete:

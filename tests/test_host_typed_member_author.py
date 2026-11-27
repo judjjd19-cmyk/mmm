@@ -1,10 +1,13 @@
 """Typed member bridge regression tests (no raw Java model output)."""
+import json
+from collections import deque
 from types import SimpleNamespace
 import pytest
 
 from minecraft_mod_ai.host_typed_member_author import HostTypedMemberCompiler, parsed_member_inventory
 from minecraft_mod_ai.typed_generic_flow import iterable_element_type, validate_receiver_arguments
 from minecraft_mod_ai.construction_operation_contracts import result_fits
+from minecraft_mod_ai.model_router import ModelRouter
 
 
 def cls(name, **kw):
@@ -37,6 +40,60 @@ def test_member_compiler_renders_typed_graph_without_raw_java(monkeypatch):
         owner="Host", purpose="Supply the checked integer value")
     assert source == "private static final int COUNT = 7;"
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize(("selector_type", "label", "java_label"), [
+    ("int", 7, "7"),
+    ("java.lang.String", "ready", '"ready"'),
+])
+def test_member_compiler_authors_switch_after_reading_declarations(monkeypatch, selector_type, label, java_label):
+    frame = {"kind": "method", "prefix": (
+        f"public static int select({selector_type} code, int matched, int fallback) {{\n"
+    ), "suffix": "\n}"}
+    decisions = deque([
+        ("construction_operation_next", {"action": "switch", "node_id": "operation_0",
+                                         "purpose": "Select the matching result"}),
+        ("construction_operation_bind", {"action": "write"}),
+        ("construction_switch_selector_type", {"action": "declarations", "query": "", "offset": 0}),
+        ("construction_switch_selector_type", {"action": "select_type", "selector_type": selector_type}),
+        ("construction_switch_label_next", {"action": "value_label", "value": label}),
+        ("construction_switch_label_next", {"action": "default_label"}),
+        ("construction_switch_label_next", {"action": "finish_labels"}),
+        ("construction_operation_switch", {"node_id": "operation_0", "typed_result": "void",
+            "input_refs": ["code", "match_result", "fallback_result"],
+            "attributes": {"selector_type": selector_type, "cases": [
+                {"kind": "value", "value": label}, {"kind": "default"}]}}),
+    ])
+    for node_id, op, type_, refs, attrs in (
+        ("code", "parameter", selector_type, [], {"name": "code"}),
+        ("match_result", "return", "void", ["matched"], {}),
+        ("fallback_result", "return", "void", ["fallback"], {}),
+        ("matched", "parameter", "int", [], {"name": "matched"}),
+        ("fallback", "parameter", "int", [], {"name": "fallback"}),
+    ):
+        decisions.extend([
+            ("construction_operation_next", {"action": op, "node_id": node_id, "purpose": node_id}),
+            ("construction_operation_bind", {"action": "write"}),
+            ("construction_operation_" + op, {"node_id": node_id, "typed_result": type_,
+                                              "input_refs": refs, "attributes": attrs}),
+        ])
+    decisions.append(("construction_operation_next", {"action": "complete", "purpose": "All cases return"}))
+
+    class RecordedDecisions:
+        def generate(self, request):
+            expected, choice = decisions.popleft()
+            assert request.metadata["mmm_data_page"] == expected
+            return json.dumps(choice)
+
+    router = ModelRouter(profile="t4_local")
+    monkeypatch.setattr(router, "_new_text_adapter", lambda *args, **kwargs: RecordedDecisions())
+    compiler = HostTypedMemberCompiler({name: cls(name) for name in ("java.lang.Object", "java.lang.String")},
+        outer_owner="example.Host", target_path="src/main/java/example/Host.java")
+    source = compiler.author(router, [], data_name="switch_member", frame=frame,
+        owner="Host", purpose="Return matched for the matching case, or fallback otherwise")
+    assert source == (frame["prefix"] + f"switch (code) {{\ncase {java_label} -> {{\nreturn matched;\n}}\n"
+                      "default -> {\nreturn fallback;\n}\n}" + frame["suffix"])
+    assert not decisions
 
 
 def test_repair_inventory_comes_from_parsed_source():

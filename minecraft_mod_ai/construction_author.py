@@ -94,6 +94,7 @@ def author_task_operations(router, task, context):
     if not callable(context.get('checkpoint_transaction')):
         raise ValueError('CONSTRUCTION_CHECKPOINT_TRANSACTION_REQUIRED')
     symbols = context['symbols']
+    operation_scope = context.get('operation_scope', 'member')
     declaration = symbols.get(task.owner_symbol)
     if declaration is None:
         raise ValueError('CONSTRUCTION_SYMBOL_MISSING: ' + task.owner_symbol)
@@ -425,7 +426,7 @@ def author_task_operations(router, task, context):
         can_complete = bool(nodes) and not pending and not repair_id and observation.get('status') != 'rejected' \
                        and (not task.behavior_id or observed_effect_node)
         schema = operation_next_schema(state, nodes=working_nodes, declaration=declaration,
-            can_complete=can_complete,
+            can_complete=can_complete, operation_scope=operation_scope,
             context_branches=operation_context_branches(state, nodes=nodes,
                 source_units=source_units, pinned_source=base['port_source_ref'],
                 resolve_symbols=False))
@@ -445,7 +446,8 @@ def author_task_operations(router, task, context):
         payload['slot_context'] = slot_context(state, working_nodes, declaration, contracts)
         payload['body_progress'] = body_progress(state, nodes, validation, can_complete=can_complete)
         payload['provisional_parent_strategies'] = dependency_revision_choices(state, nodes)
-        payload['shared_input_resolution'] = shared_input_choices(state, nodes, declaration)
+        if operation_scope != 'single_value':
+            payload['shared_input_resolution'] = shared_input_choices(state, nodes, declaration)
         payload['named_values'] = named_values(working_nodes, declaration, symbols, node_id=slot)
         # A uniquely typed, source-backed static field is a mechanical
         # dependency decision, not an open-ended coding question.
@@ -525,7 +527,8 @@ def author_task_operations(router, task, context):
         try:
             row = bind_operation(router, state, goal=choice, payload=payload, nodes=working_nodes,
                 source_units=source_units, pinned_source=base['port_source_ref'],
-                read_lookup=read_lookup, instruction=instruction, save_author=save_author)
+                read_lookup=read_lookup, instruction=instruction, save_author=save_author,
+                operation_scope=operation_scope)
         except ValueError as error:
             if not str(error).startswith(('CONSTRUCTION_OPERATION_NAMED_VALUE_MISSING',
                                           'CONSTRUCTION_OPERATION_EVIDENCE_MISSING')):

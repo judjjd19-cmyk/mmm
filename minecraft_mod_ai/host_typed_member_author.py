@@ -425,7 +425,8 @@ class HostTypedMemberCompiler:
 
     def author(self, router, messages, *, data_name, frame, owner, purpose,
                declarations=(), class_headers=None, require_effect=False, rejected_source=None,
-               source_validator=None, graph_validator=None, validation_identity=""):
+               source_validator=None, graph_validator=None, validation_identity="",
+               operation_scope="member"):
         from .construction_journal import JournaledConstructionRouter
         from .construction_author import author_task_operations
         from .construction_java import render_task_member
@@ -522,6 +523,7 @@ class HostTypedMemberCompiler:
             identity = [{"role": "user", "content": json.dumps({
                 "protocol": "mmm/host-typed-member-v2", "task": task.to_dict(),
                 "validation_identity": validation_identity,
+                **({"operation_scope": operation_scope} if operation_scope != "member" else {}),
                 "frame": frame, "scope_sha256": _hash(symbols), "expanded": expanded,
                 "rejected_sha256": _hash(rejected_source), "source_messages_sha256": _hash(messages),
             }, ensure_ascii=False, sort_keys=True, default=str)}]
@@ -529,6 +531,7 @@ class HostTypedMemberCompiler:
                 scoped_router = _DecisionBudget(base_router)
                 context = {
                     "symbols": symbols, "source_pages": {},
+                    "operation_scope": operation_scope,
                     "authoring_contract": {**{k: v for k, v in self.contract.items() if k != "binding_pages"},
                         "responsibility": intent, "typed_member_only": True,
                         "original_member_contract": semantic},

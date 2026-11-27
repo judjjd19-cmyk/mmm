@@ -141,7 +141,7 @@ def type_binding_branches(state, types, requirements, op):
 
 
 def bind_operation(router, state, *, goal, payload, nodes, source_units, pinned_source,
-                   read_lookup, instruction, save_author):
+                   read_lookup, instruction, save_author, operation_scope='member'):
     op = goal['action']
     if input_use_count(nodes, goal['node_id']) > 1 and op not in VALUE_READS:
         # A stale operation draft cannot bypass the current slot's shape.
@@ -522,6 +522,8 @@ def bind_operation(router, state, *, goal, payload, nodes, source_units, pinned_
                    'ternary': (3, 3), 'declare': (0, 1), 'return': (0, 1), 'if': (2, 3),
                    'while': (2, 2), 'do_while': (2, 2), 'for': (4, 4), 'foreach': (2, 2),
                    'throw': (1, 1), 'synchronized': (2, 2)}
+        if operation_scope == 'single_value':
+            arities['return'] = (1, 1)
         if op in {'switch', 'try'}:
             from .construction_sequence import sequence_item, unused_integer_labels
             sequence_options = dict(nodes=nodes, source_units=source_units, pinned_source=pinned_source,
@@ -533,8 +535,9 @@ def bind_operation(router, state, *, goal, payload, nodes, source_units, pinned_
                     selector_types.append('java.lang.String')
                 selector = draft.get('selector_type')
                 if selector is None:
-                    selector = sequence_item(router, state, 'construction_switch_selector_type', current,
-                        obj({'selector_type': {'enum': selector_types}}), [], **sequence_options)['selector_type']
+                    selected = sequence_item(router, state, 'construction_switch_selector_type', current,
+                        {'select_type': {'selector_type': {'enum': selector_types}}}, [], **sequence_options)
+                    selector = selected['selector_type']
                     draft['selector_type'] = selector
                     save_author()
                 if selector not in selector_types:
@@ -554,14 +557,14 @@ def bind_operation(router, state, *, goal, payload, nodes, source_units, pinned_
                         if selector in {'char', 'java.lang.String'} else
                         unused_integer_labels(literal['minimum'], literal['maximum'],
                                               [row['value'] for row in labels if row['kind'] == 'value']))
-                    branches = [action_schema('finish_labels')]
+                    actions = {'finish_labels': {}}
                     if available_literal is not None:
-                        branches.append(action_schema('value_label', {'value': available_literal}))
+                        actions['value_label'] = {'value': available_literal}
                     if not any(label['kind'] == 'default' for label in labels):
-                        branches.append(action_schema('default_label'))
+                        actions['default_label'] = {}
                     label = sequence_item(router, state, 'construction_switch_label_next',
                         {**current, 'selector_type': selector, 'label_count': len(labels), 'recent_labels': labels[-RECENT_SIZE:]},
-                        {'oneOf': branches}, labels, **sequence_options)
+                        actions, labels, **sequence_options)
                     if label['action'] == 'finish_labels':
                         draft['labels_finished'] = True
                         save_author()
@@ -577,13 +580,13 @@ def bind_operation(router, state, *, goal, payload, nodes, source_units, pinned_
                 while not draft.get('catches_finished'):
                     available = [type_ for type_ in throwable_types if not any(
                         state.evidence_index._subtype(type_, catch['type_ref']) for catch in catches)]
-                    branches = [action_schema('finish_catches', {'finally': {'type': 'boolean'} if catches else {'const': True}})]
+                    actions = {'finish_catches': {'finally': {'type': 'boolean'} if catches else {'const': True}}}
                     if available:
-                        branches.append(action_schema('catch', {
-                            'name': identifier_schema(declared_names), 'type_ref': {'enum': available}}))
+                        actions['catch'] = {
+                            'name': identifier_schema(declared_names), 'type_ref': {'enum': available}}
                     catch = sequence_item(router, state, 'construction_try_catch_next',
                         {**current, 'catch_count': len(catches), 'recent_catches': catches[-RECENT_SIZE:]},
-                        {'oneOf': branches}, catches, **sequence_options)
+                        actions, catches, **sequence_options)
                     if catch['action'] == 'finish_catches':
                         draft['catches_finished'], draft['finally'] = True, catch['finally']
                         save_author()
@@ -604,14 +607,12 @@ def bind_operation(router, state, *, goal, payload, nodes, source_units, pinned_
             from .construction_sequence import sequence_item
             references = draft.setdefault('input_refs', [])
             while not draft.get('inputs_finished'):
-                input_branches = [action_schema('input', {
-                    'node_ref': schema['properties']['input_refs']['items'], 'purpose': ID})]
+                actions = {'input': {'node_ref': schema['properties']['input_refs']['items'], 'purpose': ID}}
                 if references or op != 'block' or not state.operation_rejections:
-                    input_branches.append(action_schema('finish_inputs'))
+                    actions['finish_inputs'] = {}
                 reference = sequence_item(router, state, 'construction_' + op + '_input_next',
                     {**current, 'input_count': len(references), 'recent_input_refs': references[-RECENT_SIZE:]},
-                    {'oneOf': input_branches},
-                    references, nodes=nodes, source_units=source_units, pinned_source=pinned_source,
+                    actions, references, nodes=nodes, source_units=source_units, pinned_source=pinned_source,
                     read_lookup=read_lookup, save_author=save_author,
                     instruction='Choose one actual or forward input node reference in execution order. '
                     'Give that child its own concrete implementation purpose, not the whole gameplay '
