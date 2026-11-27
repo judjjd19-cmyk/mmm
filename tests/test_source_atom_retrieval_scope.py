@@ -1,7 +1,7 @@
 """Host execution-side restrictions must not become API search goals."""
 import pytest
 
-from minecraft_mod_ai.construction_api_admission import root_action_stems
+from minecraft_mod_ai.construction_api_admission import api_goal_text, root_action_stems
 from minecraft_mod_ai.construction_file_author import source_atom_api_catalogue, source_atom_retrieval_intent
 from minecraft_mod_ai.source_platform_partitions import scoped_responsibility
 
@@ -12,9 +12,18 @@ def test_exact_source_span_not_host_scope_drives_api_query(side):
     atom = {"source_text": text, "responsibility": scoped_responsibility(
         text, "COMMON_CLIENT", side), "record": {"purpose": text}}
     if side == "COMMON":
-        assert "rende" in root_action_stems(atom["responsibility"])
+        assert "rendering" in atom["responsibility"]
+    assert api_goal_text(atom["responsibility"]) == text
+    assert root_action_stems(atom["responsibility"]) == frozenset()
     assert source_atom_retrieval_intent(atom) == text
     assert root_action_stems(source_atom_retrieval_intent(atom)) == frozenset()
+
+
+def test_affirmative_rendering_goal_is_not_removed_with_host_scope():
+    text = "Render the authorized device inventory"
+    responsibility = scoped_responsibility(text, "COMMON_CLIENT", "CLIENT")
+    assert api_goal_text(responsibility) == text
+    assert root_action_stems(responsibility) == {"rende"}
 
 
 def test_structured_duty_preserves_fields_not_scope_boilerplate():
