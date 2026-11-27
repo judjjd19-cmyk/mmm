@@ -503,10 +503,15 @@ def test_failed_compiler_source_gets_one_new_atomic_checked_authoring_attempt(mo
     assert router.calls[0] != router.calls[1]
     assert "javac: checked" in repaired["source_work_receipt"]["graph"][
         "compiler_diagnostic"]
-    with pytest.raises(ValueError, match="REPAIR_NO_SEMANTIC_PROGRESS"):
+    with pytest.raises(RuntimeSourceWorkRequired, match="REPAIR_NO_SEMANTIC_PROGRESS") as blocked:
         plan_runtime_value(
             **kwargs, prior_plan=repaired,
             compiler_diagnostic="javac: source still invalid")
+    assert len(router.calls) == 3
+    assert blocked.value.graph["blocking_reason"] == "SOURCE_RUNTIME_REPAIR_NO_SEMANTIC_PROGRESS"
+    assert blocked.value.graph["rejected_source_expression"] == repaired["expression"]
+    assert blocked.value.graph["runtime_verified"] is False
+    assert blocked.value.graph["tasks"][-1]["status"] == "blocked"
 
 
 

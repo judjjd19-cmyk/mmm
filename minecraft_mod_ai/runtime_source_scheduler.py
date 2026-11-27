@@ -947,8 +947,17 @@ def execute_missing_runtime_producer(
         # implementation. Keep all actual source/type checks; choose another
         # inspected path or author a genuinely new expression for this value.
         rejected = graph.get("rejected_source_expression") or ""
+        repeated_rejected_expression = False
+
         def fresh(rows):
-            return [row for row in rows if not rejected or row.get("expression") != rejected]
+            nonlocal repeated_rejected_expression
+            candidates = []
+            for row in rows:
+                if rejected and row.get("expression") == rejected:
+                    repeated_rejected_expression = True
+                else:
+                    candidates.append(row)
+            return candidates
         options = fresh([
             *_inspected_chain_candidates(
                 name, callback_params, symbols, requirement,
@@ -1172,8 +1181,14 @@ def execute_missing_runtime_producer(
                     + str(exc)[:240]) from exc
         options = fresh(options)
         if not options:
-            raise SourceWorkExecutionBlocked(
-                task["id"], "INSPECTED_PRODUCER_PATH_NOT_MATERIALIZABLE")
+            # Preserve the blocked DAG, but distinguish a repeated rejected
+            # implementation from the absence of any materializable producer.
+            reason = (
+                "SOURCE_RUNTIME_REPAIR_NO_SEMANTIC_PROGRESS"
+                if repeated_rejected_expression
+                else "INSPECTED_PRODUCER_PATH_NOT_MATERIALIZABLE"
+            )
+            raise SourceWorkExecutionBlocked(task["id"], reason)
         pinned = graph.get("binding")
         pinned_ref = (pinned.get("verified_symbol_ref")
                       if isinstance(pinned, Mapping) else None)
