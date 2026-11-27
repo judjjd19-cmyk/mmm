@@ -127,6 +127,10 @@ def test_exact_required_return_type_resolves_via_type_postings():
     page = index.page(goal, 0)
     assert page["matches"]
     assert page["matches"][0]["symbol_id"] == "net.minecraft.core.Registry#register"
+    assert None not in index.name_weights
+    assert None not in index.strong_name_prefixes
+    assert not index.exact_action_available
+    assert index.intent_compatible("net.minecraft.core.Registry#register")
 
 
 def test_unavailable_exact_result_type_never_opens_global_method_search():
@@ -225,3 +229,53 @@ def test_ordinary_getter_scoring_handles_no_action_alias():
     index = _index()
     index.prepare("create an entity", kinds=("METHOD",))
     assert index._member_name_score("net.minecraft.world.entity.Entity#get") == 0.0
+
+
+@pytest.mark.parametrize("result_type", ["boolean", "int", "java.lang.String"])
+def test_result_postings_reach_operation_binder_without_fabricated_action(result_type):
+    from minecraft_mod_ai.construction_operation_binding import _usable_api_candidate
+    from minecraft_mod_ai.construction_operation_contracts import result_fits
+
+    owner, target = "example.GeneratedAction", "example.Source"
+    key = target + "#getValue"
+    wrong = target + "#getOther"
+    symbols = {
+        owner: {"owner": owner, "kind": "CLASS", "name": "GeneratedAction", "access": 1},
+        target: {"owner": target, "kind": "CLASS", "name": "Source", "access": 1},
+        "java.lang.String": {"owner": "java.lang.String", "kind": "CLASS", "name": "String", "access": 1},
+        key: _row(target, "getValue", result=result_type),
+        wrong: _row(target, "getOther", result="void"),
+    }
+    index = ConstructionEvidenceIndex(symbols, {}, SimpleNamespace(),
+        target_path="src/main/java/example/GeneratedAction.java", owner=owner,
+        authoring_contract={})
+    requirements = [{"mode": "expression", "expected_type": result_type}]
+    selection = {"contracts": requirements, "excluded_symbols": [], "constructor_result": False}
+    purpose = "Provide the required value"
+    goal = index.prepare(purpose, kinds=("METHOD",), selection=selection)
+    page = index.page(goal, 0)
+    assert [row["symbol_id"] for row in page["matches"]] == [key]
+    assert not index.exact_action_available
+    assert None not in index.strong_name_prefixes
+    assert None not in index.name_weights
+    state = SimpleNamespace(evidence_index=index)
+    kwargs = dict(op="call", kinds=("METHOD",), current_member=owner + "#compute",
+                  rejected_symbols=set(), state=state,
+                  fits=lambda value: result_fits(value, requirements, index),
+                  requirements=requirements, purpose=purpose)
+    assert _usable_api_candidate(key, symbols[key], **kwargs)
+    assert not _usable_api_candidate(wrong, symbols[wrong], **kwargs)
+
+
+def test_result_postings_do_not_retain_previous_name_focus():
+    index = _index()
+    index.prepare("Call EntityType.registerEntity with its value", kinds=("METHOD",))
+    assert index.exact_action_available
+    selection = {"contracts": [{"mode": "expression",
+                                 "expected_type": "net.minecraft.world.entity.Entity"}],
+                 "excluded_symbols": [], "constructor_result": False}
+    goal = index.prepare("Provide the required value", kinds=("METHOD",), selection=selection)
+    assert not index.exact_action_available
+    assert not index.strong_name_prefixes
+    assert index.intent_compatible("net.minecraft.world.entity.EntityType#create")
+    assert index.page(goal, 0)["matches"][0]["symbol_id"] == "net.minecraft.world.entity.EntityType#create"

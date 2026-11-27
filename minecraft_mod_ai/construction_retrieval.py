@@ -703,6 +703,9 @@ class ConstructionEvidenceIndex:
             eligible, action_prefix = self._focused_action_owners(descriptor['purpose'], selection)
             if action_prefix:
                 hinted_prefix = action_prefix
+        # Only successful callable-name postings establish an exact name
+        # constraint. Result-type postings narrow candidates, not names.
+        focused_name_prefix = hinted_prefix if eligible else None
         concrete_results = set()
         if selection:
             for contract in selection['contracts']:
@@ -725,9 +728,9 @@ class ConstructionEvidenceIndex:
             # permission to browse hundreds of thousands of unrelated APIs.
             eligible = self._eligible_owners(kinds, selection)
         self._rank_method_intent(query, kinds, eligible, relation)
-        if focused:
-            self.name_weights[hinted_prefix] = max(8, self.name_weights.get(hinted_prefix, 0))
-            self.strong_name_prefixes = frozenset((*self.strong_name_prefixes, hinted_prefix))
+        if focused_name_prefix is not None:
+            self.name_weights[focused_name_prefix] = max(8, self.name_weights.get(focused_name_prefix, 0))
+            self.strong_name_prefixes = frozenset((*self.strong_name_prefixes, focused_name_prefix))
             self.exact_action_available = True
         # Focused API searches rank only the owners reached by the inverted
         # index. Ranking every type in the classpath after narrowing a method
@@ -753,7 +756,9 @@ class ConstructionEvidenceIndex:
             'goal_id': goal, 'purpose': descriptor['purpose'], 'symbol_kinds': descriptor['kinds'],
             'candidate_count': sum(len(keys) for keys in eligible.values()), 'source_unit_count': len(sources),
             'owner_count': len(ranked), 'retrieval_surface': 'inspected_target_classpath',
-            'discovery_mode': 'explicit_method_postings' if focused else 'owner_representatives_then_package_type_scopes',
+            'discovery_mode': ('explicit_method_postings' if focused_name_prefix is not None
+                               else 'result_type_postings' if focused
+                               else 'owner_representatives_then_package_type_scopes'),
             'source_embeddings_used': bool(vector), 'semantic_selector': 'native_package_type_signature_selection',
         }, ensure_ascii=False), flush=True)
         return goal
