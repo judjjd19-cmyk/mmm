@@ -548,6 +548,12 @@ def bind_inspected_behavior_occurrences(router, plan):
         )
     from .source_ui_state_planning import planned_ui_events
     ui_events = planned_ui_events(scope)
+    from .registry_collection_state import collection_writes
+    from .registry_projection_contract import clock_projection_trigger
+    from .host_rule_observation import inspected_world_clock_event
+
+    projections = {row["behavior_id"]: row for row in collection_writes(
+        scope, plan.structured_sections).values()}
     changed = False
     for behavior in behaviors:
         if (not isinstance(behavior, dict) or behavior.get("event_binding")
@@ -595,6 +601,18 @@ def bind_inspected_behavior_occurrences(router, plan):
         ]
         if not candidate_events:
             continue
+        projection = projections.get(behavior["behavior_id"])
+        if (projection is not None and occurrence_family(behavior) is None
+                and clock_projection_trigger(behavior.get("trigger"), projection["unit"])):
+            # A verified clock-backed collection uses the world snapshot as
+            # its occurrence. A UI reading it keeps its own separate callback.
+            # Other branches, native actions and incomplete clock evidence
+            # still require their original occurrence owner.
+            event = inspected_world_clock_event(candidate_events, inventory.get("symbols"))
+            if event is not None:
+                behavior["event_binding"] = event["event_id"]
+                changed = True
+                continue
         if (occurrence_family(behavior) is None
                 and behavior.get("runtime_state_reads")):
             from .host_rule_observation import select_source_observation

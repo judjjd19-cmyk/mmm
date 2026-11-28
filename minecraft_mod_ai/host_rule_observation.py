@@ -40,6 +40,17 @@ def inspected_state_ticks(candidates):
     return ticks
 
 
+def inspected_world_clock_event(candidates, symbols):
+    """An end-of-world tick that actually exposes the game clock."""
+    event = inspected_state_ticks(candidates).get("world_state")
+    if event is None or not symbols:
+        return None
+    from .runtime_registry_projection import inspected_game_clock
+
+    parameters = [{"name": "world", "type": event["parameters"][0]}]
+    return event if inspected_game_clock(parameters, symbols) is not None else None
+
+
 def select_source_observation(router, behavior, candidates):
     """Bind a state observation to a real inspected tick, or demand a real event.
 

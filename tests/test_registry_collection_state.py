@@ -122,6 +122,99 @@ def test_fresh_collection_is_bound_to_an_existing_producer_before_scalar_authori
     assert projections["redeemable_tokens"]["source_name"] == "available token list"
 
 
+@pytest.mark.parametrize("ui_access", ["read", "write", "unreachable"])
+def test_world_clock_projection_keeps_one_owner_with_a_pinned_ui_consumer(ui_access):
+    from minecraft_mod_ai.construction_behavior_state import (
+        bind_inspected_behavior_occurrences, rebind_unreachable_callback_state_owners,
+    )
+    from minecraft_mod_ai.construction_scope_join import reconcile_cross_scope_state_dependencies
+    from minecraft_mod_ai.feature_execution_route import select_feature_execution_route
+    from minecraft_mod_ai.source_ui_state_planning import PLAN_KEY
+
+    level = "net.minecraft.server.level.ServerLevel"
+    actor = "net.minecraft.server.level.ServerPlayer"
+    key = "net.minecraft.resources.ResourceKey"
+    identity = "net.minecraft.resources.Identifier"
+    tick_owner = "net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents"
+    tick = {"event_id": tick_owner + "#END_LEVEL_TICK", "event_owner": tick_owner,
+            "event_field": "END_LEVEL_TICK", "parameters": [level], "return_type": "void"}
+    symbols = {name: {"kind": "CLASS", "owner": name, "access": 1}
+               for name in (level, actor, key, identity)}
+    for owner, method, result in ((level, "getGameTime", "long"), (level, "dimension", key),
+                                  (key, "identifier", identity), (actor, "level", level),
+                                  (actor, "getUUID", "java.util.UUID")):
+        if ui_access == "unreachable" and owner == actor and method == "level":
+            continue
+        symbols[owner + "#" + method] = {"kind": "METHOD", "owner": owner, "name": method,
+                                          "access": 1, "parameters": [], "return_type": result}
+
+    class EvidenceRouter:
+        _mmm_callback_abi_preflight = {"events": [tick], "symbols": symbols}
+
+        def generate_structured_data(self, *args, data_name, **kwargs):
+            raise AssertionError(data_name)
+
+    plan = reconcile_behavior_state(object(), projection_plan())
+    plan.structured_sections["state_model"]["specification"]["variables"][0]["owner"] = "player"
+    projection, clock = plan.request_scope["behavior_requirements"]
+    projection["trigger"] = "Phase changes or player enters a new phase"
+    clock.update(trigger="Game time reaches the start of a new phase.",
+                 runtime_state_reads=["game_time"])
+    ui_action = {"behavior_id": "ui-view", "trigger": "Player opens the display", "state_reads": ["phase"],
+                 "state_writes": ["phase"] if ui_access == "write" else []}
+    plan.request_scope["behavior_requirements"].append(ui_action)
+    plan.request_scope[PLAN_KEY] = {"open": {"behavior_id": "ui-view", "event": {
+        "event_id": "fixture.SourceActions#OPEN", "parameters": [actor], "return_type": "void",
+        "provenance": "host_source_ui_action",
+    }}}
+
+    router = EvidenceRouter()
+    before = plan.to_dict()
+    corrected = reconcile_cross_scope_state_dependencies(router, plan)
+    assert plan.to_dict() == before
+    if ui_access != "read":
+        assert corrected is plan
+        return
+
+    pinned = bind_inspected_behavior_occurrences(router, corrected)
+    assert rebind_unreachable_callback_state_owners(router, pinned) is pinned
+    shared = pinned.structured_sections["state_model"]["specification"]["variables"][0]
+    assert shared["owner"] == "world"
+    producer, calendar, ui = pinned.request_scope["behavior_requirements"]
+    assert producer["event_binding"] == calendar["event_binding"] == tick["event_id"]
+    assert producer["trigger"] == projection["trigger"]
+    assert producer["runtime_state_reads"] == ["available token list"]
+    assert ui == ui_action
+    assert reconcile_cross_scope_state_dependencies(router, pinned) is pinned
+    assert bind_inspected_behavior_occurrences(router, pinned) is pinned
+
+    # The actor can supply a similarly named list. The pinned world listener
+    # still needs the live projection on its own receiver.
+    symbols[actor + "#getAvailableTokenList"] = {
+        "kind": "METHOD", "owner": actor, "name": "getAvailableTokenList",
+        "access": 1, "parameters": [], "return_type": "java.util.List",
+    }
+    route = select_feature_execution_route([producer], {}, symbols,
+                                           [tick, plan.request_scope[PLAN_KEY]["open"]["event"]])
+    assert route["route"] == "source_owned_java"
+    assert [(row["name"], row["reason"]) for row in route["producer_obligations"]] == [
+        ("available token list", "no_inspected_semantic_source"),
+    ]
+
+
+@pytest.mark.parametrize("trigger", [
+    "Week changes or player places a block",
+    "Week changes or player enters a dimension",
+    "Week changes or weather changes in that week",
+    "Week changes or player enters a new month",
+])
+def test_registry_clock_evidence_preserves_independent_occurrences(trigger):
+    from minecraft_mod_ai.registry_projection_contract import clock_projection_trigger
+
+    assert clock_projection_trigger("Week changes or player enters a new week", "week")
+    assert not clock_projection_trigger(trigger, "week")
+
+
 def test_projected_write_requires_the_real_materialized_registration_keys():
     from test_runtime_registry_projection import Router, fixture
 

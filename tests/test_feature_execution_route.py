@@ -342,5 +342,8 @@ def test_explicit_event_kept_when_only_another_event_covers_all_reads():
             {"event_id": "fixture#PLAYER", "parameters": [player]},
         ])
     assert result["route"] == "source_owned_java"
-    assert result["producer_obligations"] == []
+    assert [(row["behavior_id"], row["name"], row["reason"])
+            for row in result["producer_obligations"]] == [
+        ("pinned", "health", "no_inspected_semantic_source"),
+    ]
     assert result["verified_behavior_ids"] == []

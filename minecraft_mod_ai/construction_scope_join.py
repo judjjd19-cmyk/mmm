@@ -98,7 +98,7 @@ def _decide_shared_owner(router, plan, row, dependency, relevant_uses, destinati
     }
 
 
-def _verified_shared_world_writers(router, source, behaviors, inventory):
+def _verified_shared_world_writers(router, source, behaviors, inventory, ui_events):
     """Prove a world-scoped producer from the ORIGINAL trigger and actual ABI.
 
     This does not infer owner scope from names or a model-selected state label.
@@ -112,9 +112,13 @@ def _verified_shared_world_writers(router, source, behaviors, inventory):
     events = inventory.get("events") or ()
     if not events:
         return {}
-    from .host_rule_observation import inspected_state_ticks, select_source_observation
+    from .host_rule_observation import (
+        inspected_state_ticks, inspected_world_clock_event, select_source_observation,
+    )
     from .source_occurrence_integrity import occurrence_family
     from .host_action_occurrence import select_original_player_action
+    from .registry_projection_contract import clock_boundary_trigger
+    from .host_rule_provenance import observation_words
 
     tick = inspected_state_ticks(events).get("world_state")
     if tick is None:
@@ -128,7 +132,7 @@ def _verified_shared_world_writers(router, source, behaviors, inventory):
     result = {}
     for behavior in writers:
         behavior_id = str(behavior.get("behavior_id") or "")
-        if (not behavior_id or behavior.get("source_site_ref")
+        if (not behavior_id or behavior_id in ui_events or behavior.get("source_site_ref")
                 or behavior.get("source_status") == "source_preserved_unresolved"
                 or occurrence_family(behavior) is not None
                 or select_original_player_action(behavior) is not None):
@@ -137,7 +141,11 @@ def _verified_shared_world_writers(router, source, behaviors, inventory):
         if explicit:
             if explicit != tick["event_id"]:
                 return {}
-        else:
+        elif not (clock_boundary_trigger(behavior.get("trigger"))
+                  and any(observation_words(name) == {"game", "time"}
+                          for name in behavior.get("runtime_state_reads") or ())
+                  and not behavior.get("runtime_state_writes")
+                  and inspected_world_clock_event([tick], inventory.get("symbols"))):
             # The observation kind is an explicit small, source-grounded
             # decision against the FULL inspected callback inventory, not
             # a list already filtered by the erroneous state owner.
@@ -147,6 +155,23 @@ def _verified_shared_world_writers(router, source, behaviors, inventory):
                 return {}
         result[behavior_id] = tick["event_id"]
     return result
+
+
+def _pinned_readers_share_scope(uses, destination, inventory, ui_events):
+    """An already-bound reader may read a shared value through its own world."""
+    if not uses:
+        return True
+    if not isinstance(inventory, dict) or not inventory.get("symbols"):
+        return False
+    from .construction_behavior_state import _verified_callback_owner_scopes
+    from .construction_file_api_evidence import FileAPIEvidence
+
+    api = FileAPIEvidence(inventory["symbols"],
+                          target_path="src/main/java/mmm/preflight/OwnerProbe.java",
+                          owner="mmm.preflight.OwnerProbe")
+    return all(destination in (_verified_callback_owner_scopes(
+        row, inventory, api, planned_event=ui_events.get(row["behavior_id"])) or ())
+        for row in uses)
 
 
 def reconcile_cross_scope_state_dependencies(router, plan):
@@ -227,12 +252,23 @@ def reconcile_cross_scope_state_dependencies(router, plan):
             for b in behaviors if isinstance(b, dict)
             and source in {*b.get("state_reads", ()), *b.get("state_writes", ())}
         ]
-        # A canonical identity already attached to an actual inspected
-        # player event is stronger evidence than another owner's write.
-        if any(row["event_binding"] or row["behavior_id"] in ui_events for row in relevant_uses):
-            continue
         row = variable_by_name[source]
         if row.get("owner") != "player":
+            continue
+        pinned = [use for use in relevant_uses if use["event_binding"]
+                  or use["behavior_id"] in ui_events]
+        pinned_readers = [use for use in pinned if not use["write"]]
+        world_event = None
+        if pinned and isinstance(inventory, dict):
+            from .host_rule_observation import inspected_state_ticks
+
+            world_event = inspected_state_ticks(inventory.get("events") or ()).get("world_state")
+        # An existing player writer is authoritative. A read-only UI action
+        # that can identify its active world does not own the shared state.
+        if (any(use["write"] and (use["behavior_id"] in ui_events or world_event is None
+                                 or use["event_binding"] != world_event["event_id"])
+                for use in pinned)
+                or not _pinned_readers_share_scope(pinned_readers, destination, inventory, ui_events)):
             continue
         # Verify the actual producer FIRST. A world tick has no player
         # identity. If every writer of this candidate state really belongs
@@ -240,9 +276,11 @@ def reconcile_cross_scope_state_dependencies(router, plan):
         # impossible to execute there. The event ABI is stronger evidence
         # than a previous unverified model guess about owner scope.
         writer_hooks = (
-            _verified_shared_world_writers(router, source, behaviors, inventory)
+            _verified_shared_world_writers(router, source, behaviors, inventory, ui_events)
             if destination == "world" else {}
         )
+        if pinned and not writer_hooks:
+            continue
         decision = existing.get(source)
         if writer_hooks:
             decision = {

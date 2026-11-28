@@ -183,7 +183,7 @@ def test_source_required_materializes_mixin_and_binds_real_generated_event(tmp_p
     )
     implemented = []
     def fake_body(_router, _messages, *, data_name, frame, predicate,
-                  effect_receipt=False):
+                  effect_receipt=False, typed_backend=None):
         implemented.append((data_name, predicate, effect_receipt))
         body = "return true;" if predicate or effect_receipt else ""
         return frame["prefix"] + body + frame["suffix"]
@@ -225,7 +225,7 @@ def test_source_required_materializes_mixin_and_binds_real_generated_event(tmp_p
         construction_context={
             "symbols": SYMBOLS, "host_source_owned": True,
             "source_owned_work_graph": graph, "project_root": str(tmp_path),
-            "authoring_contract": {},
+            "authoring_contract": {}, "incremental_state": {},
         },
     )
     manifest_json = json.loads(manifest.read_text())

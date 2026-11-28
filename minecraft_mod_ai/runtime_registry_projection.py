@@ -93,7 +93,8 @@ def _fields(declarations):
     return result
 
 
-def _clock(callback_params, symbols, inspected_planner=None):
+def inspected_game_clock(callback_params, symbols, inspected_planner=None):
+    """Resolve an unambiguous live game-time read on these inspected receivers."""
     from .runtime_source_graph import unique_inspected_runtime_read
     from .runtime_source_scheduler import _inspected_chain_candidates
     clock = unique_inspected_runtime_read("game_time", callback_params, symbols, "long")
@@ -239,7 +240,7 @@ def try_clock_registry_projection(
     if len(registries) != 1:
         return None
     recurrence = recurrence_evidence(behavior, registries[0]["record"])
-    clock = _clock(callback_params, symbols, inspected_planner)
+    clock = inspected_game_clock(callback_params, symbols, inspected_planner)
     if clock is None:
         return None
     all_fields = [row for row in _fields(materialized_prerequisite_api)
@@ -407,5 +408,5 @@ def verify_clock_registry_projection(plan, *, graph, behavior=None,
                    if field_matches(fact["source_name"], row)]
         if fact["fields"] != [row for row in current if row["type"] == fact["fields"][0]["type"]]:
             raise ValueError("CLOCK_REGISTRY_MATERIALIZED_FIELD_DRIFT")
-        if fact["clock"] != _clock(callback_params or (), symbols or {}, inspected_planner):
+        if fact["clock"] != inspected_game_clock(callback_params or (), symbols or {}, inspected_planner):
             raise ValueError("CLOCK_REGISTRY_LIVE_CLOCK_DRIFT")

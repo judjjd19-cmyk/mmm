@@ -102,13 +102,15 @@ def test_independent_action_gets_state_before_reconciliation_and_exact_downstrea
 
 
 def test_missing_logical_state_cannot_invent_a_source_span():
+    from minecraft_mod_ai.structured_output import StructuredOutputValidationError
+
     plan, _ = fixture()
     class Bad(Router):
         def generate_structured_data(self, role, messages, *, data_name, parameters):
             if data_name == "source_ui_atomic_dependency":
                 return {"choice": "imaginary value:read"}
             return super().generate_structured_data(role, messages, data_name=data_name, parameters=parameters)
-    with pytest.raises(ValueError):
+    with pytest.raises(StructuredOutputValidationError, match="imaginary value"):
         bind_source_ui_behavior_scope(Bad(), plan, package="demo")
 
 
@@ -225,7 +227,9 @@ def test_stale_attached_owner_restores_exact_original_from_checkpoint(monkeypatc
     monkeypatch.setattr("minecraft_mod_ai.construction_behavior_checkpoint.BehaviorPlanningCheckpoint",
                         lambda *args: Checkpoint())
     restored = recover_source_ui_behavior_scope(None, plan, package="demo")
-    assert restored.request_scope["behavior_requirements"] == original.request_scope["behavior_requirements"]
+    assert restored.request_scope["behavior_requirements"] == [
+        BehaviorRequirement(**base).to_dict(), *original.request_scope["behavior_requirements"][1:],
+    ]
     assert restored.request_scope[PLAN_KEY] == {}
 
 

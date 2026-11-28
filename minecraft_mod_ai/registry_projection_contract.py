@@ -102,6 +102,29 @@ def recurrence_evidence(behavior, registry):
                         if units}}
 
 
+def clock_boundary_trigger(trigger):
+    """Recognize an explicit game-time boundary without dropping other clauses."""
+    text = " ".join(words(trigger))
+    return bool(re.fullmatch(
+        r"(?:(?:when|once) )?(?:the )?game time (?:reaches|hits|crosses) "
+        r"(?:(?:the )?(?:start|end|beginning) of (?:a |an |the )?"
+        r"(?:(?:new|next|current) )?(?:" + "|".join(sorted(_TIME_UNITS)) + r")|"
+        r"(?:the )?(?:configured )?(?:threshold|boundary))", text,
+    ))
+
+
+def clock_projection_trigger(trigger, unit):
+    """Every alternative must describe the same clock boundary for this projection."""
+    if unit not in _TIME_UNITS:
+        return False
+    noun = r"(?:the |a |an )?(?:(?:current|new|next) )?(?:(?:game time|in game|time) )?" + unit
+    boundary = re.compile(r"(?:when )?(?:" + noun
+                          + r" (?:changes|starts|begins|ends|advances)"
+                            r"|(?:the )?players? enters? " + noun + r")")
+    parts = re.split(r"\s+(?:or|또는)\s+|\s*\|\|\s*", str(trigger or ""), flags=re.I)
+    return all(boundary.fullmatch(" ".join(words(part))) for part in parts)
+
+
 def collection_type(source_name, required_type):
     if required_type in {"java.util.List", "java.util.Set"}:
         return required_type

@@ -129,12 +129,13 @@ def select_feature_execution_route(
         occurrence_callbacks = ([ui] if ui is not None else _event_candidates_for_occurrence(
             behavior, callbacks,
         ))
-        if explicit and explicit not in {
-            str(event.get("event_id") or "") for event in occurrence_callbacks
-        }:
-            raise ValueError(
-                "FEATURE_EXECUTION_EXPLICIT_HOOK_SEMANTIC_MISMATCH: " + explicit
-            )
+        if explicit:
+            occurrence_callbacks = [event for event in occurrence_callbacks
+                                    if event.get("event_id") == explicit]
+            if not occurrence_callbacks:
+                raise ValueError(
+                    "FEATURE_EXECUTION_EXPLICIT_HOOK_SEMANTIC_MISMATCH: " + explicit
+                )
         if not occurrence_callbacks:
             obligations.append({
                 "behavior_id": behavior_id,
@@ -165,12 +166,7 @@ def select_feature_execution_route(
                 for missing in error.missing:
                     obligations.append({"behavior_id": behavior_id, **dict(missing)})
             continue
-        if explicit and not any(row.get("event_id") == explicit for row in eligible):
-            # The explicitly bound event is immutable. It may need a
-            # selected-callback producer, but no arbitrary early source
-            # task can know which read is missing on THAT receiver.
-            source_join_required = True
-        elif not explicit and not str(behavior.get("trigger") or "").strip():
+        if not explicit and not str(behavior.get("trigger") or "").strip():
             # No original observable occurrence: do not manufacture a hook.
             obligations.append({"behavior_id": behavior_id,
                                 "reason": "occurrence_hook_not_owned",
