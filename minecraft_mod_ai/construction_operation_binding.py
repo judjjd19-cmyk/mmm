@@ -188,9 +188,17 @@ def _bind_api_operands(router, state, current, goal, nodes, slots, save_author):
         if selected not in choices:
             selected = 'compose'
             if len(choices) > 1:
+                # The API and use were already selected. Repeating the
+                # retrieval and graph history consumes the local model's slot.
+                construction = current['construction_state']
                 result = ask(router, 'construction_operation_api_operand', {
-                    **current, 'operation_context_phase': 'write',
-                    'signature_inputs': [slot], 'operand_choices': choices,
+                    'construction_state': {key: construction[key] for key in ('phase', 'revision', 'graph')},
+                    'task_intent': current['required_task']['intent'],
+                    'operation_goal': goal,
+                    'selected_api': current['selected_api'],
+                    'intended_contribution': current['api_use_claim']['intended_contribution'],
+                    'signature_inputs': [slot],
+                    'operand_choices': choices,
                 }, obj({'value_ref': {'enum': list(choices)}}),
                     'Bind this exact receiver or argument to an available value that serves its purpose. '
                     'Choose compose if a separate typed expression is required.')

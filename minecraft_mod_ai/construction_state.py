@@ -10,9 +10,9 @@ from collections import deque
 from copy import deepcopy
 
 
-# Invocation operands now use typed value choices and host-owned forward slots.
-# Earlier inference decisions use a different schema and cannot be replayed.
-PROTOCOL_VERSION = "mmm/construction-state-v19"
+# Invocation operand decisions use a compact slot-specific request. Inference
+# journals from the earlier request shape cannot be replayed.
+PROTOCOL_VERSION = "mmm/construction-state-v20"
 PAGE_SIZE = 8
 RECENT_SIZE = 4
 LOOKUP_KINDS = frozenset({'symbols', 'scopes', 'declarations', 'nodes', 'node_index', 'source', 'sources', 'bindings'})

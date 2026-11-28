@@ -69,6 +69,8 @@ def test_static_callback_connects_the_inspected_receiver_and_argument():
             assert data_name == "construction_operation_api_operand"
             validator = Draft202012Validator(parameters)
             assert prompt["signature_inputs"][0]["role"] == "receiver"
+            assert set(prompt["construction_state"]) == {"phase", "revision", "graph"}
+            assert "api_candidates" not in prompt and "authoring_contract" not in prompt
             assert not validator.is_valid({"value_ref": "parameter:wrong"})
             assert not validator.is_valid({"value_ref": host})
             assert validator.is_valid({"value_ref": "parameter:event"})
