@@ -148,8 +148,10 @@ class HostTypedMemberCompiler:
         self.path = target_path
         self.base = symbols
         self.prerequisite = inspected_prerequisite_symbols(list(prerequisites))
+        state_contracts = tuple(state_contracts)
         self.state = verified_state_accessor_symbols(state_contracts)
         self.state_owners = {row["owner"] for row in self.state.values()}
+        self.state_owners.update(row["owner"] for row in state_contracts if row.get("owner"))
         self.source_pages = source_pages or {}
         self.contract = dict(authoring_contract or {})
         self.by_owner = defaultdict(list)
@@ -234,8 +236,11 @@ class HostTypedMemberCompiler:
         from .source_sync_callback import sync_value_prelude
         from .source_producer_abi import project_owned_members
         from .java_region_parser import _parse, _text, _modifiers
-        from .host_typed_state_access import verified_state_accessor_symbols
-        allowed_state = verified_state_accessor_symbols(frame.get("host_state_access", ()))
+        from .host_typed_state_access import verified_state_accessor_symbols, scoped_behavior_state_contracts
+        scoped_state = scoped_behavior_state_contracts(
+            frame.get("host_state_access") or (), frame.get("host_behavior_contract"))
+        allowed_state = verified_state_accessor_symbols(scoped_state)
+        state_owners = self.state_owners | {row["owner"] for row in scoped_state if row.get("owner")}
         if frame.get("host_single_source_record") and not frame.get("host_source_sync_callback"):
             allowed_state = {}
         state_calls = {(r["owner"], r["name"], tuple(parameter_types(r)))
@@ -406,7 +411,7 @@ class HostTypedMemberCompiler:
             for ref, row in self.by_owner.get(name, ()):
                 if row.get("kind") not in {"FIELD", "METHOD", "CONSTRUCTOR"}:
                     continue
-                if name in self.state_owners and (name, row["name"], tuple(parameter_types(row))) not in state_calls:
+                if name in state_owners and (name, row["name"], tuple(parameter_types(row))) not in state_calls:
                     continue
                 if not int(row.get("access", 0)) & 5:
                     continue

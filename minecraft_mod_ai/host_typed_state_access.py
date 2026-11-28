@@ -257,6 +257,47 @@ def state_prompt_api(prerequisite_api, evidence, contracts):
 
 
 
+def behavior_state_permissions(behavior):
+    """One exact read/write authority for source admission and typed API scope.
+
+    None means no behavior contract was assigned. An explicitly assigned
+    behavior with empty lists authorizes no state accessor.
+    """
+    if not isinstance(behavior, dict):
+        return None
+    import re
+    identifier = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*")
+    permitted = {
+        "readState_": set(),
+        "writeState_": set(),
+    }
+    for name in behavior.get("state_reads", ()):
+        if isinstance(name, str) and identifier.fullmatch(name):
+            permitted["readState_"].add(name)
+    for name in behavior.get("state_writes", ()):
+        if isinstance(name, str) and identifier.fullmatch(name):
+            permitted["writeState_"].add(name)
+            # Read-modify-write legitimately reads the same target.
+            permitted["readState_"].add(name)
+
+    return permitted
+
+
+def scoped_behavior_state_contracts(contracts, behavior):
+    permitted = behavior_state_permissions(behavior)
+    if permitted is None:
+        return list(contracts)
+    return [
+        {**row, "methods": [
+            method for method in row.get("methods", ())
+            if any(method.get("name", "").startswith(prefix)
+                   and method["name"][len(prefix):] in names
+                   for prefix, names in permitted.items())
+        ]}
+        for row in contracts
+    ]
+
+
 def validate_behavior_state_provenance(source: str, contracts, behavior) -> None:
     """Reject a state call that targets a different behavior's state value.
 
@@ -272,19 +313,7 @@ def validate_behavior_state_provenance(source: str, contracts, behavior) -> None
     from .java_region_parser import _parse, _text
     import re
 
-    identifier = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*")
-    permitted = {
-        "readState_": set(),
-        "writeState_": set(),
-    }
-    for name in behavior.get("state_reads", ()):
-        if isinstance(name, str) and identifier.fullmatch(name):
-            permitted["readState_"].add(name)
-    for name in behavior.get("state_writes", ()):
-        if isinstance(name, str) and identifier.fullmatch(name):
-            permitted["writeState_"].add(name)
-            # Read-modify-write legitimately reads the same target.
-            permitted["readState_"].add(name)
+    permitted = behavior_state_permissions(behavior)
 
     owner_names = {str(row["owner"]) for row in contracts}
     owner_names.update({name.rsplit(".", 1)[-1] for name in tuple(owner_names)})

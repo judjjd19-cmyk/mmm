@@ -398,3 +398,45 @@ def test_legacy_class_lookup_uses_real_owner_without_inventing_symbols():
     assert index.aliases["nested"] == {owners[2]}
     assert index.aliases["sample.outer.nested"] == {owners[2]}
     assert symbols == original
+
+
+@pytest.mark.parametrize("behavior,expected", [
+    (None, {"readState_first", "writeState_first", "readState_second", "writeState_second"}),
+    ({"behavior_id": "empty", "state_reads": [], "state_writes": []}, set()),
+    ({"behavior_id": "read", "state_reads": ["first"], "state_writes": []}, {"readState_first"}),
+    ({"behavior_id": "write", "state_reads": [], "state_writes": ["second"]}, {"readState_second", "writeState_second"}),
+])
+@pytest.mark.parametrize("expanded", [False, True])
+def test_typed_scope_matches_behavior_state_provenance(behavior, expected, expanded):
+    from minecraft_mod_ai.host_prerequisite_api import java_api_declarations
+    from minecraft_mod_ai.host_typed_state_access import state_access_contract, validate_behavior_state_provenance
+    from minecraft_mod_ai.construction_retrieval import ConstructionEvidenceIndex
+
+    owner = "sample.AuthoredStateModel"
+    page = java_api_declarations(
+        "package sample; public class AuthoredStateModel {"
+        "public static int getState() { return 1; }"
+        "public static int readState_first() { return 1; }"
+        "public static int readState_second() { return 2; }"
+        "public static void writeState_first(int value) { }"
+        "public static void writeState_second(int value) { } }",
+        path="src/main/java/sample/AuthoredStateModel.java")
+    contracts = state_access_contract([page])
+    compiler = HostTypedMemberCompiler({"java.lang.Object": cls("java.lang.Object")},
+        outer_owner="sample.Host", target_path="src/main/java/sample/Host.java",
+        prerequisites=[page], state_contracts=contracts)
+    frame = {"kind": "method", "prefix": "public int value() {\n", "suffix": "\n}",
+             "host_state_access": contracts, "host_behavior_contract": behavior}
+    symbols, key, _ = compiler.scope([], frame, owner="Host", expanded=expanded)
+    index = ConstructionEvidenceIndex(symbols, {}, SimpleNamespace(),
+        target_path="src/main/java/sample/Host.java", owner="sample.Host", authoring_contract={})
+    actual = {symbols[ref]["name"] for ref in index.by_owner.get(owner, ())
+              if symbols[ref]["kind"] == "METHOD"}
+    assert actual == expected
+    for method in ("readState_first", "readState_second", "writeState_first", "writeState_second"):
+        source = "void check() { " + owner + "." + method + ("(1);" if method.startswith("write") else "();") + " }"
+        if method in expected:
+            validate_behavior_state_provenance(source, contracts, behavior)
+        else:
+            with pytest.raises(ValueError, match="JAVA_BEHAVIOR_STATE_PROVENANCE_MISMATCH"):
+                validate_behavior_state_provenance(source, contracts, behavior)
