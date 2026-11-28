@@ -98,6 +98,11 @@ def _ui_behavior(original, callback, bindings, *, independent):
 def source_owned_ui_work(bindings, behaviors, *, default_package):
     """Bind already-authored action ABI before considering an alternate hook."""
     callbacks = validated_source_ui_callbacks(bindings, default_package=default_package)
+    from .source_ui_state_planning import validated_ui_plan_rows
+    planned = validated_ui_plan_rows(bindings, callbacks, behaviors)
+    if planned is not None:
+        return {planned[row["action_id"]]["behavior_id"]:
+                {**row, "provenance": "host_source_ui_action"} for row in callbacks}, []
     by_trigger = Counter(source_trigger_identity(row) for row in callbacks)
     events, additional = {}, []
     for callback in callbacks:
@@ -119,12 +124,13 @@ def source_owned_ui_work(bindings, behaviors, *, default_package):
     return events, additional
 
 
-def _seed_callback(builder, registrar, callback):
+def _seed_callback(builder, registrar, callback, *, planned_behavior=None):
     record = callback["source_ui_record"]
     original = registrar["behavior"]
-    independent = _independent_occurrence(original, callback)
+    independent = planned_behavior is None and _independent_occurrence(original, callback)
     bindings = getattr(builder, "spec", {}).get("bindings") or {}
-    ui_behavior = _ui_behavior(original, callback, bindings, independent=independent)
+    ui_behavior = (deepcopy(planned_behavior) if planned_behavior is not None else
+                   _ui_behavior(original, callback, bindings, independent=independent))
     if independent:
         if not ui_record_is_distinct(original, record):
             raise ValueError("SOURCE_NATIVE_OCCURRENCE_UI_SUBSTITUTION: "
@@ -187,8 +193,17 @@ def seed_source_ui_callbacks(builder, *, initial=True) -> None:
     if not registrars:
         raise ValueError("SOURCE_UI_CALLBACK_REGISTRAR_REQUIRED")
     previous = builder.last_declaration
-    listeners = [_seed_callback(builder, _select_source_ui_parent(registrars, callback), callback)
-                 for callback in callbacks]
+    from .source_ui_state_planning import validated_ui_plan_rows
+    planned = validated_ui_plan_rows(builder.spec.get("bindings") or {}, callbacks,
+                                    [row["behavior"] for row in registrars])
+    if planned is None:
+        listeners = [_seed_callback(builder, _select_source_ui_parent(registrars, callback), callback)
+                     for callback in callbacks]
+    else:
+        by_owner = {row["behavior"]["behavior_id"]: row for row in registrars}
+        listeners = [_seed_callback(builder, by_owner[planned[callback["action_id"]]["behavior_id"]],
+                                    callback, planned_behavior=planned[callback["action_id"]])
+                     for callback in callbacks]
     builder.last_declaration = previous
     for listener in reversed(listeners):
         builder.pending.remove(listener)

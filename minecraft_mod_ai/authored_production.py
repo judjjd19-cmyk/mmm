@@ -1182,6 +1182,15 @@ def compile_authored_design(
             .get("specification", {}).get("variables", ())
         )
         plan = reconcile_behavior_state(router, plan)
+        # UI actions used to appear only inside Java authoring, after state
+        # storage was frozen. Include exact action consumers before resolving
+        # their state references, owner scopes and feature dependency graph.
+        from .source_ui_state_planning import (
+            bind_source_ui_behavior_scope, finalize_source_ui_behavior_scope,
+        )
+        with_ui = bind_source_ui_behavior_scope(router, plan, package=base.spec.package_name)
+        if with_ui is not plan:
+            plan = reconcile_behavior_state(router, with_ui)
         # Reconciliation changes the canonical ABI after conversational
         # preflight. Validate the new contract immediately, not after UI
         # partition/recipient authoring or feature source construction.
@@ -1201,6 +1210,7 @@ def compile_authored_design(
         plan = reconcile_cross_scope_state_dependencies(router, plan)
         plan = bind_inspected_behavior_occurrences(router, plan)
         plan = rebind_unreachable_callback_state_owners(router, plan)
+        plan = finalize_source_ui_behavior_scope(plan, package=base.spec.package_name)
         new_state = (
             plan.structured_sections.get("state_model", {})
             .get("specification", {}).get("variables", ())

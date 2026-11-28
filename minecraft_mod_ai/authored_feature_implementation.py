@@ -29,8 +29,11 @@ from .task_template_catalog import canonical_specification_input, load_template
 def _source_ui_records(plan, requirement_id):
     from .source_ui_actions import deferred_ui_interactions
     from .source_occurrence_integrity import occurrence_family, ui_record_is_distinct
+    from .source_ui_state_planning import planned_ui_events
+    ui_owners = planned_ui_events(plan.request_scope)
     physical = [row for row in plan.request_scope.get("behavior_requirements", ())
-                if row.get("requirement_id") == requirement_id and occurrence_family(row)]
+                if row.get("requirement_id") == requirement_id
+                and row.get("behavior_id") not in ui_owners and occurrence_family(row)]
     records = [row for row in deferred_ui_interactions(plan.structured_sections)
                if row["source_requirement_id"] == requirement_id]
     for record in records:
@@ -78,6 +81,10 @@ def _feature_runtime_bindings(plan, bindings, rid, package_name):
                                    "implementation_status": "source_body_required"} for row in callbacks]} if callbacks else {}),
     }, ensure_ascii=False, separators=(",", ":"))
     bindings["source_ui_callbacks_json"] = json.dumps(callbacks, ensure_ascii=False, separators=(",", ":"))
+    from .source_ui_state_planning import BINDING_KEY, feature_ui_plan_bindings
+    ui_plans = feature_ui_plan_bindings(plan, callbacks)
+    if ui_plans is not None:
+        bindings[BINDING_KEY] = json.dumps(ui_plans, ensure_ascii=False, separators=(",", ":"))
     if callbacks:
         bindings["source_ui_package_name"] = package_name
         paths = json.loads(bindings["content_dependency_paths_json"])

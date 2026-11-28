@@ -532,9 +532,12 @@ def bind_inspected_behavior_occurrences(router, plan):
             target_path="src/main/java/mmm/preflight/OwnerProbe.java",
             owner="mmm.preflight.OwnerProbe",
         )
+    from .source_ui_state_planning import planned_ui_events
+    ui_events = planned_ui_events(scope)
     changed = False
     for behavior in behaviors:
         if (not isinstance(behavior, dict) or behavior.get("event_binding")
+                or behavior.get("behavior_id") in ui_events
                 or behavior.get("source_site_ref")
                 or behavior.get("source_status") == "source_preserved_unresolved"
                 or not str(behavior.get("trigger") or "").strip()):
@@ -606,10 +609,10 @@ def bind_inspected_behavior_occurrences(router, plan):
     return replace(plan, request_scope=scope) if changed else plan
 
 
-def _verified_callback_owner_scopes(behavior, inventory, api):
+def _verified_callback_owner_scopes(behavior, inventory, api, *, planned_event=None):
     """Owner identities proved by the selected ABI; unknown sources stay pending."""
     event_id = str(behavior.get("event_binding") or "")
-    event = next((row for row in inventory["events"]
+    event = planned_event if planned_event is not None else next((row for row in inventory["events"]
                   if row.get("event_id") == event_id), None)
     if event is None:
         return None
@@ -676,6 +679,8 @@ def rebind_unreachable_callback_state_owners(router, plan):
     # writes the same canonical variable can resolve the scope's identity.
     # This is one shared owner contract; never globalize a per-player value
     # because a model happened to choose an unrelated server tick.
+    from .source_ui_state_planning import planned_ui_events
+    ui_events = planned_ui_events(scope)
     available = {}
     for row in variables:
         if not isinstance(row, dict) or row.get("name") not in references:
@@ -689,7 +694,8 @@ def rebind_unreachable_callback_state_owners(router, plan):
                     }):
                 continue
             observed = (
-                _verified_callback_owner_scopes(behavior, inventory, api)
+                _verified_callback_owner_scopes(behavior, inventory, api,
+                    planned_event=ui_events.get(behavior.get("behavior_id")))
                 if api is not None else None
             )
             if observed is not None:
