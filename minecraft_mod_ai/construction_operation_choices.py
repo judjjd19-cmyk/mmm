@@ -6,7 +6,7 @@ import string
 from .construction_author import ID, obj
 from .construction_declaration_choices import action_schema, binding_lookup_schemas, symbol_lookup_schemas
 from .construction_state import PAGE_SIZE, symbol_record
-from .java_operation_ir import OPERATIONS, EXPRESSIONS, STATEMENTS
+from .java_operation_ir import OPERATIONS, EXPRESSIONS, NON_NULL_LITERAL_TYPES, STATEMENTS
 from .construction_operation_contracts import named_values, pending_input_contracts, result_fits
 from .construction_shared_inputs import shared_input_choices, input_use_count, VALUE_READS
 
@@ -111,6 +111,10 @@ def operation_next_schema(state, *, nodes, declaration, can_complete, context_br
                         allowed.discard(action)
                 if not result_fits(declaration['owner'], consumers, state.evidence_index):
                     allowed.discard('this')
+                if (any(row.get('requires_instance') for row in consumers)
+                        and not any(result_fits(type_, consumers, state.evidence_index)
+                                    for type_ in NON_NULL_LITERAL_TYPES)):
+                    allowed.discard('literal')
                 for action, type_ in (('array_length', 'int'), ('instanceof', 'boolean')):
                     if not result_fits(type_, consumers, state.evidence_index):
                         allowed.discard(action)

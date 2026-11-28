@@ -4,34 +4,7 @@ from __future__ import annotations
 from copy import deepcopy
 
 from .construction_state import PAGE_SIZE, symbol_record
-from .construction_type_contracts import owner_package
-from .java_operation_ir import invocation_parameter_types, parameter_types
-
-
-API_KINDS = {'call': 'METHOD', 'new': 'CONSTRUCTOR', 'field': 'FIELD',
-             'constructor_call': 'CONSTRUCTOR'}
-
-
-def api_input_slots(op, row, owner, symbols):
-    """Use the same receiver and invocation order as the Java IR validator."""
-    types = ([] if op == 'field' else invocation_parameter_types(row)
-             if op in {'new', 'constructor_call'} else parameter_types(row))
-    slots = []
-    if op not in {'new', 'constructor_call'} and not row.get('static'):
-        receiver = row['owner']
-        if (row.get('access', 0) & 4
-                and owner_package(symbols, row.get('declaring_owner') or receiver)
-                != owner_package(symbols, owner)):
-            receiver = owner
-        slots.append({'input_index': 0, 'role': 'receiver', 'expected_type': receiver})
-    enclosing = bool(op in {'new', 'constructor_call'} and row.get('enclosing_instance_type'))
-    for index, type_ in enumerate(types):
-        slot = {'input_index': len(slots), 'role': 'argument',
-                'argument_index': index, 'expected_type': type_}
-        if enclosing and index == 0:
-            slot['enclosing_instance'] = True
-        slots.append(slot)
-    return slots
+from .java_operation_ir import API_KINDS as API_KINDS, api_input_slots as api_input_slots
 
 
 def api_use_claim(op, choice, *, author='model'):
@@ -51,7 +24,7 @@ def valid_api_use(claim, symbols, owner):
             or not isinstance(claim.get('symbol_ref'), str)
             or claim.get('symbol_ref') not in symbols
             or not isinstance(claim.get('author'), str)
-            or claim.get('author') not in {'model', 'host_static_provider'}
+            or claim.get('author') not in {'model', 'host_static_provider', 'host_unique_semantic_api'}
             or claim.get('semantic_status') != 'unverified'):
         return False
     row = symbols[claim['symbol_ref']]

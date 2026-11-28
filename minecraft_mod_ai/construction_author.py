@@ -34,6 +34,7 @@ def ask(router, name, payload, schema, instruction):
         'lookups_since_progress': state.get('lookups_since_progress'),
         'choice': {key: decision[key] for key in
                    ('action', 'complete', 'query', 'offset', 'name', 'symbol_ref', 'type_ref', 'base_type',
+                    'node_ref', 'value_ref',
                     'port', 'behavior_id', 'node_id', 'purpose', 'intended_contribution', 'input_purposes')
                    if key in decision},
         **({'api_use_semantic_status': 'model_authored_unverified'}
@@ -559,10 +560,12 @@ def author_task_operations(router, task, context):
             save_author()
             continue
         row['op'] = action
+        bound_inputs = row.pop('bound_inputs', ())
         if row['node_id'] in by_id and row['node_id'] != repair_id:
             raise ValueError('CONSTRUCTION_NODE_DUPLICATE')
         try:
             candidate_nodes = replace_node(nodes, row) if repair_id else (*nodes, row)
+            candidate_nodes = (*candidate_nodes, *bound_inputs)
             candidate_validation = validator.validate(candidate_nodes)
         except ValueError as error:
             reject_candidate(error, candidate=row)

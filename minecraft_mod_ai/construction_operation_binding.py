@@ -8,10 +8,11 @@ from .construction_declaration_choices import action_schema, choice_actions, typ
 from .construction_operation_choices import (operation_context_branches, MAX_OPERATION_EVIDENCE_READS,
                                            dependency_revision_schema, dependency_revision_choices)
 from .construction_state import symbol_record, RECENT_SIZE, RESELECTABLE_OPERATIONS
-from .java_operation_ir import parameter_types, LEAVES
+from .java_operation_ir import (EXPRESSIONS, LEAVES, NON_NULL_LITERAL_TYPES, STATEMENTS,
+                                is_null_literal, parameter_types)
 from .construction_shared_inputs import input_use_count, VALUE_READS
 from .construction_operation_contracts import named_values, pending_input_contracts, result_fits
-from .construction_operation_context import (API_KINDS, api_input_slots,
+from .construction_operation_context import (API_KINDS, api_input_slots, api_use_claim,
                                             focus_selected_api_memory)
 from .construction_api_admission import api_semantic_admissible
 
@@ -46,12 +47,15 @@ def _automatic_literal_type(op, requirements, branches):
 
 
 def _usable_api_candidate(key, row, *, op, kinds, current_member, rejected_symbols, state, fits,
-                          requirements=(), purpose=""):
+                          requirements=(), purpose="", missing_host_receiver=False):
     # A declaration whose body is being authored is an obligation, not
     # existing implementation evidence. Keep sibling helpers available.
     if op == 'call' and (key == current_member or row.get('inherited_from') == current_member):
         return False
     if key in rejected_symbols or row.get('inherited_from') in rejected_symbols:
+        return False
+    if (missing_host_receiver and op in {'call', 'field'} and row['owner'] == state.owner
+            and not row.get('static')):
         return False
     if op == 'call' and _requires_missing_self_receiver(row, requirements, state.evidence_index):
         return False
@@ -125,6 +129,10 @@ def type_binding_branches(state, types, requirements, op):
         # JVMS array dimensions are structural syntax, not an inventory/name
         # lookup. Keep every valid dimension without materializing huge enums.
         minimum, maximum = (1, 255) if op == 'new_array' else (0, 254 if op == 'array_get' else 255)
+        if op == 'literal' and any(row.get('requires_instance') for row in requirements):
+            if base not in NON_NULL_LITERAL_TYPES:
+                continue
+            maximum = 0
         dimensions = [dimension for dimension in range(minimum, maximum + 1)
                       if result_fits(base + '[]' * dimension, requirements, state.evidence_index)]
         if not dimensions:
@@ -138,6 +146,97 @@ def type_binding_branches(state, types, requirements, op):
             properties['sized'] = {'type': 'boolean'}
         branches.append(action_schema('write_type', properties))
     return branches
+
+
+def _bind_api_operands(router, state, current, goal, nodes, slots, save_author):
+    declaration = current['declaration']
+    slot_id = goal['node_id']
+    blocked = forbidden_input_references(nodes, slot_id, declaration=declaration, symbols=state.symbols)
+    by_id = {node['node_id']: node for node in nodes}
+    reserved = {slot_id, *(node['node_id'] for node in nodes),
+                *(ref for node in nodes for ref in node['input_refs'])}
+    values = named_values(nodes, declaration, state.symbols, node_id=slot_id)
+    if not declaration.get('static') and goal['action'] != 'constructor_call':
+        values['this'] = [('this', state.owner)]
+    draft = state.operation_draft.setdefault('api_operands', {})
+    refs, leaves = [], []
+    for slot in slots:
+        position = str(slot['input_index'])
+        node_id = 'operand_' + hashlib.sha256((slot_id + ':' + position).encode()).hexdigest()[:20]
+        while node_id in reserved:
+            node_id += '_'
+        reserved.add(node_id)
+        needs_instance = slot['role'] == 'receiver' or slot.get('enclosing_instance')
+        expected = slot['expected_type']
+        choices = {'compose': {'source': 'compose', 'node_id': node_id}}
+        for node in nodes:
+            key = node['node_id']
+            if (key not in blocked and node['op'] in EXPRESSIONS
+                    and state.evidence_index.assignable(node['typed_result'], expected)
+                    and not (needs_instance and is_null_literal(node, by_id))):
+                choices['node:' + key] = {
+                    'source': 'graph', 'node_id': key, 'type': node['typed_result'],
+                    'purpose': state.node_purposes.get(key, ''),
+                }
+        for kind, names in values.items():
+            for name, type_ in names:
+                if state.evidence_index.assignable(type_, expected):
+                    choices[kind + ':' + name] = {
+                        'source': kind, 'name': name, 'type': type_, 'node_id': node_id,
+                    }
+        selected = draft.get(position)
+        if selected not in choices:
+            selected = 'compose'
+            if len(choices) > 1:
+                result = ask(router, 'construction_operation_api_operand', {
+                    **current, 'operation_context_phase': 'write',
+                    'signature_inputs': [slot], 'operand_choices': choices,
+                }, obj({'value_ref': {'enum': list(choices)}}),
+                    'Bind this exact receiver or argument to an available value that serves its purpose. '
+                    'Choose compose if a separate typed expression is required.')
+                selected = result['value_ref']
+            draft[position] = selected
+            save_author()
+        binding = choices[selected]
+        ref = binding['node_id']
+        refs.append(ref)
+        if binding['source'] == 'graph' and by_id[ref]['op'] not in LEAVES:
+            blocked.add(ref)
+        if binding['source'] in values:
+            leaves.append({
+                'node_id': ref, 'op': binding['source'], 'typed_result': binding['type'],
+                'input_refs': [], 'attributes': {} if binding['source'] == 'this' else {'name': binding['name']},
+            })
+    return refs, leaves
+
+
+def _has_host_receiver(state, nodes, declaration, slot_id):
+    """Check a static callback for an actual route to its own instance."""
+    index = state.evidence_index
+    owner, current = state.owner, declaration['symbol_id']
+    blocked = forbidden_input_references(nodes, slot_id, declaration=declaration, symbols=state.symbols)
+    values = named_values(nodes, declaration, state.symbols, node_id=slot_id)
+    by_id = {node['node_id']: node for node in nodes}
+    live_types = {type_ for rows in values.values() for _, type_ in rows}
+    live_types.update(node['typed_result'] for node in nodes if node['node_id'] not in blocked
+                      and node['op'] in EXPRESSIONS and not is_null_literal(node, by_id))
+    # Leave casts and array element reads available when their source is in scope.
+    if any(index.assignable(type_, owner) or index.assignable(owner, type_)
+           for type_ in (value.split('[', 1)[0] for value in live_types)):
+        return True
+    pending, seen = [owner], {owner}
+    for type_ in pending:
+        for key in index.member_result_keys.get(type_, ()):
+            producer = state.symbols[key]
+            constructor = producer['kind'] == 'CONSTRUCTOR'
+            if (key != current and index.accessible(key, constructor=constructor)
+                    and (constructor or producer.get('static')
+                         or not index.assignable(type_, producer['owner']))):
+                return True
+        children = index.children_by_parent.get(type_, set()) - seen
+        seen.update(children)
+        pending.extend(sorted(children))
+    return False
 
 
 def bind_operation(router, state, *, goal, payload, nodes, source_units, pinned_source,
@@ -157,10 +256,13 @@ def bind_operation(router, state, *, goal, payload, nodes, source_units, pinned_
         return result_fits(type_, requirements, state.evidence_index)
 
     from functools import partial
+    missing_host_receiver = (op in {'call', 'field'} and operation_scope != 'member'
+        and payload['declaration'].get('static')
+        and not _has_host_receiver(state, nodes, payload['declaration'], goal['node_id']))
     usable_api = partial(_usable_api_candidate, op=op, kinds=kinds,
                          current_member=current_member, rejected_symbols=rejected_symbols,
                          state=state, fits=fits, requirements=requirements,
-                         purpose=goal["purpose"])
+                         purpose=goal["purpose"], missing_host_receiver=missing_host_receiver)
 
     # Retrieval must describe the specific Java dependency, not the full game
     # story. Narrative terms such as "fight aliens / colonize planets" diluted
@@ -187,9 +289,13 @@ def bind_operation(router, state, *, goal, payload, nodes, source_units, pinned_
         if op in API_KINDS:
             fields = {'mode', 'expected_type', 'expected_types', 'allowed_types',
                       'expected_element_type', 'required_shape'}
+            excluded = rejected_symbols | ({current_member} if op == 'call' else set())
+            if missing_host_receiver:
+                excluded.update(key for key in state.evidence_index.by_owner[state.owner]
+                                if not state.symbols[key].get('static'))
             selection = {'contracts': [{key: value for key, value in row.items() if key in fields}
                                        for row in requirements],
-                         'excluded_symbols': sorted(rejected_symbols | ({current_member} if op == 'call' else set())),
+                         'excluded_symbols': sorted(excluded),
                          'constructor_result': op == 'new'}
         # Apply the real slot contract before selecting representatives or
         # scopes. Filtering an incompatible page afterwards made a healthy
@@ -201,9 +307,10 @@ def bind_operation(router, state, *, goal, payload, nodes, source_units, pinned_
     draft = state.operation_draft
     saved_binding = draft.get('binding_choice', {})
     saved_key = saved_binding.get('symbol_ref')
-    if (saved_binding.get('action') == 'api' and saved_key in state.symbols
-            and not usable_api(saved_key, state.symbols[saved_key])):
+    if (saved_binding.get('action') == 'api' and (saved_key not in state.symbols
+            or not usable_api(saved_key, state.symbols[saved_key]))):
         draft.pop('binding_choice')
+        draft.pop('api_operands', None)
         save_author()
     while True:
         evidence = state.symbol_lookup
@@ -380,38 +487,38 @@ def bind_operation(router, state, *, goal, payload, nodes, source_units, pinned_
             break
         read_lookup(choice)
         save_author()
-    schema = operation_schema(op, node_ids=(row['node_id'] for row in nodes))
-    schema['properties']['node_id'] = {'const': goal['node_id']}
-    from .construction_declaration_choices import string_excluding
-    from .construction_operation_choices import NODE_ID_ALPHABET
-    schema['properties']['input_refs']['items'] = string_excluding(
-        forbidden_input_references(nodes, goal['node_id'], declaration=payload['declaration'],
-                                   symbols=state.symbols), alphabet=NODE_ID_ALPHABET)
-    types = available_types(state, nodes, payload['declaration'], requirements)
-    selected_type = None
-    if op in TYPE_BOUND_OPERATIONS:
-        selected_type = choice['base_type'] + '[]' * choice['array_dimensions']
-        types.add(selected_type)
     if op in API_KINDS:
         key = choice['symbol_ref']
         row = state.symbols[key]
-        input_slots = api_input_slots(op, row, state.owner, state.symbols)
-        inputs = [slot['expected_type'] for slot in input_slots]
-        schema['properties']['attributes']['properties']['symbol_ref'] = {'const': key}
-        schema['properties']['typed_result'] = {'const': row['owner'] if op == 'new' else 'void' if op == 'constructor_call' else row['return_type']}
-        if op == 'constructor_call':
-            schema['properties']['attributes']['properties']['target'] = {'const': 'this' if row['owner'] == state.owner else 'super'}
-        schema['properties']['input_refs']['minItems'] = len(inputs)
-        schema['properties']['input_refs']['maxItems'] = len(inputs)
+        slots = api_input_slots(op, row, state.owner, state.symbols)
         current['selected_api'] = symbol_record(key, row)
-        current['signature_inputs'] = [{**slot, 'value_purpose': purpose}
-                                       for slot, purpose in zip(input_slots, choice['input_purposes'], strict=True)]
-        current['api_use_claim'] = {
-            'intended_contribution': choice['intended_contribution'],
-            'author': draft.get('binding_author', 'model'), 'semantic_status': 'unverified'}
+        slots = [{**slot, 'value_purpose': purpose}
+                 for slot, purpose in zip(slots, choice['input_purposes'], strict=True)]
+        current['api_use_claim'] = api_use_claim(op, choice, author=draft.get('binding_author', 'model'))
         focus_selected_api_memory(state, key)
-        save_author()
+        refs, leaves = _bind_api_operands(router, state, current, goal, nodes, slots, save_author)
+        attrs = {'symbol_ref': key}
+        result = row['return_type']
+        if op == 'constructor_call':
+            attrs['target'] = 'this' if row['owner'] == state.owner else 'super'
+            result = 'void'
+        elif op == 'new':
+            result = row['owner']
+        return {'node_id': goal['node_id'], 'input_refs': refs, 'typed_result': result,
+                'attributes': attrs, 'bound_inputs': leaves}
     else:
+        schema = operation_schema(op, node_ids=(row['node_id'] for row in nodes))
+        schema['properties']['node_id'] = {'const': goal['node_id']}
+        from .construction_declaration_choices import string_excluding
+        from .construction_operation_choices import NODE_ID_ALPHABET
+        schema['properties']['input_refs']['items'] = string_excluding(
+            forbidden_input_references(nodes, goal['node_id'], declaration=payload['declaration'],
+                                       symbols=state.symbols), alphabet=NODE_ID_ALPHABET)
+        types = available_types(state, nodes, payload['declaration'], requirements)
+        selected_type = None
+        if op in TYPE_BOUND_OPERATIONS:
+            selected_type = choice['base_type'] + '[]' * choice['array_dimensions']
+            types.add(selected_type)
         nonvoid = sorted(types - {'void'})
         result_types = sorted(type_ for type_ in types if fits(type_))
         # Statement nodes' void result describes syntax; declarations still
@@ -496,6 +603,7 @@ def bind_operation(router, state, *, goal, payload, nodes, source_units, pinned_
         if op == 'literal':
             from copy import deepcopy
             variants = []
+            needs_instance = any(row.get('requires_instance') for row in requirements)
             for type_ in result_types:
                 value = None
                 if type_ == 'boolean':
@@ -508,8 +616,10 @@ def bind_operation(router, state, *, goal, payload, nodes, source_units, pinned_
                 elif type_ == 'char':
                     value = {'type': 'string', 'minLength': 1, 'maxLength': 1}
                 elif type_ == 'java.lang.String':
-                    value = {'anyOf': [{'type': 'string', 'maxLength': 240}, {'type': 'null'}]}
-                elif type_ != 'void':
+                    value = {'type': 'string', 'maxLength': 240}
+                    if not needs_instance:
+                        value = {'anyOf': [value, {'type': 'null'}]}
+                elif type_ != 'void' and not needs_instance:
                     value = {'type': 'null'}
                 if value is not None:
                     branch = deepcopy(schema)
@@ -606,8 +716,20 @@ def bind_operation(router, state, *, goal, payload, nodes, source_units, pinned_
         if op == 'block' or (op == 'new_array' and not choice['sized']):
             from .construction_sequence import sequence_item
             references = draft.setdefault('input_refs', [])
+            if op == 'block':
+                if len(references) != len(set(references)):
+                    references.clear()
+                    draft.pop('inputs_finished', None)
+                    save_author()
+                other_inputs = {ref for node in nodes if node['node_id'] != goal['node_id']
+                                for ref in node['input_refs']}
+                non_statements = {node['node_id'] for node in nodes if node['op'] not in STATEMENTS}
+                blocked = forbidden_input_references(nodes, goal['node_id'],
+                    declaration=payload['declaration'], symbols=state.symbols) | other_inputs | non_statements
             while not draft.get('inputs_finished'):
-                actions = {'input': {'node_ref': schema['properties']['input_refs']['items'], 'purpose': ID}}
+                reference_schema = (string_excluding(blocked | set(references), alphabet=NODE_ID_ALPHABET)
+                                    if op == 'block' else schema['properties']['input_refs']['items'])
+                actions = {'input': {'node_ref': reference_schema, 'purpose': ID}}
                 if references or op != 'block' or not state.operation_rejections:
                     actions['finish_inputs'] = {}
                 reference = sequence_item(router, state, 'construction_' + op + '_input_next',
@@ -626,17 +748,6 @@ def bind_operation(router, state, *, goal, payload, nodes, source_units, pinned_
                 references.append(reference['node_ref'])
                 save_author()
             schema['properties']['input_refs'] = {'const': references}
-    if op == 'field' and preferred_field == choice.get('symbol_ref'):
-        row = state.symbols[preferred_field]
-        if row.get('static') or row.get('access', 0) & 8:
-            # Every property is already fixed by target bytecode and the slot:
-            # one more LLM completion would only risk corrupting the wiring.
-            result = {'node_id': goal['node_id'], 'input_refs': [],
-                      'typed_result': row['return_type'],
-                      'attributes': {'symbol_ref': preferred_field}}
-            from .fixed_template_generation import _validate_native_arguments
-            _validate_native_arguments(result, schema)
-            return result
     return dict(ask(router, 'construction_operation_' + op,
         {**current, 'operation_context_phase': 'write',
          **state.payload(choice_actions(schema, default_action='write_' + op),

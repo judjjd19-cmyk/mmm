@@ -71,7 +71,10 @@ def render_task_member(task, nodes, symbols, *, body_only=False, host_source=Fal
                 # Resolve against the inspected owner, retaining subclass types where protected
                 # access requires them. Formal argument casts fix overload selection.
                 protected = row.get("access", 0) & 4 and owner_package(symbols, row.get('declaring_owner') or row['owner']) != owner_package(symbols, graph.declaration['owner'])
-                receiver = value if host_source else (("(", value, ")") if protected else ("((", row["owner"], ") ", value, ")"))
+                if host_source and graph.reference(graph.types[refs[0]]):
+                    receiver = value
+                else:
+                    receiver = (("(", value, ")") if protected else ("((", row["owner"], ") ", value, ")"))
             if op == "field":
                 return (receiver, ".", identifier(row["name"]))
             formal = parameter_types(row)

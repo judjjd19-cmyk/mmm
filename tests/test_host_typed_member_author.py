@@ -3,6 +3,7 @@ import json
 from collections import deque
 from types import SimpleNamespace
 import pytest
+from jsonschema import Draft202012Validator
 
 from minecraft_mod_ai.host_typed_member_author import HostTypedMemberCompiler, parsed_member_inventory
 from minecraft_mod_ai.typed_generic_flow import iterable_element_type, validate_receiver_arguments
@@ -19,6 +20,128 @@ def cls(name, **kw):
 def node(key, op, type_, refs=(), **attrs):
     return {"node_id": key, "op": op, "typed_result": type_, "input_refs": list(refs),
             "attributes": attrs}
+
+
+def test_static_callback_connects_the_inspected_receiver_and_argument():
+    from minecraft_mod_ai.host_typed_callback import CallbackTypedBackend
+
+    trigger = "example.Trigger"
+    world = "example.World"
+    host = "example.Host"
+    snapshot = trigger + "#readWorld()"
+    publish = host + "#publish(" + world + ")"
+    unrelated = host + "#updateUnsafe(" + world + ")"
+    symbols = {name: cls(name) for name in ("java.lang.Object", trigger, world, "example.Wrong")}
+    symbols[snapshot] = {
+        "kind": "METHOD", "owner": trigger, "name": "readWorld",
+        "parameters": [], "return_type": world, "access": 1, "static": False,
+    }
+    declarations = [
+        {"kind": "method", "owner": "Host", "name": "publish",
+         "signature": "private static void publish(example.World world)"},
+        {"kind": "method", "owner": "Host", "name": "updateUnsafe",
+         "signature": "private void updateUnsafe(example.World world)"},
+    ]
+
+    class Router:
+        calls = 0
+
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            prompt = json.loads(messages[-1]["content"])
+            if data_name == "construction_operation_next":
+                slot = prompt["slot_context"]["node_id"]
+                self.calls += 1
+                if self.calls == 1:
+                    return {"action": "call", "node_id": slot, "purpose": "Publish the world snapshot"}
+                if self.calls == 2:
+                    assert prompt["slot_context"]["consumers"][0]["expected_type"] == world
+                    return {"action": "call", "node_id": slot, "purpose": "Read the event's world"}
+                assert self.calls == 3
+                return {"action": "complete", "purpose": "Published the observed world"}
+            if data_name == "construction_operation_bind":
+                possible = [branch["properties"].get("symbol_ref", {}).get("const")
+                            for branch in parameters["oneOf"]]
+                assert unrelated not in possible
+                key = publish if self.calls == 1 else snapshot
+                assert key in possible
+                return {"action": "api", "symbol_ref": key, "intended_contribution": "Publish the observed world",
+                        "input_purposes": ["The event's world" if self.calls == 1 else "The actual event parameter"]}
+            assert data_name == "construction_operation_api_operand"
+            validator = Draft202012Validator(parameters)
+            assert prompt["signature_inputs"][0]["role"] == "receiver"
+            assert not validator.is_valid({"value_ref": "parameter:wrong"})
+            assert not validator.is_valid({"value_ref": host})
+            assert validator.is_valid({"value_ref": "parameter:event"})
+            return {"value_ref": "parameter:event"}
+
+    compiler = HostTypedMemberCompiler(symbols, outer_owner=host,
+                                       target_path="src/main/java/example/Host.java")
+    frame = {"kind": "method", "prefix": "private static boolean onEvent(example.Trigger event, example.Wrong wrong) {\n",
+             "suffix": "\n}", "host_behavior_contract": {"effects": "Publish the world snapshot"}}
+    result = CallbackTypedBackend(compiler, owner="Host", declarations=declarations).effect(
+        Router(), [], data_name="event", frame=frame, receipt=True)
+    assert "Host.publish(event.readWorld());" in result
+    assert "return __mmmTypedEffectApplied;" in result
+
+
+def test_block_does_not_offer_an_unresolved_statement_twice():
+    class Router:
+        step = 0
+
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            prompt = json.loads(messages[-1]["content"])
+            if data_name == "construction_operation_next":
+                self.step += 1
+                if self.step <= 2:
+                    return {"action": "block" if self.step == 1 else "call",
+                            "node_id": prompt["slot_context"]["node_id"], "purpose": "Publish an event"}
+                return {"action": "complete", "purpose": "Published the event"}
+            if data_name == "construction_operation_bind":
+                return {"action": "write"}
+            if data_name == "construction_operation_block":
+                return {"node_id": "operation_0", "input_refs": ["statement"],
+                        "typed_result": "void", "attributes": {}}
+            assert data_name == "construction_block_input_next"
+            step = {"action": "input", "node_ref": "statement", "purpose": "Publish an event"}
+            if prompt["input_count"] == 0:
+                return step
+            assert not Draft202012Validator(parameters).is_valid(step)
+            return {"action": "finish_inputs"}
+
+    compiler = HostTypedMemberCompiler({"java.lang.Object": cls("java.lang.Object")},
+                                       outer_owner="example.Host", target_path="src/main/java/example/Host.java")
+    result = compiler.author(Router(), [], data_name="effect", owner="Host",
+        frame={"kind": "method", "prefix": "private static void emit() {\n", "suffix": "\n}"},
+        purpose="Publish an event", declarations=[{"kind": "method", "owner": "Host",
+            "name": "publish", "signature": "private static void publish()"}])
+    assert result.count("Host.publish();") == 1
+
+
+@pytest.mark.parametrize(("receiver_op", "receiver_type", "attributes", "failure"), [
+    ("parameter", "example.Wrong", {"name": "other"}, "CONSTRUCTION_RECEIVER_TYPE"),
+    ("literal", "example.Input", {"value": None}, "CONSTRUCTION_NULL_RECEIVER"),
+])
+def test_partial_graph_checks_known_receivers_with_an_open_argument(
+        receiver_op, receiver_type, attributes, failure):
+    from minecraft_mod_ai.construction_task import ConstructionTask
+    from minecraft_mod_ai.java_operation_ir import JavaOperations
+
+    host, input_type, wrong = "example.Host", "example.Input", "example.Wrong"
+    target = "src/main/java/example/Host.java"
+    member, method = host + "#run(" + wrong + ")", input_type + "#apply(int)"
+    symbols = {name: cls(name) for name in ("java.lang.Object", host, input_type, wrong)}
+    symbols[member] = {"kind": "METHOD", "owner": host, "name": "run", "access": 9,
+                       "static": True, "return_type": "void",
+                       "parameters": [{"name": "other", "type": wrong}]}
+    symbols[method] = {"kind": "METHOD", "owner": input_type, "name": "apply", "access": 1,
+                       "static": False, "return_type": "void", "parameters": ["int"]}
+    task = ConstructionTask("test", ("test",), "logic", "Run registered action",
+                            target_path=target, owner_symbol=member, output_symbols=(member,),
+                            allowed_writes=(target,))
+    graph = [node("call", "call", "void", ["receiver", "unresolved"], symbol_ref=method),
+             node("receiver", receiver_op, receiver_type, **attributes)]
+    with pytest.raises(ValueError, match=failure):
+        JavaOperations(task, graph, symbols, partial=True)
 
 
 def test_member_compiler_renders_typed_graph_without_raw_java(monkeypatch):

@@ -8,6 +8,7 @@ from collections import Counter, defaultdict, deque
 from .construction_type_contracts import owner_package
 
 PRIMITIVES = frozenset({"boolean", "byte", "short", "int", "long", "char", "float", "double", "void"})
+NON_NULL_LITERAL_TYPES = (PRIMITIVES - {"void"}) | {"java.lang.String"}
 NUMERIC = ("byte", "short", "char", "int", "long", "float", "double")
 INTEGRAL = frozenset({"byte", "short", "char", "int", "long"})
 KEYWORDS = frozenset(("abstract assert boolean break byte case catch char class const continue default "
@@ -31,6 +32,8 @@ EXPRESSIONS = frozenset({"literal", "parameter", "local", "this", "field", "call
     "unary", "assign", "cast", "instanceof", "array_get", "array_length", "new_array", "ternary", "lambda"})
 STATEMENTS = frozenset(set(ATTRIBUTES) - EXPRESSIONS) | {"call", "new", "assign"}
 LEAVES = frozenset({"literal", "parameter", "local", "this"})
+API_KINDS = {"call": "METHOD", "new": "CONSTRUCTOR", "field": "FIELD",
+             "constructor_call": "CONSTRUCTOR"}
 REQUIRED = {op: fields - {"final", "sized", "operator", "catches", "finally"} for op, fields in ATTRIBUTES.items()}
 REQUIRED.update(binary={"operator"}, unary={"operator"})
 WIDENING = {"byte": {"short", "int", "long", "float", "double"}, "short": {"int", "long", "float", "double"},
@@ -67,6 +70,35 @@ def parameter_types(row):
 def invocation_parameter_types(row):
     enclosing = row.get('enclosing_instance_type')
     return ([enclosing] if enclosing else []) + parameter_types(row)
+
+
+def api_input_slots(op, row, owner, symbols):
+    """Describe operands in Java evaluation order from the inspected ABI."""
+    types = ([] if op == 'field' else invocation_parameter_types(row)
+             if op in {'new', 'constructor_call'} else parameter_types(row))
+    slots = []
+    if op not in {'new', 'constructor_call'} and not row.get('static'):
+        receiver = row['owner']
+        if ((row.get('access') or 0) & 4
+                and owner_package(symbols, row.get('declaring_owner') or receiver)
+                != owner_package(symbols, owner)):
+            receiver = owner
+        slots.append({'input_index': 0, 'role': 'receiver', 'expected_type': receiver})
+    enclosing = bool(op in {'new', 'constructor_call'} and row.get('enclosing_instance_type'))
+    for index, type_ in enumerate(types):
+        slot = {'input_index': len(slots), 'role': 'argument',
+                'argument_index': index, 'expected_type': type_}
+        if enclosing and index == 0:
+            slot['enclosing_instance'] = True
+        slots.append(slot)
+    return slots
+
+
+def is_null_literal(node, by_id):
+    # Casting null changes its type, never whether an invocation can dereference it.
+    while node is not None and node['op'] == 'cast' and len(node['input_refs']) == 1:
+        node = by_id.get(node['input_refs'][0])
+    return node is not None and node['op'] == 'literal' and node['attributes']['value'] is None
 
 
 def java_literal(value, type_name):
@@ -187,6 +219,17 @@ class JavaOperations:
                     raise JavaOperationError(str(error), key) from error
                 self.types[key] = actual
             else:
+                node = self.nodes[key]
+                if node['op'] in API_KINDS:
+                    # An open sibling is no reason to admit an incompatible
+                    # receiver or argument whose operand is already known.
+                    try:
+                        self._check_invocation(node, [
+                            self.nodes[ref]['typed_result'] if ref in self.nodes else None
+                            for ref in node['input_refs']
+                        ])
+                    except ValueError as error:
+                        raise JavaOperationError(str(error), key) from error
                 deferred.append(key)
             self.order.append(key)
             for user in users[key]:
@@ -242,6 +285,8 @@ class JavaOperations:
                 raise ValueError("CONSTRUCTION_OPERATION_ATTRIBUTES")
         if not isinstance(n["input_refs"], list) or any(not isinstance(x, str) or (not partial and x not in self.nodes) for x in n["input_refs"]):
             raise ValueError("CONSTRUCTION_NODE_REFERENCE_MISSING")
+        if op == 'block' and len(n['input_refs']) != len(set(n['input_refs'])):
+            raise ValueError('CONSTRUCTION_BLOCK_STATEMENT_REUSED')
         self.type_name(n["typed_result"])
         if op in {"declare", "foreach"}:
             self.locals[identifier(attrs["name"])].add(self.nonvoid(attrs.get("element_type", n["typed_result"])))
@@ -517,14 +562,72 @@ class JavaOperations:
         if len(n["input_refs"]) != count:
             raise ValueError("CONSTRUCTION_OPERATION_ARITY: " + n["node_id"])
 
+    def _check_invocation(self, node, types):
+        op, attrs, refs = node['op'], node['attributes'], node['input_refs']
+        row = self.symbol(attrs['symbol_ref'])
+        owner = self.declaration['owner']
+        if op == 'constructor_call':
+            parent = (self.declaration.get('class_superclass')
+                      or self.symbols[owner].get('superclass') or 'java.lang.Object')
+            if (self.declaration['kind'] != 'CONSTRUCTOR' or row['kind'] != 'CONSTRUCTOR'
+                    or attrs['target'] not in {'this', 'super'}
+                    or row['owner'] != (owner if attrs['target'] == 'this' else parent)
+                    or attrs['symbol_ref'] == self.task.owner_symbol):
+                raise ValueError('CONSTRUCTION_CONSTRUCTOR_DELEGATION')
+        else:
+            self.type_name(row['owner'])
+            if row['kind'] != API_KINDS[op]:
+                raise ValueError('CONSTRUCTION_SYMBOL_KIND')
+            if op == 'new':
+                if self.symbols.get(row['owner'], {}).get('access', 0) & (0x200 | 0x400):
+                    raise ValueError('CONSTRUCTION_CONSTRUCTOR_ABSTRACT')
+                if ((row.get('access') or 0) & 4
+                        and owner_package(self.symbols, row['owner']) != owner_package(self.symbols, owner)):
+                    raise ValueError('CONSTRUCTION_SYMBOL_ACCESS')
+        slots = api_input_slots(op, row, owner, self.symbols)
+        protected_receiver = ((row.get('access') or 0) & 4
+            and owner_package(self.symbols, row.get('declaring_owner') or row['owner'])
+            != owner_package(self.symbols, owner))
+        if len(refs) != len(slots):
+            if op == 'constructor_call':
+                self.arity(node, len(slots))
+            if slots and slots[0]['role'] == 'receiver' and not refs:
+                raise ValueError('CONSTRUCTION_RECEIVER_TYPE')
+            raise ValueError('CONSTRUCTION_CALL_ARITY')
+        for slot, ref, actual in zip(slots, refs, types, strict=True):
+            expected = self.nonvoid(slot['expected_type'])
+            if actual is None:
+                continue
+            self.require_expression(ref)
+            if actual == 'void':
+                raise ValueError('CONSTRUCTION_EXPRESSION_VOID')
+            if slot['role'] == 'receiver':
+                if not self.assignable(actual, row['owner']):
+                    raise ValueError('CONSTRUCTION_RECEIVER_TYPE')
+                if protected_receiver and not self.subtype(actual, expected):
+                    raise ValueError('CONSTRUCTION_SYMBOL_ACCESS')
+            elif not self.assignable(actual, expected):
+                raise ValueError('CONSTRUCTION_ARGUMENT_TYPE' if op == 'constructor_call'
+                                 else 'CONSTRUCTION_CALL_PARAMETER_TYPE')
+            if ((slot['role'] == 'receiver' or slot.get('enclosing_instance'))
+                    and is_null_literal(self.nodes[ref], self.nodes)):
+                raise ValueError('CONSTRUCTION_NULL_RECEIVER')
+        return row
+
     def infer(self, n):
         op, attrs, refs = n["op"], n["attributes"], n["input_refs"]
         types = [self.types[r] for r in refs]
+        if op in API_KINDS:
+            row = self._check_invocation(n, types)
+            if self.declaration.get("host_typed_generics") and op == "call":
+                from .typed_generic_flow import validate_receiver_arguments
+                validate_receiver_arguments(self, n, row)
+            if op == 'constructor_call':
+                return 'void'
+            return row["owner"] if op == "new" else self.type_name(row["return_type"])
         claimed = self.type_name(n["typed_result"])
         expression_indices = {
             "literal": (), "parameter": (), "local": (), "this": (), "declare": range(len(refs)),
-            "field": range(len(refs)), "call": range(len(refs)), "new": range(len(refs)),
-            'constructor_call': range(len(refs)),
             "binary": range(len(refs)), "unary": range(len(refs)), "assign": range(len(refs)),
             "cast": range(len(refs)), "instanceof": range(len(refs)), "array_get": range(len(refs)),
             "array_length": range(len(refs)), "new_array": range(len(refs)), "ternary": range(len(refs)),
@@ -575,49 +678,6 @@ class JavaOperations:
             if claimed == "void":
                 raise ValueError("CONSTRUCTION_LOCAL_VOID")
             return claimed
-        if op == 'constructor_call':
-            row = self.symbol(attrs['symbol_ref'])
-            owner = self.declaration['owner']
-            parent = self.declaration.get('class_superclass') or self.symbols[owner].get('superclass') or 'java.lang.Object'
-            if (self.declaration['kind'] != 'CONSTRUCTOR' or row['kind'] != 'CONSTRUCTOR'
-                    or attrs['target'] not in {'this', 'super'}
-                    or row['owner'] != (owner if attrs['target'] == 'this' else parent)
-                    or attrs['symbol_ref'] == self.task.owner_symbol):
-                raise ValueError('CONSTRUCTION_CONSTRUCTOR_DELEGATION')
-            expected = invocation_parameter_types(row)
-            self.arity(n, len(expected))
-            if any(not self.assignable(actual, required) for actual, required in zip(types, expected, strict=True)):
-                raise ValueError('CONSTRUCTION_ARGUMENT_TYPE')
-            return 'void'
-        if op in {"call", "new", "field"}:
-            row = self.symbol(attrs["symbol_ref"])
-            self.type_name(row["owner"])
-            required_kind = "CONSTRUCTOR" if op == "new" else "FIELD" if op == "field" else "METHOD"
-            if row["kind"] != required_kind:
-                raise ValueError("CONSTRUCTION_SYMBOL_KIND")
-            if op == "new" and self.symbols.get(row["owner"], {}).get("access", 0) & (0x200 | 0x400):
-                raise ValueError("CONSTRUCTION_CONSTRUCTOR_ABSTRACT")
-            if op == "new" and row.get("access", 0) & 4 and owner_package(self.symbols, row['owner']) != owner_package(self.symbols, self.declaration['owner']):
-                raise ValueError("CONSTRUCTION_SYMBOL_ACCESS")
-            args = types
-            if op != "new" and not row.get("static"):
-                if not args or not self.assignable(args[0], row["owner"]):
-                    raise ValueError("CONSTRUCTION_RECEIVER_TYPE")
-                current = self.declaration["owner"]
-                if row.get("access", 0) & 4 and owner_package(self.symbols, row.get('declaring_owner') or row['owner']) != owner_package(self.symbols, current) and not self.subtype(args[0], current):
-                    raise ValueError("CONSTRUCTION_SYMBOL_ACCESS")
-                args = args[1:]
-            expected = [] if op == "field" else invocation_parameter_types(row) if op == 'new' else parameter_types(row)
-            for type_ in expected:
-                self.nonvoid(type_)
-            if len(args) != len(expected):
-                raise ValueError("CONSTRUCTION_CALL_ARITY")
-            if any(not self.assignable(a, b) for a, b in zip(args, expected, strict=True)):
-                raise ValueError("CONSTRUCTION_CALL_PARAMETER_TYPE")
-            if self.declaration.get("host_typed_generics") and op == "call":
-                from .typed_generic_flow import validate_receiver_arguments
-                validate_receiver_arguments(self, n, row)
-            return row["owner"] if op == "new" else self.type_name(row["return_type"])
         if op == "binary":
             self.arity(n, 2)
             operator = attrs["operator"]

@@ -1,8 +1,6 @@
 """Mechanical input obligations derived from the accepted partial operation graph."""
 from __future__ import annotations
-from .construction_type_contracts import owner_package
-
-from .java_operation_ir import parameter_types, invocation_parameter_types
+from .java_operation_ir import API_KINDS, api_input_slots
 
 
 def result_fits(type_, consumers, evidence_index):
@@ -73,22 +71,18 @@ def pending_input_contracts(nodes, declaration, symbols, *, replacing=None):
             'if': {0}, 'while': {0}, 'do_while': {0}, 'for': {1}, 'foreach': {0},
             'switch': {0}, 'synchronized': {0}, 'lambda': set(), 'block': set(), 'try': set(),
         }.get(op, set(range(len(refs))))
-        api_types = None
-        if op in {'call', 'field', 'new', 'constructor_call'}:
-            row = symbols[attrs['symbol_ref']]
-            api_types = [] if op == 'field' else invocation_parameter_types(row) if op in {'new', 'constructor_call'} else parameter_types(row)
-            if op not in {'new', 'constructor_call'} and not row.get('static'):
-                receiver = row['owner']
-                if row.get('access', 0) & 4 and owner_package(symbols, row.get('declaring_owner') or receiver) != owner_package(symbols, declaration['owner']):
-                    receiver = declaration['owner']
-                api_types = [receiver, *api_types]
+        api_slots = (api_input_slots(op, symbols[attrs['symbol_ref']], declaration['owner'], symbols)
+                     if op in API_KINDS else ())
         for index, ref in enumerate(refs):
             if ref in by_id:
                 continue
             row = {'consumer': node['node_id'], 'operation': op, 'input_index': index,
                    'mode': 'expression' if index in expression_indices else 'statement'}
-            if api_types is not None and index < len(api_types):
-                row['expected_type'] = api_types[index]
+            if index < len(api_slots):
+                slot = api_slots[index]
+                row['expected_type'] = slot['expected_type']
+                if slot['role'] == 'receiver' or slot.get('enclosing_instance'):
+                    row['requires_instance'] = True
             elif op == 'assign' and index == 0:
                 row['allowed_operations'] = ['local', 'field', 'array_get']
             elif op == 'declare':

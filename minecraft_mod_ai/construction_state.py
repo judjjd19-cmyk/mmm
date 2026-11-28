@@ -10,9 +10,9 @@ from collections import deque
 from copy import deepcopy
 
 
-# API-use decisions now carry per-signature input purposes and focused evidence
-# references. Old journals/drafts cannot be replayed against the changed schema.
-PROTOCOL_VERSION = "mmm/construction-state-v18"
+# Invocation operands now use typed value choices and host-owned forward slots.
+# Earlier inference decisions use a different schema and cannot be replayed.
+PROTOCOL_VERSION = "mmm/construction-state-v19"
 PAGE_SIZE = 8
 RECENT_SIZE = 4
 LOOKUP_KINDS = frozenset({'symbols', 'scopes', 'declarations', 'nodes', 'node_index', 'source', 'sources', 'bindings'})
