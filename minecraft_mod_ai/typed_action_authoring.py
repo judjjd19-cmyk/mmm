@@ -765,6 +765,7 @@ def author_action_functions(
     budget=None,
     runtime_owners=(),
     prefer_grounded=False,
+    action_ids=None,
 ):
     from .authored_structured_design import active_concern_records
     from .authored_ui_action_bindings import action_record_identity
@@ -790,6 +791,8 @@ def author_action_functions(
             continue
         metadata = validate_action_metadata(record["server_action"])
         identity = action_record_identity(record)
+        if action_ids is not None and identity not in action_ids:
+            continue
         if any(binding["config"]["action"]["id"] == identity for binding in bindings):
             continue
         fn_id = "ui_" + identity
@@ -963,7 +966,8 @@ def migrate_ui_action_plan(router, plan, *, minecraft_version=""):
     rows = active_concern_records(plan.structured_sections, "resources_and_ui").get(
         "interactions", ()
     )
-    if not rows:
+    existing = {row["id"] for row in action_bindings(plan.typed_plan_ir)}
+    if not rows and not existing:
         return plan
     if not _checked_action_target(router, minecraft_version):
         if any(isinstance(row.get("server_action"), Mapping) for row in rows):
@@ -976,7 +980,7 @@ def migrate_ui_action_plan(router, plan, *, minecraft_version=""):
     # Presentation-only actions must also retain complete semantics; do not
     # turn a repaired read-only action into a synthetic mutation.
     incomplete = any(ui_action_intent_needs_repair(row) for row in rows)
-    if not incomplete and not _mutating_ui_actions(plan.structured_sections) and not any(
+    if not existing and not incomplete and not _mutating_ui_actions(plan.structured_sections) and not any(
         isinstance(row.get("server_action"), Mapping) for row in rows
     ):
         return plan
@@ -987,7 +991,6 @@ def migrate_ui_action_plan(router, plan, *, minecraft_version=""):
         if (isinstance(row.get("server_action"), Mapping)
             and not is_presentation_only_interaction(row, state))
     }
-    existing = {row["id"] for row in action_bindings(plan.typed_plan_ir)}
     if (
         all(isinstance(row.get("server_action"), Mapping)
             or is_presentation_only_interaction(row, state) for row in rows)
@@ -1001,7 +1004,7 @@ def migrate_ui_action_plan(router, plan, *, minecraft_version=""):
     ):
         return plan
     sections = deepcopy(plan.structured_sections)
-    target_rows = sections["resources_and_ui"]["specification"]["interactions"]
+    target_rows = sections.get("resources_and_ui", {}).get("specification", {}).get("interactions", [])
     identities = {}
     for row in target_rows:
         old = action_record_identity(row)
@@ -1040,20 +1043,65 @@ def migrate_ui_action_plan(router, plan, *, minecraft_version=""):
             and row.get("config", {}).get("literal", "").startswith("mmm_action_")
         )
 
-    removed = {
-        row["function"] for row in ir.get("event_bindings", ()) if is_ui_binding(row)
-    }
+    action_capabilities = _action_capability_contracts(plan, sections)
+    from .typed_plan_authoring import _extract_state_variable_types
+    from .source_ui_planning import admit_action_body
+    types = _extract_state_variable_types(sections)
+    final_records = {action_record_identity(row): row for row in target_rows
+                     if isinstance(row.get("server_action"), Mapping)
+                     and not is_presentation_only_interaction(row, state)}
+    functions_by_id = {fn["id"]: fn for fn in ir.get("functions", ())}
+    unchanged_ids = {old for old, new in identities.items() if old == new}
+    retained_actions = set()
+    retained_functions = set()
+    for binding in ir.get("event_bindings", ()):
+        if not is_ui_binding(binding):
+            continue
+        action = binding.get("config", {}).get("action") or {}
+        identity = action.get("id")
+        if identity not in unchanged_ids or identity not in final_records:
+            continue
+        record = final_records[identity]
+        metadata = validate_action_metadata(record["server_action"])
+        fn = functions_by_id.get(binding["function"])
+        if (identity in retained_actions or binding.get("event") != "command"
+                or binding["function"] != "ui_" + identity
+                or fn is None or fn.get("parameters") != _action_parameters(metadata)
+                or fn.get("return_type") != "int"
+                or action != {"id": identity, "label": action_display_label(metadata),
+                              "inputs": metadata["inputs"]}):
+            continue
+        # Revalidate actual implementation, not only its previous action ID.
+        admit_action_body(fn, record, sections, metadata, types,
+                          action_capabilities or {}, _admit_body)
+        retained_actions.add(identity)
+        retained_functions.add(binding["function"])
+    removed = {row["function"] for row in ir.get("event_bindings", ())
+               if is_ui_binding(row) and row["function"] not in retained_functions}
     ir["event_bindings"] = [
-        b for b in ir.get("event_bindings", ()) if not is_ui_binding(b)
+        b for b in ir.get("event_bindings", ())
+        if not is_ui_binding(b) or b["function"] in retained_functions
     ]
-    retained_roots = {b["function"] for b in ir["event_bindings"]}
-    retained_roots.update(
-        node.get("function")
-        for node in _nodes([ir["functions"], ir.get("initialize", [])])
-        if node.get("op") == "call"
-    )
-    removed -= retained_roots
-    ir["functions"] = [fn for fn in ir["functions"] if fn["id"] not in removed]
+    ir["functions"] = [fn for fn in ir.get("functions", ()) if fn["id"] not in removed]
+    # Other callers may only follow a source-identified action replacement
+    # with the identical callable parameter ABI. Never keep an obsolete
+    # handler alive simply because a caller still references it.
+    rewrites = {}
+    for old, new in identities.items():
+        old_fn = "ui_" + old
+        if old_fn not in removed or new not in final_records:
+            continue
+        prior = functions_by_id.get(old_fn)
+        params = _action_parameters(validate_action_metadata(final_records[new]["server_action"]))
+        if prior and prior.get("parameters") == params and prior.get("return_type") == "int":
+            rewrites[old_fn] = "ui_" + new
+    for node in _nodes([ir["event_bindings"], ir["functions"], ir.get("initialize", [])]):
+        target = node.get("function")
+        if target not in removed:
+            continue
+        if target not in rewrites:
+            raise ValueError("UI_ACTION_REMOVED_CALLER_REQUIRES_SOURCE_REPAIR: " + target)
+        node["function"] = rewrites[target]
     calls = {
         node.get("function")
         for node in _nodes([ir["functions"], ir.get("initialize", [])])
@@ -1071,15 +1119,15 @@ def migrate_ui_action_plan(router, plan, *, minecraft_version=""):
             *(b["entry_point_index"] + 1 for b in ir["event_bindings"]),
         ]
     )
-    action_capabilities = _action_capability_contracts(plan, sections)
+    missing = set(final_records) - retained_actions
     functions, bindings = author_action_functions(
         router,
         plan.text,
         sections,
         action_capabilities,
         first_index=first,
-        runtime_owners=owners, prefer_grounded=True,
-    )
+        runtime_owners=owners, prefer_grounded=True, action_ids=missing,
+    ) if missing else ([], [])
     ir["functions"].extend(functions)
     ir["event_bindings"].extend(bindings)
     ir = validate_typed_plan_ir(ir, capabilities=action_capabilities)
