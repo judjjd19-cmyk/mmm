@@ -52,7 +52,9 @@ def invented_numeric_timing_fields(
     unambiguous case: the original user request contains NO numerical duration
     anywhere, while the generated timing concern introduces one.
     """
-    if section != "behavior_contract" or concern != "ordering_and_timing":
+    timing = (section, concern) == ("behavior_contract", "ordering_and_timing")
+    ui_action = (section, concern) == ("resources_and_ui", "interactions")
+    if not timing and not ui_action:
         return ()
     if _DURATION.search(original_request_only(prompt)):
         return ()
@@ -66,6 +68,11 @@ def invented_numeric_timing_fields(
         if not isinstance(row, Mapping):
             continue
         for field, item in row.items():
+            if ui_action:
+                if field != "server_action":
+                    continue
+                if isinstance(item, Mapping):
+                    item = item.get("intent")
             if isinstance(item, str) and _DURATION.search(item):
                 problems.append(
                     f"{concern}[{index}].{field}: UNREQUESTED_NUMERIC_TIMING"

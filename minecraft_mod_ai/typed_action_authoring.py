@@ -971,8 +971,12 @@ def migrate_ui_action_plan(router, plan, *, minecraft_version=""):
                 "ACTION_CLIENT_TARGET_UNSUPPORTED: typed action forms require checked Minecraft 26.2 GUI ABI"
             )
         return plan
-    # Read-only worksheets without a mutating UI contract retain their owner.
-    if not _mutating_ui_actions(plan.structured_sections) and not any(
+    from .worksheet_semantic_completion import ui_action_intent_needs_repair, repair_ui_action_intent
+    from .authored_structured_design import _feature_original_source_text
+    # Presentation-only actions must also retain complete semantics; do not
+    # turn a repaired read-only action into a synthetic mutation.
+    incomplete = any(ui_action_intent_needs_repair(row) for row in rows)
+    if not incomplete and not _mutating_ui_actions(plan.structured_sections) and not any(
         isinstance(row.get("server_action"), Mapping) for row in rows
     ):
         return plan
@@ -988,6 +992,7 @@ def migrate_ui_action_plan(router, plan, *, minecraft_version=""):
         all(isinstance(row.get("server_action"), Mapping)
             or is_presentation_only_interaction(row, state) for row in rows)
         and expected == existing
+        and not incomplete
         and not any(
             isinstance(row.get("server_action"), Mapping)
             and _action_metadata_needs_reconciliation(
@@ -999,13 +1004,21 @@ def migrate_ui_action_plan(router, plan, *, minecraft_version=""):
     target_rows = sections["resources_and_ui"]["specification"]["interactions"]
     identities = {}
     for row in target_rows:
-        if is_presentation_only_interaction(row, state):
-            continue
         old = action_record_identity(row)
-        from .authored_structured_design import _feature_original_source_text
         requirement = next((item for item in plan.request_scope.get("requirements", ())
             if item.get("requirement_id") == row.get("source_requirement_id")), None)
         original_source = _feature_original_source_text(requirement) or plan.requested_prompt
+        if is_presentation_only_interaction(row, state):
+            if ui_action_intent_needs_repair(row):
+                original_action = row["server_action"]
+                intent = repair_ui_action_intent(router, row, original_source=original_source)
+                row["server_action"] = (ensure_action_display_label(router, row,
+                    {**original_action, "intent": intent}, requested_prompt=original_source)
+                    if isinstance(original_action, Mapping) else intent)
+                if not is_presentation_only_interaction(row, state):
+                    raise ValueError("UI_ACTION_PRESENTATION_REPAIR_CHANGED_OCCURRENCE")
+                identities[old] = action_record_identity(row)
+            continue
         row["server_action"] = author_action_metadata(
             router, row, source_sections=plan.structured_sections,
             requested_prompt=original_source,

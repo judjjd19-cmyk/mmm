@@ -113,7 +113,10 @@ def _is_closed_reauthored_prose(value: str, canonical_max: int) -> bool:
         return False
     if value.endswith((",", ":", ";", "-", "/", "(", "[", "{")):
         return False
-    last = value.rstrip(".!?。！？").rsplit(None, 1)[-1].lower()
+    words = value.rstrip(".!?。！？").split()
+    if not words:
+        return False
+    last = words[-1].lower()
     return last not in {
         "and", "or", "not", "because", "while", "when", "if",
         "is", "are", "was", "were", "a", "an", "the", "to", "of", "by",
@@ -182,8 +185,7 @@ def repair_ui_action_intent(router, record, *, original_source, budget=None,
                 "client_feedback": record.get("client_feedback"),
                 "declared_inputs": action.get("inputs", []) if isinstance(action, Mapping) else [],
                 "clipped_draft_diagnostic_only": prior}
-    answer = router.generate_structured_data(
-        "planner", [{"role": "system", "content": (
+    messages = [{"role": "system", "content": (
             "Reauthor one complete server-action description from the original user source. "
             "Preserve every distinct applicable data read and actual mutation belonging to this "
             "exact trigger. Do not combine a screen opening with later independent button actions. "
@@ -191,15 +193,24 @@ def repair_ui_action_intent(router, record, *, original_source, budget=None,
             "The old clipped draft is diagnostic, not evidence. Do not merely continue it. "
             "Use concise complete sentences, not a screen title, and finish the final clause. "
             "This is the executable semantic description, not a 160-character display label.")},
-            {"role": "user", "content": json.dumps(evidence, ensure_ascii=False)}],
-        data_name="ui_action_intent_repair", parameters=schema)
-    intent = _validate_native_arguments(answer, schema)["intent"]
-    if (intent == prior or not _is_closed_reauthored_prose(intent, ACTION_INTENT_MAX_CHARS)
-            or _is_model_protocol_contamination(intent)
-            or invented_numeric_timing_fields(original_source, section="resources_and_ui",
-                concern="interactions", value={"interactions": [{**record, "server_action": intent}]})):
-        raise ValueError("UI_ACTION_INTENT_REPAIR_UNRESOLVED")
-    return intent
+            {"role": "user", "content": json.dumps(evidence, ensure_ascii=False)}]
+
+    def validate(answer):
+        intent = _validate_native_arguments(answer, schema)["intent"]
+        if (intent == prior or not _is_closed_reauthored_prose(intent, ACTION_INTENT_MAX_CHARS)
+                or _is_model_protocol_contamination(intent)
+                or invented_numeric_timing_fields(original_source, section="resources_and_ui",
+                    concern="interactions", value={"interactions": [{"server_action": intent}]})):
+            raise ValueError("UI_ACTION_INTENT_REPAIR_UNRESOLVED")
+        return intent
+
+    from .construction_journal import JournaledConstructionRouter
+    if isinstance(router, JournaledConstructionRouter):
+        return router.generate_validated_structured_data(
+            "planner", messages, data_name="ui_action_intent_repair",
+            parameters=schema, validate=validate)
+    return validate(router.generate_structured_data(
+        "planner", messages, data_name="ui_action_intent_repair", parameters=schema))
 
 
 def _reauthor_nonverbatim_field(

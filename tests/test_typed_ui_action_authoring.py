@@ -941,3 +941,15 @@ def test_clipped_intent_cannot_be_republished_by_same_model_answer():
             return {"intent": "Read catalogue and"}
     with pytest.raises(ValueError, match="UI_ACTION_INTENT_REPAIR_UNRESOLVED"):
         author_action_metadata(Router(), record, requested_prompt="Read the catalogue.")
+
+
+@pytest.mark.parametrize("answer", [".", "Return the list after 10 seconds."])
+def test_ui_intent_repair_rejects_empty_semantics_and_unrequested_duration(answer):
+    from minecraft_mod_ai.typed_action_authoring import author_action_metadata
+    class Router:
+        def generate_structured_data(self, *args, **kwargs):
+            return {"intent": answer}
+    with pytest.raises(ValueError, match="UI_ACTION_INTENT_REPAIR_UNRESOLVED"):
+        author_action_metadata(Router(),
+            {"trigger": "Open catalogue", "server_action": {"intent": "Read catalogue and", "inputs": []}},
+            requested_prompt="Show the catalogue.")
