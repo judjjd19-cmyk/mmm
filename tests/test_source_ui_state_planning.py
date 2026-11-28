@@ -157,3 +157,73 @@ def test_finalization_rejects_lost_dependency():
     plan.request_scope["behavior_requirements"][-1]["state_reads"] = []
     with pytest.raises(ValueError, match="SOURCE_UI_STATE_PLAN_DEPENDENCY_LOST"):
         finalize_source_ui_behavior_scope(plan, package="demo")
+
+
+def test_legacy_ui_receipt_rebuilds_only_stale_overlay():
+    from minecraft_mod_ai.source_ui_state_planning import recover_source_ui_behavior_scope
+    original, record = fixture()
+    old = bind_source_ui_behavior_scope(Router(), original, package="demo")
+    key = action_record_identity(record)
+    old.request_scope[PLAN_KEY][key].pop("dependency_schema")
+    before = deepcopy(old)
+    recovered = recover_source_ui_behavior_scope(None, old, package="demo")
+    assert old == before
+    assert recovered.request_scope[PLAN_KEY] == {}
+    assert recovered.request_scope["behavior_requirements"] == original.request_scope["behavior_requirements"]
+    rebuilt = bind_source_ui_behavior_scope(Router(), recovered, package="demo", prepared=True)
+    assert rebuilt.request_scope[PLAN_KEY][key]["dependency_schema"] == "mmm/ui-state-atomic-v2"
+    assert rebuilt.request_scope["behavior_requirements"] == bind_source_ui_behavior_scope(
+        Router(), original, package="demo").request_scope["behavior_requirements"]
+
+
+def test_changed_action_identity_and_removed_action_do_not_reuse_old_graph():
+    from minecraft_mod_ai.source_ui_state_planning import recover_source_ui_behavior_scope
+    original, record = fixture()
+    plan = bind_source_ui_behavior_scope(Router(), original, package="demo")
+    key = action_record_identity(record)
+    changed = deepcopy(plan)
+    new_record = changed.structured_sections["resources_and_ui"]["specification"]["interactions"][0]
+    new_record["server_action"]["label"] = "Delivery"
+    new_key = action_record_identity(new_record)
+    assert key != new_key
+    rebuilt = bind_source_ui_behavior_scope(Router(), changed, package="demo")
+    assert set(rebuilt.request_scope[PLAN_KEY]) == {new_key}
+    assert "source_ui." + key not in {row["behavior_id"] for row in rebuilt.request_scope["behavior_requirements"]}
+    removed = deepcopy(plan)
+    removed.structured_sections["resources_and_ui"]["specification"]["interactions"] = []
+    restored = recover_source_ui_behavior_scope(None, removed, package="demo")
+    assert restored.request_scope["behavior_requirements"] == original.request_scope["behavior_requirements"]
+    assert restored.request_scope[PLAN_KEY] == {}
+
+
+def test_stale_attached_owner_restores_exact_original_from_checkpoint(monkeypatch):
+    from minecraft_mod_ai.source_ui_state_planning import recover_source_ui_behavior_scope
+    from minecraft_mod_ai.construction_task import BehaviorRequirement
+    from minecraft_mod_ai.construction_behavior_checkpoint import BehaviorPlanningCheckpoint
+    original, record = fixture()
+    base = original.request_scope["behavior_requirements"][0]
+    base["trigger"] = record["trigger"]
+    base["source_quote"] = record["trigger"]
+    original.request_scope["requirements"][0]["statement"] = record["trigger"]
+    # A historical receipt may attach to an existing behavior and have no
+    # baseline snapshot. Recover the exact checkpoint, not a subtraction.
+    plan = deepcopy(original)
+    owner = base["behavior_id"]
+    key = action_record_identity(record)
+    plan.request_scope["behavior_requirements"][0]["state_reads"] = ["wrong old state"]
+    plan.request_scope[PLAN_KEY] = {key: {
+        "behavior_id": owner, "event": source_ui_callback(record, package="demo"),
+        "record_sha256": "old", "decisions": []}}
+    class Checkpoint:
+        def claim(self):
+            from contextlib import nullcontext
+            return nullcontext()
+        def load(self, requirement):
+            assert requirement["requirement_id"] == "feature"
+            return (BehaviorRequirement(**{**base, "state_reads": tuple(base["state_reads"]),
+                                            "state_writes": tuple(base["state_writes"])}),)
+    monkeypatch.setattr("minecraft_mod_ai.construction_behavior_checkpoint.BehaviorPlanningCheckpoint",
+                        lambda *args: Checkpoint())
+    restored = recover_source_ui_behavior_scope(None, plan, package="demo")
+    assert restored.request_scope["behavior_requirements"] == original.request_scope["behavior_requirements"]
+    assert restored.request_scope[PLAN_KEY] == {}

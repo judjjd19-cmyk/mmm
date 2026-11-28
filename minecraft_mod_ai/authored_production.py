@@ -1172,6 +1172,8 @@ def compile_authored_design(
         from dataclasses import replace
         from .construction_planner import bind_behavior_scope
 
+        from .source_ui_state_planning import recover_source_ui_behavior_scope
+        plan = recover_source_ui_behavior_scope(router, plan, package=base.spec.package_name)
         plan = replace(plan, request_scope=bind_behavior_scope(plan.request_scope, router))
         # Behavior planning occurs after the saved state model. Resolve its
         # state names NOW, before either the state owner or callback jobs are
@@ -1188,7 +1190,7 @@ def compile_authored_design(
         from .source_ui_state_planning import (
             bind_source_ui_behavior_scope, finalize_source_ui_behavior_scope,
         )
-        with_ui = bind_source_ui_behavior_scope(router, plan, package=base.spec.package_name)
+        with_ui = bind_source_ui_behavior_scope(router, plan, package=base.spec.package_name, prepared=True)
         if with_ui is not plan:
             plan = reconcile_behavior_state(router, with_ui)
         # Reconciliation changes the canonical ABI after conversational

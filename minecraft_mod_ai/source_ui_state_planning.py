@@ -330,28 +330,144 @@ def _validate_plan_identity(scope, records, *, package):
     return plans, rows
 
 
-def bind_source_ui_behavior_scope(router, plan, *, package):
+def recover_source_ui_behavior_scope(router, plan, *, package):
+    """Roll back only stale action overlays, before state reconciliation.
+
+    Older receipts without a pre-overlay snapshot restore the exact original
+    behavior from the original-source requirement checkpoint. Never guess a
+    baseline by subtracting names from a final (possibly reconciled) row.
+    """
+    if PLAN_KEY not in plan.request_scope:
+        return plan
+    scope = deepcopy(plan.request_scope)
+    records = _records(plan)
+    plans = scope[PLAN_KEY]
+    if not isinstance(plans, dict):
+        raise ValueError("SOURCE_UI_STATE_PLAN_CORRUPT")
+    rows = scope.get("behavior_requirements", [])
+    by_id = {row["behavior_id"]: row for row in rows}
+    requirements = {row["requirement_id"]: row for row in scope.get("requirements", ())}
+    if len(by_id) != len(rows):
+        raise ValueError("SOURCE_UI_STATE_BEHAVIOR_ID_COLLISION")
+    owners = set()
+    stale = {}
+    for key, receipt in plans.items():
+        if not isinstance(receipt, dict) or not isinstance(receipt.get("event"), dict):
+            raise ValueError("SOURCE_UI_STATE_PLAN_CORRUPT: " + key)
+        event = receipt["event"]
+        owner = receipt.get("behavior_id")
+        parent = event.get("source_requirement_id")
+        if (event.get("action_id") != key or parent not in requirements
+                or not isinstance(owner, str) or owner in owners
+                or (owner in by_id and by_id[owner]["requirement_id"] != parent)):
+            raise ValueError("SOURCE_UI_STATE_PLAN_RECOVERY_OWNER_UNPROVEN: " + key)
+        owners.add(owner)
+        record = records.get(key)
+        if record is not None:
+            try:
+                _validate_plan_identity({**scope, PLAN_KEY: {key: receipt}},
+                                        {key: record}, package=package)
+            except (ValueError, KeyError, TypeError):
+                pass
+            else:
+                # A finalized checkpoint is reusable only when its exact
+                # permissions and declaration bytes still match.
+                if "resolved" not in receipt:
+                    continue
+                selected = {field: list(by_id[owner].get(field, ())) for field in _FIELDS}
+                variables = _variables(plan.structured_sections)
+                names = set(selected["state_reads"]) | set(selected["state_writes"])
+                if (receipt["resolved"] == selected and names <= variables.keys()
+                        and receipt.get("state_declarations") ==
+                            {name: _digest(variables[name]) for name in sorted(names)}):
+                    continue
+        stale[key] = receipt
+    if not stale:
+        return plan
+
+    # The original behavior is independent of the UI action's derived
+    # identity. Restore only attached owners; synthetic owners have no
+    # original row and can be removed by their exact receipt identity.
+    attached = {}
+    replacements = {}
+    for key, receipt in stale.items():
+        owner = receipt["behavior_id"]
+        if owner == "source_ui." + key:
+            replacements[owner] = None
+            continue
+        parent = receipt["event"]["source_requirement_id"]
+        baseline = receipt.get("baseline_behavior")
+        if (isinstance(baseline, dict) and receipt.get("baseline_sha256") == _digest(baseline)
+                and baseline.get("behavior_id") == owner
+                and baseline.get("requirement_id") == parent):
+            replacements[owner] = deepcopy(baseline)
+        else:
+            attached.setdefault(parent, set()).add(owner)
+    if attached:
+        from .construction_behavior_checkpoint import BehaviorPlanningCheckpoint
+        from .construction_planner import author_behavior_requirements
+        checkpoint = BehaviorPlanningCheckpoint(scope, router)
+        with checkpoint.claim():
+            for parent, wanted in attached.items():
+                requirement = requirements[parent]
+                baseline = checkpoint.load(requirement)
+                if baseline is None:
+                    # No cached original exists. Re-author only this original
+                    # requirement; do not offer the stale UI graph as evidence.
+                    local = {"requirements": [requirement],
+                             "requested_prompt": scope.get("requested_prompt")}
+                    baseline = author_behavior_requirements(local, router, checkpoint=checkpoint)
+                original = {row.behavior_id: row.to_dict() for row in baseline}
+                if not wanted <= original.keys():
+                    raise ValueError("SOURCE_UI_STATE_ORIGINAL_OWNER_UNRESOLVED: " + parent)
+                replacements.update({owner: original[owner] for owner in wanted})
+
+    restored = []
+    for row in rows:
+        replacement = replacements.get(row["behavior_id"], row)
+        if replacement is not None:
+            restored.append(replacement)
+    for owner, replacement in replacements.items():
+        if owner not in by_id and replacement is not None:
+            restored.append(replacement)
+    scope["behavior_requirements"] = restored
+    scope[PLAN_KEY] = {key: receipt for key, receipt in plans.items() if key not in stale}
+    # Do not remove shared state declarations, stores or producer bindings:
+    # other verified behaviors may still own or consume them. The recovered
+    # action gets only its original baseline plus new dependency decisions.
+    return replace(plan, request_scope=scope)
+
+
+def bind_source_ui_behavior_scope(router, plan, *, package, prepared=False):
     """Insert missing UI behaviors BEFORE canonical reconciliation and jobs."""
     from .source_ui_callback_authoring import _independent_occurrence
+    if not prepared:
+        plan = recover_source_ui_behavior_scope(router, plan, package=package)
     records = _records(plan)
-    if PLAN_KEY in plan.request_scope:
-        _validate_plan_identity(plan.request_scope, records, package=package)
-        return plan
-    if not records:
+    existing = plan.request_scope.get(PLAN_KEY, {})
+    if set(existing) == set(records):
+        if PLAN_KEY in plan.request_scope:
+            _validate_plan_identity(plan.request_scope, records, package=package)
         return plan
     scope = deepcopy(plan.request_scope)
     rows = scope["behavior_requirements"]
     original = deepcopy(rows)
     counts = Counter(source_trigger_identity(row) for row in records.values())
-    plans = {}
-    claimed = set()
+    plans = deepcopy(existing)
+    if plans:
+        _validate_plan_identity(scope, {key: records[key] for key in plans}, package=package)
+    claimed = {receipt["behavior_id"] for receipt in plans.values()}
     for key, record in records.items():
+        if key in plans:
+            continue
         event = source_ui_callback(record, package=package)
         candidates = [row for row in rows if row["behavior_id"] not in claimed
             and not _independent_occurrence(row, {**event, "source_ui_record": record})
             and same_action_source({**row, "source_requirement_id": row["requirement_id"]}, record)]
+        baseline = None
         if len(candidates) == 1 and counts[source_trigger_identity(record)] == 1:
             row = candidates[0]
+            baseline = deepcopy(row)
         else:
             row = {"behavior_id": "source_ui." + key, "requirement_id": record["source_requirement_id"],
                    "intent": record["server_action"]["intent"], "source_quote": record["trigger"],
@@ -369,6 +485,9 @@ def bind_source_ui_behavior_scope(router, plan, *, package):
                       "dependency_schema": "mmm/ui-state-atomic-v2",
                       "behavior_id": row["behavior_id"], "decisions": decisions,
                       "semantic_status": "model_authored_unverified"}
+        if baseline is not None:
+            plans[key]["baseline_behavior"] = baseline
+            plans[key]["baseline_sha256"] = _digest(baseline)
     scope[PLAN_KEY] = plans
     _validate_plan_identity(scope, records, package=package)
     return replace(plan, request_scope=scope)
