@@ -192,7 +192,8 @@ def plan_typed_ui_occurrence(*, behavior, action_metadata, package, mod_id,
     recipe = _occurrence_recipe(behavior, metadata, package, mod_id, minecraft_version, activation_evidence)
     digest = hashlib.sha256(_canonical(recipe).encode()).hexdigest()[:20]
     namespace = package + ".occurrence" + digest
-    action = {"id": "occurrence_" + digest, "label": metadata["intent"],
+    from .source_ui_actions import action_display_label
+    action = {"id": "occurrence_" + digest, "label": action_display_label(metadata),
               "inputs": metadata["inputs"]}
     function = {"id": "apply_occurrence", "return_type": "int", "parameters": [
         {"type": "object", "name": "source"},

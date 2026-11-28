@@ -830,7 +830,7 @@ def test_prose_action_keeps_server_semantics_instead_of_screen_title():
         "server_action": original,
         "client_feedback": "Show the shipyard screen",
     })
-    assert metadata == {"intent": original, "inputs": []}
+    assert metadata == {"intent": original, "label": "Ground-mode resource and ship-construction UI", "inputs": []}
     assert not answers
 
 
@@ -888,3 +888,25 @@ def test_duplicate_credited_transactions_are_not_applied_twice():
             typed_host_capability_contracts(), first_index=0,
             runtime_owners=owners, prefer_grounded=True,
         )
+
+
+def test_long_action_intent_survives_metadata_and_display_abi():
+    from minecraft_mod_ai.source_ui_actions import validate_action_metadata, action_display_label
+    from minecraft_mod_ai.typed_action_authoring import action_metadata_schema, author_action_metadata
+    from jsonschema import Draft202012Validator
+
+    description = ("Read the actual inventory and the current permission record, "
+                   "calculate the eligible delivery destinations and return their identifiers, "
+                   "then validate the chosen destination and persist the accepted transfer result.")
+    assert 160 < len(description) < 512
+    class Router:
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            return {"label": "Delivery"} if data_name == "ui_action_label" else {"count": 0}
+    metadata = author_action_metadata(Router(), {"trigger": "Player requests delivery",
+                                                  "server_action": description})
+    assert metadata["intent"] == description
+    assert action_display_label(metadata) == "Delivery"
+    Draft202012Validator(action_metadata_schema()).validate(metadata)
+    assert validate_action_metadata(metadata) == metadata
+    with pytest.raises(ValueError, match="ACTION_DISPLAY_LABEL_REQUIRED"):
+        validate_action_metadata({"intent": description, "inputs": []})

@@ -16,7 +16,10 @@ from .typed_action_contract import SCALARS, action_bindings
 from .ui_action_source_lowering import _expression, _host_lower_ui_action_body, _mutation_writes
 from .request_record_ownership import same_action_source
 from .source_ui_actions import action_identity as action_identity
-from .source_ui_actions import validate_action_metadata, _effective_state_mutation
+from .source_ui_actions import (
+    validate_action_metadata, _effective_state_mutation, action_display_label,
+    ACTION_INTENT_MAX_CHARS, ACTION_LABEL_MAX_CHARS,
+)
 
 
 def preflight_state_guard_semantics(sections):
@@ -317,7 +320,8 @@ def action_metadata_schema():
     return {
         "type": "object",
         "properties": {
-            "intent": {"type": "string", "minLength": 1, "maxLength": 160},
+            "intent": {"type": "string", "minLength": 1, "maxLength": ACTION_INTENT_MAX_CHARS},
+            "label": {"type": "string", "minLength": 1, "maxLength": ACTION_LABEL_MAX_CHARS},
             "inputs": {"type": "array", "maxItems": 16, "items": {"oneOf": branches}},
         },
         "required": ["intent", "inputs"],
@@ -648,20 +652,24 @@ def author_action_metadata(router, record, *, budget=None, source_sections=None,
                 ask, missing, state_context, client_input=bool(selected))
             inputs.extend(inferred)
         return validate_action_metadata({
-            "intent": saved_action["intent"], "inputs": inputs,
+            **saved_action, "inputs": inputs,
         })
 
     if sourced_inputs is not None:
-        return validate_action_metadata({
-            "intent": str(saved_action or "").strip(),
-            "inputs": sourced_inputs,
-        })
+        intent = str(saved_action or "").strip()
+        metadata = {"intent": intent, "inputs": sourced_inputs}
+        if len(intent) > ACTION_LABEL_MAX_CHARS:
+            ask = _action_input_asker(router, record, budget, state_context, requested_prompt)
+            metadata["label"] = ask("label", {"label": {"type": "string",
+                "minLength": 1, "maxLength": ACTION_LABEL_MAX_CHARS}})["label"]
+        return validate_action_metadata(metadata)
     ask = _action_input_asker(router, record, budget, state_context, requested_prompt)
     title, inputs = _author_prose_action_inputs(
         ask, record=record, state_context=state_context,
     )
     return validate_action_metadata({
         "intent": str(record.get("server_action") or "").strip() or title,
+        "label": title,
         "inputs": inputs,
     })
 
@@ -900,7 +908,7 @@ def author_action_functions(
                     "permission_level": 0,
                     "action": {
                         "id": identity,
-                        "label": metadata["intent"],
+                        "label": action_display_label(metadata),
                         "inputs": metadata["inputs"],
                     },
                 },
