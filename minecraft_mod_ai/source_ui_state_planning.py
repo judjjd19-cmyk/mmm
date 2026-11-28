@@ -123,16 +123,17 @@ def _atomic_source_pages(clauses):
     for clause_index, text in enumerate(clauses):
         # Split on punctuation and coordinating conjunctions, not on gameplay
         # vocabulary. A hyphen or apostrophe inside a word stays intact.
-        groups = re.split(r"[,;:!?。！？；、，\n]+|\b(?:and|or)\b", text,
-                          flags=re.IGNORECASE)
+        delimiters = re.compile(r"[,;:!?。！？；、，\n]+|\b(?:and|or)\b", re.IGNORECASE)
+        bounds = []
         cursor = 0
-        for group in groups:
+        for separator in delimiters.finditer(text):
+            bounds.append((cursor, separator.start()))
+            cursor = separator.end()
+        bounds.append((cursor, len(text)))
+        for offset, end in bounds:
+            group = text[offset:end]
             if not group.strip():
                 continue
-            offset = text.find(group, cursor)
-            if offset < 0:
-                raise ValueError("SOURCE_UI_STATE_SPAN_OFFSET_DRIFT")
-            cursor = offset + len(group)
             words = list(re.finditer(r"[\w$]+(?:[-'’][\w$]+)*", group))
             # Each start position is visited once. Long input is paged,
             # not truncated; a phrase can extend over a page boundary.
@@ -306,6 +307,8 @@ def _validate_plan_identity(scope, records, *, package):
         if not isinstance(decisions, list):
             raise ValueError("SOURCE_UI_STATE_PLAN_DECISIONS_INVALID: " + key)
         clauses = (record["trigger"], record["server_action"]["intent"])
+        atomic_quotes = {span["quote"] for page in _atomic_source_pages(clauses)
+                         for span in page.values()}
         identities = set()
         for decision in decisions:
             if (not isinstance(decision, dict)
@@ -320,7 +323,7 @@ def _validate_plan_identity(scope, records, *, package):
             quotes = decision.get("source_quotes", [decision["source_quote"]])
             if (not isinstance(quotes, list) or decision["source_quote"] not in quotes
                     or any(not isinstance(quote, str) or not quote.strip()
-                           or not any(quote in clause for clause in clauses) for quote in quotes)):
+                           or quote not in atomic_quotes for quote in quotes)):
                 raise ValueError("SOURCE_UI_STATE_PLAN_EVIDENCE_DRIFT: " + key)
             identity = (decision["kind"], decision["name"])
             if identity in identities:
@@ -422,6 +425,42 @@ def recover_source_ui_behavior_scope(router, plan, *, package):
                     raise ValueError("SOURCE_UI_STATE_ORIGINAL_OWNER_UNRESOLVED: " + parent)
                 replacements.update({owner: original[owner] for owner in wanted})
 
+    # Original per-requirement checkpoints precede state reconciliation.
+    # Restore their exact previously resolved producer identities before the
+    # registry projection gate inspects them; do not reallocate a collection
+    # or copy permissions from the discarded UI overlay.
+    bindings = scope.get("behavior_state_bindings", {})
+    for owner, row in replacements.items():
+        if row is None:
+            continue
+        for field, runtime in (("state_reads", "runtime_state_reads"),
+                               ("state_writes", "runtime_state_writes")):
+            canonical = []
+            observations = list(row.get(runtime, ()))
+            for name in row.get(field, ()):
+                binding = bindings.get(name)
+                if not binding:
+                    canonical.append(name)
+                elif binding.get("binding") == "world_state":
+                    observations.append(name)
+                elif binding.get("binding") == "registry_collection":
+                    producer = binding.get("producer") or {}
+                    target = binding["state_name"]
+                    if field == "state_writes" and producer.get("behavior_id") != owner:
+                        # The prior projection collapsed non-producing aliases
+                        # to reads. Reconfirm the original occurrence's source
+                        # has not actually requested a mutation.
+                        from .runtime_source_authority import original_source_mutates_named_value
+                        if original_source_mutates_named_value(row, name):
+                            raise ValueError("SOURCE_UI_STATE_REGISTRY_MUTATION_REQUIRES_PRODUCER: " + name)
+                        row["state_reads"] = list(dict.fromkeys([*row.get("state_reads", ()), target]))
+                    else:
+                        canonical.append(target)
+                else:
+                    canonical.append(binding["state_name"])
+            row[field] = list(dict.fromkeys(canonical))
+            if observations:
+                row[runtime] = list(dict.fromkeys(observations))
     restored = []
     for row in rows:
         replacement = replacements.get(row["behavior_id"], row)

@@ -227,3 +227,41 @@ def test_stale_attached_owner_restores_exact_original_from_checkpoint(monkeypatc
     restored = recover_source_ui_behavior_scope(None, plan, package="demo")
     assert restored.request_scope["behavior_requirements"] == original.request_scope["behavior_requirements"]
     assert restored.request_scope[PLAN_KEY] == {}
+
+
+def test_atomic_offsets_do_not_match_inside_a_conjunction():
+    from minecraft_mod_ai.source_ui_state_planning import _atomic_source_pages
+    text = "cargo and a"
+    spans = [span for page in _atomic_source_pages([text]) for span in page.values()]
+    assert [span["start"] for span in spans if span["quote"] == "a"] == [10]
+
+
+def test_stale_action_does_not_replan_unchanged_sibling():
+    from minecraft_mod_ai.source_ui_state_planning import recover_source_ui_behavior_scope
+    original, record = fixture()
+    sibling = deepcopy(record)
+    sibling["trigger"] = "Player reviews delivery"
+    original.structured_sections["resources_and_ui"]["specification"]["interactions"].append(sibling)
+    plan = bind_source_ui_behavior_scope(Router(), original, package="demo")
+    old_key = action_record_identity(record)
+    sibling_key = action_record_identity(sibling)
+    saved = deepcopy(plan.request_scope[PLAN_KEY][sibling_key])
+    changed = deepcopy(plan)
+    changed.structured_sections["resources_and_ui"]["specification"]["interactions"][0]["server_action"]["label"] = "Changed"
+    prepared = recover_source_ui_behavior_scope(None, changed, package="demo")
+    assert prepared.request_scope[PLAN_KEY] == {sibling_key: saved}
+    rebuilt = bind_source_ui_behavior_scope(Router(), prepared, package="demo", prepared=True)
+    assert rebuilt.request_scope[PLAN_KEY][sibling_key] == saved
+    assert old_key not in rebuilt.request_scope[PLAN_KEY]
+    assert len(rebuilt.request_scope[PLAN_KEY]) == 2
+
+
+def test_replayed_compound_quote_cannot_bypass_atomic_dependency_contract():
+    from minecraft_mod_ai.source_ui_state_planning import recover_source_ui_behavior_scope
+    original, record = fixture()
+    plan = bind_source_ui_behavior_scope(Router(), original, package="demo")
+    key = action_record_identity(record)
+    plan.request_scope[PLAN_KEY][key]["decisions"][0]["source_quote"] = record["server_action"]["intent"]
+    restored = recover_source_ui_behavior_scope(None, plan, package="demo")
+    assert not restored.request_scope[PLAN_KEY]
+    assert restored.request_scope["behavior_requirements"] == original.request_scope["behavior_requirements"]
