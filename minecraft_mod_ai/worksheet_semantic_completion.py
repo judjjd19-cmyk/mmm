@@ -123,6 +123,85 @@ def _is_closed_reauthored_prose(value: str, canonical_max: int) -> bool:
 
 
 
+def ui_action_intent_needs_repair(record, *, transport_cap=None):
+    """Inspect the active string, even when the enclosing schema is a union."""
+    from .source_ui_actions import ACTION_INTENT_MAX_CHARS, ACTION_LABEL_MAX_CHARS
+    action = record.get("server_action")
+    intent = action.get("intent") if isinstance(action, Mapping) else action
+    if not isinstance(intent, str):
+        return False
+    if not intent.strip():
+        return True
+    # A legacy metadata record used intent as its 160-character display
+    # label. A fresh label-bearing record has the separate semantic bound.
+    cap = transport_cap
+    if cap is None:
+        cap = (ACTION_INTENT_MAX_CHARS if isinstance(action, Mapping) and
+               "label" in action else ACTION_LABEL_MAX_CHARS)
+    return _needs_completion(intent, {"type": "string", "maxLength": cap},
+        {"type": "string", "maxLength": ACTION_INTENT_MAX_CHARS})
+
+
+def repair_ui_action_intent(router, record, *, original_source, budget=None,
+                            transport_cap=None):
+    """Reauthor a clipped semantic description, never append guessed text.
+
+    Preserve approved inputs and display metadata outside this function.
+    The previous draft is diagnostic only, not original user evidence.
+    """
+    from .source_ui_actions import ACTION_INTENT_MAX_CHARS
+    from .fixed_template_generation import _validate_native_arguments
+    from .authored_structured_design import _is_model_protocol_contamination
+    from .planning_timing_provenance import invented_numeric_timing_fields
+    import json
+
+    action = record.get("server_action")
+    prior = action.get("intent") if isinstance(action, Mapping) else action
+    if not ui_action_intent_needs_repair(record, transport_cap=transport_cap):
+        return prior
+    if not isinstance(original_source, str) or not original_source.strip():
+        raise ValueError("UI_ACTION_INTENT_ORIGINAL_SOURCE_REQUIRED")
+    # Exact continuation is allowed only when the entire prefix plus suffix
+    # is an original contiguous source span. Paraphrases need a fresh plan.
+    if isinstance(prior, str) and prior and prior in original_source:
+        try:
+            joined = prior + _exact_original_continuation(
+                original_source, prior, ACTION_INTENT_MAX_CHARS)
+        except ValueError:
+            joined = None
+        if joined and _is_closed_reauthored_prose(joined, ACTION_INTENT_MAX_CHARS):
+            return joined
+    schema = {"type": "object", "properties": {
+        "intent": {"type": "string", "minLength": 1,
+                   "maxLength": ACTION_INTENT_MAX_CHARS}},
+        "required": ["intent"], "additionalProperties": False}
+    if budget is not None:
+        budget.consume("ui_action.intent_repair")
+    evidence = {"original_user_source": original_source,
+                "trigger": record.get("trigger"),
+                "client_feedback": record.get("client_feedback"),
+                "declared_inputs": action.get("inputs", []) if isinstance(action, Mapping) else [],
+                "clipped_draft_diagnostic_only": prior}
+    answer = router.generate_structured_data(
+        "planner", [{"role": "system", "content": (
+            "Reauthor one complete server-action description from the original user source. "
+            "Preserve every distinct applicable data read and actual mutation belonging to this "
+            "exact trigger. Do not combine a screen opening with later independent button actions. "
+            "Do not add gameplay rules, APIs, costs, or numeric constraints. "
+            "The old clipped draft is diagnostic, not evidence. Do not merely continue it. "
+            "Use concise complete sentences, not a screen title, and finish the final clause. "
+            "This is the executable semantic description, not a 160-character display label.")},
+            {"role": "user", "content": json.dumps(evidence, ensure_ascii=False)}],
+        data_name="ui_action_intent_repair", parameters=schema)
+    intent = _validate_native_arguments(answer, schema)["intent"]
+    if (intent == prior or not _is_closed_reauthored_prose(intent, ACTION_INTENT_MAX_CHARS)
+            or _is_model_protocol_contamination(intent)
+            or invented_numeric_timing_fields(original_source, section="resources_and_ui",
+                concern="interactions", value={"interactions": [{**record, "server_action": intent}]})):
+        raise ValueError("UI_ACTION_INTENT_REPAIR_UNRESOLVED")
+    return intent
+
+
 def _reauthor_nonverbatim_field(
     request: Any, *, concern: str, field: str, row_index: int,
     prefix: str, record: Mapping[str, Any], canonical_field: Mapping[str, Any],
@@ -341,6 +420,30 @@ def complete_saturated_concern_rows(
                 observed_transport = (
                     cfields[field] if full_row_authored else tfields[field]
                 )
+                # server_action is string | typed metadata. The generic
+                # prose gate otherwise sees no top-level type/maxLength.
+                if (request.section, concern, field) == ("resources_and_ui", "interactions", "server_action"):
+                    from .authored_structured_design import _feature_original_source_text
+                    cap = observed_transport.get("maxLength")
+                    if ui_action_intent_needs_repair(row, transport_cap=cap):
+                        if visible[row_index].get(field) != prior:
+                            raise ValueError("WORKSHEET_SEMANTIC_COMPLETION_SOURCE_DRIFT")
+                        original = _feature_original_source_text(request.feature)
+                        if request.feature is not None and not original:
+                            raise ValueError("UI_ACTION_INTENT_ORIGINAL_SOURCE_REQUIRED")
+                        intent = repair_ui_action_intent(request.router, row,
+                            original_source=original or request.prompt,
+                            budget=request.budget, transport_cap=cap)
+                        if isinstance(prior, Mapping):
+                            from .typed_action_authoring import ensure_action_display_label
+                            finished = ensure_action_display_label(request.router, row,
+                                {**prior, "intent": intent}, budget=request.budget,
+                                requested_prompt=original or request.prompt)
+                        else:
+                            finished = intent
+                        row[field] = finished
+                        visible[row_index][field] = finished
+                    continue
                 from .worksheet_field_semantics import semantic_field_kind
                 role = semantic_field_kind(request.section, concern, field)
                 from .worksheet_symbolic_expression import (

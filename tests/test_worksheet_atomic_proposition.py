@@ -706,3 +706,24 @@ def test_semantic_template_roles_do_not_silently_reclassify_prose_as_literal():
                     assert role == "prose", (section, concern, name)
                     checked += 1
     assert checked >= 3  # mutation, commit, rollback are now covered
+
+
+def test_union_server_action_text_uses_semantic_completion_gate():
+    from minecraft_mod_ai.worksheet_atomic_chunker import WorksheetConcernChunk
+    from minecraft_mod_ai.worksheet_semantic_completion import complete_saturated_concern_rows
+    calls = []
+    class Router:
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            calls.append(data_name)
+            return {"intent": "Read actual item availability and display eligible destinations."}
+    request = SimpleNamespace(section="resources_and_ui", router=Router(),
+        prompt="Show eligible destinations with item availability.", feature=None, budget=None)
+    rows = [{"server_action": "Read actual item availability and"}]
+    page = WorksheetConcernChunk(("interactions",), {"interactions": ("server_action",)})
+    revised, projected = complete_saturated_concern_rows(
+        request, "interactions", [(0, page)], rows,
+        [(0, {"interactions": rows})], full_row_authored=True)
+    assert calls == ["ui_action_intent_repair"]
+    assert revised[0]["server_action"].endswith("destinations.")
+    assert projected[0][1]["interactions"] == revised
+    assert rows[0]["server_action"].endswith(" and")

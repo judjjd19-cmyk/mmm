@@ -910,3 +910,34 @@ def test_long_action_intent_survives_metadata_and_display_abi():
     assert validate_action_metadata(metadata) == metadata
     with pytest.raises(ValueError, match="ACTION_DISPLAY_LABEL_REQUIRED"):
         validate_action_metadata({"intent": description, "inputs": []})
+
+
+def test_saved_clipped_intent_requires_source_repair_before_abi_reuse():
+    from minecraft_mod_ai.typed_action_authoring import (
+        author_action_metadata, _action_metadata_needs_reconciliation,
+    )
+    record = {"trigger": "Player opens delivery screen",
+              "server_action": {"intent": "Return destination IDs and", "inputs": []},
+              "client_feedback": "Display destinations"}
+    calls = []
+    class Router:
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            calls.append(data_name)
+            assert data_name == "ui_action_intent_repair"
+            return {"intent": "Return destination IDs and eligibility."}
+    assert _action_metadata_needs_reconciliation(record, {})
+    result = author_action_metadata(Router(), record,
+                                    requested_prompt="Show eligible delivery destinations.")
+    assert result == {"intent": "Return destination IDs and eligibility.", "inputs": []}
+    assert calls == ["ui_action_intent_repair"]
+    assert record["server_action"]["intent"].endswith(" and")
+
+
+def test_clipped_intent_cannot_be_republished_by_same_model_answer():
+    from minecraft_mod_ai.typed_action_authoring import author_action_metadata
+    record = {"trigger": "Open catalogue", "server_action": {"intent": "Read catalogue and", "inputs": []}}
+    class Router:
+        def generate_structured_data(self, *args, **kwargs):
+            return {"intent": "Read catalogue and"}
+    with pytest.raises(ValueError, match="UI_ACTION_INTENT_REPAIR_UNRESOLVED"):
+        author_action_metadata(Router(), record, requested_prompt="Read the catalogue.")

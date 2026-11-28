@@ -1368,6 +1368,11 @@ def _load_accepted_concern_batch(
         # retaining other previously accepted concern stages.
         if _unresolved_authored_page(value, schema, section=request.section):
             return None
+        if request.section == "resources_and_ui" and concern == "interactions":
+            from .worksheet_semantic_completion import ui_action_intent_needs_repair
+            if any(ui_action_intent_needs_repair(row) for row in value.get(concern, ())
+                   if "server_action" in row):
+                return None
         result.append((index, deepcopy(dict(value))))
     return result
 

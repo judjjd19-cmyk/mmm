@@ -593,11 +593,24 @@ def _verified_action_source_inputs(record, sections):
         record, state, interactions, validate_expression=_expression)
 
 
+def ensure_action_display_label(router, record, metadata, *, budget=None,
+                                requested_prompt="", state_context=None):
+    """Preserve exact executable text; author only a missing display label."""
+    if "label" not in metadata and len(metadata["intent"]) > ACTION_LABEL_MAX_CHARS:
+        ask = _action_input_asker(router, record, budget, state_context or {}, requested_prompt)
+        metadata = {**metadata, "label": ask("label", {"label": {"type": "string",
+            "minLength": 1, "maxLength": ACTION_LABEL_MAX_CHARS}})["label"]}
+    return validate_action_metadata(metadata)
+
+
 def _action_metadata_needs_reconciliation(record, sections):
     """Prevent saved but incomplete action forms from bypassing migration."""
     raw = record.get("server_action")
     if not isinstance(raw, Mapping):
         return False
+    from .worksheet_semantic_completion import ui_action_intent_needs_repair
+    if ui_action_intent_needs_repair(record):
+        return True
     metadata = validate_action_metadata(raw)
     declared = {field["name"]: field["type"] for field in metadata["inputs"]}
     sourced = _verified_action_source_inputs(record, sections)
@@ -613,7 +626,15 @@ def _action_metadata_needs_reconciliation(record, sections):
 
 def author_action_metadata(router, record, *, budget=None, source_sections=None,
                            requested_prompt=""):
+    from .worksheet_semantic_completion import repair_ui_action_intent, ui_action_intent_needs_repair
     saved_action = record.get("server_action")
+    if ui_action_intent_needs_repair(record):
+        intent = repair_ui_action_intent(router, record, original_source=requested_prompt,
+                                         budget=budget)
+        saved_action = (ensure_action_display_label(router, record, {**saved_action, "intent": intent},
+                            budget=budget, requested_prompt=requested_prompt)
+                        if isinstance(saved_action, Mapping) else intent)
+        record = {**record, "server_action": saved_action}
     selected = _selected_action_arguments(record)
     signature_operands = _call_style_action_arguments(record)
     state_context = {}
@@ -657,12 +678,8 @@ def author_action_metadata(router, record, *, budget=None, source_sections=None,
 
     if sourced_inputs is not None:
         intent = str(saved_action or "").strip()
-        metadata = {"intent": intent, "inputs": sourced_inputs}
-        if len(intent) > ACTION_LABEL_MAX_CHARS:
-            ask = _action_input_asker(router, record, budget, state_context, requested_prompt)
-            metadata["label"] = ask("label", {"label": {"type": "string",
-                "minLength": 1, "maxLength": ACTION_LABEL_MAX_CHARS}})["label"]
-        return validate_action_metadata(metadata)
+        return ensure_action_display_label(router, record, {"intent": intent, "inputs": sourced_inputs},
+            budget=budget, requested_prompt=requested_prompt, state_context=state_context)
     ask = _action_input_asker(router, record, budget, state_context, requested_prompt)
     title, inputs = _author_prose_action_inputs(
         ask, record=record, state_context=state_context,
@@ -985,9 +1002,13 @@ def migrate_ui_action_plan(router, plan, *, minecraft_version=""):
         if is_presentation_only_interaction(row, state):
             continue
         old = action_record_identity(row)
+        from .authored_structured_design import _feature_original_source_text
+        requirement = next((item for item in plan.request_scope.get("requirements", ())
+            if item.get("requirement_id") == row.get("source_requirement_id")), None)
+        original_source = _feature_original_source_text(requirement) or plan.requested_prompt
         row["server_action"] = author_action_metadata(
             router, row, source_sections=plan.structured_sections,
-            requested_prompt=plan.requested_prompt,
+            requested_prompt=original_source,
         )
         identities[old] = action_record_identity(row)
     content = deepcopy(plan.content_design)
