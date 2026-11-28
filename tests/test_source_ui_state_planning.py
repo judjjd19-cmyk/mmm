@@ -41,22 +41,23 @@ def fixture():
 
 
 class Router:
-    def __init__(self):
-        self.chosen = False
-        self.new = False
-
     def generate_structured_data(self, role, messages, *, data_name, parameters):
         payload = json.loads(messages[-1]["content"])
-        if data_name == "source_ui_state_dependency":
-            assert all(row["name"] != "state_0123456789abcdef0123" for row in payload["candidates"].values())
-            if not self.chosen:
-                key = next(k for k, row in payload["candidates"].items() if row["name"] == "quota")
-                self.chosen = True
-                return {"choice": key + ":read", "source_quote": "delivery quota"}
-        if data_name == "source_ui_missing_state_dependency" and not self.new:
-            self.new = True
-            return {"choice": "read", "source_quote": "current position"}
-        return {"choice": "done", "source_quote": ""}
+        if data_name == "source_ui_atomic_dependency":
+            assert all(row["name"] != "state_0123456789abcdef0123"
+                       for row in payload["existing_data"])
+            for key, row in payload["source_spans"].items():
+                if row["quote"] in {"delivery quota", "current position"}:
+                    return {"choice": key + ":read"}
+            return {"choice": "done"}
+        if data_name == "source_ui_atomic_binding":
+            if payload["atomic_source_quote"] == "delivery quota":
+                key = next(k for k, row in payload["existing_data"].items() if row["name"] == "quota")
+                return {"choice": key}
+            return {"choice": "no_match"}
+        if data_name == "source_ui_atomic_missing":
+            return {"choice": "new_data"}
+        raise AssertionError(data_name)
 
 
 def test_independent_action_gets_state_before_reconciliation_and_exact_downstream_owner():
@@ -100,15 +101,54 @@ def test_independent_action_gets_state_before_reconciliation_and_exact_downstrea
         validated_ui_plan_rows(altered, [callback], plan.request_scope["behavior_requirements"])
 
 
-def test_missing_logical_state_requires_exact_original_quote():
+def test_missing_logical_state_cannot_invent_a_source_span():
     plan, _ = fixture()
     class Bad(Router):
         def generate_structured_data(self, role, messages, *, data_name, parameters):
-            if data_name == "source_ui_missing_state_dependency":
-                return {"choice": "read", "source_quote": "imaginary value"}
+            if data_name == "source_ui_atomic_dependency":
+                return {"choice": "imaginary value:read"}
             return super().generate_structured_data(role, messages, data_name=data_name, parameters=parameters)
-    with pytest.raises(ValueError, match="SOURCE_UI_STATE_DEPENDENCY_QUOTE_UNGROUNDED"):
+    with pytest.raises(ValueError):
         bind_source_ui_behavior_scope(Bad(), plan, package="demo")
+
+
+def test_compound_source_is_never_a_state_identity():
+    from minecraft_mod_ai.source_ui_state_planning import _atomic_source_pages
+    clause = "Service returns current_stage, unlocked item set, and per-item progress timers"
+    pages = list(_atomic_source_pages([clause]))
+    quotes = {span["quote"] for page in pages for span in page.values()}
+    assert clause not in quotes
+    assert "current_stage" in quotes
+    assert "unlocked item set" in quotes
+    assert "per-item progress timers" in quotes
+    assert all("," not in quote for quote in quotes)
+    for page in pages:
+        for span in page.values():
+            assert clause[span["start"]:span["end"]] == span["quote"]
+
+
+def test_alias_access_merge_and_compound_plan_progress():
+    from minecraft_mod_ai.source_ui_state_planning import _plan_action
+    plan, record = fixture()
+    record["server_action"]["intent"] = "Read quota, delivery quota, and current position; update quota"
+    row = {"state_reads": [], "state_writes": []}
+    class Multi(Router):
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            payload = json.loads(messages[-1]["content"])
+            if data_name == "source_ui_atomic_dependency":
+                for key, span in payload["source_spans"].items():
+                    if span["quote"] in {"quota", "delivery quota", "current position"}:
+                        # Exact source occurrence, not a repeated free-form name.
+                        mode = "write" if span["start"] > 50 else "read"
+                        return {"choice": key + ":" + mode}
+                return {"choice": "done"}
+            return super().generate_structured_data(role, messages, data_name=data_name, parameters=parameters)
+    decisions = _plan_action(Multi(), plan, record, plan.request_scope["behavior_requirements"], row)
+    assert row["state_reads"] == ["quota", "current position"]
+    assert row["state_writes"] == ["quota"]
+    assert len(decisions) == 2
+    assert decisions[0]["access"] == "read_write"
+    assert decisions[0]["source_quotes"] == ["quota", "delivery quota"]
 
 
 def test_finalization_rejects_lost_dependency():

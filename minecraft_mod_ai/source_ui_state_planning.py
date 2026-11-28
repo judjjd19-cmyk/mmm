@@ -96,34 +96,63 @@ def _state_catalogue(plan, behavior_rows, record):
     return rows
 
 
-def _ask(router, context, choices, *, name):
+def _select(router, context, choices, *, name, instruction):
+    """One finite selection. The model cannot manufacture a source span or ID."""
     schema = {"type": "object", "properties": {
-        "choice": {"type": "string", "enum": choices},
-        "source_quote": {"type": "string", "maxLength": 240},
-    }, "required": ["choice", "source_quote"], "additionalProperties": False}
+        "choice": {"type": "string", "enum": list(choices)},
+    }, "required": ["choice"], "additionalProperties": False}
     answer = router.generate_structured_data(
-        "planner", [{"role": "system", "content": (
-            "Plan the actual data dependencies of this exact UI action, not a Java implementation. "
-            "Select one existing source identity and access mode only if the action really needs it. "
-            "Use the supplied declaration, original names, owner, type, source uses and writer records; "
-            "never select an unrelated state just because its type matches. A view reads data; a write "
-            "requires an explicit mutation in this action, not a button displayed on the screen. "
-            "Do not inherit another occurrence's writes. For a selected dependency quote a nonempty exact "
-            "substring of the action trigger or action intent that requires that value. "
-            "For a missing logical dependency, quote the exact value/target phrase, not an invented state ID. "
-            "The host resolves missing references through the normal canonical/runtime producer planning. "
-            "Choose done with an empty quote only when this page has no additional dependencies. "
-            "A decision is unverified planning, never producer or gameplay proof.")},
-        {"role": "user", "content": json.dumps(context, ensure_ascii=False)}],
+        "planner", [{"role": "system", "content": instruction},
+                    {"role": "user", "content": json.dumps(context, ensure_ascii=False)}],
         data_name=name, parameters=schema)
-    value = _validate_native_arguments(answer, schema)
-    quote = value["source_quote"]
-    if value["choice"] == "done":
-        if quote:
-            raise ValueError("SOURCE_UI_STATE_DONE_QUOTE_INVALID")
-    elif not quote.strip() or not any(quote in text for text in context["source_clauses"]):
-        raise ValueError("SOURCE_UI_STATE_DEPENDENCY_QUOTE_UNGROUNDED")
-    return value
+    selected = _validate_native_arguments(answer, schema)["choice"]
+    if selected not in choices:
+        raise ValueError("SOURCE_UI_STATE_SELECTION_OUTSIDE_FRONTIER")
+    return selected
+
+
+def _atomic_source_pages(clauses):
+    """Exact, finite word spans, with punctuation/coordination boundaries.
+
+    Evidence may describe many values; it is not itself a data identity.
+    Never expose a whole multi-value sentence as a missing-state choice.
+    All languages retain their original text; no feature keywords or
+    inferred source names enter the frontier.
+    """
+    from .construction_behavior_state import _identifier_parts
+    for clause_index, text in enumerate(clauses):
+        # Split on punctuation and coordinating conjunctions, not on gameplay
+        # vocabulary. A hyphen or apostrophe inside a word stays intact.
+        groups = re.split(r"[,;:!?。！？；、，\n]+|\b(?:and|or)\b", text,
+                          flags=re.IGNORECASE)
+        cursor = 0
+        for group in groups:
+            if not group.strip():
+                continue
+            offset = text.find(group, cursor)
+            if offset < 0:
+                raise ValueError("SOURCE_UI_STATE_SPAN_OFFSET_DRIFT")
+            cursor = offset + len(group)
+            words = list(re.finditer(r"[\w$]+(?:[-'’][\w$]+)*", group))
+            # Each start position is visited once. Long input is paged,
+            # not truncated; a phrase can extend over a page boundary.
+            for first in range(0, len(words), 8):
+                spans = {}
+                for i in range(first, min(first + 8, len(words))):
+                    for j in range(i, min(i + 6, len(words))):
+                        a, b = words[i].start(), words[j].end()
+                        quote = group[a:b]
+                        if len(quote) > 120 or not _identifier_parts(quote):
+                            continue
+                        # Exclude spans across sentence/member-expression
+                        # punctuation even when the regex tokenizes both.
+                        if any(group[words[k].end():words[k+1].start()].strip()
+                               for k in range(i, j)):
+                            continue
+                        spans[str(len(spans))] = {"quote": quote,
+                            "clause": clause_index, "start": offset+a, "end": offset+b}
+                if spans:
+                    yield spans
 
 
 def _append_access(row, kind, name, access):
@@ -132,6 +161,68 @@ def _append_access(row, kind, name, access):
         if access in (mode, "read_write"):
             field = prefix + "state_" + mode + "s"
             row[field] = list(dict.fromkeys([*row.get(field, ()), name]))
+
+
+def _bind_atomic_span(router, task, quote, catalogue, decisions):
+    """Resolve an atomic reference to a declared producer, not a guessed name.
+
+    Exact aliases have host-owned meaning. Other semantic matches must select
+    a concrete catalogue ID. Only a confirmed missing atomic value proceeds
+    to ordinary canonical/native producer reconciliation.
+    """
+    from .construction_behavior_state import _identifier_parts
+    key = _identifier_parts(quote)
+    exact = [item for item in catalogue
+             if key in {_identifier_parts(alias) for alias in
+                        item.get("original_names", [item["name"]])}]
+    if len(exact) == 1:
+        item = exact[0]
+        return item["kind"], item["name"]
+    context = {**task, "atomic_source_quote": quote, "selected_dependencies": decisions}
+    candidates = exact or catalogue
+    matched = []
+    for offset in range(0, len(candidates), 12):
+        page = {str(offset+i): item for i,item in enumerate(candidates[offset:offset+12])}
+        chosen = _select(router, {**context, "existing_data": page},
+                         ["no_match", *page], name="source_ui_atomic_binding",
+                         instruction=("Bind the ONE quoted data value to its actual existing "
+                                      "declaration/observation if and only if they mean the same data "
+                                      "with compatible ownership. A different type, owner, value or "
+                                      "merely similar wording is not equivalence. Select no_match "
+                                      "if none of this page's identities is that data."))
+        if chosen != "no_match":
+            matched.append(page[chosen])
+    if len(matched) > 1:
+        page = {str(i): item for i, item in enumerate(matched)}
+        chosen = _select(router, {**context, "matching_data": page},
+                         list(page), name="source_ui_atomic_disambiguation",
+                         instruction="Choose the exact source identity for this value using its owner and source uses.")
+        matched = [page[chosen]]
+    if matched:
+        return matched[0]["kind"], matched[0]["name"]
+    if exact:
+        # An exact alias with multiple owners cannot become a new variable
+        # merely because the model declined to disambiguate it.
+        raise ValueError("SOURCE_UI_STATE_DEPENDENCY_AMBIGUOUS: " + quote)
+    chosen = _select(router, context, ["new_data", "not_data"],
+                     name="source_ui_atomic_missing",
+                     instruction=("The quoted span has no matched existing data source. Choose new_data "
+                                  "only for one genuinely required value or mutation target; not_data "
+                                  "for an action verb, class name, generic prose, or incidental phrase. "
+                                  "Do not create data just to complete this choice."))
+    return ("logical", quote) if chosen == "new_data" else None
+
+
+def _merge_decision(decisions, kind, name, access, quote):
+    existing = next((d for d in decisions if d["kind"] == kind and d["name"] == name), None)
+    if existing is None:
+        decisions.append({"kind": kind, "name": name, "access": access, "source_quote": quote})
+    else:
+        if existing["access"] != access:
+            existing["access"] = "read_write"
+        quotes = existing.setdefault("source_quotes", [existing["source_quote"]])
+        if quote not in quotes:
+            quotes.append(quote)
 
 
 def _plan_action(router, plan, record, behavior_rows, row):
@@ -143,57 +234,57 @@ def _plan_action(router, plan, record, behavior_rows, row):
             "original_requirement": requirement, "assigned_behavior": row}
     catalogue = _state_catalogue(plan, behavior_rows, record)
     decisions = []
-    # Page over the entire eligible catalogue; no top-k truncation of actual
-    # canonical state. Each selected identity is removed from its page.
-    for offset in range(0, len(catalogue), 12):
-        remaining = {str(offset+i): value for i, value in enumerate(catalogue[offset:offset+12])}
+    consumed = []
+    known_spans = {}
+    # A span is selected at most once per source occurrence. Each iteration
+    # strictly shrinks a finite frontier; done ends only the current page,
+    # not coverage of the remaining action. No arbitrary retry count.
+    for page in _atomic_source_pages(clauses):
+        def overlaps(span):
+            return any(span["clause"] == other["clause"] and
+                       span["start"] < other["end"] and other["start"] < span["end"]
+                       for other in consumed)
+        remaining = {k: v for k,v in page.items() if not overlaps(v)}
         while remaining:
-            options = {key + ":" + access: (key, access)
-                       for key in remaining for access in _ACCESS}
-            choice = _ask(router, {**task, "candidates": remaining,
-                          "selected_dependencies": decisions},
-                          ["done", *options], name="source_ui_state_dependency")
-            if choice["choice"] == "done":
+            options = {k + ":" + mode: (k, mode)
+                       for k in remaining for mode in _ACCESS}
+            chosen = _select(router, {**task, "source_spans": remaining,
+                "selected_dependencies": decisions,
+                "existing_data": [{"kind": item["kind"], "name": item["name"],
+                    "original_names": item.get("original_names", [item["name"]])}
+                    for item in catalogue]}, ["done", *options],
+                name="source_ui_atomic_dependency",
+                instruction=("Select one precise DATA phrase from this finite source page and "
+                             "its required access (read/write/read_write), or done if no more data "
+                             "is needed on this page. Pick the shortest complete value/target "
+                             "phrase, not a sentence, API class, action verb or composite list. "
+                             "A display reads state; a write requires an actual mutation in this "
+                             "action. Distinct later actions are not writes of this occurrence. "
+                             "Do not repeat a dependency already covered unless this occurrence "
+                             "adds a different access mode. All later pages will be inspected."))
+            if chosen == "done":
                 break
-            key, access = options[choice["choice"]]
-            item = remaining.pop(key)
-            _append_access(row, item["kind"], item["name"], access)
-            decisions.append({"kind": item["kind"], "name": item["name"], "access": access,
-                              "source_quote": choice["source_quote"]})
-    # Unlisted logical reads are observations, not freshly initialized
-    # storage. Reuse the existing reconciliation for both reads and writes.
-    # An explicit write may require a real new canonical declaration; native
-    # state remains owned by its actual world/entity/input producer.
-    seen = {_identifier_parts(n) for field in _FIELDS for n in row.get(field, ())}
-    aliases = {}
-    for item in catalogue:
-        for alias in item.get("original_names", [item["name"]]):
-            aliases.setdefault(_identifier_parts(alias), []).append(item)
-    for _ in range(max(1, sum(len(text.split()) for text in clauses))):
-        choice = _ask(router, {**task, "selected_dependencies": decisions,
-                      "existing_data": [{"kind": item["kind"], "name": item["name"],
-                          "original_names": item.get("original_names", [item["name"]])}
-                          for item in catalogue],
-                      "phase": "missing_logical_dependency"},
-                      ["done", *_ACCESS], name="source_ui_missing_state_dependency")
-        access = choice["choice"]
-        if access == "done":
-            return decisions
-        quote = choice["source_quote"]
-        key = _identifier_parts(quote)
-        if not key or key in seen:
-            raise ValueError("SOURCE_UI_STATE_DEPENDENCY_NO_PROGRESS")
-        seen.add(key)
-        matches = {(item["kind"], item["name"]) for item in aliases.get(key, ())}
-        if len(matches) > 1:
-            raise ValueError("SOURCE_UI_STATE_DEPENDENCY_AMBIGUOUS: " + quote)
-        kind, name = next(iter(matches)) if matches else ("logical", quote)
-        if _identifier_parts(name) in seen and _identifier_parts(name) != key:
-            raise ValueError("SOURCE_UI_STATE_DEPENDENCY_NO_PROGRESS")
-        seen.add(_identifier_parts(name))
-        _append_access(row, kind, name, access)
-        decisions.append({"kind": kind, "name": name, "access": access, "source_quote": quote})
-    raise ValueError("SOURCE_UI_STATE_DEPENDENCY_BUDGET_EXHAUSTED")
+            k, access = options[chosen]
+            span = remaining[k]
+            quote = span["quote"]
+            key = _identifier_parts(quote)
+            # Repeated textual references share identity, but access is
+            # merged rather than dropping a legitimate read/write edge.
+            if key not in known_spans:
+                known_spans[key] = _bind_atomic_span(router, task, quote, catalogue, decisions)
+            bound = known_spans[key]
+            if bound is not None:
+                kind, name = bound
+                _append_access(row, kind, name, access)
+                _merge_decision(decisions, kind, name, access, quote)
+                if kind == "logical" and not any(
+                        item["kind"] == "logical" and item["name"] == name for item in catalogue):
+                    catalogue.append({"kind": "logical", "name": name,
+                                      "original_names": [quote],
+                                      "source_quote": quote, "producer_verified": False})
+            consumed.append(span)
+            remaining = {k:v for k,v in remaining.items() if not overlaps(v)}
+    return decisions
 
 
 def _validate_plan_identity(scope, records, *, package):
@@ -206,6 +297,7 @@ def _validate_plan_identity(scope, records, *, package):
         receipt = plans[key]
         owner = receipt.get("behavior_id")
         if (receipt.get("record_sha256") != _digest(record)
+                or receipt.get("dependency_schema") != "mmm/ui-state-atomic-v2"
                 or receipt.get("event") != source_ui_callback(record, package=package)
                 or owner in seen or owner not in rows
                 or rows[owner]["requirement_id"] != record["source_requirement_id"]):
@@ -225,6 +317,11 @@ def _validate_plan_identity(scope, records, *, package):
                     or not decision["source_quote"].strip()
                     or not any(decision["source_quote"] in clause for clause in clauses)):
                 raise ValueError("SOURCE_UI_STATE_PLAN_DECISIONS_INVALID: " + key)
+            quotes = decision.get("source_quotes", [decision["source_quote"]])
+            if (not isinstance(quotes, list) or decision["source_quote"] not in quotes
+                    or any(not isinstance(quote, str) or not quote.strip()
+                           or not any(quote in clause for clause in clauses) for quote in quotes)):
+                raise ValueError("SOURCE_UI_STATE_PLAN_EVIDENCE_DRIFT: " + key)
             identity = (decision["kind"], decision["name"])
             if identity in identities:
                 raise ValueError("SOURCE_UI_STATE_PLAN_DECISIONS_DUPLICATE: " + key)
@@ -269,6 +366,7 @@ def bind_source_ui_behavior_scope(router, plan, *, package):
         row.pop("event_binding", None)
         decisions = _plan_action(router, plan, record, original, row)
         plans[key] = {"record_sha256": _digest(record), "event": event,
+                      "dependency_schema": "mmm/ui-state-atomic-v2",
                       "behavior_id": row["behavior_id"], "decisions": decisions,
                       "semantic_status": "model_authored_unverified"}
     scope[PLAN_KEY] = plans
@@ -346,6 +444,7 @@ def validated_ui_plan_rows(bindings, callbacks, behaviors):
                        if k not in {"source_ui_record", "parent_requirement_id"}}
         if (row is None or owner in claimed
                 or row.get("requirement_id") != callback["source_requirement_id"]
+                or receipt.get("dependency_schema") != "mmm/ui-state-atomic-v2"
                 or receipt.get("record_sha256") != _digest(callback["source_ui_record"])
                 or receipt.get("event") != exact_event
                 or receipt.get("resolved") != {field: list(row.get(field, ())) for field in _FIELDS}):
