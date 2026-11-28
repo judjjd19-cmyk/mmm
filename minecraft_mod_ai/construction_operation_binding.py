@@ -184,9 +184,15 @@ def _bind_api_operands(router, state, current, goal, nodes, slots, save_author):
                     choices[kind + ':' + name] = {
                         'source': kind, 'name': name, 'type': type_, 'node_id': node_id,
                     }
+        required_parameter = slot.get('host_required_parameter')
+        if required_parameter:
+            required = 'parameter:' + required_parameter
+            if required not in choices:
+                raise ValueError('CALLBACK_STATE_CONTEXT_PARAMETER_UNAVAILABLE: ' + required_parameter)
+            choices = {required: choices[required]}
         selected = draft.get(position)
         if selected not in choices:
-            selected = 'compose'
+            selected = next(iter(choices))
             if len(choices) > 1:
                 # The API and use were already selected. Repeating the
                 # retrieval and graph history consumes the local model's slot.
@@ -502,6 +508,8 @@ def bind_operation(router, state, *, goal, payload, nodes, source_units, pinned_
         current['selected_api'] = symbol_record(key, row)
         slots = [{**slot, 'value_purpose': purpose}
                  for slot, purpose in zip(slots, choice['input_purposes'], strict=True)]
+        if row.get('host_state_context_parameter'):
+            slots[-1]['host_required_parameter'] = row['host_state_context_parameter']
         current['api_use_claim'] = api_use_claim(op, choice, author=draft.get('binding_author', 'model'))
         focus_selected_api_memory(state, key)
         refs, leaves = _bind_api_operands(router, state, current, goal, nodes, slots, save_author)

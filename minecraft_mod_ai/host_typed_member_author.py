@@ -245,6 +245,10 @@ class HostTypedMemberCompiler:
             allowed_state = {}
         state_calls = {(r["owner"], r["name"], tuple(parameter_types(r)))
                        for r in allowed_state.values() if r.get("kind") == "METHOD"}
+        context_bindings = {}
+        if "host_typed_state_context" in frame:
+            from .host_callback_state_context import typed_state_context_bindings
+            state_calls, context_bindings = typed_state_context_bindings(state_calls, frame)
         payloads = list(_payloads(messages))
         declared = list(declarations)
         for row in payloads:
@@ -417,6 +421,9 @@ class HostTypedMemberCompiler:
                     continue
                 if row.get("side") == "CLIENT" and not self.path.startswith("src/client/"):
                     continue
+                context_parameter = context_bindings.get((name, row["name"], tuple(parameter_types(row))))
+                if context_parameter:
+                    row = {**row, "host_state_context_parameter": context_parameter}
                 result.setdefault(ref, row)
                 for value in [row.get("return_type", ""), row.get("enclosing_instance_type", ""),
                               *parameter_types(row), *row.get("throws", ())]:
@@ -503,6 +510,8 @@ class HostTypedMemberCompiler:
             def validate(value):
                 if not isinstance(value, dict) or set(value) != {"nodes"} or not isinstance(value["nodes"], list):
                     raise ValueError("CONSTRUCTION_TYPED_MEMBER_GRAPH_INVALID")
+                from .host_callback_state_context import validate_typed_state_context_graph
+                validate_typed_state_context_graph(value["nodes"], symbols)
                 if graph_validator is not None:
                     graph_validator(value["nodes"])
                 body = render_task_member(task, value["nodes"], symbols, body_only=True, host_source=True)

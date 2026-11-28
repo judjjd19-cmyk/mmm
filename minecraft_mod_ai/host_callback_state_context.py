@@ -191,8 +191,10 @@ def bind_callback_state_context(frame, api, *, owners=None):
     frame["host_callback_state_contexts"] = contexts
 
 
-def render_callback_state_context(frame):
+def render_callback_state_context(frame, *, failure_return="return false;"):
     """Sample the real owner once, then use the same identity for every write."""
+    if failure_return not in {"return false;", "return;"}:
+        raise ValueError("CALLBACK_STATE_CONTEXT_FAILURE_RETURN_INVALID")
     contexts = frame.get("host_callback_state_contexts") or {}
     if not contexts:
         return [], "java.util.Map.of()"
@@ -214,7 +216,7 @@ def render_callback_state_context(frame):
         receiver = receivers.get(expression)
         if receiver is None:
             receiver = receivers[expression] = local("__mmmStateOwner")
-            code.extend([f"final var {receiver} = {expression};", f"if ({receiver} == null) return false;"])
+            code.extend([f"final var {receiver} = {expression};", f"if ({receiver} == null) {failure_return}"])
         entries.append(f"java.util.Map.entry({json.dumps(key)}, {receiver}.{getter})")
     context = local("__mmmStateContext")
     code.append(f"final var {context} = java.util.Map.<String, Object>ofEntries({', '.join(entries)});")
@@ -247,3 +249,46 @@ def callback_state_reads(frame, *, java_types, context):
         elif not arguments:
             values.setdefault(state, f"{receiver}()")
     return list(values.values())
+
+
+def typed_state_context_bindings(calls, frame):
+    """Only expose accessors whose owner identity the current callback supplies."""
+    owners = frame.get("host_callback_state_owners") or {}
+    scopes = frame.get("host_callback_state_contexts") or {}
+    parameter = frame.get("host_typed_state_context")
+    available, bound = set(), {}
+    for call in calls:
+        _, method, types = call
+        name = method.removeprefix("readState_").removeprefix("writeState_")
+        scope = owners.get(name)
+        if scope is None:
+            continue
+        contextual = bool(types and types[-1] == "java.util.Map")
+        if contextual:
+            if parameter and (scope in scopes or scope in {"server", "global", "system"}):
+                available.add(call)
+                bound[call] = parameter
+        elif scope in {"server", "global", "system"}:
+            available.add(call)
+    return available, bound
+
+
+def validate_typed_state_context_graph(nodes, symbols):
+    """Revalidate fresh and restored graphs against the host-owned context."""
+    by_id = {node["node_id"]: node for node in nodes}
+    required = {row["host_state_context_parameter"] for row in symbols.values()
+                if row.get("host_state_context_parameter")}
+    for node in nodes:
+        attrs = node.get("attributes") or {}
+        refs = node.get("input_refs") or ()
+        parameter = symbols.get(attrs.get("symbol_ref"), {}).get("host_state_context_parameter")
+        if parameter:
+            arg = by_id.get(refs[-1]) if refs else None
+            if (node.get("op") != "call" or not arg or arg.get("op") != "parameter"
+                    or arg.get("attributes", {}).get("name") != parameter
+                    or arg.get("typed_result") != "java.util.Map"):
+                raise ValueError("CALLBACK_STATE_CONTEXT_OPERAND_DRIFT")
+        if node.get("op") == "assign" and refs:
+            target = by_id.get(refs[0], {})
+            if target.get("op") == "parameter" and target.get("attributes", {}).get("name") in required:
+                raise ValueError("CALLBACK_STATE_CONTEXT_REASSIGNMENT")

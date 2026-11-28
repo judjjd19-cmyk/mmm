@@ -49,7 +49,7 @@ def _effect_graph(nodes):
         raise ValueError("CALLBACK_TYPED_EFFECT_RETURN_HOST_OWNED")
 
 
-def _render_effect_receipt(source, actual_frame, *, receipt):
+def _render_effect_receipt(source, actual_frame, *, receipt, state_prelude=()):
     from .host_callback_body import _effect_operation, _validate_state
     raw, body = _body(source)
     inserts = []
@@ -80,7 +80,7 @@ def _render_effect_receipt(source, actual_frame, *, receipt):
             at = offset - start
             content = content[:at] + ("\n" + name + " = true;").encode() + content[at:]
         content = ("boolean " + name + " = false;\n").encode() + content + ("\nreturn " + name + ";").encode()
-    result = actual_frame["prefix"] + content.decode() + actual_frame["suffix"]
+    result = actual_frame["prefix"] + "\n".join(state_prelude) + "\n" + content.decode() + actual_frame["suffix"]
     _validate_state(result, actual_frame)
     return validate_generated_java_source(result, actual_frame, actual_frame["prefix"], actual_frame["suffix"])
 
@@ -112,6 +112,10 @@ class CallbackTypedBackend:
         header += " " + name + "(" + ", ".join(p["type"] + " " + p["name"] for p in params) + ")"
         if contract["throws"]:
             header += " throws " + ", ".join(contract["throws"])
+        if "host_callback_state_owners" in frame:
+            from .host_callback_state_context import render_callback_state_context
+            code, context = render_callback_state_context(frame)
+            result["host_typed_state_context"] = context if code and context in dict(extra) else None
         result.update(kind="method", prefix=header + " {\n", suffix="\n}")
         return result
 
@@ -133,6 +137,11 @@ class CallbackTypedBackend:
         from .host_source_callback_values import verify_callback_trigger_value_uses
         from .host_callback_state_context import render_callback_state_context
         behavior = frame.get("host_behavior_contract") or {}
+        # A predicate may read state it guards, but cannot mutate it.
+        frame = {**frame, "host_behavior_contract": {**behavior,
+            "state_reads": list(dict.fromkeys([*(behavior.get("state_reads") or ()),
+                                              *(behavior.get("state_writes") or ())])),
+            "state_writes": [], "runtime_state_writes": []}}
         context_code, context_name = render_callback_state_context(frame)
         extra = [(context_name, "java.util.Map<java.lang.String, java.lang.Object>")] if context_code else []
         def lower(expr):
@@ -154,9 +163,12 @@ class CallbackTypedBackend:
     def effect(self, router, messages, *, data_name, frame, receipt, rejected=None):
         from .host_callback_body import _same_compiled_member
         behavior = frame.get("host_behavior_contract") or {}
-        view = self._view(frame, "void")
+        from .host_callback_state_context import render_callback_state_context
+        context_code, context_name = render_callback_state_context(frame, failure_return="return false;" if receipt else "return;")
+        extra = [(context_name, "java.util.Map<java.lang.String, java.lang.Object>")] if context_code else []
+        view = self._view(frame, "void", extra=extra)
         def lower(source):
-            result = _render_effect_receipt(source, frame, receipt=receipt)
+            result = _render_effect_receipt(source, frame, receipt=receipt, state_prelude=context_code)
             if rejected is not None and _same_compiled_member(result, rejected):
                 raise ValueError("CALLBACK_COMPILER_REJECTED_MEMBER_REPEATED")
             return result

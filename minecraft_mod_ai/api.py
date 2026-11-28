@@ -548,10 +548,10 @@ def _preflight_production_construction(
     # symbol index is NOT copied into the planner's long-lived context.
     from .host_fabric_callback_abi import callback_interfaces
     from .host_callback_state_context import (
-        _BASE_TYPES, _IDS, _KEYS, _LEVELS, _PLAYERS, _SOURCES,
+        _BASE_TYPES, _IDS, _KEYS, _LEVELS, _PLAYERS, _SOURCES, _TEAMS,
     )
     indexed = context["symbols"]
-    owners = set((*_IDS, *_KEYS, *_LEVELS, *_PLAYERS, *_SOURCES,
+    owners = set((*_IDS, *_KEYS, *_LEVELS, *_PLAYERS, *_SOURCES, *_TEAMS,
                   *_BASE_TYPES.values()))
     queue = list(owners)
     while queue:
