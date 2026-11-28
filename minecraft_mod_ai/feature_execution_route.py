@@ -32,7 +32,7 @@ def select_feature_execution_route(
     behaviors: Sequence[Mapping[str, Any]],
     runtime_bindings: Mapping[str, Any],
     symbols: Mapping[str, Any],
-    callbacks: Sequence[Mapping[str, Any]],
+    callbacks: Sequence[Mapping[str, Any]], *, source_ui_events=None,
 ) -> dict[str, Any]:
     """Return typed_rule only for completely grounded input/event contracts.
 
@@ -68,6 +68,9 @@ def select_feature_execution_route(
     planner = RuntimeSourcePlanner(symbols)
     obligations: list[dict[str, Any]] = []
     grounded: list[str] = []
+    source_ui_events = source_ui_events or {}
+    if set(source_ui_events) - {row.get("behavior_id") for row in behaviors}:
+        raise ValueError("FEATURE_EXECUTION_UI_BEHAVIOR_UNKNOWN")
     source_join_required = False
     for behavior in behaviors:
         behavior_id = str(behavior.get("behavior_id") or "")
@@ -105,7 +108,14 @@ def select_feature_execution_route(
         explicit = str(behavior.get("event_binding") or "")
         if explicit and explicit not in event_ids:
             raise ValueError("FEATURE_EXECUTION_EXPLICIT_HOOK_NOT_INSPECTED: " + explicit)
-        if not callbacks:
+        ui = source_ui_events.get(behavior_id)
+        if ui is not None:
+            if (ui.get("provenance") != "host_source_ui_action"
+                    or ui.get("source_requirement_id") != behavior.get("requirement_id")
+                    or not ui.get("event_id") or explicit):
+                raise ValueError("FEATURE_EXECUTION_UI_OWNER_DRIFT")
+            source_join_required = True
+        if not callbacks and ui is None:
             obligations.append({"behavior_id": behavior_id,
                                 "reason": "no_inspected_callback",
                                 "required_action": "implement and register an actual callback/mixin hook"})
@@ -116,9 +126,9 @@ def select_feature_execution_route(
         # failure, a damage event supplied a world object but never meant
         # 'player arrives at a new planet'. Apply the same original-trigger
         # admissibility to Typed Rule and source-owned Java routing.
-        occurrence_callbacks = _event_candidates_for_occurrence(
+        occurrence_callbacks = ([ui] if ui is not None else _event_candidates_for_occurrence(
             behavior, callbacks,
-        )
+        ))
         if explicit and explicit not in {
             str(event.get("event_id") or "") for event in occurrence_callbacks
         }:
@@ -173,7 +183,8 @@ def select_feature_execution_route(
             # Only all-required-reads on ONE inspected callback makes this
             # an eligible typed rule. Gameplay/effect execution still needs
             # independent compilation and runtime certification.
-            grounded.append(behavior_id)
+            if ui is None:
+                grounded.append(behavior_id)
     return {
         "route": ("source_owned_java" if obligations or source_join_required
                   else "typed_rule"),

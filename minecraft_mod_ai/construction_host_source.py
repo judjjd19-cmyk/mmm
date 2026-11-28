@@ -361,9 +361,16 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
             # Reuse the host-owned per-member compiler, which can create
             # dependent source units before wiring their callbacks.
             from .incremental_java_work_order import host_member_route_for_missing_producers
+            from .source_ui_callback_authoring import source_owned_ui_work
+            planned_ui_events = {}
+            if "source_ui_behavior_plan_json" in bindings:
+                planned_ui_events, additional = source_owned_ui_work(bindings, behavior_rows, default_package=package)
+                if additional:
+                    raise ValueError("SOURCE_UI_STATE_PLAN_LATE_BEHAVIOR")
             source_route = host_member_route_for_missing_producers(
                 behavior_rows, prompt["runtime_state_bindings"],
                 context.get("symbols") or {}, prompt["available_fabric_callbacks"],
+                source_ui_events=planned_ui_events,
                 source_platform_records=json.loads(
                     bindings.get("source_platform_records_json") or "[]"),
             )
@@ -378,6 +385,7 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                     source_route = build_host_member_source_graph(
                         behavior_rows, prompt["runtime_state_bindings"],
                         context.get("symbols") or {}, prompt["available_fabric_callbacks"],
+                        source_ui_events=planned_ui_events,
                         source_platform_records=json.loads(
                             bindings.get("source_platform_records_json") or "[]"))
                 if source_route is None:
@@ -416,6 +424,7 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                 recovered_graph = build_host_member_source_graph(
                     behavior_rows, prompt["runtime_state_bindings"],
                     context.get("symbols") or {}, prompt["available_fabric_callbacks"],
+                    source_ui_events=planned_ui_events,
                     source_platform_records=json.loads(
                         bindings.get("source_platform_records_json") or "[]"),
                 )
@@ -549,6 +558,7 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                     recovered_graph = build_host_member_source_graph(
                         behavior_rows, prompt["runtime_state_bindings"],
                         context.get("symbols") or {}, prompt["available_fabric_callbacks"],
+                        source_ui_events=planned_ui_events,
                         source_platform_records=json.loads(
                             bindings.get("source_platform_records_json") or "[]"),
                     )

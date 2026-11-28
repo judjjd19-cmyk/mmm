@@ -144,7 +144,7 @@ def seed_unambiguous_native_registrations(builder):
 
 def host_member_route_for_missing_producers(
     behaviors, runtime_bindings, symbols, callbacks, *,
-    source_platform_records=(),
+    source_platform_records=(), source_ui_events=None,
 ):
     """Route real dependent source work to the existing multi-unit compiler.
 
@@ -155,7 +155,7 @@ def host_member_route_for_missing_producers(
     """
     from .feature_source_work_graph import build_source_work_graph
 
-    if (not source_platform_records
+    if (not source_platform_records and not source_ui_events
             and (not symbols or not _has_inspected_platform_inventory(symbols))):
         return None
     # Even with an empty symbol index, retain every original runtime-read,
@@ -164,7 +164,7 @@ def host_member_route_for_missing_producers(
     from .feature_execution_route import select_feature_execution_route
 
     route = select_feature_execution_route(
-        behaviors, runtime_bindings, symbols, callbacks,
+        behaviors, runtime_bindings, symbols, callbacks, source_ui_events=source_ui_events,
     )
     graph = build_source_work_graph(
         behaviors,
@@ -193,17 +193,17 @@ def native_mutation_receipts_required(direct_feature, behaviors, symbols):
 
 
 def build_host_member_source_graph(
-    behaviors, runtime_bindings, symbols, callbacks, *, source_platform_records=(),
+    behaviors, runtime_bindings, symbols, callbacks, *, source_platform_records=(), source_ui_events=None,
 ):
     """Recover the exact host-owned authoring route on resume."""
-    if (not source_platform_records
+    if (not source_platform_records and not source_ui_events
             and (not symbols or not _has_inspected_platform_inventory(symbols))):
         return None
     from .feature_execution_route import select_feature_execution_route
     from .feature_source_work_graph import build_source_work_graph
 
     route = select_feature_execution_route(
-        behaviors, runtime_bindings, symbols, callbacks,
+        behaviors, runtime_bindings, symbols, callbacks, source_ui_events=source_ui_events,
     )
     return build_source_work_graph(
         behaviors, producer_obligations=route["producer_obligations"],
