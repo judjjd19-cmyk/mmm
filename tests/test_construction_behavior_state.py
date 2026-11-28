@@ -325,3 +325,42 @@ def test_journaled_scalar_group_does_not_replay_partial_invalid_decisions(tmp_pa
         "variables"][-1]["name"] == "charge"
     assert len(second.calls) == 3
     assert list(tmp_path.rglob("state-bindings/*.json"))
+
+
+def test_new_consumer_reuses_saved_opaque_scalar_without_redeclaration():
+    from copy import deepcopy
+    from dataclasses import replace
+    reference = "delivery quota"
+    first = reconcile_behavior_state(BindingRouter(new_state_decisions()), plan(writes=[reference]))
+    scope = deepcopy(first.request_scope)
+    writer = scope["behavior_requirements"][0]
+    name = writer["state_writes"][0]
+    assert name.startswith("state_")
+    scope["behavior_requirements"].append({**writer, "behavior_id": "b2",
+                                          "state_reads": [reference], "state_writes": []})
+    router = BindingRouter()
+    second = reconcile_behavior_state(router, replace(first, request_scope=scope))
+    assert router.calls == []
+    assert second.structured_sections == first.structured_sections
+    assert second.request_scope["behavior_requirements"][1]["state_reads"] == [name]
+    assert second.request_scope["behavior_state_bindings"] == first.request_scope["behavior_state_bindings"]
+
+
+def test_new_consumer_reuses_exact_saved_runtime_observation():
+    from copy import deepcopy
+    from dataclasses import replace
+    reference = "build_area_contents"
+    first = reconcile_behavior_state(
+        BindingRouter([{"binding": "world_state"}, {"observation": "actual blocks in the event world"}]),
+        plan(writes=[reference]))
+    scope = deepcopy(first.request_scope)
+    scope["behavior_requirements"].append({"behavior_id": "b2", "requirement_id": "r1",
+        "intent": "Read build area", "source_quote": "Change charge",
+        "trigger": "player interaction", "effects": "Read build area",
+        "state_reads": [reference], "state_writes": []})
+    router = BindingRouter()
+    second = reconcile_behavior_state(router, replace(first, request_scope=scope))
+    assert router.calls == []
+    assert second.request_scope["behavior_requirements"][1]["runtime_state_reads"] == [reference]
+    assert second.request_scope["behavior_state_bindings"] == first.request_scope["behavior_state_bindings"]
+    assert second.structured_sections == first.structured_sections

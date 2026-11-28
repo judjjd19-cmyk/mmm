@@ -286,6 +286,10 @@ def _audit_saved_bindings(scope, variables):
         raise ValueError("BEHAVIOR_STATE_SAVED_BINDINGS_INVALID")
     for reference, prior in prior_bindings.items():
         _validate_replayed_binding(reference, prior, variables)
+        if prior["binding"] == "new_scalar_state":
+            matching = [row for row in variables if row.get("name") == prior["state_name"]]
+            if matching != [prior["variable"]]:
+                raise ValueError("BEHAVIOR_STATE_SAVED_DECLARATION_DRIFT: " + reference)
 
 
 def _migrate_legacy_native_scalars(scope, sections):
@@ -416,8 +420,12 @@ def reconcile_behavior_state(router, plan):
         from .construction_journal import JournaledConstructionRouter
         decision_router = (router.router if isinstance(
             router, JournaledConstructionRouter) else router)
+        prior_bindings = scope.get("behavior_state_bindings", {})
         for name in sorted(uses):
-            binding = accepted.get(name)
+            prior = prior_bindings.get(name)
+            binding = prior if prior is not None else accepted.get(name)
+            if prior is not None and name in accepted and accepted[name] != prior:
+                raise ValueError("BEHAVIOR_STATE_CHECKPOINT_BINDING_DRIFT: " + name)
             newly_generated = binding is None
             if newly_generated:
                 binding = _binding(decision_router, name, uses[name], variables)
@@ -427,11 +435,17 @@ def reconcile_behavior_state(router, plan):
             _validate_replayed_binding(name, binding, variables)
             next_variables = variables
             if binding["binding"] == "new_scalar_state":
-                next_variables = [*variables, deepcopy(binding["variable"])]
-                validate_structured_state_section({
-                    **specification, "variables": next_variables})
+                if prior is None:
+                    next_variables = [*variables, deepcopy(binding["variable"])]
+                    validate_structured_state_section({
+                        **specification, "variables": next_variables})
+                # A saved scalar already has one audited canonical declaration.
+                # Reusing it must not allocate it again.
+            if binding["binding"] == "registry_collection" and not any(
+                    row["name"] == binding.get("state_name") for row in variables):
+                raise ValueError("REGISTRY_COLLECTION_STATE_OWNER_DRIFT: " + name)
+            accepted[name] = binding
             if newly_generated:
-                accepted[name] = binding
                 if path is not None:
                     _save_checkpoint(path, identity, {
                         key: json.dumps(value, ensure_ascii=False, sort_keys=True)
