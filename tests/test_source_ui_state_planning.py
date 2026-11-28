@@ -27,10 +27,10 @@ def fixture():
                 "effects": "Update delivery quota", "state_reads": [], "state_writes": ["quota"]}
     other = {"behavior_id": "other", "requirement_id": "other", "intent": "Update unrelated flag",
              "source_quote": "Update unrelated flag", "trigger": "Other tick",
-             "effects": "Update unrelated flag", "state_reads": [], "state_writes": ["state_hidden"]}
+             "effects": "Update unrelated flag", "state_reads": [], "state_writes": ["state_0123456789abcdef0123"]}
     vars_ = [{"name": "quota", "owner": "world", "type": "int", "default": "0",
               "unit": "count", "domain": "delivery"},
-             {"name": "state_hidden", "owner": "player", "type": "boolean", "default": "false",
+             {"name": "state_0123456789abcdef0123", "owner": "player", "type": "boolean", "default": "false",
               "unit": "flag", "domain": "unrelated"}]
     plan = Plan({"requirements": [{"requirement_id": "feature", "statement": record["trigger"]},
                                     {"requirement_id": "other", "statement": other["intent"]}],
@@ -48,7 +48,7 @@ class Router:
     def generate_structured_data(self, role, messages, *, data_name, parameters):
         payload = json.loads(messages[-1]["content"])
         if data_name == "source_ui_state_dependency":
-            assert all(row["name"] != "state_hidden" for row in payload["candidates"].values())
+            assert all(row["name"] != "state_0123456789abcdef0123" for row in payload["candidates"].values())
             if not self.chosen:
                 key = next(k for k, row in payload["candidates"].items() if row["name"] == "quota")
                 self.chosen = True
@@ -76,6 +76,7 @@ def test_independent_action_gets_state_before_reconciliation_and_exact_downstrea
     # this test does not pretend to have materialized that runtime producer.
     behavior["state_reads"] = ["quota"]
     behavior["runtime_state_reads"] = ["current position"]
+    plan.request_scope["behavior_state_bindings"] = {"current position": {"binding": "world_state"}}
     plan = finalize_source_ui_behavior_scope(plan, package="demo")
     assert bind_source_ui_behavior_scope(Router(), plan, package="demo") is plan
     callback = {**source_ui_callback(record, package="demo"), "source_ui_record": record}
@@ -88,7 +89,7 @@ def test_independent_action_gets_state_before_reconciliation_and_exact_downstrea
     assert list(events) == [behavior["behavior_id"]]
     assert events[behavior["behavior_id"]]["event_id"] == callback["event_id"]
     changed = deepcopy(plan.request_scope["behavior_requirements"])
-    changed[-1]["state_reads"] = ["state_hidden"]
+    changed[-1]["state_reads"] = ["state_0123456789abcdef0123"]
     with pytest.raises(ValueError, match="SOURCE_UI_STATE_PLAN_BEHAVIOR_DRIFT"):
         validated_ui_plan_rows(bindings, [callback], changed)
     altered = deepcopy(bindings)
@@ -108,3 +109,11 @@ def test_missing_logical_state_requires_exact_original_quote():
             return super().generate_structured_data(role, messages, data_name=data_name, parameters=parameters)
     with pytest.raises(ValueError, match="SOURCE_UI_STATE_DEPENDENCY_QUOTE_UNGROUNDED"):
         bind_source_ui_behavior_scope(Bad(), plan, package="demo")
+
+
+def test_finalization_rejects_lost_dependency():
+    original, _ = fixture()
+    plan = bind_source_ui_behavior_scope(Router(), original, package="demo")
+    plan.request_scope["behavior_requirements"][-1]["state_reads"] = []
+    with pytest.raises(ValueError, match="SOURCE_UI_STATE_PLAN_DEPENDENCY_LOST"):
+        finalize_source_ui_behavior_scope(plan, package="demo")

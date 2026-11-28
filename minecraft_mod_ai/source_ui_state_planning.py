@@ -7,6 +7,7 @@ source phrases enter the ordinary state reconciliation/producer pipeline.
 from __future__ import annotations
 
 import json
+import re
 from collections import Counter
 from copy import deepcopy
 from dataclasses import replace
@@ -72,11 +73,11 @@ def _state_catalogue(plan, behavior_rows, record):
                       "trigger": change.get("trigger"), "mutation": mutations}
                      for concern in ("updates", "transitions")
                      for i, change in enumerate(state.get(concern, ()))
-                     if (mutations := [m for m in change.get("mutation", ())
+                     if (mutations := [m for m in (change.get("mutation") or ())
                                        if m.get("target") == name])]
         # A machine-generated opaque identifier must have source provenance.
         # A similarly typed state from an unrelated feature is not a candidate.
-        if name.startswith("state_") and not any(
+        if re.fullmatch(r"state_[0-9a-f]{20}", name) and not any(
                 row.get("requirement_id") == rid for row in owners) and not any(
                 row.get("source_requirement_id") == rid for row in producers) and not any(
                 explicitly_named(alias) for alias in aliases):
@@ -187,6 +188,9 @@ def _plan_action(router, plan, record, behavior_rows, row):
         if len(matches) > 1:
             raise ValueError("SOURCE_UI_STATE_DEPENDENCY_AMBIGUOUS: " + quote)
         kind, name = next(iter(matches)) if matches else ("logical", quote)
+        if _identifier_parts(name) in seen and _identifier_parts(name) != key:
+            raise ValueError("SOURCE_UI_STATE_DEPENDENCY_NO_PROGRESS")
+        seen.add(_identifier_parts(name))
         _append_access(row, kind, name, access)
         decisions.append({"kind": kind, "name": name, "access": access, "source_quote": quote})
     raise ValueError("SOURCE_UI_STATE_DEPENDENCY_BUDGET_EXHAUSTED")
@@ -206,6 +210,25 @@ def _validate_plan_identity(scope, records, *, package):
                 or owner in seen or owner not in rows
                 or rows[owner]["requirement_id"] != record["source_requirement_id"]):
             raise ValueError("SOURCE_UI_STATE_PLAN_IDENTITY_DRIFT: " + key)
+        decisions = receipt.get("decisions")
+        if not isinstance(decisions, list):
+            raise ValueError("SOURCE_UI_STATE_PLAN_DECISIONS_INVALID: " + key)
+        clauses = (record["trigger"], record["server_action"]["intent"])
+        identities = set()
+        for decision in decisions:
+            if (not isinstance(decision, dict)
+                    or decision.get("kind") not in {"canonical", "runtime", "logical"}
+                    or decision.get("access") not in _ACCESS
+                    or not isinstance(decision.get("name"), str)
+                    or not decision["name"].strip()
+                    or not isinstance(decision.get("source_quote"), str)
+                    or not decision["source_quote"].strip()
+                    or not any(decision["source_quote"] in clause for clause in clauses)):
+                raise ValueError("SOURCE_UI_STATE_PLAN_DECISIONS_INVALID: " + key)
+            identity = (decision["kind"], decision["name"])
+            if identity in identities:
+                raise ValueError("SOURCE_UI_STATE_PLAN_DECISIONS_DUPLICATE: " + key)
+            identities.add(identity)
         seen.add(owner)
     return plans, rows
 
@@ -228,7 +251,7 @@ def bind_source_ui_behavior_scope(router, plan, *, package):
     for key, record in records.items():
         event = source_ui_callback(record, package=package)
         candidates = [row for row in rows if row["behavior_id"] not in claimed
-            and not _independent_occurrence(row, event)
+            and not _independent_occurrence(row, {**event, "source_ui_record": record})
             and same_action_source({**row, "source_requirement_id": row["requirement_id"]}, record)]
         if len(candidates) == 1 and counts[source_trigger_identity(record)] == 1:
             row = candidates[0]
@@ -270,6 +293,20 @@ def finalize_source_ui_behavior_scope(plan, *, package):
         names = set(selected["state_reads"]) | set(selected["state_writes"])
         if not names <= variables.keys():
             raise ValueError("SOURCE_UI_STATE_CANONICAL_DECLARATION_MISSING")
+        bindings = scope.get("behavior_state_bindings", {})
+        for decision in receipt["decisions"]:
+            name, kind = decision["name"], decision["kind"]
+            binding = bindings.get(name, {})
+            if kind != "runtime":
+                if binding.get("binding") == "world_state":
+                    kind = "runtime"
+                elif binding.get("state_name"):
+                    name = binding["state_name"]
+            prefix = "runtime_" if kind == "runtime" else ""
+            for mode in ("read", "write"):
+                if decision["access"] in (mode, "read_write"):
+                    if name not in selected[prefix + "state_" + mode + "s"]:
+                        raise ValueError("SOURCE_UI_STATE_PLAN_DEPENDENCY_LOST: " + decision["name"])
         receipt["resolved"] = selected
         receipt["state_declarations"] = {name: _digest(variables[name]) for name in sorted(names)}
         receipt["runtime_verified"] = False
