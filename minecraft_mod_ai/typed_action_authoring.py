@@ -967,7 +967,10 @@ def migrate_ui_action_plan(router, plan, *, minecraft_version=""):
         "interactions", ()
     )
     existing = {row["id"] for row in action_bindings(plan.typed_plan_ir)}
-    if not rows and not existing:
+    legacy = any(b.get("function", "").startswith("uiAction")
+                 and b.get("config", {}).get("literal", "").startswith("mmm_action_")
+                 for b in plan.typed_plan_ir.get("event_bindings", ()))
+    if not rows and not existing and not legacy:
         return plan
     if not _checked_action_target(router, minecraft_version):
         if any(isinstance(row.get("server_action"), Mapping) for row in rows):
@@ -980,7 +983,7 @@ def migrate_ui_action_plan(router, plan, *, minecraft_version=""):
     # Presentation-only actions must also retain complete semantics; do not
     # turn a repaired read-only action into a synthetic mutation.
     incomplete = any(ui_action_intent_needs_repair(row) for row in rows)
-    if not existing and not incomplete and not _mutating_ui_actions(plan.structured_sections) and not any(
+    if not existing and not legacy and not incomplete and not _mutating_ui_actions(plan.structured_sections) and not any(
         isinstance(row.get("server_action"), Mapping) for row in rows
     ):
         return plan
@@ -995,6 +998,7 @@ def migrate_ui_action_plan(router, plan, *, minecraft_version=""):
         all(isinstance(row.get("server_action"), Mapping)
             or is_presentation_only_interaction(row, state) for row in rows)
         and expected == existing
+        and not legacy
         and not incomplete
         and not any(
             isinstance(row.get("server_action"), Mapping)
@@ -1029,12 +1033,36 @@ def migrate_ui_action_plan(router, plan, *, minecraft_version=""):
         identities[old] = action_record_identity(row)
     content = deepcopy(plan.content_design)
     owners = content.get("_request_runtime_owners", ())
+    final_action_ids = {action_record_identity(row) for row in target_rows
+                        if isinstance(row.get("server_action"), Mapping)
+                        and not is_presentation_only_interaction(row, state)}
+    # Reassign only records whose actual action disappeared. A surviving
+    # action can inherit the exact record's ownership under its new ID.
+    abandoned = []
+    retained_owners = []
     for owner in owners:
-        if (
-            owner.get("feature_id") == "__typed_ui__"
-            and owner.get("ui_action") in identities
-        ):
-            owner["ui_action"] = identities[owner["ui_action"]]
+        if owner.get("feature_id") == "__typed_ui__":
+            old_id = owner.get("ui_action")
+            new_id = identities.get(old_id, old_id)
+            if new_id not in final_action_ids:
+                abandoned.extend(owner.get("worksheet_record_refs", ()))
+                continue
+            owner["ui_action"] = new_id
+        retained_owners.append(owner)
+    if abandoned:
+        from .request_runtime_ownership import author_runtime_ownership
+        from .request_runtime_records import _runtime_records, owned_record_refs
+        known = set(dict(_runtime_records(sections)))
+        surviving = set(abandoned) & known
+        reassigned = author_runtime_ownership(router, plan.request_scope, sections,
+                                               only_refs=surviving) if surviving else []
+        if owned_record_refs(sections, reassigned, include_typed_ui=True) != surviving:
+            raise ValueError("UI_ACTION_REMOVED_RUNTIME_OWNER_UNRESOLVED")
+        retained_owners.extend(reassigned)
+        owned_record_refs(sections, retained_owners, include_typed_ui=True)
+    if "_request_runtime_owners" in content:
+        content["_request_runtime_owners"] = retained_owners
+    owners = retained_owners
     ir = deepcopy(plan.typed_plan_ir)
 
     def is_ui_binding(row):
@@ -1072,8 +1100,13 @@ def migrate_ui_action_plan(router, plan, *, minecraft_version=""):
                               "inputs": metadata["inputs"]}):
             continue
         # Revalidate actual implementation, not only its previous action ID.
-        admit_action_body(fn, record, sections, metadata, types,
-                          action_capabilities or {}, _admit_body)
+        try:
+            admit_action_body(fn, record, sections, metadata, types,
+                              action_capabilities or {}, _admit_body)
+        except ValueError:
+            # An invalid saved body is not retained; its exact source record
+            # will pass the normal authoring and admission path below.
+            continue
         retained_actions.add(identity)
         retained_functions.add(binding["function"])
     removed = {row["function"] for row in ir.get("event_bindings", ())
@@ -1082,6 +1115,11 @@ def migrate_ui_action_plan(router, plan, *, minecraft_version=""):
         b for b in ir.get("event_bindings", ())
         if not is_ui_binding(b) or b["function"] in retained_functions
     ]
+    # A legacy function can also have a genuinely independent command
+    # alias. Remove only its retired UI binding, not the other command.
+    independent_legacy = {b["function"] for b in ir["event_bindings"]
+                          if not is_ui_binding(b) and b["function"].startswith("uiAction")}
+    removed -= independent_legacy
     ir["functions"] = [fn for fn in ir.get("functions", ()) if fn["id"] not in removed]
     # Other callers may only follow a source-identified action replacement
     # with the identical callable parameter ABI. Never keep an obsolete

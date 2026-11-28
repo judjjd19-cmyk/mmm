@@ -953,3 +953,61 @@ def test_ui_intent_repair_rejects_empty_semantics_and_unrequested_duration(answe
         author_action_metadata(Router(),
             {"trigger": "Open catalogue", "server_action": {"intent": "Read catalogue and", "inputs": []}},
             requested_prompt="Show the catalogue.")
+
+
+def test_deleted_action_removes_typed_command_and_keeps_unrelated_function(monkeypatch):
+    from minecraft_mod_ai.authored_plan import AuthoredPlan
+    from minecraft_mod_ai.typed_action_authoring import author_action_functions, migrate_ui_action_plan
+    monkeypatch.setattr("minecraft_mod_ai.typed_plan_authoring.TypedOperationAuthor.body",
+                        lambda *a, **k: state_body())
+    design = sections()
+    functions, bindings = author_action_functions(
+        None, "Use form", design, typed_host_capability_contracts(), first_index=0)
+    unrelated = {"id": "unrelated", "parameters": [], "return_type": "void", "body": [], "covers": []}
+    ir = {"schema_version": "mmm/typed-plan-ir-v1", "source_sha256": "b" * 64,
+          "functions": [unrelated, *functions], "event_bindings": bindings, "initialize": []}
+    design["resources_and_ui"]["specification"]["interactions"] = []
+    saved = AuthoredPlan("Use form", "Use form", structured_sections=design, typed_plan_ir=ir)
+    before = deepcopy(saved.to_dict())
+    migrated = migrate_ui_action_plan(None, saved)
+    assert saved.to_dict() == before
+    assert migrated.typed_plan_ir["functions"] == [unrelated]
+    assert not migrated.typed_plan_ir["event_bindings"]
+
+
+def test_action_id_repair_preserves_other_valid_action_implementation(monkeypatch):
+    from minecraft_mod_ai.authored_plan import AuthoredPlan
+    from minecraft_mod_ai import typed_action_authoring as authoring
+    from minecraft_mod_ai.source_ui_actions import action_record_identity
+    monkeypatch.setattr("minecraft_mod_ai.typed_plan_authoring.TypedOperationAuthor.body",
+                        lambda *a, **k: state_body())
+    design = sections()
+    spec = design["resources_and_ui"]["specification"]
+    second = deepcopy(spec["interactions"][0])
+    second["trigger"] = "User submits the second selection form"
+    second["server_action"]["intent"] = "Record the second requested amount"
+    spec["interactions"].append(second)
+    update = deepcopy(design["state_model"]["specification"]["updates"][0])
+    update["trigger"] = second["trigger"]
+    design["state_model"]["specification"]["updates"].append(update)
+    functions, bindings = authoring.author_action_functions(
+        None, "Use form", design, typed_host_capability_contracts(), first_index=0)
+    ir = {"schema_version": "mmm/typed-plan-ir-v1", "source_sha256": "b" * 64,
+          "functions": functions, "event_bindings": bindings, "initialize": []}
+    first_id = action_record_identity(spec["interactions"][0])
+    old_second_id = action_record_identity(second)
+    second["server_action"]["label"] = "Second amount"
+    new_second_id = action_record_identity(second)
+    saved = AuthoredPlan("Use form", "Use form", structured_sections=design, typed_plan_ir=ir)
+    actual = authoring.author_action_functions
+    called = []
+    def spy(*a, **kw):
+        called.append(set(kw["action_ids"]))
+        return actual(*a, **kw)
+    monkeypatch.setattr(authoring, "author_action_functions", spy)
+    migrated = authoring.migrate_ui_action_plan(None, saved)
+    assert called == [{new_second_id}]
+    assert functions[0] in migrated.typed_plan_ir["functions"]
+    assert bindings[0] in migrated.typed_plan_ir["event_bindings"]
+    assert {b["config"]["action"]["id"] for b in migrated.typed_plan_ir["event_bindings"]} == {first_id, new_second_id}
+    assert "ui_" + old_second_id not in {f["id"] for f in migrated.typed_plan_ir["functions"]}

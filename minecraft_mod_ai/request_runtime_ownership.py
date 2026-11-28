@@ -156,7 +156,7 @@ def _typed_ui_actions(sections):
     return tuple(action for action in _mutating_ui_actions(sections) if action not in source_actions)
 
 
-def author_runtime_ownership(router, scope, sections, *, budget=None):
+def author_runtime_ownership(router, scope, sections, *, budget=None, only_refs=None):
     """Choose one owner per runtime record using bounded feature identities.
 
     Infrastructure remains in the Typed host. Existing mutating UI transactions
@@ -172,6 +172,11 @@ def author_runtime_ownership(router, scope, sections, *, budget=None):
     actions = _typed_ui_actions(sections)
     consume = serialized_callback(budget.consume) if budget is not None else None
     records = list(_runtime_records(sections))
+    if only_refs is not None:
+        selected = set(only_refs)
+        if not selected <= {ref for ref, _ in records}:
+            raise ValueError("RUNTIME_OWNER_RECORD_UNKNOWN")
+        records = [(ref, record) for ref, record in records if ref in selected]
     known_assignments, records = _partition_source_owners(records, features, sections)
     if len(records) >= 3 and len(features) > 1:
         # Group only four records per bounded inference; a dozen one-field
