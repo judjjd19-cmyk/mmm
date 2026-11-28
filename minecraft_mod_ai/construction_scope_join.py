@@ -165,6 +165,8 @@ def reconcile_cross_scope_state_dependencies(router, plan):
         return plan
     scope = deepcopy(plan.request_scope)
     behaviors = tuple(scope.get("behavior_requirements") or ())
+    from .source_ui_state_planning import planned_ui_events
+    ui_events = planned_ui_events(scope)
     if not behaviors:
         return plan
     edges = _incompatible_edges(behaviors, variables)
@@ -196,7 +198,14 @@ def reconcile_cross_scope_state_dependencies(router, plan):
     for source in sorted(edges):
         if source in respawn_transfers:
             continue
-        dependency = edges[source]
+        # An exact planned UI callback already names its actor and active
+        # world. Preserve its player identity rather than guessing a global
+        # value from a world write. The callback owner preflight must prove
+        # both identities; this is not permission to synthesize either.
+        dependency = [row for row in edges[source]
+                      if row["behavior_id"] not in ui_events]
+        if not dependency:
+            continue
         destinations = {row["writer_owner"] for row in dependency}
         if len(destinations) != 1:
             # Multiple independent owner domains need a more expressive
@@ -220,7 +229,7 @@ def reconcile_cross_scope_state_dependencies(router, plan):
         ]
         # A canonical identity already attached to an actual inspected
         # player event is stronger evidence than another owner's write.
-        if any(row["event_binding"] for row in relevant_uses):
+        if any(row["event_binding"] or row["behavior_id"] in ui_events for row in relevant_uses):
             continue
         row = variable_by_name[source]
         if row.get("owner") != "player":
