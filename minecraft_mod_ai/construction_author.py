@@ -125,7 +125,7 @@ def author_task_operations(router, task, context):
         if callable(context.get("completion_validator")):
             context["completion_validator"](tuple(nodes))
         return tuple(nodes)
-    from .construction_feedback import graph_digest, replace_node, rejection, admission
+    from .construction_feedback import graph_digest, replace_node, rejection, admission, value_revision_target
     validator = JavaOperations(task, (), symbols, partial=True)
     validation = validator.validate(nodes)
     declaration_ids = context.get('construction_declaration_ids')
@@ -303,7 +303,7 @@ def author_task_operations(router, task, context):
         if key not in by_id:
             raise ValueError('CONSTRUCTION_REVISION_TARGET_INVALID')
         if choice['action'] == 'reconsider_parent' and key not in {
-                row['node_id'] for row in dependency_revision_choices(state, nodes)}:
+                row['node_id'] for row in dependency_revision_choices(state, nodes, operation_scope=operation_scope)}:
             raise ValueError('CONSTRUCTION_REVISION_TARGET_INVALID')
         purpose = state.node_purposes.get(key, choice.get('purpose', task.intent))
         api = by_id[key]['attributes'].get('symbol_ref')
@@ -390,6 +390,22 @@ def author_task_operations(router, task, context):
             repair_id = state.selection_goal['node_id']
             if repair_id not in by_id:
                 raise ValueError('CONSTRUCTION_REVISION_TARGET_INVALID')
+        if operation_scope == 'single_value' and repair_id:
+            target = value_revision_target(nodes, repair_id)
+            if target != repair_id:
+                # A resumed selection or validator may point at the return
+                # wrapper. Preserve it and repair its real expression slot.
+                state.reconsider_operation()
+                repair_id = target if target in by_id else None
+                state.selection_goal = {'node_id': target,
+                    'purpose': state.node_purposes.get(target, task.intent),
+                    'excluded_operations': [],
+                    **({'revising': True} if repair_id else {})}
+                save_author()
+        # A redirected missing operand is not a revision of the wrapper
+        # named by a historical validation observation.
+        if state.selection_goal and not state.selection_goal.get('revising') and state.selection_goal['node_id'] not in by_id:
+            repair_id = None
         working_nodes = nodes
         contracts = pending_input_contracts(nodes, declaration, symbols, replacing=repair_id)
         if state.selection_goal is None:
@@ -446,7 +462,7 @@ def author_task_operations(router, task, context):
                      'pinned_source_read': bool(base['port_source_ref'] in read_sources)})}
         payload['slot_context'] = slot_context(state, working_nodes, declaration, contracts)
         payload['body_progress'] = body_progress(state, nodes, validation, can_complete=can_complete)
-        payload['provisional_parent_strategies'] = dependency_revision_choices(state, nodes)
+        payload['provisional_parent_strategies'] = dependency_revision_choices(state, nodes, operation_scope=operation_scope)
         if operation_scope != 'single_value':
             payload['shared_input_resolution'] = shared_input_choices(state, nodes, declaration)
         payload['named_values'] = named_values(working_nodes, declaration, symbols, node_id=slot)

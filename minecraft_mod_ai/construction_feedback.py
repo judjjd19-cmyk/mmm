@@ -28,12 +28,24 @@ def consumer_ancestors(nodes, node_id):
     return result
 
 
+def value_revision_target(nodes, node_id):
+    """Resolve the structural single-value return to its exact producer slot."""
+    row = next((node for node in nodes if node['node_id'] == node_id), None)
+    if row is None or row['op'] != 'return':
+        return node_id
+    if len(row['input_refs']) != 1:
+        raise ValueError('CALLBACK_TYPED_SINGLE_VALUE_REQUIRED')
+    return row['input_refs'][0]
+
+
 def replace_node(nodes, replacement):
     """Keep original roots/shared inputs; remove only newly orphaned descendants."""
     by_id = {node['node_id']: node for node in nodes}
     key = replacement['node_id']
-    if key not in by_id or by_id[key] == replacement:
+    if key not in by_id:
         raise ValueError('CONSTRUCTION_REVISION_TARGET_INVALID')
+    if by_id[key] == replacement:
+        raise ValueError('CONSTRUCTION_REVISION_NO_PROGRESS: ' + key)
     consumed = {ref for node in nodes for ref in node['input_refs']}
     roots = [node_id for node_id in by_id if node_id not in consumed]
     by_id[key] = replacement

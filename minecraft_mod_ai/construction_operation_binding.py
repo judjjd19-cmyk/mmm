@@ -367,7 +367,7 @@ def bind_operation(router, state, *, goal, payload, nodes, source_units, pinned_
         branches = operation_context_branches(state, nodes=nodes, source_units=source_units,
                                              pinned_source=pinned_source,
                                              resolve_symbols=resolve_symbols)
-        branches.extend(dependency_revision_schema(state, nodes))
+        branches.extend(dependency_revision_schema(state, nodes, operation_scope=operation_scope))
         if op in API_KINDS:
             if matches:
                 candidates = [row['symbol_id'] for row in matches]
@@ -420,7 +420,7 @@ def bind_operation(router, state, *, goal, payload, nodes, source_units, pinned_
                    'api_candidates': [{'signature': row,
                                        'signature_inputs': api_input_slots(op, row, state.owner, state.symbols)}
                                       if op in API_KINDS else {'signature': row} for row in matches],
-                   'provisional_parent_strategies': dependency_revision_choices(state, nodes)}
+                   'provisional_parent_strategies': dependency_revision_choices(state, nodes, operation_scope=operation_scope)}
         automatic_api = None
         if (preferred_field in {row['symbol_id'] for row in matches}
                 and not api_input_slots(op, state.symbols[preferred_field], state.owner, state.symbols)):

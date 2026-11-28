@@ -57,6 +57,7 @@ def test_callback_value_authoring_offers_only_operations_it_can_lower():
                 if self.stage == 2:
                     assert {"parameter", "ternary"} <= operations
                     assert operations.isdisjoint({"assign", "lambda", "switch"})
+                    assert "reconsider_parent" not in choice_actions(parameters)
                     return {"action": "parameter", "node_id": "value", "purpose": "Read the given value"}
                 assert not operations
                 return {"action": "complete", "purpose": "The value has been returned"}
@@ -88,3 +89,32 @@ def test_numeric_promotion_and_invalid_primitive_conversion():
 def test_generic_method_bound_not_substituted_as_invariant_object():
     contract = {"type_parameters": ["T"]}
     assert bound_parameter(contract, "java.util.List<T>") == "java.util.List<? extends java.lang.Object>"
+
+
+def test_single_value_recovery_targets_producer_not_return_wrapper():
+    from minecraft_mod_ai.construction_feedback import value_revision_target, replace_node
+    from minecraft_mod_ai.construction_operation_choices import dependency_revision_choices, dependency_revision_schema
+
+    nodes = [
+        {"node_id": "return", "op": "return", "typed_result": "void",
+         "input_refs": ["producer"], "attributes": {}},
+        {"node_id": "producer", "op": "call", "typed_result": "boolean",
+         "input_refs": ["operand"], "attributes": {"symbol_ref": "actual#read"}},
+    ]
+    state = SimpleNamespace(selection_goal={"node_id": "operand"}, lookup={},
+        memory=SimpleNamespace(active=[], records={}), node_purposes={}, symbols={})
+    assert [row["node_id"] for row in dependency_revision_choices(state, nodes)] == ["producer", "return"]
+    assert [row["node_id"] for row in dependency_revision_choices(
+        state, nodes, operation_scope="single_value")] == ["producer"]
+    state.selection_goal = {"node_id": "producer"}
+    assert not dependency_revision_schema(state, nodes, operation_scope="single_value")
+    assert value_revision_target(nodes, "return") == "producer"
+    assert value_revision_target(nodes[:1], "return") == "producer"
+    assert value_revision_target(nodes, "producer") == "producer"
+    with pytest.raises(ValueError, match="CONSTRUCTION_REVISION_NO_PROGRESS"):
+        replace_node(nodes, dict(nodes[0]))
+    replacement = {"node_id": "producer", "op": "parameter", "typed_result": "boolean",
+                   "input_refs": [], "attributes": {"name": "allowed"}}
+    revised = replace_node(nodes, replacement)
+    assert revised == (nodes[0], replacement)
+    _single_value_graph(revised)

@@ -18,13 +18,17 @@ OPERATION_SCOPES = {
 }
 
 
-def dependency_revision_choices(state, nodes):
+def dependency_revision_choices(state, nodes, *, operation_scope='member'):
     """Expose actual parent strategies even when their type check was deferred."""
     from .construction_feedback import consumer_ancestors
     if state.selection_goal is None:
         return []
     ancestors = consumer_ancestors(nodes, state.selection_goal['node_id'])
     by_id = {node['node_id']: node for node in nodes}
+    if operation_scope == 'single_value':
+        # The single return is a structural wrapper, not an alternative
+        # value-production strategy. Repair its actual expression instead.
+        ancestors = [key for key in ancestors if by_id[key]['op'] != 'return']
     inspected = [row['node_id'] for row in state.lookup.get('nodes', ())]
     inspected.extend(view['record']['node_id'] for key in reversed(state.memory.active)
                      if (view := state.memory.records[key])['selector']['kind'] == 'nodes')
@@ -45,8 +49,8 @@ def dependency_revision_choices(state, nodes):
     return result
 
 
-def dependency_revision_schema(state, nodes):
-    choices = dependency_revision_choices(state, nodes)
+def dependency_revision_schema(state, nodes, *, operation_scope='member'):
+    choices = dependency_revision_choices(state, nodes, operation_scope=operation_scope)
     if not choices:
         return []
     return [action_schema('reconsider_parent', {
@@ -80,7 +84,7 @@ def operation_next_schema(state, *, nodes, declaration, can_complete, context_br
             actions.discard('break')
     pending = pending_input_contracts(nodes, declaration, state.symbols,
                                      replacing=(state.selection_goal or {}).get('node_id'))
-    branches = dependency_revision_schema(state, nodes)
+    branches = dependency_revision_schema(state, nodes, operation_scope=operation_scope)
     if state.selection_goal is None:
         raise ValueError('CONSTRUCTION_SELECTION_GOAL_REQUIRED')
     slot = state.selection_goal['node_id']
@@ -135,6 +139,8 @@ def operation_next_schema(state, *, nodes, declaration, can_complete, context_br
         visible = {row['node_id'] for row in nodes[-PAGE_SIZE:]}
         if state.lookup.get('kind') == 'nodes':
             visible.update(row['node_id'] for row in state.lookup.get('nodes', ()))
+        if operation_scope == 'single_value':
+            visible.difference_update(row['node_id'] for row in nodes if row['op'] == 'return')
         if visible:
             branches.append(action_schema('revise_node', {
                 'node_ref': {'enum': sorted(visible)}, 'purpose': ID}))
