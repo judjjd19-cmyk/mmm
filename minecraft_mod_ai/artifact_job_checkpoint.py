@@ -284,8 +284,12 @@ def _sidecar_publications(root, spec):
         paths.append(_authored_source_path(root, path))
         from .construction_coverage import _safe_source_evidence_path
         from .source_storage_evidence import storage_evidence_path
+        from .source_sync_callback import _sync_evidence_path
+        from .typed_repair_context import _location as typed_repair_evidence_path
         paths.extend((storage_evidence_path(root, path),
-                      _safe_source_evidence_path(root, "construction_runtime_reuse", path)))
+                      _safe_source_evidence_path(root, "construction_runtime_reuse", path),
+                      _sync_evidence_path(root, path),
+                      typed_repair_evidence_path(root, path)))
         if (str(spec.get("side") or "").upper() == "CLIENT"
                 and path.startswith("src/client/java/")
                 and "/client/generated/" in path):
