@@ -80,15 +80,7 @@ def build_source_work_graph(
             })
             source_dep = (source_id,)
         # An absent observation is a separate data-production task. The
-        # occurrence hook must be selected first to establish real typed
-        # receivers; then observers may be implemented against those inputs
-        # before gameplay effects run. Only an absent occurrence itself
-        # requires a separate source owner before hook selection.
-        before_hook_reasons = {
-            "no_inspected_semantic_source",
-            "missing_world_observer_binding",
-            "no_single_callback_supplies_required_sources",
-        }
+        # occurrence hook establishes typed receivers before producing data.
         hook = task("occurrence_hook", owner,
                     depends=source_dep,
                     status="verified" if owner in verified and explicit and not source_dep else "pending",
@@ -97,32 +89,19 @@ def build_source_work_graph(
                               "available_inspected_event_ids": available_ids})
         producers = []
         for row in owner_obligations:
-            if row.get("reason") not in before_hook_reasons:
-                continue
-            name = str(row.get("name") or row.get("reason") or "")
-            if not name:
-                raise ValueError("FEATURE_WORK_PRODUCER_OBLIGATION_UNNAMED")
-            producer = task("runtime_producer", owner, name=name,
-                            depends=(hook,), evidence={
-                                "reason": row.get("reason"),
-                                "required_action": row.get("required_action"),
-                                "source_order": "after_occurrence_hook_before_effect",
-                            })
-            producers.append(producer)
-        for row in owner_obligations:
             if row.get("reason") in {
                 "occurrence_hook_not_owned", "no_inspected_callback",
                 "runtime_mutation_requires_verified_effect",
-                *before_hook_reasons,
             }:
                 continue
-            name = str(row.get("name") or row.get("reason") or "")
-            if not name:
+            name = row.get("name")
+            if not isinstance(name, str) or not name.strip():
                 raise ValueError("FEATURE_WORK_PRODUCER_OBLIGATION_UNNAMED")
             producers.append(task("runtime_producer", owner, name=name,
                                   depends=(hook,), evidence={
                                       "reason": row.get("reason"),
                                       "required_action": row.get("required_action"),
+                                      "source_order": "after_occurrence_hook_before_effect",
                                   }))
         # Mutations are not runtime *observers*: they must execute in the
         # effect phase, after occurrence/guard evaluation, on a checked

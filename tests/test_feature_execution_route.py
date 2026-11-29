@@ -347,3 +347,22 @@ def test_explicit_event_kept_when_only_another_event_covers_all_reads():
         ("pinned", "health", "no_inspected_semantic_source"),
     ]
     assert result["verified_behavior_ids"] == []
+
+
+def test_namespace_conflict_does_not_create_another_runtime_producer():
+    from minecraft_mod_ai.host_rule_provenance import RuleMissingRuntimeProducer
+    with pytest.raises(RuleMissingRuntimeProducer, match="runtime_binding_namespace_conflict"):
+        select_feature_execution_route(
+            [{"behavior_id": "b", "event_binding": "test:event",
+              "runtime_state_reads": ["value"]}],
+            {"value": {"binding": "canonical_state", "state_name": "value"}},
+            {"example.World": {"kind": "CLASS", "owner": "example.World", "access": 1}},
+            _callbacks())
+
+
+def test_callback_selection_diagnostic_never_becomes_a_data_producer():
+    from minecraft_mod_ai.feature_source_work_graph import build_source_work_graph
+    with pytest.raises(ValueError, match="FEATURE_WORK_PRODUCER_OBLIGATION_UNNAMED"):
+        build_source_work_graph([{"behavior_id": "b"}], inspected_hooks=_callbacks(),
+                                producer_obligations=[{"behavior_id": "b",
+                                    "reason": "no_compatible_runtime_occurrence"}])

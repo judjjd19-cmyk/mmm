@@ -580,3 +580,28 @@ def test_noun_navigation_lookahead_respects_max_hops_and_rejects_mutation():
     assert RuntimeSourcePlanner(symbols).plans(
         "game_time", ["example.Server"]
     ) == []
+
+
+def test_noun_receiver_cannot_be_selected_as_completed_observation():
+    from minecraft_mod_ai.host_rule_source_plan import RuntimeSourcePlanner, materialize_runtime_sources
+    root, value = "example.Root", "example.Status"
+    symbols = {
+        root: {"kind": "CLASS", "owner": root, "access": 1},
+        value: {"kind": "CLASS", "owner": value, "access": 1},
+        "receiver": {"kind": "METHOD", "owner": root, "name": "status",
+                     "access": 1, "parameters": [], "return_type": value},
+        "read": {"kind": "METHOD", "owner": value, "name": "getStatus",
+                 "access": 1, "parameters": [], "return_type": "int"},
+        "unrelated": {"kind": "METHOD", "owner": value, "name": "getSize",
+                      "access": 1, "parameters": [], "return_type": "int"},
+    }
+    paths = RuntimeSourcePlanner(symbols).plans("status", [root])
+    assert [p["symbol_refs"] for p in paths] == [["receiver", "read"]]
+    program = RuleProgram(symbols, [{"name": "root", "type": root}],
+                          {"behavior_id": "status-observer"},
+                          owner="example.Bridge", target_path="src/main/java/example/Bridge.java")
+    values, selected = materialize_runtime_sources(None, program, {"status": paths})
+    assert program.kind(values["status"]) == "int"
+    assert selected["status"]["symbol_refs"] == ["receiver", "read"]
+    del symbols["read"]
+    assert RuntimeSourcePlanner(symbols).plans("status", [root]) == []

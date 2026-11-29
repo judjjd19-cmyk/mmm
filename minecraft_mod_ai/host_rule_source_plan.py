@@ -144,9 +144,9 @@ class RuntimeSourcePlanner:
             for owner in sorted(self.ancestors(current)):
                 for _ref, member in self.members.get(owner, ()):
                     output = member["return_type"]
-                    semantic = (words | observation_words(member.get("name"))
-                                | observation_words(output.rsplit(".", 1)[-1]))
-                    if wanted <= semantic:
+                    terminal_words = observation_words(member.get("name")) | observation_words(output.rsplit(".", 1)[-1])
+                    semantic = words | terminal_words
+                    if wanted <= semantic and wanted & terminal_words:
                         return True
                     if (remaining > 1 and output not in PRIMITIVES
                             and output not in visited and output in self.symbols
@@ -175,21 +175,23 @@ class RuntimeSourcePlanner:
             queue = deque([(kind, (), observation_words(kind.rsplit(".", 1)[-1]), {kind})])
             while queue:
                 current, steps, words, visited = queue.popleft()
-                if wanted <= words:
-                    found.append({"input_index": index, "symbol_refs": list(steps),
+                if not steps and wanted <= words:
+                    found.append({"input_index": index, "symbol_refs": [],
                                   "return_type": current})
-                    # An exact producer is complete. Do not turn its unrelated
-                    # descendants (getClass, reflection flags, etc.) into choices.
+                    # The callback input itself can be a complete source.
                     continue
+                # Queued nonempty paths are unfinished getter or noun receiver
+                # navigation. A noun receiver is never a terminal observation,
+                # even if its name happens to contain every requested word.
                 if len(steps) >= MAX_OBSERVER_HOPS:
                     continue
                 for owner in sorted(self.ancestors(current)):
                     for ref, row in self.members.get(owner, ()):
                         output = row["return_type"]
-                        semantic = words | observation_words(row.get("name"))
-                        semantic |= observation_words(output.rsplit(".", 1)[-1])
+                        terminal_words = observation_words(row.get("name")) | observation_words(output.rsplit(".", 1)[-1])
+                        semantic = words | terminal_words
                         next_steps = (*steps, ref)
-                        if wanted <= semantic:
+                        if wanted <= semantic and wanted & terminal_words:
                             found.append({"input_index": index, "symbol_refs": list(next_steps),
                                           "return_type": output})
                         elif output not in PRIMITIVES and output not in visited and output in self.symbols:
