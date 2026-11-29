@@ -481,7 +481,7 @@ class HostTypedMemberCompiler:
         for payload in reversed(payloads) if source_work_fields else payloads:
             for field in ("source_quote", "requirement", "trigger", "effects",
                           "assigned_behavior", "source_obligations", "host_source_atomic_contract",
-                          "source_authoring_work", "source_cross_side_delivery",
+                          "source_cross_side_delivery",
                           "source_storage_contract", "host_presentation_recipients",
                           "host_presentation_recipient", *source_work_fields):
                 if field in payload and field not in semantic:

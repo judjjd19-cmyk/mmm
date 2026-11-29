@@ -739,10 +739,10 @@ def test_unresolved_terminal_never_enters_collection_population():
     class Router:
         def generate_structured_data(self, role, messages, *, data_name, parameters):
             assert list(parameters["properties"]) == ["mode"]
-            return {"mode": "source_required"}
+            return {"mode": "unresolved"}
     rows = [{"atomic_ref": "x", "record_ref": "r", "source_text": "Unknown effect",
              "record": {"source_requirement_id": "r"}}]
-    with pytest.raises(ValueError, match="SOURCE_PRODUCER_ABI_UNRESOLVED"):
+    with pytest.raises(ValueError, match="SOURCE_PRODUCER_ROUTE_UNRESOLVED"):
         plan_source_dependency_graph(Router(), rows, [])
 
 
@@ -1049,12 +1049,7 @@ def test_missing_effect_frontier_opens_checked_authoring_and_preserves_value_edg
             atom = payload["source_atom"]["atomic_ref"]
             props = parameters["properties"]
             if "mode" in props:
-                return {"mode": "source_required"}
-            if "role" in props:
-                assert "author_effect" in props["role"]["enum"]
-                assert payload["initial_modes"] == {
-                    "data": "source_required", "effect": "source_required"}
-                return {"role": "produce_value" if atom == "data" else "author_effect"}
+                return {"mode": "source_required" if atom == "data" else "authored_operation"}
             assert atom == "data"
             assert props["consumer_index"]["enum"] == [-1, 1]
             return {"consumer_index": 1}
@@ -1079,7 +1074,7 @@ def test_missing_work_cannot_force_an_effect_without_callable_evidence():
         def generate_structured_data(self, role, messages, *, data_name, parameters):
             assert list(parameters["properties"]) == ["mode"]
             return {"mode": "source_required"}
-    with pytest.raises(ValueError, match="SOURCE_PRODUCER_ABI_UNRESOLVED"):
+    with pytest.raises(ValueError, match="SOURCE_PRODUCER_ROUTE_UNRESOLVED"):
         plan_source_dependency_graph(Router(), rows, [])
 
 
@@ -1133,11 +1128,8 @@ def test_unresolved_role_waits_for_completed_effect_frontier(order):
             ref = payload["source_atom"]["atomic_ref"]
             props = parameters["properties"]
             if "mode" in props:
-                return {"mode": "source_required"}
-            if "role" in props:
                 calls.append(ref)
-                return {"role": {"data": "unresolved", "extra": "produce_value",
-                                 "effect": "author_effect"}[ref]}
+                return {"mode": "authored_operation" if ref == "effect" else "source_required"}
             assert set(calls) == set(order)
             candidate, = payload["candidate_effect_consumers"]
             assert candidate["atomic_ref"] == "effect"
@@ -1160,11 +1152,9 @@ def test_unresolved_role_cannot_publish_without_semantic_consumer_selection():
             props = parameters["properties"]
             ref = json.loads(messages[-1]["content"])["source_atom"]["atomic_ref"]
             if "mode" in props:
-                return {"mode": "source_required"}
-            if "role" in props:
-                return {"role": "author_effect" if ref == "effect" else "unresolved"}
+                return {"mode": "authored_operation" if ref == "effect" else "source_required"}
             return {"consumer_index": -1}
-    with pytest.raises(ValueError, match="SOURCE_PRODUCER_ABI_UNRESOLVED"):
+    with pytest.raises(ValueError, match="SOURCE_PRODUCER_ROUTE_UNRESOLVED"):
         plan_source_dependency_graph(Router(), rows, [], atom_api_catalogue=evidence)
 
 
@@ -1179,9 +1169,8 @@ def test_existing_native_effect_does_not_force_independent_source_to_storage():
             props = parameters["properties"]
             ref = json.loads(messages[-1]["content"])["source_atom"]["atomic_ref"]
             if "mode" in props:
-                return {"mode": "native_operation" if ref == "first" else "source_required"}
-            assert ref == "second" and "role" in props
-            return {"role": "author_effect"}
+                return {"mode": "native_operation" if ref == "first" else "authored_operation"}
+            raise AssertionError(data_name)
     assert plan_source_dependency_graph(Router(), rows, [], atom_api_catalogue=evidence) == {
         "first": {"mode": "native_operation"}, "second": {"mode": "authored_operation"}}
 
@@ -1204,18 +1193,17 @@ def test_missing_source_authoring_is_not_forced_to_be_a_collection():
             calls.append((ref, list(props)))
             if "mode" in props:
                 assert "authored_operation" in props["mode"]["enum"]
-                return {"mode": "source_required"}
-            assert "role" in props
-            return {"role": "author_effect" if ref == "a" else "unresolved"}
+                assert "native_operation" not in props["mode"]["enum"]
+                return {"mode": "authored_operation"}
+            raise AssertionError(data_name)
     graph = plan_source_dependency_graph(Router(), rows, [], symbols=symbols)
     assert graph["a"] == {"mode": "authored_operation"}
     assert graph["b"]["mode"] == "authored_operation"
-    assert graph["b"]["authoring_work"]["runtime_verified"] is False
     assert "consumer_atomic_ref" not in graph["b"]
     assert not any("consumer_index" in fields for _, fields in calls)
 
 
-def test_rejected_output_edge_reenters_checked_authoring_without_storage():
+def test_rejected_output_edge_never_changes_the_declared_role():
     from minecraft_mod_ai.source_producer_abi import plan_source_dependency_graph
     rows = [{"atomic_ref": ref, "record_ref": "r", "source_text": ref,
              "record": {"source_requirement_id": "r"}} for ref in ("read", "write")]
@@ -1226,18 +1214,14 @@ def test_rejected_output_edge_reenters_checked_authoring_without_storage():
             ref = json.loads(messages[-1]["content"])["source_atom"]["atomic_ref"]
             if "mode" in props:
                 return {"mode": "source_required" if ref == "read" else "authored_operation"}
-            if "role" in props:
-                return {"role": "produce_value"}
             return {"consumer_index": -1}
-    graph = plan_source_dependency_graph(Router(), rows, [], symbols=symbols)
-    assert graph["read"]["authoring_work"]["rejected_consumer_refs"] == ["write"]
-    assert "consumer_atomic_ref" not in graph["read"]
-    assert graph["read"]["mode"] == "authored_operation"
+    with pytest.raises(ValueError, match="SOURCE_PRODUCER_ROUTE_UNRESOLVED"):
+        plan_source_dependency_graph(Router(), rows, [], symbols=symbols)
 
 
 @pytest.mark.parametrize("shape", ["list", "set", "map", "map_list", "map_set"])
 @pytest.mark.parametrize("reject_edge", [False, True])
-def test_rejected_storage_classification_opens_checked_work_not_fake_producer(shape, reject_edge):
+def test_rejected_storage_classification_cannot_create_an_unrelated_effect(shape, reject_edge):
     from minecraft_mod_ai.source_producer_abi import plan_source_dependency_graph, source_dependency_order
     atoms = [{"atomic_ref": ref, "record_ref": ref, "source_text": ref,
               "record": {"source_requirement_id": "r"}} for ref in ("first", "second")]
@@ -1251,14 +1235,8 @@ def test_rejected_storage_classification_opens_checked_work_not_fake_producer(sh
                 return {"mode": "authored_operation" if reject_edge and ref == "second" else shape}
             assert "consumer_index" in props
             return {"consumer_index": -1}
-    graph = plan_source_dependency_graph(Router(), atoms, [], symbols=symbols)
-    assert graph["first"]["mode"] == "authored_operation"
-    work = graph["first"]["authoring_work"]
-    assert work["rejected_mode"] == shape
-    assert work["runtime_verified"] is False
-    assert work["required_source_text"] == "first"
-    assert "consumer_atomic_ref" not in graph["first"]
-    assert len(source_dependency_order(atoms, graph)) == 2
+    with pytest.raises(ValueError, match="SOURCE_PRODUCER_ROUTE_UNRESOLVED"):
+        plan_source_dependency_graph(Router(), atoms, [], symbols=symbols)
 
 
 @pytest.mark.parametrize("case", ["unresolved_shape", "zero_entries", "approved_recovery"])
@@ -1445,3 +1423,24 @@ def test_storage_control_flow_does_not_accept_dead_or_deferred_writes(body):
     plan = compile_storage(ATOM, "list", storage_types([]), [2])
     with pytest.raises(ValueError, match="SOURCE_STORAGE_"):
         verify_storage_write(body.replace("FIELD", plan["field"]), plan, "Owner")
+
+
+def test_effect_route_does_not_enter_storage_catalogue_or_type_budget(monkeypatch):
+    from minecraft_mod_ai import source_producer_abi as abi
+    import minecraft_mod_ai.runtime_registry_projection as projection
+    units = source_platform_units([{"record_ref": "assets[0]",
+        "record": {"purpose": "Perform an effect", "source_requirement_id": "r"}}],
+        side="COMMON")
+    owners = build_source_producer_units(units)
+    atom = owners[0]["host_source_producer"]["atoms"][0]
+    fields = [{"type": "example.Type" + str(i)} for i in range(300)]
+    monkeypatch.setattr(projection, "_fields", lambda _: fields)
+    def forbidden(*args, **kwargs):
+        raise AssertionError("Effect must not use storage operand planning")
+    monkeypatch.setattr(abi, "producer_operation_catalog", forbidden)
+    graph = {atom["atomic_ref"]: {"mode": "authored_operation"}}
+    declarations = abi.plan_source_producers(None, owners, [], ordered_atoms=[atom],
+                                            dependency_graph=graph)
+    parts = declarations[owners[0]["name"]]
+    assert not parts["fields"]
+    assert [m["name"] for m in parts["methods"]] == [atom["method"]]

@@ -522,24 +522,12 @@ def plan_source_dependency_graph(router, atoms, prerequisites, *, symbols=None, 
     fields = _fields(prerequisites)
     planned = {}
     catalogues = {}
-    role_votes = {}
     # An inspected inventory is authority to AUTHOR a new implementation,
     # not evidence that a shortlist already contains that implementation.
     # A missing/rejected edge must never turn a consumer into a collection.
     can_author = any(isinstance(row, Mapping) and row.get("kind") == "CLASS"
                      and row.get("provenance") != "construction_plan"
                      for row in (symbols or {}).values())
-
-    def author_work(atom, reason, candidates=(), *, rejected_mode="source_required"):
-        ref = atom["atomic_ref"]
-        return {"mode": "authored_operation", "authoring_work": {
-            "atomic_ref": ref,
-            "reason": reason,
-            "rejected_mode": rejected_mode,
-            "rejected_consumer_refs": [row["atomic_ref"] for row in candidates],
-            "required_source_text": atom["source_text"],
-            "runtime_verified": False,
-        }}
 
     def catalogue_for(atom):
         ref = atom["atomic_ref"]
@@ -560,11 +548,12 @@ def plan_source_dependency_graph(router, atoms, prerequisites, *, symbols=None, 
             ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()[:20]
         row = router.generate_structured_data("coder", [
             {"role": "system", "content": (
-                "Plan an executable source obligation. A collection supplies "
-                "data to another real effect; a native operation performs "
-                "that effect with inspected or materialized APIs. Select "
-                "source_required when neither implements the original duty. "
-                "Use only exact offered IDs; do not invent missing producers.")},
+                "Choose the actual work once. An authored operation implements "
+                "an effect using inspected APIs and declared helpers. A typed "
+                "output must supply data to another real obligation. "
+                "source_required means an output whose representation is not "
+                "yet known, not an effect or an unresolved refusal. "
+                "Select unresolved when no route fits. Use only offered IDs.")},
             {"role": "user", "content": json.dumps(payload, ensure_ascii=False,
                                                  separators=(",", ":"))},
         ], data_name="source_dependency_" + action + "_" + digest, parameters=schema)
@@ -605,17 +594,19 @@ def plan_source_dependency_graph(router, atoms, prerequisites, *, symbols=None, 
         catalogue = catalogue_for(atom)
         callable_evidence = any(row.get("kind") in {"METHOD", "CONSTRUCTOR"}
                                 for row in catalogue["inspected_native_operations"])
-        # A complete inspected inventory makes an empty callable shortlist
-        # a missing implementation, not a preexisting native effect. Retain
-        # the legacy catalogue-free contract for isolated callers.
-        modes = ["native_operation", "source_required"] if (
-            callable_evidence or not can_author) else ["source_required"]
-        if can_author or callable_evidence:
-            # New implementation work is a first-class route, even when this
-            # is the only atom or another atom already has a native effect.
+        # Every live-host effect uses the same checked body/declaration
+        # compiler. API evidence guides that work, not a different effect ABI.
+        modes = ["unresolved"]
+        if can_author:
             modes.append("authored_operation")
+        elif callable_evidence:
+            modes.extend(("native_operation", "authored_operation"))
+        else:
+            # Catalogue-free isolated callers retain their explicit native
+            # selection; it is still not an implementation receipt.
+            modes.append("native_operation")
         if candidates:
-            modes.extend((*_STORAGE, *_NESTED))
+            modes.extend(("source_required", *_STORAGE, *_NESTED))
             if can_author:
                 modes.append("scalar")
         context = _compact_registered_context({
@@ -624,72 +615,10 @@ def plan_source_dependency_graph(router, atoms, prerequisites, *, symbols=None, 
             **catalogue,
         })
         mode = ask(atom, "mode", {"mode": {"type": "string", "enum": modes}}, context)["mode"]
-        # An unresolved type-first decision can enter operand-first production
-        # only if the next pass binds an actual native consumer. Keep the
-        # unresolved route explicit; it is not itself a producer receipt.
+        if mode == "unresolved":
+            raise SourceDependencyFailure("SOURCE_PRODUCER_ROUTE_UNRESOLVED",
+                atomic_ref=atom["atomic_ref"], detail="No executable source role selected")
         planned[atom["atomic_ref"]] = {"mode": mode}
-    initial_modes = {ref: route["mode"] for ref, route in planned.items()}
-    # A source_required classification means the existing ABI is missing.
-    # It does not prove that the duty is a collection producer. When a whole
-    # requirement has no effect endpoint, open a different work frontier:
-    # distinguish an effect that needs NEW checked Java from a missing value
-    # that needs operand-first production. Do not force either classification.
-    # The authored operation still goes through the ordinary member author,
-    # required-reader checks, source verification and project compiler.
-    for pos, atom in enumerate(atoms):
-        ref = atom["atomic_ref"]
-        if planned[ref]["mode"] != "source_required":
-            continue
-        peers = same_owner_candidates(pos)
-        # A standalone work item can also require new Java. It is not
-        # necessarily a missing collection merely because it lacks peers.
-        group = [ref, *(row["atomic_ref"] for row in peers)]
-        catalogue = catalogue_for(atom)
-        callable_members = [row for row in catalogue["inspected_native_operations"]
-                            if row.get("kind") in {"METHOD", "CONSTRUCTOR"}]
-        # An existing effect does not mean every other obligation is a
-        # collection. A separate inspected operation may require its own
-        # authored effect. Without callable evidence the existing consumer
-        # route is still available and cannot invent a new endpoint.
-        if (not can_author and any(initial_modes[key] in _EFFECT_MODES for key in group)
-                and not callable_members):
-            continue
-        # A materialized value alone is not a callable effect. Offer a new
-        # effect route only with real callable evidence; an actual producer
-        # may still require a typed sibling output.
-        roles = ["unresolved"]
-        if peers:
-            roles.append("produce_value")
-        if callable_members or can_author:
-            roles.append("author_effect")
-        if len(roles) == 1 or (not can_author and not callable_members and not fields):
-            continue
-        role = ask(atom, "missing_work_role", {"role": {
-            "type": "string", "enum": roles,
-        }}, _compact_registered_context({
-            "same_requirement_obligations": peers,
-            "initial_modes": {key: initial_modes[key] for key in group},
-            "available_types": list(enumerate(storage_types(fields))),
-            **catalogue,
-            "work_contract": {
-                "produce_value": "Materialize a typed owned output for another effect.",
-                "author_effect": "Author a NEW checked Java operation, including new owner-local declarations and reads from real upstream producers. A preexisting callable is not required. This is work to implement, not a success receipt.",
-                "unresolved": "Neither executable work route can implement the original obligation.",
-            },
-        }))["role"]
-        # Stage all role decisions before rejecting any unresolved atom.
-        # A peer may introduce the missing checked effect later in this pass.
-        # An unresolved vote is NOT a producer receipt: it can advance only
-        # through explicit selection of a real consumer and the subsequent
-        # independently checked operand-first production.
-        role_votes[ref] = role
-        if role == "author_effect":
-            planned[ref] = {"mode": "authored_operation"}
-        elif role == "unresolved" and can_author:
-            # The explicit refusal to identify a producer is not an outgoing
-            # data edge. Give the original obligation to the checked source
-            # author without allocating a detached storage object.
-            planned[ref] = author_work(atom, "missing_source_implementation")
     # An output may feed another checked producer, not only the final
     # effect. Every admitted edge is same-requirement and cannot introduce
     # a cycle. The final DAG still has to reach an actual effect.
@@ -711,19 +640,10 @@ def plan_source_dependency_graph(router, atoms, prerequisites, *, symbols=None, 
                           or (can_author and planned[row["atomic_ref"]]["mode"] in _MODES
                               and not would_cycle(atom["atomic_ref"], row["atomic_ref"]))) ]
         if not candidates:
-            if can_author:
-                # A rejected storage shape is not evidence of a required
-                # producer. Preserve the original obligation and let the
-                # checked source author implement it; never allocate an
-                # unconsumed collection solely because the model chose one.
-                planned[atom["atomic_ref"]] = author_work(
-                    atom, "no_owned_consumer", rejected_mode=route["mode"])
-                continue
-            raise SourceDependencyFailure("SOURCE_PRODUCER_ABI_UNRESOLVED",
-                atomic_ref=atom["atomic_ref"], detail="No independently planned effect accepts the output")
-        # Re-evaluate the missing ABI against the completed role frontier,
-        # not the initial isolated vote. The model may still reject every
-        # consumer. A selected edge does not certify any value or effect.
+            raise SourceDependencyFailure("SOURCE_PRODUCER_ROUTE_UNRESOLVED",
+                atomic_ref=atom["atomic_ref"], detail="No independently planned consumer accepts the output")
+        # Bind the already selected output role to an actual consumer.
+        # Rejecting an edge is not authority to change the output into an effect.
         consumers = [
             {**row, "mode": planned[row["atomic_ref"]]["mode"],
              "inspected_native_operations": catalogue_for(
@@ -733,7 +653,6 @@ def plan_source_dependency_graph(router, atoms, prerequisites, *, symbols=None, 
         chosen = ask(atom, "consumer", {"consumer_index": {
             "type": "integer", "enum": [-1, *[row["index"] for row in candidates]]}}, {
             "collection_kind": route["mode"], "candidate_effect_consumers": consumers,
-            "previous_work_role": role_votes.get(atom["atomic_ref"]),
             "consumer_contract": (
                 "Select only an operation that actually consumes this original obligation's "
                 "owned output. Another typed producer may transform it into its own output "
@@ -742,12 +661,7 @@ def plan_source_dependency_graph(router, atoms, prerequisites, *, symbols=None, 
             ),
         })["consumer_index"]
         if chosen == -1:
-            if can_author:
-                planned[atom["atomic_ref"]] = author_work(
-                    atom, "no_semantic_output_edge", candidates,
-                    rejected_mode=route["mode"])
-                continue
-            raise SourceDependencyFailure("SOURCE_PRODUCER_ABI_UNRESOLVED",
+            raise SourceDependencyFailure("SOURCE_PRODUCER_ROUTE_UNRESOLVED",
                 atomic_ref=atom["atomic_ref"],
                 detail="Rejected output edges: " + ", ".join(row["atomic_ref"] for row in candidates))
         route["consumer_atomic_ref"] = atoms[chosen]["atomic_ref"]
@@ -828,8 +742,6 @@ def plan_source_producer(router, unit, prerequisites, *, symbols=None, recovery=
         raise ValueError("SOURCE_PRODUCER_OWNER_METADATA_REQUIRED")
     fields = _fields(prerequisites)
     types = storage_types(fields)
-    if len(types) > 256:
-        raise ValueError("SOURCE_STORAGE_TYPE_CATALOGUE_REQUIRES_DECOMPOSITION")
     plans = []
     methods = {}
     can_author = any(isinstance(row, Mapping) and row.get("kind") == "CLASS"
@@ -926,13 +838,17 @@ def plan_source_producer(router, unit, prerequisites, *, symbols=None, recovery=
         return _validate_native_arguments(result, schema)
 
     for atom in producer["atoms"]:
-        catalogue = producer_operation_catalog(atom, fields, symbols,
-                                               atom_api_catalogue=atom_api_catalogue)
         route = dependency_graph.get(atom["atomic_ref"]) if dependency_graph is not None else None
         if dependency_graph is not None and (not isinstance(route, Mapping)
                 or route.get("mode") not in _MODES):
             raise SourceDependencyFailure("SOURCE_PRODUCER_ABI_UNRESOLVED",
                                           atomic_ref=atom["atomic_ref"])
+        if route is not None and route["mode"] in _EFFECT_MODES:
+            # Effects have no storage output to plan. Do not scan or limit
+            # unrelated registered operands before authoring their real body.
+            continue
+        catalogue = producer_operation_catalog(atom, fields, symbols,
+                                               atom_api_catalogue=atom_api_catalogue)
         mode = route["mode"] if route is not None else choose(atom, "mode", {"mode": {"type": "string",
                       "enum": [mode for mode in _MODES if mode not in {"authored_operation", "scalar"}]}}, {
                           "storage_shapes": {**{k: v[0] for k, v in _STORAGE.items()},
@@ -1003,6 +919,8 @@ def plan_source_producer(router, unit, prerequisites, *, symbols=None, recovery=
             count = 1
         else:
             selected_types = types
+            if len(selected_types) > 256:
+                raise ValueError("SOURCE_STORAGE_TYPE_CATALOGUE_REQUIRES_DECOMPOSITION")
             count = _STORAGE["map" if mode in _NESTED else mode][2]
         selected = []
         for index in range(count):

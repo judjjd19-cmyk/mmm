@@ -36,7 +36,7 @@ from .direct_feature_source import (
 )
 from .java_authoring_prompt import java_data_messages, java_body_messages
 from .source_platform_data_compiler import (
-    source_data_candidate, select_source_producer,
+    source_data_candidate,
     materialize_source_data, source_data_support_members,
 )
 
@@ -1263,13 +1263,6 @@ def compose_first_pass_java(
             symbols=(construction_context or {}).get("symbols") or {},
             recovery=(construction_context or {}).get("source_generation_recovery"),
             atom_api_catalogue=atom_api_catalogue)
-        # Preserve route decisions as executable work, not as proof. A
-        # rejected outgoing edge becomes a source-author task and must pass
-        # the same independent declaration, effect and compiler checks.
-        for atom in atom_catalogue:
-            work = dependency_graph[atom["atomic_ref"]].get("authoring_work")
-            if work is not None:
-                atom["authoring_work"] = work
         atom_catalogue = source_dependency_order(atom_catalogue, dependency_graph)
         positions = {atom["atomic_ref"]: i for i, atom in enumerate(atom_catalogue)}
         for support in source_support_units:
@@ -1293,14 +1286,8 @@ def compose_first_pass_java(
         for unit in units:
             if not source_data_candidate(unit):
                 continue
-            producer = select_source_producer(
-                router, unit, original_requirement=task["requirement"],
-                verified_prerequisites=(construction_context or {}).get(
-                    "host_verified_prerequisite_api") or (),
-            )
-            if producer == "immutable_data":
-                source_data_plans[unit["name"]] = materialize_source_data(
-                    router, unit, original_requirement=task["requirement"])
+            source_data_plans[unit["name"]] = materialize_source_data(
+                router, unit, original_requirement=task["requirement"])
     if source_work_graph is not None:
         state = (construction_context or {}).get("incremental_state")
         if not isinstance(state, dict):
@@ -1905,7 +1892,6 @@ def compose_first_pass_java(
                     ("record_ref", "atomic_ref", "source_text", "responsibility")
                 },
                 "source_platform_producer_owner": owner,
-                "source_authoring_work": producer_atom.get("authoring_work"),
                 "host_presentation_recipients": [
                     unit for unit in recipient_units
                     if unit["host_presentation_recipient"]["presentation_ref"] == producer_atom["record_ref"]
