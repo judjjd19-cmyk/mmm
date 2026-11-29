@@ -368,6 +368,7 @@ def test_new_consumer_reuses_exact_saved_runtime_observation():
 
 def test_saved_canonical_binding_reclassifies_runtime_refs_without_inference():
     from dataclasses import replace
+    from copy import deepcopy
     original = plan(reads=["Credits"], writes=["Credits"])
     first = reconcile_behavior_state(BindingRouter(), original)
     scope = deepcopy(first.request_scope)
