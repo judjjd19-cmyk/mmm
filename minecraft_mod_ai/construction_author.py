@@ -116,14 +116,15 @@ def author_task_operations(router, task, context):
     by_id, referenced, pending, roots = _graph_refs(nodes)
     if len(by_id) != len(nodes):
         raise ValueError('CONSTRUCTION_CHECKPOINT_NODES_INVALID')
+    completion_validator = context.get("completion_validator")
     if stage == 'validated':
         JavaOperations(task, nodes, symbols)
         # Legacy validated graph checkpoints are not proof of the requested
         # gameplay effect. Prevent old return-only bodies bypassing this gate.
-        if task.behavior_id and not _has_observable_effect(nodes, task.owner_symbol):
+        if callable(completion_validator):
+            completion_validator(tuple(nodes))
+        elif task.behavior_id and not _has_observable_effect(nodes, task.owner_symbol):
             raise ValueError('CONSTRUCTION_BEHAVIOR_EFFECT_MISSING: ' + task.task_id)
-        if callable(context.get("completion_validator")):
-            context["completion_validator"](tuple(nodes))
         return tuple(nodes)
     from .construction_feedback import (
         graph_digest, replace_node, rejection, admission, value_revision_target,
@@ -447,9 +448,9 @@ def author_task_operations(router, task, context):
         # A gameplay behavior must not certify a syntactically valid no-op.
         # Actual runtime verification remains separate, but a body containing
         # only return/literal/block cannot fulfill an observable effect.
-        observed_effect_node = _has_observable_effect(nodes, task.owner_symbol)
         can_complete = bool(nodes) and not pending and not repair_id and observation.get('status') != 'rejected' \
-                       and (not task.behavior_id or observed_effect_node)
+                       and (callable(completion_validator) or not task.behavior_id
+                            or _has_observable_effect(nodes, task.owner_symbol))
         schema = operation_next_schema(state, nodes=working_nodes, declaration=declaration,
             can_complete=can_complete, operation_scope=operation_scope,
             context_branches=operation_context_branches(state, nodes=nodes,
@@ -530,8 +531,8 @@ def author_task_operations(router, task, context):
         if action == 'complete':
             try:
                 validator.validate(nodes, partial=False)
-                if callable(context.get("completion_validator")):
-                    context["completion_validator"](tuple(nodes))
+                if callable(completion_validator):
+                    completion_validator(tuple(nodes))
             except ValueError as error:
                 reject_candidate(error, phase='complete')
                 continue

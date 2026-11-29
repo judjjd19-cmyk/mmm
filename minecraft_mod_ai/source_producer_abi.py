@@ -771,7 +771,9 @@ def plan_source_producer(router, unit, prerequisites, *, symbols=None, recovery=
         return [output_summary(plan, owner) for owner, plan in
                 [*prior_outputs, *((unit["name"], plan) for plan in plans)]
                 if plan["atomic_ref"] in by_ref and by_ref[plan["atomic_ref"]] < current
-                and same_requirement(atom, atom_by_ref[plan["atomic_ref"]])]
+                and same_requirement(atom, atom_by_ref[plan["atomic_ref"]])
+                and (dependency_graph is None
+                     or plan.get("consumer_atomic_ref") == atom["atomic_ref"])]
 
     def later_obligations(atom):
         current = by_ref[atom["atomic_ref"]]
@@ -981,6 +983,12 @@ def plan_source_producer(router, unit, prerequisites, *, symbols=None, recovery=
                         "type": "string", "enum": ["registered_values", "native_operation", "source_required"],
                     }}, {"storage": plan, "registered_operands": candidates})["population"]
                     if population == "source_required":
+                        if can_author_population:
+                            # This ABI is fixed and the registered backend was
+                            # explicitly rejected. Author the checked producer
+                            # now; do not reselect the same shape and operands.
+                            raise SourceDependencyFailure("SOURCE_STORAGE_POPULATION_UNRESOLVED",
+                                                          atomic_ref=atom["atomic_ref"])
                         recovered = recover_materialized_source(atom, fields, choose, prior_plan=plan,
                                                                 recovery=recovery_for(atom))
                         if recovered is None:
@@ -1018,6 +1026,9 @@ def plan_source_producer(router, unit, prerequisites, *, symbols=None, recovery=
                             plan = plan_mixed_population(atom, plan, candidates, choose,
                                                          recovery=recovery_for(atom))
                         elif mode == "source_required":
+                            if can_author_population:
+                                raise SourceDependencyFailure("SOURCE_STORAGE_POPULATION_UNRESOLVED",
+                                                              atomic_ref=atom["atomic_ref"])
                             recovered = recover_materialized_source(atom, fields, choose, prior_plan=plan,
                                                                 recovery=recovery_for(atom))
                             if recovered is None:
