@@ -820,3 +820,24 @@ def test_blocked_first_producer_does_not_discard_independent_success(monkeypatch
     assert graph["jobs"][1]["status"] == "expression_authored_unverified"
     assert graph["jobs"][1]["runtime_verified"] is False
     assert len(caught.value.graph["blocked_producer_work"]) == 1
+
+
+def test_selected_callback_satisfies_provisional_read_without_duplicate_producer(monkeypatch):
+    from minecraft_mod_ai import host_source_callback_values, first_pass_java_declarations, source_runtime_values
+    behavior = _behavior("one", "observed_value")
+    event = _event("one")
+    graph = build_source_work_graph([behavior], inspected_hooks=[event],
+        producer_obligations=[{"behavior_id": "one", "name": "observed_value",
+                               "reason": "no_inspected_semantic_source"}])
+    monkeypatch.setattr(first_pass_java_declarations, "callback_parameter_metadata", lambda _: [])
+    monkeypatch.setattr(host_source_callback_values, "partition_callback_runtime_reads",
+                        lambda *_: (["observed_value"], []))
+    monkeypatch.setattr(source_runtime_values, "plan_runtime_value",
+                        lambda *a, **k: pytest.fail("selected callback already supplies the value"))
+    amended, result = preflight_source_runtime_producers(
+        object(), behaviors=[behavior], selected_events={"one": event},
+        symbols={}, runtime_bindings={}, source_records=[], verified_state_access=(),
+        inspected_planner=object(), source_work_graph=graph, incremental_state={})
+    assert result["graph"]["jobs"] == []
+    assert result["available_reads"] == {"one": ["observed_value"]}
+    assert next(row for row in amended["tasks"] if row["kind"] == "runtime_producer")["status"] == "inspected_input_bound"

@@ -234,6 +234,10 @@ def preflight_source_runtime_producers(
             inspected_planner, event, behavior, params, runtime_bindings,
         )
         resolved[behavior_id] = list(available)
+        if available:
+            from .feature_source_work_graph import bind_available_callback_inputs
+            amended = bind_available_callback_inputs(
+                amended, behavior_id, available, event_id=event["event_id"])
         if not missing:
             continue
         amended = require_selected_callback_runtime_producers(
@@ -340,7 +344,10 @@ def preflight_source_runtime_producers(
         raise ValueError("SOURCE_PREFLIGHT_CHECKPOINT_IDENTITY_REQUIRED")
     prior_plans = prior.get("plans") or {}
     if not isinstance(prior_plans, Mapping):
-        raise ValueError("SOURCE_PREFLIGHT_CHECKPOINT_PLANS_INVALID")
+        prior_plans = {}
+    saved_jobs = {row["producer_task_id"]: row
+                  for row in (prior.get("graph") or {}).get("jobs", ())
+                  if isinstance(row, Mapping) and isinstance(row.get("producer_task_id"), str)}
     # Derived dependencies have their own durable receipt. An interrupted
     # later producer must not force re-inspection of an already selected clock.
     prior_clock_plans = prior.get("derived_clock_plans") or {}
@@ -370,9 +377,13 @@ def preflight_source_runtime_producers(
             )
             # Only a complete, host-verifiable source DAG receipt is safe to
             # reuse; bare model claims and old Java expressions are reauthored.
+            saved_job = saved_jobs.get(job["producer_task_id"], {})
             if (not isinstance(saved_plan, Mapping)
-                    or not isinstance(saved_plan.get("source_work_receipt"),
-                                      Mapping)):
+                    or not isinstance(saved_plan.get("source_work_receipt"), Mapping)
+                    or saved_job.get("status") != "expression_authored_unverified"
+                    or saved_job.get("plan_sha256") != _digest(saved_plan)
+                    or saved_job.get("java_type") != saved_plan.get("java_type")
+                    or saved_job.get("expression_sha256") != _digest(saved_plan.get("expression"))):
                 saved_plan = None
             plan = plan_runtime_value(
                 router, behavior=behavior, source_name=name,
