@@ -180,6 +180,32 @@ def plan_sync_callback(router, atom, candidates, *, state_contracts=(), symbols=
                                     if name not in bound_reads]}
 
 
+def exact_sync_source_output(name, source_readers, source_atoms, *, consumer_ref):
+    """Resolve a named synchronization value through its exact approved edge."""
+    from .host_rule_provenance import _canonical_words
+    from .generation_source_recovery import SourceDependencyFailure
+
+    by_ref = {row["atomic_ref"]: row for row in source_atoms}
+    matches = []
+    for reader in source_readers:
+        if reader.get("consumer_atomic_ref") != consumer_ref:
+            continue
+        record = by_ref.get(reader["atomic_ref"], {}).get("record", {})
+        identifiers = [record.get("identifier"), record.get("name")]
+        if any(isinstance(value, str) and _canonical_words(value) == _canonical_words(name)
+               for value in identifiers):
+            matches.append(reader)
+    if len(matches) > 1:
+        raise SourceDependencyFailure("SOURCE_SYNC_VALUE_PRODUCER_AMBIGUOUS",
+                                      atomic_ref=consumer_ref, detail=name)
+    if not matches:
+        return None
+    row = matches[0]
+    return {"kind": "source_output", "java_type": row["java_type"],
+            "expression": row["owner"] + "." + row["name"] + "()",
+            "atomic_ref": row["atomic_ref"]}
+
+
 def materialize_sync_values(router, plan, *, source_readers=(), source_atoms=(),
                             symbols=None, source_records=(), prerequisite_api=(),
                             original_requirement="", runtime_bindings=None):
@@ -187,7 +213,6 @@ def materialize_sync_values(router, plan, *, source_readers=(), source_atoms=(),
     from .first_pass_java_declarations import callback_parameter_metadata
     from .source_runtime_values import plan_runtime_value
     from .host_rule_source_plan import RuntimeSourcePlanner
-    from .host_rule_provenance import _canonical_words
     from .generation_source_recovery import SourceDependencyFailure
     from .runtime_source_graph import RuntimeSourceWorkRequired
 
@@ -199,29 +224,16 @@ def materialize_sync_values(router, plan, *, source_readers=(), source_atoms=(),
             original_requirement=original_requirement, runtime_bindings=runtime_bindings)
     values = {name: {**row, "kind": "canonical_state"}
               for name, row in plan["bound_state_reads"].items()}
-    by_ref = {row["atomic_ref"]: row for row in source_atoms}
     params = callback_parameter_metadata(plan.get("callback_event", plan["event"]))
     planner = None
     for name in plan["unbound_state_names"]:
         # Only an exact identifier on the original source record can bind a
         # prepared storage output without running a semantic source planner.
-        exact = []
-        for reader in source_readers:
-            source_atom = by_ref.get(reader["atomic_ref"], {})
-            record = source_atom.get("record", {})
-            identifiers = [record.get("identifier"), record.get("name")]
-            if any(isinstance(value, str) and _canonical_words(value) == _canonical_words(name)
-                   for value in identifiers):
-                exact.append(reader)
-        if len(exact) == 1:
-            row = exact[0]
-            values[name] = {"kind": "source_output", "java_type": row["java_type"],
-                            "expression": row["owner"] + "." + row["name"] + "()",
-                            "atomic_ref": row["atomic_ref"]}
+        exact = exact_sync_source_output(name, source_readers, source_atoms,
+                                         consumer_ref=atom["atomic_ref"])
+        if exact is not None:
+            values[name] = exact
             continue
-        if len(exact) > 1:
-            raise SourceDependencyFailure("SOURCE_SYNC_VALUE_PRODUCER_AMBIGUOUS",
-                                          atomic_ref=atom["atomic_ref"], detail=name)
         if planner is None:
             planner = RuntimeSourcePlanner(symbols or {})
         behavior = {"behavior_id": atom["atomic_ref"], "requirement_id": atom["record"].get("source_requirement_id"),
@@ -347,7 +359,7 @@ def validate_sync_callback_body(body, frame):
 
 
 def verify_sync_binding(raw, nested, producer, atom, *, state_contracts=(), expected_plan=None,
-                        required_readers=(), state_section=None, ui_delivery=None):
+                        required_readers=(), source_atoms=(), state_section=None, ui_delivery=None):
     """Re-prove the lifecycle connection and actual callback from Java source."""
     from .java_region_parser import _name, _text, _modifiers
     if ui_delivery is not None and ui_delivery.get("runtime_provider"):
@@ -435,6 +447,13 @@ def verify_sync_binding(raw, nested, producer, atom, *, state_contracts=(), expe
                 if value["kind"] == "canonical_state" and value != {
                         **expected_plan["bound_state_reads"][name], "kind": "canonical_state"}:
                     raise ValueError("SOURCE_SYNC_STATE_EXPRESSION_DRIFT")
+                if value["kind"] == "source_output":
+                    exact = exact_sync_source_output(name, required_readers, source_atoms,
+                                                    consumer_ref=atom["atomic_ref"])
+                    if exact is None or value != exact:
+                        raise ValueError("SOURCE_SYNC_VALUE_PRODUCER_DRIFT: " + name)
+                elif value["kind"] not in {"canonical_state", "runtime_producer"}:
+                    raise ValueError("SOURCE_SYNC_VALUE_KIND_INVALID: " + name)
                 if value["kind"] == "runtime_producer":
                     producer = value["producer"]
                     if producer.get("expression") != value["expression"] or producer.get("source_name") != name:

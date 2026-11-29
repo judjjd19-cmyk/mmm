@@ -268,8 +268,8 @@ def repair_compiler_member(router, source: str, diagnostic: str, *,
         from .source_owned_producers import source_owner_member_api, source_owner_auxiliary_sources
         frame["host_completed_owner_auxiliaries"] = source_owner_auxiliary_sources(raw, node.parent.parent)
         members = source_owner_member_api(raw, node.parent.parent)
-        required = []
-        atoms_by_ref = {unit["source_platform_atomic"]["atomic_ref"]: unit for unit in units}
+        from .source_consumer_inputs import required_storage_readers
+        required = required_storage_readers(units, source_storage_plans, atom["atomic_ref"])
         for entry in (source_storage_plans or {}).values():
             plan = entry["plan"]
             if plan["method"] == member_name:
@@ -278,21 +278,7 @@ def repair_compiler_member(router, source: str, diagnostic: str, *,
                                 "name": plan["field"],
                                 "signature": ("private static " + ("" if plan["kind"] == "scalar" else "final ")
                                               + plan["java_type"] + " " + plan["field"])})
-            if plan.get("consumer_atomic_ref") == atom["atomic_ref"]:
-                producer = atoms_by_ref.get(plan["atomic_ref"])
-                if producer is None:
-                    raise ValueError("SOURCE_STORAGE_REPAIR_RECORD_MISSING")
-                producer_atom = producer["source_platform_atomic"]
-                reader = {"owner": entry["owner"], "kind": "method",
-                          "name": plan["reader"], "field": plan["field"],
-                          "atomic_ref": plan["atomic_ref"],
-                          "source_definition": producer_atom["responsibility"],
-                          "requirement_id": producer["source_platform_record"].get("source_requirement_id"),
-                          "java_type": plan["java_type"],
-                          "consumer_atomic_ref": atom["atomic_ref"],
-                          "signature": "public static " + plan["java_type"] + " " + plan["reader"] + "()"}
-                members.append(reader)
-                required.append(reader)
+        members.extend(required)
         frame["host_source_readers"] = required
         frame["host_required_source_readers"] = required
         scoped = [{"role": "user", "content": json.dumps({
@@ -369,29 +355,15 @@ def repair_compiler_member(router, source: str, diagnostic: str, *,
             if len(sync_atoms) != 1:
                 raise ValueError("SOURCE_SYNC_CALLBACK_REPAIR_AMBIGUOUS")
             ref = sync_atoms[0]["atomic_ref"]
-            required = []
-            atoms_by_ref = {u["source_platform_atomic"]["atomic_ref"]: u for u in units}
-            for entry in (source_storage_plans or {}).values():
-                plan = entry["plan"]
-                if plan.get("consumer_atomic_ref") != ref:
-                    continue
-                original_unit = atoms_by_ref.get(plan["atomic_ref"])
-                if original_unit is None:
-                    raise ValueError("SOURCE_STORAGE_REPAIR_RECORD_MISSING")
-                reader = {"owner": entry["owner"], "kind": "method",
-                          "name": plan["reader"], "field": plan["field"],
-                          "atomic_ref": plan["atomic_ref"],
-                          "java_type": plan["java_type"],
-                          "source_definition": original_unit["source_platform_atomic"]["responsibility"],
-                          "requirement_id": original_unit["source_platform_record"].get("source_requirement_id"),
-                          "consumer_atomic_ref": ref,
-                          "signature": "public static " + plan["java_type"] + " " + plan["reader"] + "()"}
-                members.append(reader)
-                required.append(reader)
+            from .source_consumer_inputs import required_storage_readers
+            required = required_storage_readers(units, source_storage_plans, ref)
+            members.extend(required)
             frame["host_source_readers"] = required
             frame["host_required_source_readers"] = required
             frame["host_source_sync_callback"] = True
             sync_plan = (source_sync_plans or {}).get(ref)
+            if sync_plan is None:
+                raise ValueError("SOURCE_SYNC_CALLBACK_PLAN_MISSING: " + ref)
             if sync_plan is not None:
                 if sync_plan.get("ui_runtime_provider"):
                     raise ValueError("SOURCE_UI_RUNTIME_PROVIDER_REAUTHOR_REQUIRED: " + ref)

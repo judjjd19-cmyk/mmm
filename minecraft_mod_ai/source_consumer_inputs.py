@@ -68,3 +68,36 @@ def verify_source_input_body(body, frame):
     prelude = verified_source_input_prelude(frame)
     if prelude and not body.startswith(prelude):
         raise ValueError("SOURCE_INPUT_HOST_PRELUDE_CHANGED")
+
+
+def required_storage_readers(units, storage_plans, consumer_ref):
+    """Reconstruct the approved input ABI from the same persisted source edges."""
+    from .source_owned_producers import source_producer_owner, source_producer_method
+
+    by_ref = {unit["source_platform_atomic"]["atomic_ref"]: unit for unit in units}
+    result = []
+    for ref, entry in (storage_plans or {}).items():
+        plan = entry["plan"]
+        if plan.get("consumer_atomic_ref") != consumer_ref:
+            continue
+        producer, consumer = by_ref.get(ref), by_ref.get(consumer_ref)
+        if producer is None or consumer is None or ref == consumer_ref:
+            raise ValueError("SOURCE_STORAGE_REPAIR_RECORD_MISSING")
+        record = producer["source_platform_record"]
+        requirement = record.get("source_requirement_id")
+        if (not requirement
+                or consumer["source_platform_record"].get("source_requirement_id") != requirement
+                or plan["atomic_ref"] != ref
+                or entry["owner"] != source_producer_owner(producer["source_platform_record_ref"], record)
+                or plan["method"] != source_producer_method(producer["source_platform_atomic"])):
+            raise ValueError("SOURCE_STORAGE_INPUT_OWNER_DRIFT: " + ref)
+        result.append({
+            "owner": entry["owner"], "kind": "method", "name": plan["reader"],
+            "field": plan["field"], "atomic_ref": ref,
+            "source_definition": producer["source_platform_atomic"]["responsibility"],
+            "requirement_id": requirement, "java_type": plan["java_type"],
+            "consumer_atomic_ref": consumer_ref,
+            "signature": "public static " + plan["java_type"] + " " + plan["reader"] + "()",
+        })
+    source_input_bindings(result)
+    return sorted(result, key=lambda row: row["atomic_ref"])
