@@ -1011,3 +1011,30 @@ def test_action_id_repair_preserves_other_valid_action_implementation(monkeypatc
     assert bindings[0] in migrated.typed_plan_ir["event_bindings"]
     assert {b["config"]["action"]["id"] for b in migrated.typed_plan_ir["event_bindings"]} == {first_id, new_second_id}
     assert "ui_" + old_second_id not in {f["id"] for f in migrated.typed_plan_ir["functions"]}
+
+
+def test_removed_modern_ui_alias_preserves_independent_command_and_dispatcher():
+    from minecraft_mod_ai.authored_plan import AuthoredPlan
+    from minecraft_mod_ai.typed_action_authoring import migrate_ui_action_plan
+
+    # Both command functions have independently bound, valid no-input ABIs.
+    fn = {"id": "ui_action_retired", "parameters": [{"name": "source", "type": "object"}],
+          "return_type": "int", "covers": [],
+          "body": [{"op": "return", "value": {"op": "literal", "type": "int", "value": 1}}]}
+    dispatch = {**deepcopy(fn), "id": "ui_action_dispatch"}
+    independent = [
+        {"event": "command", "function": function["id"], "entry_point_index": index,
+         "config": {"literal": literal, "permission_level": 0}}
+        for index, (function, literal) in enumerate(((fn, "existing"), (dispatch, "dispatch")), start=1)]
+    retired = {"event": "command", "function": fn["id"], "entry_point_index": 0,
+               "config": {"literal": "retired_form", "permission_level": 0,
+                          "action": {"id": "action_retired", "label": "Retired form", "inputs": []}}}
+    design = sections()
+    design["resources_and_ui"]["specification"]["interactions"] = []
+    ir = {"schema_version": "mmm/typed-plan-ir-v1", "source_sha256": "b" * 64,
+          "functions": [fn, dispatch], "event_bindings": [retired, *independent], "initialize": []}
+    saved = AuthoredPlan("Use commands", "Use commands", structured_sections=design, typed_plan_ir=ir)
+    migrated = migrate_ui_action_plan(None, saved)
+    assert migrated.typed_plan_ir["functions"] == [fn, dispatch]
+    assert migrated.typed_plan_ir["event_bindings"] == independent
+    assert saved.typed_plan_ir["event_bindings"] == [retired, *independent]
