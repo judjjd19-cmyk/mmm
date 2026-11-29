@@ -193,3 +193,35 @@ def test_declared_state_without_materialized_reader_is_not_replaced_by_other_sou
     with pytest.raises(SourceDependencyFailure, match="SOURCE_SYNC_STATE_READER_UNREACHABLE"):
         plan_sync_callback(Router(), ATOM, [EVENT], state_contracts=[
             {"owner": "example.State", "state_owners": {"score": "server"}, "methods": []}])
+
+
+def test_sync_output_rebinds_only_to_the_exact_storage_consumer():
+    from minecraft_mod_ai.source_sync_callback import exact_sync_source_output
+    from minecraft_mod_ai.source_consumer_inputs import required_storage_readers
+    from minecraft_mod_ai.source_platform_member_units import source_platform_units
+    from minecraft_mod_ai.source_owned_producers import source_producer_owner, source_producer_method
+    from minecraft_mod_ai.source_producer_abi import compile_storage
+    units = source_platform_units([
+        {"record_ref": "resources_and_ui.assets[0]",
+         "record": {"kind": "data", "name": "score", "purpose": "Produce score", "source_requirement_id": "r"}},
+        {"record_ref": ATOM["record_ref"], "record": {**ATOM["record"], "source_requirement_id": "r"}},
+    ], side="COMMON")
+    producer, consumer = units
+    atom = producer["source_platform_atomic"]
+    ref = atom["atomic_ref"]
+    target = consumer["source_platform_atomic"]["atomic_ref"]
+    plan = compile_storage({**atom, "method": source_producer_method(atom)},
+                           "scalar", ["java.lang.Integer"], [0])
+    plan["consumer_atomic_ref"] = target
+    owner = source_producer_owner(producer["source_platform_record_ref"], producer["source_platform_record"])
+    plans = {ref: {"owner": owner, "plan": plan}}
+    readers = required_storage_readers(units, plans, target)
+    atoms = [{**unit["source_platform_atomic"], "record": unit["source_platform_record"]} for unit in units]
+    assert exact_sync_source_output("score", readers, atoms, consumer_ref=target) == {
+        "kind": "source_output", "java_type": "java.lang.Integer",
+        "expression": owner + "." + plan["reader"] + "()", "atomic_ref": ref,
+    }
+    assert exact_sync_source_output("score", readers, atoms, consumer_ref="another") is None
+    assert exact_sync_source_output("unrelated", readers, atoms, consumer_ref=target) is None
+    with pytest.raises(ValueError, match="SOURCE_STORAGE_INPUT_OWNER_DRIFT"):
+        required_storage_readers(units, {ref: {"owner": "Other", "plan": plan}}, target)
