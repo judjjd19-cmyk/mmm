@@ -1477,12 +1477,12 @@ def compose_first_pass_java(
         elif host_mode and unit.get("host_source_producer"):
             parts = source_declarations[unit["name"]]
             atoms = unit["host_source_producer"]["atoms"]
-            authored_atoms = [atom for atom in atoms
-                              if dependency_graph[atom["atomic_ref"]]["mode"] == "authored_operation"]
+            from .source_owner_declaration_author import (
+                DeclarationTypeInventory, author_source_owner_declarations,
+                source_atoms_needing_authoring,
+            )
+            authored_atoms = source_atoms_needing_authoring(atoms, parts, dependency_graph)
             if authored_atoms:
-                from .source_owner_declaration_author import (
-                    DeclarationTypeInventory, author_source_owner_declarations,
-                )
                 # Declarations are one checked transaction for an actual
                 # owner. Do not use the general feature's scalar data pages:
                 # they can lose the record and break a method's type/name ABI.
@@ -1721,11 +1721,10 @@ def compose_first_pass_java(
                 # readers, including producer owners declared in this file.
                 frame["host_source_readers"] = [
                     reader for reader in source_readers
-                    if source_order[reader["atomic_ref"]] < source_order[ref]
+                    if reader.get("consumer_atomic_ref") == ref
+                    and source_order[reader["atomic_ref"]] < source_order[ref]
                     and reader["requirement_id"] == record.get("source_requirement_id")]
-                frame["host_required_source_readers"] = [
-                    reader for reader in frame["host_source_readers"]
-                    if reader.get("consumer_atomic_ref") == ref]
+                frame["host_required_source_readers"] = frame["host_source_readers"]
                 from .source_sync_callback import materialize_sync_values
                 value_sources = materialize_sync_values(
                     router, sync_plan, source_readers=frame["host_source_readers"],
@@ -1808,14 +1807,12 @@ def compose_first_pass_java(
                 frame["host_previous_source_failure"] = previous_failure
             frame["host_source_readers"] = [
                 reader for reader in source_readers
-                if source_order[reader["atomic_ref"]] < source_order[producer_atom["atomic_ref"]]
+                if reader.get("consumer_atomic_ref") == producer_atom["atomic_ref"]
+                and source_order[reader["atomic_ref"]] < source_order[producer_atom["atomic_ref"]]
                 and reader["requirement_id"]
                 and reader["requirement_id"] == producer_atom["record"].get("source_requirement_id")
             ]
-            frame["host_required_source_readers"] = [
-                reader for reader in frame["host_source_readers"]
-                if reader.get("consumer_atomic_ref") == producer_atom["atomic_ref"]
-            ]
+            frame["host_required_source_readers"] = frame["host_source_readers"]
             if (frame["host_required_source_readers"]
                     and not frame.get("host_source_sync_callback")):
                 from .source_consumer_inputs import source_input_bindings
@@ -1867,15 +1864,15 @@ def compose_first_pass_java(
                         frame["prefix"] + body + frame["suffix"], frame,
                         frame["prefix"], frame["suffix"])
                     return
-            native_apis = inspected_source_record_apis(
-                producer_atom["record"],
-                (construction_context or {}).get("symbols") or {},
-                record_ref=producer_atom["record_ref"],
-            )
             atom_evidence = atom_api_catalogue.get(producer_atom["atomic_ref"])
             if atom_evidence is None:
-                atom_evidence = {"target_api": native_apis, "class_members": [],
-                                 "typed_input_producers": []}
+                atom_evidence = {
+                    "target_api": inspected_source_record_apis(
+                        producer_atom["record"],
+                        (construction_context or {}).get("symbols") or {},
+                        record_ref=producer_atom["record_ref"]),
+                    "class_members": [], "typed_input_producers": [],
+                }
             frame["host_inspected_source_api"] = atom_evidence.get(
                 "native_validation_api", atom_evidence["target_api"])
             current = {
