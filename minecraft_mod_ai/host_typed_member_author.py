@@ -115,6 +115,10 @@ def _parse_class_header(header, expected_name):
     return node, raw
 
 
+class _DecisionFrontierStalled(ValueError):
+    """The current typed authoring strategy no longer has a novel decision."""
+
+
 class _DecisionBudget:
     """Stop repeated semantic requests; never escape to raw Java generation."""
     def __init__(self, router, maximum=192):
@@ -125,9 +129,9 @@ class _DecisionBudget:
     def generate_structured_data(self, role, messages, *, data_name, parameters, **kwargs):
         identity = _hash([role, messages, data_name, parameters])
         if self.remaining <= 0:
-            raise ValueError("CONSTRUCTION_TYPED_DECISION_BUDGET")
+            raise _DecisionFrontierStalled("CONSTRUCTION_TYPED_DECISION_BUDGET")
         if identity in self.seen:
-            raise ValueError("CONSTRUCTION_TYPED_DECISION_NO_PROGRESS: " + data_name)
+            raise _DecisionFrontierStalled("CONSTRUCTION_TYPED_DECISION_NO_PROGRESS: " + data_name)
         self.seen.add(identity)
         self.remaining -= 1
         return self.router.generate_structured_data(
@@ -455,6 +459,9 @@ class HostTypedMemberCompiler:
         original_messages = list(messages)
         messages = list(scoped_java_member_messages(original_messages, frame))
         record = frame.get("host_single_source_record")
+        if (operation_scope == "member" and require_effect and record
+                and frame["kind"] == "method" and frame.get("host_source_producer_owner")):
+            operation_scope = "source_effect"
         intent = str(purpose or "").strip()
         if not intent:
             raise ValueError("CONSTRUCTION_TYPED_MEMBER_PURPOSE_REQUIRED")
@@ -467,12 +474,16 @@ class HostTypedMemberCompiler:
             "behavior_id", "requirement_id", "intent", "source_quote", "trigger", "effects",
             "state_reads", "state_writes", "runtime_state_reads", "runtime_state_writes",
             "event_binding") if field in behavior}
-        for payload in payloads:
+        source_work_fields = ()
+        if operation_scope == "source_effect":
+            source_work_fields = ("source_platform_atomic", "source_operation_work",
+                                  "source_platform_producer_owner", "verified_event_callback", "member_role")
+        for payload in reversed(payloads) if source_work_fields else payloads:
             for field in ("source_quote", "requirement", "trigger", "effects",
                           "assigned_behavior", "source_obligations", "host_source_atomic_contract",
                           "source_authoring_work", "source_cross_side_delivery",
-                          "source_storage_contract",
-                          "host_presentation_recipients", "host_presentation_recipient"):
+                          "source_storage_contract", "host_presentation_recipients",
+                          "host_presentation_recipient", *source_work_fields):
                 if field in payload and field not in semantic:
                     semantic[field] = payload[field]
         if frame.get("host_source_atomic_contract"):
@@ -487,7 +498,15 @@ class HostTypedMemberCompiler:
             intent += "\nRepair actual compiler diagnostic: " + str(diagnostics[-1])[:1500]
         if frame.get("host_previous_source_failure"):
             intent += "\nPrevious source contract failure: " + json.dumps(frame["host_previous_source_failure"], ensure_ascii=False)
+        # Worksheet producers have their own operation and owner. The
+        # containing feature entrypoint's instructions describe a different
+        # job and can contradict the producer's immutable source work.
+        contract = {k: v for k, v in self.contract.items() if k != "binding_pages"}
+        if operation_scope == "source_effect":
+            contract.pop("implementation_requirements", None)
+            contract.pop("rules", None)
         last = None
+        previous_scope = None
         for expanded in (False, True):
             try:
                 symbols, key, prelude = self.scope(
@@ -496,6 +515,10 @@ class HostTypedMemberCompiler:
             except ValueError as exc:
                 last = exc
                 break
+            scope_digest = _hash(symbols)
+            if operation_scope == "source_effect" and scope_digest == previous_scope:
+                break
+            previous_scope = scope_digest
             task = ConstructionTask(
                 task_id="host_member_" + _hash([self.path, key, data_name, frame])[:20],
                 requirement_ids=(str(record or "host_member_" + _hash(intent)[:20]),),
@@ -538,7 +561,7 @@ class HostTypedMemberCompiler:
                 "protocol": "mmm/host-typed-member-v2", "task": task.to_dict(),
                 "validation_identity": validation_identity,
                 **({"operation_scope": operation_scope} if operation_scope != "member" else {}),
-                "frame": frame, "scope_sha256": _hash(symbols), "expanded": expanded,
+                "frame": frame, "scope_sha256": scope_digest, "expanded": expanded,
                 "rejected_sha256": _hash(rejected_source), "source_messages_sha256": _hash(messages),
             }, ensure_ascii=False, sort_keys=True, default=str)}]
             def infer(base_router):
@@ -546,7 +569,7 @@ class HostTypedMemberCompiler:
                 context = {
                     "symbols": symbols, "source_pages": {},
                     "operation_scope": operation_scope,
-                    "authoring_contract": {**{k: v for k, v in self.contract.items() if k != "binding_pages"},
+                    "authoring_contract": {**contract,
                         "responsibility": intent, "typed_member_only": True,
                         "original_member_contract": semantic},
                     "owned_runtime_records": ([frame["host_source_record_payload"]]
@@ -578,7 +601,12 @@ class HostTypedMemberCompiler:
                     break
                 intent += "\nTyped frontier diagnostic: " + str(exc)[:1200]
         if record:
-            raise SourceDependencyFailure("SOURCE_MEMBER_PRODUCER_UNRESOLVED",
+            # Recreating the same approved source job cannot fix exhausted
+            # typed decisions after its checked frontiers were tried.
+            code = ("SOURCE_MEMBER_EFFECT_AUTHORING_STALLED"
+                    if operation_scope == "source_effect" and isinstance(last, _DecisionFrontierStalled)
+                    else "SOURCE_MEMBER_PRODUCER_UNRESOLVED")
+            raise SourceDependencyFailure(code,
                 atomic_ref=record, detail=str(last)) from last
         raise last
 

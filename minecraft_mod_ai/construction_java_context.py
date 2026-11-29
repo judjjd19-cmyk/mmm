@@ -24,7 +24,7 @@ _CURRENT_MEMBER_FIELDS = (
     "runtime_state_observations", "source_owned_work", "bound_runtime_values",
     "source_platform_record", "source_platform_record_ref", "source_platform_atomic",
     "source_platform_producer_owner", "source_storage_contract",
-    "source_authoring_work", "source_cross_side_delivery",
+    "source_authoring_work", "source_cross_side_delivery", "source_operation_work",
     "host_presentation_recipients", "host_presentation_recipient",
     "javac_diagnostic",
     "prerequisite_source", "repair_current_declaration", "repair_only_this_method",

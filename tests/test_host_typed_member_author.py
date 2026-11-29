@@ -119,6 +119,82 @@ def test_block_does_not_offer_an_unresolved_statement_twice():
     assert result.count("Host.publish();") == 1
 
 
+def test_source_owner_starts_with_an_effect_instead_of_detached_local_declarations():
+    from minecraft_mod_ai.host_prerequisite_api import java_api_declarations
+
+    delivery = java_api_declarations(
+        "package example; public class Delivery { public static void register() {} }",
+        path="src/main/java/example/Delivery.java",
+    )
+    frame = {
+        "kind": "method", "prefix": "private static void produce() {\n", "suffix": "\n}",
+        "host_single_source_record": "resources_and_ui.assets[0]#part0",
+        "host_source_producer_owner": "Publisher",
+        "host_verified_prerequisite_api": [delivery],
+    }
+
+    class Router:
+        selected = 0
+
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            prompt = json.loads(messages[-1]["content"])
+            if data_name == "construction_operation_next":
+                slot = prompt["slot_context"]["node_id"]
+                self.selected += 1
+                if self.selected == 1:
+                    assert not Draft202012Validator(parameters).is_valid({
+                        "action": "declare", "node_id": slot, "purpose": "Declare an available set",
+                    })
+                    return {"action": "call", "node_id": slot, "purpose": "Register the delivery"}
+                assert self.selected == 2
+                return {"action": "complete", "purpose": "Delivery registration is connected"}
+            assert data_name == "construction_operation_bind"
+            register = next(branch["properties"]["symbol_ref"]["const"]
+                            for branch in parameters["oneOf"]
+                            if "#register(" in branch["properties"].get("symbol_ref", {}).get("const", ""))
+            return {"action": "api", "symbol_ref": register,
+                    "intended_contribution": "Register the delivery", "input_purposes": []}
+
+    router = Router()
+    compiler = HostTypedMemberCompiler(
+        {"java.lang.Object": cls("java.lang.Object")}, outer_owner="example.Host",
+        target_path="src/main/java/example/Host.java", prerequisites=[delivery],
+    )
+    result = compiler.author(router, [], data_name="delivery", owner="Publisher", frame=frame,
+                             purpose="Register the delivery", require_effect=True)
+    assert "example.Delivery.register();" in result
+    assert router.selected == 2
+
+
+def test_source_owner_stall_does_not_repeat_an_identical_symbol_frontier(monkeypatch):
+    from minecraft_mod_ai import construction_author
+    from minecraft_mod_ai.generation_source_recovery import SourceDependencyFailure
+
+    class Router:
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            return {}
+
+    scopes = []
+
+    def repeat_question(router, task, context):
+        scopes.append(context["symbols"])
+        for _ in range(2):
+            router.generate_structured_data("coder", [], data_name="unchanged", parameters={})
+
+    monkeypatch.setattr(construction_author, "author_task_operations", repeat_question)
+    compiler = HostTypedMemberCompiler({"java.lang.Object": cls("java.lang.Object")},
+        outer_owner="example.Host", target_path="src/main/java/example/Host.java")
+    frame = {"kind": "method", "prefix": "private static void produce() {\n", "suffix": "\n}",
+             "host_single_source_record": "source[0]", "host_source_producer_owner": "Publisher"}
+    with pytest.raises(SourceDependencyFailure) as exc:
+        compiler.author(Router(), [], data_name="producer", frame=frame, owner="Publisher",
+                        purpose="Publish a live value", require_effect=True)
+    assert exc.value.code == "SOURCE_MEMBER_EFFECT_AUTHORING_STALLED"
+    assert exc.value.atomic_ref == "source[0]"
+    assert "CONSTRUCTION_TYPED_DECISION_NO_PROGRESS" in exc.value.detail
+    assert len(scopes) == 1
+
+
 @pytest.mark.parametrize(("receiver_op", "receiver_type", "attributes", "failure"), [
     ("parameter", "example.Wrong", {"name": "other"}, "CONSTRUCTION_RECEIVER_TYPE"),
     ("literal", "example.Input", {"value": None}, "CONSTRUCTION_NULL_RECEIVER"),

@@ -15,6 +15,7 @@ OPERATION_SCOPES = {
     'member': frozenset(OPERATIONS),
     'single_value': (EXPRESSIONS - {'assign', 'lambda'}) | {'return'},
     'callback_effect': frozenset(OPERATIONS) - {'return', 'lambda'},
+    'source_effect': frozenset(OPERATIONS),
 }
 
 
@@ -130,6 +131,14 @@ def operation_next_schema(state, *, nodes, declaration, can_complete, context_br
             referenced = {ref for row in nodes for ref in row['input_refs']}
             other_roots = {row['node_id'] for row in nodes} - referenced - {slot}
             root_actions.intersection_update(() if other_roots else ('return',))
+        elif operation_scope == 'source_effect':
+            # A source producer has an externally observable responsibility.
+            # Locals belong to an ordered statement group or a shared operand,
+            # where their consumers can use them. A fresh root cannot be a
+            # detached declaration/allocation that only advances the revision.
+            root_actions.difference_update(('declare', 'new'))
+            if not nodes:
+                root_actions.difference_update(('return', 'throw'))
         if root_actions:
             branches.append(obj({'action': {'enum': sorted(root_actions)}, 'node_id': {'const': slot}, 'purpose': ID}))
     if can_complete:
