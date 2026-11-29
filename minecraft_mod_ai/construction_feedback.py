@@ -28,6 +28,30 @@ def consumer_ancestors(nodes, node_id):
     return result
 
 
+def unresolved_api_cycle_parent(nodes, candidate, *, previous_validation, candidate_validation):
+    """Find a repeated unresolved API dependency, not a repeated sibling call.
+
+    A new expression which repeats an ancestor's exact API and leaves its
+    own dependencies unresolved has extended the same provisional branch.
+    Only intervene when no additional node has actually been type-validated.
+    Closed nested calls and independently grounded repeated calls remain legal.
+    """
+    key = candidate.get('node_id')
+    symbol = candidate.get('attributes', {}).get('symbol_ref')
+    if not symbol or key not in candidate_validation.deferred_node_ids:
+        return None
+    if set(candidate_validation.validated_node_ids) - set(previous_validation.validated_node_ids):
+        return None
+    by_id = {row['node_id']: row for row in nodes}
+    deferred = set(previous_validation.deferred_node_ids)
+    for parent in consumer_ancestors(nodes, key):
+        row = by_id[parent]
+        if (parent in deferred and row['op'] == candidate['op']
+                and row['attributes'].get('symbol_ref') == symbol):
+            return parent
+    return None
+
+
 def value_revision_target(nodes, node_id):
     """Resolve the structural single-value return to its exact producer slot."""
     row = next((node for node in nodes if node['node_id'] == node_id), None)

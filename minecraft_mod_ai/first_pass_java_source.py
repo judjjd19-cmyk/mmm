@@ -1515,7 +1515,8 @@ def compose_first_pass_java(
                     data_name=f"submit_source_owner_auxiliaries_{index}",
                     state_plans=sync_callbacks,
                     source_inputs=planned_source_inputs,
-                    original_requirement=task["requirement"])
+                    original_requirement=task["requirement"],
+                    recovery=(construction_context or {}).get("source_generation_recovery"))
         else:
             member_schema = metadata_schema(kind, member_name)
             if host_mode and unit.get("host_handler_behavior"):

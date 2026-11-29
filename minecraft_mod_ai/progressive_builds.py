@@ -127,6 +127,48 @@ def _has_accepted_runtime_feature(
     return False
 
 
+def _has_compilable_generation_prefix(
+    generation_nodes: Sequence[object],
+    accepted_node_ids: Sequence[str],
+) -> bool:
+    """Admit real completed content to a BUILD_ONLY compilation attempt.
+
+    Runtime feature completion is deliberately a different gate. Registry
+    dependencies may be useful build artifacts even when an approved gameplay
+    integration is still pending. No placeholder Java or runtime attestation is
+    created here; the snapshot must still pass the actual Gradle/JAR checks.
+    """
+    if _has_accepted_runtime_feature(generation_nodes, accepted_node_ids):
+        return True
+    accepted = set(accepted_node_ids)
+    generation_ids = {getattr(node, "node_id", None) for node in generation_nodes}
+    for node in generation_nodes:
+        if getattr(node, "node_id", None) not in accepted:
+            continue
+        payload = getattr(node, "payload", None)
+        if not isinstance(payload, Mapping) or payload.get("kind") != "module-shard":
+            continue
+        if payload.get("generation_stage") not in {"content", "system", "entity"}:
+            continue
+        if any(dep in generation_ids and dep not in accepted
+               for dep in getattr(node, "dependencies", ())):
+            continue
+        for member in payload.get("members") or ():
+            if not isinstance(member, Mapping) or not member.get("kind"):
+                continue
+            config = member.get("config") or {}
+            if not isinstance(config, Mapping):
+                continue
+            if (member["kind"] == "integration"
+                    and config.get("integration_type") in {
+                        RESEARCH_SHARD_INTEGRATION_TYPE,
+                        LOCAL_AI_SIDECAR_INTEGRATION_TYPE,
+                    }):
+                continue
+            return True
+    return False
+
+
 def select_first_native_feature(
     nodes: Sequence[object], task_states: Mapping[str, str],
 ) -> str | None:

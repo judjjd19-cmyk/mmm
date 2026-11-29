@@ -507,6 +507,7 @@ class HostTypedMemberCompiler:
             contract.pop("rules", None)
         last = None
         previous_scope = None
+        empty_owned_value_abi = False
         for expanded in (False, True):
             try:
                 symbols, key, prelude = self.scope(
@@ -516,6 +517,18 @@ class HostTypedMemberCompiler:
                 last = exc
                 break
             scope_digest = _hash(symbols)
+            current = symbols[key]
+            empty_owned_value_abi = (
+                operation_scope == "source_effect"
+                and not current.get("parameters")
+                and not prelude
+                and not any(ref != key and row.get("owner") == current["owner"]
+                            and row.get("kind") in {"FIELD", "METHOD", "CONSTRUCTOR"}
+                            for ref, row in symbols.items())
+                and not frame.get("host_required_source_readers")
+                and not frame.get("host_source_storage")
+                and not frame.get("host_source_sync_callback")
+            )
             if operation_scope == "source_effect" and scope_digest == previous_scope:
                 break
             previous_scope = scope_digest
@@ -601,13 +614,16 @@ class HostTypedMemberCompiler:
                     break
                 intent += "\nTyped frontier diagnostic: " + str(exc)[:1200]
         if record:
-            # Recreating the same approved source job cannot fix exhausted
-            # typed decisions after its checked frontiers were tried.
+            # A stalled body must return to the exact approved source ABI
+            # planning stage, not replay the same empty member scope.
             code = ("SOURCE_MEMBER_EFFECT_AUTHORING_STALLED"
                     if operation_scope == "source_effect" and isinstance(last, _DecisionFrontierStalled)
                     else "SOURCE_MEMBER_PRODUCER_UNRESOLVED")
+            detail = str(last)
+            if code == "SOURCE_MEMBER_EFFECT_AUTHORING_STALLED" and empty_owned_value_abi:
+                detail += "; SOURCE_EFFECT_NO_OWNED_VALUE_ABI: failed producer has no owned fields, helpers, parameters or incoming readers"
             raise SourceDependencyFailure(code,
-                atomic_ref=record, detail=str(last)) from last
+                atomic_ref=record, detail=detail) from last
         raise last
 
 

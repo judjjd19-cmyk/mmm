@@ -185,6 +185,16 @@ def test_member_recovery_is_bound_to_exact_approved_atom_and_keeps_other_failure
         ledger, plan, request(a, "SOURCE_STORAGE_CONSUMER_UNCONNECTED", b))
     assert not invalidate_source_recovery(
         ledger, plan, request(b, "SOURCE_MEMBER_PRODUCER_UNRESOLVED"))
+    # Exhausted effect authoring is a distinct, bounded ABI planning recovery.
+    assert request("invented[0]", "SOURCE_MEMBER_EFFECT_AUTHORING_STALLED") == []
+    assert invalidate_source_recovery(
+        ledger, plan, request(b, "SOURCE_MEMBER_EFFECT_AUTHORING_STALLED")) == ("consumer",)
+    recovery = load_source_recovery_intents(ledger)["c"]
+    assert source_recovery_for_atom(recovery, b)["code"] == "SOURCE_MEMBER_EFFECT_AUTHORING_STALLED"
+    ledger.begin("consumer", worker_id="test")
+    ledger.fail("consumer", "same exhausted effect ABI")
+    assert not invalidate_source_recovery(
+        ledger, plan, request(b, "SOURCE_MEMBER_EFFECT_AUTHORING_STALLED"))
 
 
 def test_source_diagnostic_is_bounded_and_survives_wrapped_failure():
