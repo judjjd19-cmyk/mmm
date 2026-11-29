@@ -1186,6 +1186,27 @@ def test_existing_native_effect_does_not_force_independent_source_to_storage():
         "first": {"mode": "native_operation"}, "second": {"mode": "authored_operation"}}
 
 
+def test_stalled_empty_abi_cannot_retry_native_mode_for_the_same_atom():
+    from minecraft_mod_ai.source_producer_abi import plan_source_dependency_graph
+
+    rows = [{"atomic_ref": ref, "record_ref": ref, "source_text": ref,
+             "record": {"source_requirement_id": "r"}} for ref in ("first", "second")]
+    evidence = {row["atomic_ref"]: {"target_api": [{"kind": "METHOD", "owner": "example.Sink",
+                "name": "publish"}]} for row in rows}
+    previous = {"atomic_ref": "first", "code": "SOURCE_MEMBER_EFFECT_AUTHORING_STALLED",
+                "diagnostic": "CONSTRUCTION_TYPED_DECISION_BUDGET; SOURCE_EFFECT_NO_OWNED_VALUE_ABI"}
+
+    class Router:
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            atom = json.loads(messages[-1]["content"])["source_atom"]["atomic_ref"]
+            offered = parameters["properties"]["mode"]["enum"]
+            assert ("native_operation" in offered) == (atom == "second")
+            return {"mode": "authored_operation" if atom == "first" else "native_operation"}
+
+    graph = plan_source_dependency_graph(Router(), rows, [], recovery=previous, atom_api_catalogue=evidence)
+    assert graph == {"first": {"mode": "authored_operation"}, "second": {"mode": "native_operation"}}
+
+
 def test_missing_source_authoring_is_not_forced_to_be_a_collection():
     from minecraft_mod_ai.source_producer_abi import plan_source_dependency_graph
     rows = [

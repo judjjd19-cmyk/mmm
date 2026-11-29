@@ -282,3 +282,166 @@ def cross_side_ui_routes(sections, partitions, recipient_bindings, existing):
                         "source_sha256": plan["source_sha256"]}}
                 covered.update((ref, recipient, name) for name in missing)
     return result
+
+
+def verified_common_snapshots(spec, units, *, project_root, source_context=()):
+    """Reuse the actual typed publisher for the common half of a snapshot."""
+    bindings = spec.get("bindings") or {}
+    encoded = bindings.get("source_cross_side_delivery_json")
+    if not project_root or not encoded or str(spec.get("side")).upper() != "COMMON":
+        return {}
+    routes = json.loads(encoded)
+    state_section = json.loads(bindings.get("shared_state_contract_json") or "{}")
+    states = {row["name"]: row for row in state_section.get("specification", {}).get("variables", ())}
+    assignments = {}
+    for unit in units:
+        atom = unit["source_platform_atomic"]
+        read_atoms = unit.get("source_platform_partition", {}).get("read_bindings", {}).get("atoms", {})
+        reads = read_atoms.get(str(atom["index"]))
+        if atom.get("route") != "COMMON_CLIENT" or not reads or reads["mode"] != "snapshot":
+            continue
+        if any(row["name"] not in states or _digest(states[row["name"]]) != row["sha256"]
+               for row in reads["fields"]):
+            continue
+        wanted = {row["name"]: states[row["name"]] for row in reads["fields"]}
+        record, ref = unit["source_platform_record"], atom["record_ref"]
+        record_hash = _digest(record)
+        selected = {}
+        for route in routes.values():
+            origin = route.get("source_cross_side_atom")
+            if origin is not None:
+                source_atom = read_atoms.get(str(origin.get("index")), {})
+                if (route["record_ref"] != ref or route["record_sha256"] != record_hash
+                        or route["requirement_id"] != record.get("source_requirement_id")
+                        or source_atom.get("mode") != "snapshot"
+                        or source_atom.get("source_sha256") != origin.get("source_sha256")
+                        or not route["fields"].keys() <= {field["name"] for field in source_atom["fields"]}):
+                    continue
+            for recipient in route["recipients"]:
+                if recipient["presentation_ref"] != ref or recipient["presentation_sha256"] != record_hash:
+                    continue
+                fields = selected.setdefault(recipient["recipient"], {})
+                for field, state in wanted.items():
+                    if (route["fields"].get(field) == {"type": state["type"], "scope": state["owner"]}
+                            and recipient["getters"].get(field)):
+                        fields.setdefault(field, route)
+        if selected and all(wanted.keys() <= fields.keys() for fields in selected.values()):
+            assignments[unit["name"]] = {
+                fields[name]["route_id"]: fields[name]
+                for fields in selected.values() for name in wanted
+            }
+    if not assignments:
+        return {}
+
+    from .request_runtime_records import checked_prerequisite_source_path
+    paths = json.loads(bindings.get("required_content_source_paths_json") or "[]")
+    paths = [p for p in paths if p.startswith("src/main/java/") and p.endswith("/AuthoredNetworkSync.java")]
+    if len(paths) != 1:
+        return {}
+    relative, path = checked_prerequisite_source_path(project_root, paths[0])
+    if not path.is_file() or not _registered_snapshot_owner(project_root, relative):
+        return {}
+    publisher = path.read_bytes()
+    digest = hashlib.sha256(publisher).hexdigest()
+    if source_context and not any(row.get("path") == relative and row.get("sha256") == digest
+                                  for row in source_context):
+        return {}
+    verified = {}
+    source = publisher.decode("utf-8")
+    for assigned in assignments.values():
+        for route_id, route in assigned.items():
+            if route_id not in verified:
+                verified[route_id] = _contains_snapshot_publisher(source, route)
+    return {name: {"publisher_path": relative, "publisher_sha256": digest,
+                   "route_ids": sorted(assigned)}
+            for name, assigned in assignments.items() if all(verified[key] for key in assigned)}
+
+
+def _registered_snapshot_owner(project_root, relative):
+    from .java_region_parser import _name, _parse, _text
+    from .project_edit import ProjectEditError, inspect_fabric_project
+    from .request_runtime_records import checked_prerequisite_source_path
+
+    owner = relative.removeprefix("src/main/java/").removesuffix(".java").replace("/", ".")
+    try:
+        info = inspect_fabric_project(project_root)
+    except ProjectEditError:
+        return False
+    for entry in info.main_entrypoints:
+        _, path = checked_prerequisite_source_path(
+            project_root, "src/main/java/" + entry.replace(".", "/") + ".java")
+        if not path.is_file():
+            continue
+        raw, root = _parse(path.read_text(encoding="utf-8"))
+        imports = {_text(raw, node) for node in root.named_children if node.type == "import_declaration"}
+        calls = {owner + ".register();"}
+        if entry.rpartition(".")[0] == owner.rpartition(".")[0] or f"import {owner};" in imports:
+            calls.add("AuthoredNetworkSync.register();")
+        for cls in root.named_children:
+            if cls.type != "class_declaration" or _name(cls, raw) != entry.rsplit(".", 1)[-1]:
+                continue
+            for method in cls.child_by_field_name("body").named_children:
+                if method.type != "method_declaration" or _name(method, raw) != "onInitialize":
+                    continue
+                body = method.child_by_field_name("body")
+                for statement in body.named_children if body is not None else ():
+                    if statement.type in {"return_statement", "throw_statement"}:
+                        break
+                    if (statement.type == "expression_statement"
+                            and re.sub(r"\s+", "", _text(raw, statement)) in calls):
+                        return True
+    return False
+
+
+def _contains_snapshot_publisher(source, route):
+    from .java_region_parser import _class_body, _name, _parse, _text, class_body_token_identity
+    from .source_ui_delivery_java import render_ui_delivery_members
+    from .typed_network_mojang import render_mojang_network_policy_files
+
+    route_id = route["route_id"]
+    if not re.fullmatch(r"[a-f0-9]{64}", route_id):
+        return False
+    method = "publish_" + route_id[:24]
+    rendered = render_ui_delivery_members({route_id: route})
+
+    def methods(java):
+        raw, root = _parse(java)
+        declarations = {}
+        for node in _class_body(root).named_children:
+            if node.type == "method_declaration":
+                declarations.setdefault(_name(node, raw), []).append(node)
+        return raw, declarations
+
+    def tokens(raw, declarations, name):
+        rows = declarations.get(name, ())
+        return class_body_token_identity(_text(raw, rows[0])) if len(rows) == 1 else None
+
+    expected = methods("class ExpectedPublisher {\n" + rendered["server_members"] + "\n}")
+    actual = methods(source)
+    if any(tokens(*actual, name) != tokens(*expected, name)
+           for name in (method, "publishUi", "encodeUiValue")):
+        return False
+
+    raw, declarations = actual
+    sync = declarations.get("syncUi", ())
+    if len(sync) != 1:
+        return False
+    body = sync[0].child_by_field_name("body")
+    if body is None:
+        return False
+    calls = [re.sub(r"\s+", "", _text(raw, node)) for node in body.named_children
+             if node.type not in {"line_comment", "block_comment"}]
+    if (calls.count(f"{method}(player,initial);") != 1
+            or any(not re.fullmatch(r"publish_[a-f0-9]{24}\(player,initial\);", call) for call in calls)):
+        return False
+
+    # The renderer has two registration shapes, depending on whether it
+    # also sends ordinary (unnamed) state. The route still uses both hooks.
+    for field_types in ({}, {"state": "int"}):
+        expected_server = render_mojang_network_policy_files(
+            package_name="proof", mod_id="proof", field_types=field_types,
+            interval=1, max_bytes=1, ui_deliveries={route_id: route},
+        )["src/main/java/proof/AuthoredNetworkSync.java"]
+        if tokens(*actual, "register") == tokens(*methods(expected_server), "register"):
+            return True
+    return False

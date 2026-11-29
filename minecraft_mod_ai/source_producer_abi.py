@@ -515,7 +515,9 @@ def plan_source_dependency_graph(router, atoms, prerequisites, *, symbols=None, 
     """
     from .fixed_template_generation import _validate_native_arguments
     from .runtime_registry_projection import _fields
-    from .generation_source_recovery import SourceDependencyFailure
+    from .generation_source_recovery import (
+        SourceDependencyFailure, source_recovery_for_atom, stalled_without_owned_abi,
+    )
     atoms = list(atoms)
     if len({atom["atomic_ref"] for atom in atoms}) != len(atoms):
         raise ValueError("SOURCE_PRODUCER_WORK_GRAPH_INVALID")
@@ -552,7 +554,6 @@ def plan_source_dependency_graph(router, atoms, prerequisites, *, symbols=None, 
         schema = {"type": "object", "properties": properties,
                   "required": list(properties), "additionalProperties": False}
         payload = {"source_atom": atom, **context}
-        from .generation_source_recovery import source_recovery_for_atom
         intent = source_recovery_for_atom(recovery, atom["atomic_ref"])
         if intent is not None:
             payload["previous_source_failure"] = intent
@@ -614,6 +615,10 @@ def plan_source_dependency_graph(router, atoms, prerequisites, *, symbols=None, 
             # New implementation work is a first-class route, even when this
             # is the only atom or another atom already has a native effect.
             modes.append("authored_operation")
+        if stalled_without_owned_abi(source_recovery_for_atom(recovery, atom["atomic_ref"])):
+            # Native mode would re-enter the same fixed, zero-input method.
+            # Recovery can introduce owned declarations or select a typed edge.
+            modes = [mode for mode in modes if mode != "native_operation"]
         if candidates:
             modes.extend((*_STORAGE, *_NESTED))
             if can_author:

@@ -161,7 +161,8 @@ def load_typed_repair_context(root, target_path, source_hash):
             runtime_bindings=state.get("source_runtime_reuse_bindings", {}),
             runtime_plans=state.get("runtime_value_producer_plans", {}),
             storage_plans=storage, state_contracts=actual_state,
-            sync_plans=state.get("source_sync_callback_plans", {}))
+            sync_plans=state.get("source_sync_callback_plans", {}),
+            project_root=root, source_context=value["source_context"])
         if value["required_native"]:
             from .runtime_mutation_author import verify_native_runtime_mutation_coverage
             verify_native_runtime_mutation_coverage(candidate, value["behaviors"], native)

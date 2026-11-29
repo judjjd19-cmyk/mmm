@@ -1218,6 +1218,12 @@ def compose_first_pass_java(
     # Source work is mandatory in both direct-source and host-member modes;
     # neither an LLM-chosen plan nor a repaired Java AST can drop these units.
     source_units = required_source_platform_units(spec, host_mode=host_mode)
+    if source_units:
+        from .source_cross_side_reads import verified_common_snapshots
+        snapshots = verified_common_snapshots(spec, source_units,
+            project_root=(construction_context or {}).get("project_root"),
+            source_context=source_context)
+        source_units = [unit for unit in source_units if unit["name"] not in snapshots]
     from .source_runtime_reuse import (
         select_source_runtime_bindings, planned_runtime_binding_manifest,
     )

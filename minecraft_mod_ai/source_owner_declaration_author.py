@@ -243,7 +243,9 @@ def author_source_owner_declarations(router, unit, base, *, authored_atoms,
                       "methods": {"type": "array", "maxItems": 8, "items": method_schema}})
     counts = _object({key: {"type": "integer", "enum": list(range(9))}
                       for key in ("field_count", "method_count")})
-    from .generation_source_recovery import source_recovery_for_atom
+    from .generation_source_recovery import (
+        source_recovery_for_atom, stalled_without_owned_abi,
+    )
     work = []
     for atom in authored_atoms:
         evidence = atom_api_catalogue.get(atom["atomic_ref"], {})
@@ -263,20 +265,14 @@ def author_source_owner_declarations(router, unit, base, *, authored_atoms,
         if previous is not None:
             item["previous_source_failure"] = previous
         work.append(item)
-    # A failed empty ABI is useful diagnostic evidence, not a proof that
-    # the implementation needs an extra member. Direct typed API effects
-    # can be valid without owner-local fields or helper methods.
-    previous_empty_abi = any(
-        item.get("previous_source_failure", {}).get("code")
-            == "SOURCE_MEMBER_EFFECT_AUTHORING_STALLED"
-        and "SOURCE_EFFECT_NO_OWNED_VALUE_ABI" in
-            item["previous_source_failure"].get("diagnostic", "")
+    require_changed_abi = any(
+        stalled_without_owned_abi(item.get("previous_source_failure"))
         and not item["required_source_inputs"]
         and not item.get("host_runtime_contract")
         for item in work
     )
     task = {"owner": owner, "source_work": work, "original_requirement": original_requirement,
-            "previous_empty_owner_abi_stalled": previous_empty_abi,
+            "failed_empty_owner_abi_requires_changed_declaration": require_changed_abi,
             "fixed_members": _signature_view(base),
             "materialized_prerequisite_api": inventory.prerequisites}
     prompt = [{"role": "system", "content": (
@@ -299,6 +295,7 @@ def author_source_owner_declarations(router, unit, base, *, authored_atoms,
 
     def validate(raw):
         raw = _validate_native_arguments(raw, schema)
+        require_new_members(len(raw["fields"]), len(raw["methods"]))
         occupied = set(reserved)
         extra = {"fields": [], "methods": []}
         for kind, key in (("field", "fields"), ("method", "methods")):
@@ -308,8 +305,20 @@ def author_source_owner_declarations(router, unit, base, *, authored_atoms,
                 extra[key].append(row)
         return merge_source_owner_auxiliaries(unit, base, extra)
 
+    def require_new_members(field_count, method_count):
+        if require_changed_abi and not (field_count or method_count):
+            raise ValueError("SOURCE_OWNER_EMPTY_ABI_REPLAY_FORBIDDEN")
+
     def infer(raw_router):
-        cardinality = _call(raw_router, prompt, data_name + "_counts", counts)
+        def check_counts(row):
+            require_new_members(row["field_count"], row["method_count"])
+            return row
+
+        if require_changed_abi:
+            _, cardinality = _checked_attempts(
+                raw_router, prompt, data_name + "_counts", counts, check_counts, _call)
+        else:
+            cardinality = _call(raw_router, prompt, data_name + "_counts", counts)
         result = {"fields": [], "methods": []}
         occupied = set(reserved)
         accepted = []

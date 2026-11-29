@@ -28,6 +28,12 @@ _SOURCE_REPAIR_STAGES = {
 _SOURCE_ATOM_FAILURES = frozenset(_SOURCE_REPAIR_STAGES)
 
 
+def stalled_without_owned_abi(previous):
+    return (previous is not None
+            and previous.get("code") == "SOURCE_MEMBER_EFFECT_AUTHORING_STALLED"
+            and "SOURCE_EFFECT_NO_OWNED_VALUE_ABI" in previous.get("diagnostic", ""))
+
+
 def source_recovery_for_atom(recovery, atomic_ref):
     """Keep the exact previous failure for this atom, not an unrelated job."""
     if not isinstance(recovery, dict):

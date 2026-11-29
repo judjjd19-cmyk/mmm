@@ -50,6 +50,35 @@ def test_owner_declarations_are_whole_validated_members_and_corrected_without_dr
     assert result["methods"][0]["host_source_auxiliary"]
     assert base["methods"] == []
 
+
+def test_empty_source_abi_recovery_requires_real_signature_or_new_input():
+    atom, unit, base = fixture()
+    previous_failure = {"atomic_ref": atom["atomic_ref"], "code": "SOURCE_MEMBER_EFFECT_AUTHORING_STALLED",
+                        "diagnostic": "CONSTRUCTION_TYPED_DECISION_BUDGET; SOURCE_EFFECT_NO_OWNED_VALUE_ABI"}
+    calls = []
+
+    class Router:
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            calls.append(data_name)
+            if "_counts_correction_" in data_name:
+                assert "SOURCE_OWNER_EMPTY_ABI_REPLAY_FORBIDDEN" in messages[-1]["content"]
+                return {"field_count": 0, "method_count": 1}
+            if data_name.endswith("_counts"):
+                return {"field_count": 0, "method_count": 0}
+            return method()
+
+    kwargs = dict(authored_atoms=[atom], atom_api_catalogue={}, inventory=inventory(), data_name="owner")
+    assert author_source_owner_declarations(Router(), unit, base, **kwargs)["methods"] == []
+    calls.clear()
+    recovered = author_source_owner_declarations(Router(), unit, base, **kwargs, recovery=previous_failure)
+    assert calls == ["owner_counts", "owner_counts_correction_1", "owner_method_0"]
+    assert recovered["methods"][0]["name"] == "produceResult"
+    calls.clear()
+    result = author_source_owner_declarations(Router(), unit, base, **kwargs, recovery=previous_failure,
+        source_inputs={atom["atomic_ref"]: [{"java_type": "java.lang.String"}]})
+    assert calls == ["owner_counts"]
+    assert result["methods"] == []
+
 @pytest.mark.parametrize("row", [
     method("net.minecraft.client.Test"),
     method("void", parameters=[{"type": "void", "name": "input"}]),

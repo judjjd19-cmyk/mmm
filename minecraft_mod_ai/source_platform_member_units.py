@@ -335,7 +335,8 @@ def required_source_platform_units(spec, *, host_mode):
 
 
 def verify_source_platform_source(source, spec, *, runtime_bindings=None, runtime_plans=None,
-                                  storage_plans=None, state_contracts=(), sync_plans=None):
+                                  storage_plans=None, state_contracts=(), sync_plans=None,
+                                  project_root=None, source_context=()):
     """Verify exact assigned source-unit ownership against generated Java AST.
 
     This is source-level structural proof, NOT evidence of Minecraft runtime
@@ -448,9 +449,26 @@ def verify_source_platform_source(source, spec, *, runtime_bindings=None, runtim
         raise ValueError("SOURCE_STORAGE_MANIFEST_INVALID")
     observed_storage = set()
     observed_sync = set()
+    from .source_cross_side_reads import verified_common_snapshots
+    snapshots = verified_common_snapshots(spec, required,
+        project_root=project_root, source_context=source_context)
     for unit in required:
         name = unit["name"]
         member = declarations.get(name, ())
+        if not member and name in snapshots:
+            if invoked[name]:
+                raise ValueError("SOURCE_SNAPSHOT_TRANSPORT_DUPLICATE_LINK: " + name)
+            atom = unit["source_platform_atomic"]
+            proof.append({
+                "record_ref": unit["source_platform_record_ref"],
+                "atomic_ref": atom["atomic_ref"],
+                "source_start": atom["start"], "source_end": atom["end"],
+                "source_sha256": hashlib.sha256(atom["source_text"].encode("utf-8")).hexdigest(),
+                "source_present": True,
+                "snapshot_transport_connected": True,
+                **snapshots[name],
+            })
+            continue
         if len(member) != 1:
             raise ValueError("SOURCE_PLATFORM_REQUIRED_MEMBER_MISSING: " + name)
         if name in reused:

@@ -249,7 +249,8 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                     saved["source"], spec, runtime_bindings=saved_runtime_bindings,
                     runtime_plans=json.loads(_read_checkpoint(data_proof_path, identifier).get("plans_json", "{}")),
                     storage_plans=saved_storage_plans, state_contracts=saved_state_contracts,
-                    sync_plans=saved_sync_plans)
+                    sync_plans=saved_sync_plans, project_root=context["project_root"],
+                    source_context=source_context)
                 if saved_platform is not None:
                     saved_platform["compilation_verified"] = True
                     previous = platform_checkpoint.get("proof_json")
@@ -710,7 +711,8 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                         runtime_plans=incremental_state.get("runtime_value_producer_plans", {}),
                         storage_plans=incremental_state.get("source_storage_plans", {}),
                         state_contracts=state_access,
-                        sync_plans=incremental_state.get("source_sync_callback_plans", {}))
+                        sync_plans=incremental_state.get("source_sync_callback_plans", {}),
+                        project_root=context["project_root"], source_context=source_context)
                     if platform_proof is not None:
                         platform_proof["compilation_verified"] = True
                     # A compiler-valid edit may still delete a mandatory
