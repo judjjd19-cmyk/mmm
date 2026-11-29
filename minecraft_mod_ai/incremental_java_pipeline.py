@@ -1,46 +1,7 @@
 """Production integration for incremental source programs and per-operation repairs."""
 from __future__ import annotations
 
-from itertools import count
 import json
-
-
-_STRUCTURAL_STALLS = (
-    "INCREMENTAL_JAVA_NO_SEMANTIC_PROGRESS",
-    "JAVA_MEMBER_SELECTION_NAVIGATION_CYCLE",
-    "JAVA_CALL_RECEIVER_SELECTION_CYCLE",
-    "JAVA_EVENT_SELECTION_NAVIGATION_CYCLE",
-    "JAVA_HELPER_DEPENDENCY_NESTING_EXHAUSTED",
-    "JAVA_TYPE_EXPRESSION_NESTING_EXHAUSTED",
-)
-
-
-def checked_rule_fallback_graph(error, behaviors, bindings, symbols, callbacks, *, compilation=False):
-    """Select a genuinely different authoring representation, not a fake rule.
-
-    Infrastructure/cancellation errors and unsupported target contracts must
-    propagate. The alternate graph retains the original behavior owners and
-    actual inspected hook/source obligations, then goes through the ordinary
-    member compiler and final verification.
-    """
-    from .host_rule_provenance import RuleMissingRuntimeProducer
-    from .model_concurrency import ModelExecutionCancelled, ModelExecutionDeadlineExceeded
-    if isinstance(error, (ModelExecutionCancelled, ModelExecutionDeadlineExceeded)):
-        return None
-    code = str(error).split(":", 1)[0]
-    if compilation:
-        eligible = code == "JAVA_PROJECT_ANALYSIS_FAILED"
-    else:
-        eligible = isinstance(error, RuleMissingRuntimeProducer) or code in {
-            "RULE_VALUE_UNFINISHED", "RULE_VALUE_DEPTH", "RULE_DECISION_BUDGET",
-            "RULE_EFFECTS_UNFINISHED", "RULE_CHECKED_CAPABILITY_REQUIRED",
-            "RULE_CHECKED_OBSERVATION_UNAVAILABLE", "RULE_RUNTIME_MUTATION_REQUIRES_CHECKED_SOURCE_OWNER",
-        }
-    if not eligible:
-        return None
-    from .incremental_java_work_order import build_host_member_source_graph
-    return build_host_member_source_graph(
-        behaviors, bindings, symbols, callbacks)
 
 
 def compose_source(router, spec, messages, *, source_context, construction_context, behaviors, legacy_author):
@@ -62,40 +23,10 @@ def compose_source(router, spec, messages, *, source_context, construction_conte
         )
     if construction_context.get("host_direct_feature_source"):
         from .incremental_java_author import compose_incremental_feature
-        try:
-            source, program = compose_incremental_feature(
-                router, spec, messages,
-                construction_context=construction_context, behaviors=behaviors,
-            )
-        except (RuntimeError, ValueError) as exc:
-            if not str(exc).startswith((*_STRUCTURAL_STALLS, "JAVA_TYPED_")):
-                raise
-            # A failed stream of arbitrary operation choices must not be
-            # replayed with a new threshold or a synonymous instruction.
-            # Change the representation: the source-owned compiler creates
-            # separate checked callback/producer/condition/effect units.
-            state = construction_context["incremental_state"]
-            api = state.get("api")
-            from .incremental_java_work_order import build_incremental_work_graph
-            graph = build_incremental_work_graph(api, behaviors)
-            if graph is None:
-                raise  # Without real API evidence, another mode would guess.
-            state["engine"] = "host_members"
-            print("JAVA_INCREMENTAL_STRUCTURAL_REROUTE: " + json.dumps({
-                "reason": str(exc).split(":", 1)[0],
-                "diagnostic": str(exc),
-                "next_engine": "host_members",
-            }, ensure_ascii=False), flush=True)
-            return legacy_author(
-                router, spec, messages, source_context=source_context,
-                construction_context={
-                    **construction_context,
-                    "host_direct_feature_source": False,
-                    "host_source_owned": True,
-                    "source_owned_work_graph": graph,
-                },
-                behaviors=behaviors,
-            )
+        source, program = compose_incremental_feature(
+            router, spec, messages,
+            construction_context=construction_context, behaviors=behaviors,
+        )
         construction_context["incremental_state"]["program"] = program
         return source
     return legacy_author(router, spec, messages, source_context=source_context,
@@ -415,17 +346,6 @@ def _load_candidate(pending, state, direct, *, source_owned_expected=False, spec
     return pending
 
 
-def compile_attempts(direct, legacy_budget):
-    # Independent operation errors do not consume one shared whole-feature retry.
-    # Cancellation/deadlines still bound model execution. Repeated failures of
-    # the same cell are counted in repair_member, without discarding other work.
-    return count() if direct else range(legacy_budget + 1)
-
-
-def exhausted(direct, attempt, legacy_budget):
-    return not direct and attempt == legacy_budget
-
-
 def repair_member(router, source, diagnostic, *, context):
     from .incremental_java_repair import repair_incremental_program
     state = context["incremental_state"]
@@ -456,25 +376,3 @@ def verify_full_source(source, spec, context, *, package, name, source_context=(
         if diagnostic != str(exc):
             raise ValueError(diagnostic) from exc
         raise
-
-
-_REPAIR_STRUCTURAL_FAILURES = (
-    "JAVA_INCREMENTAL_OPERATION_REPAIR_EXHAUSTED",
-    "JAVA_INCREMENTAL_REPAIR_UNMAPPED_LINE",
-    "JAVA_INCREMENTAL_REPAIR_NO_SOURCE_LINE",
-    "JAVA_INCREMENTAL_REPAIR_NO_PROGRESS",
-    "JAVA_INCREMENTAL_REPAIR_NO_AVAILABLE_OPERATION",
-    "JAVA_INCREMENTAL_CHECKPOINT_DEPENDENCY_CYCLE",
-)
-
-
-def repair_requires_different_authoring_strategy(error):
-    """Switch representation only for structural/code-repair dead ends.
-
-    Transport exceptions and ordinary compiler errors are not authorization
-    to switch. The alternative needs inspected source evidence and still goes
-    through javac and runtime admission.
-    """
-    return isinstance(error, (RuntimeError, ValueError)) and str(error).startswith(
-        _REPAIR_STRUCTURAL_FAILURES
-    )

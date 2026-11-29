@@ -396,15 +396,3 @@ def test_bound_source_input_is_host_lowered_and_connected():
     with pytest.raises(ValueError, match="SOURCE_MEMBER_RECOVERY_NO_PROGRESS"):
         author_java_callback_statements(
             bad, [], data_name="bound_member", frame=frame, require_effect=True)
-
-
-def test_recovery_context_binds_journal_identity(tmp_path):
-    from minecraft_mod_ai.construction_journal import JournaledConstructionRouter
-    router = StallingRouter([], "")
-    spec = {"language": "java", "target_path": "src/main/java/example/Link.java"}
-    base = {"target": {"minecraft": "26.2"}, "prerequisite_hashes": {}}
-    first = JournaledConstructionRouter(router, tmp_path, spec, base)
-    second = JournaledConstructionRouter(
-        router, tmp_path, spec, {**base, "source_generation_recovery": {"attempt": 1}})
-    assert first.path != second.path
-    assert first.binding != second.binding

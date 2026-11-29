@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import inspect
-from dataclasses import dataclass
 from types import SimpleNamespace
 
 import pytest
@@ -343,7 +342,6 @@ def test_blocked_debug_source_receipt_is_failed_validation_feedback():
             }
         ],
     }
-    assert feedback._validation_failed("validate-debug-source", receipt) is True
     diagnostics = feedback._diagnostics_from_value(receipt)
     assert diagnostics[0]["path"] == "src/main/java/dev/mmm/debugfixture/DebugToken.java"
     assert "item_set_id" in diagnostics[0]["message"]
@@ -478,94 +476,21 @@ def test_gametest_runtime_stack_binds_failure_to_generated_owner(tmp_path):
     assert matches[0]["match"]["observed_path"] is True
 
 
-class _FeedbackLoopError(CompleteProductionError):
-    pass
+def test_validation_failure_returns_on_first_execution(monkeypatch):
+    events = []
+    calls = []
+    monkeypatch.setattr(feedback, "emit_root_cause", lambda event, **kwargs: events.append(event))
 
+    @feedback.execution_feedback_scoped
+    def execute(self):
+        calls.append("execute")
+        raise CompleteProductionError("source validation failed", checkpoint_id="validate-source")
 
-@dataclass(frozen=True)
-class _FeedbackLoopOptions:
-    resume: bool = False
+    with pytest.raises(CompleteProductionError, match="source validation failed"):
+        execute(SimpleNamespace())
+    assert calls == ["execute"]
+    assert events == ["pipeline_boundary_start", "pipeline_boundary_failure"]
 
-
-class _FeedbackLoopLedger:
-    def __init__(self) -> None:
-        self.invalidations = 0
-
-    def invalidate_execution_feedback(self, _feedback):
-        self.invalidations += 1
-        return {
-            "feedback_fingerprint": f"feedback-{self.invalidations}",
-            "global_replan_required": False,
-            "impacted_generation_node_ids": [f"generate-{self.invalidations}"],
-        }
-
-
-def _feedback_loop_module(*, failures_before_success: int | None):
-    class Orchestrator:
-        def __init__(self) -> None:
-            self.calls = 0
-            self._mmm_feedback_ledger = _FeedbackLoopLedger()
-
-        def _open_run(self, _run_name, _plan, *, resume):
-            return None, self._mmm_feedback_ledger, bool(resume)
-
-        @feedback.execution_feedback_scoped
-        def execute(self, *_args, **_kwargs):
-            self.calls += 1
-            if failures_before_success is None or self.calls <= failures_before_success:
-                raise _FeedbackLoopError(f"failure-{self.calls}")
-            return "done"
-
-    return SimpleNamespace(
-        CompleteProductionOrchestrator=Orchestrator,
-        CompleteProductionError=_FeedbackLoopError,
-        CompleteExecutionOptions=_FeedbackLoopOptions,
-    )
-
-
-def _install_feedback_loop(monkeypatch, *, failures_before_success: int | None):
-    feedback_rows = []
-
-    def latest_failed_feedback(_ledger):
-        feedback_rows.append(len(feedback_rows) + 1)
-        return {"checkpoint_id": "validate-source", "diagnostics": []}
-
-    monkeypatch.setattr(feedback, "_latest_failed_feedback", latest_failed_feedback)
-    module = _feedback_loop_module(failures_before_success=failures_before_success)
-    return module.CompleteProductionOrchestrator(), feedback_rows
-
-
-def test_execution_feedback_repair_allows_more_than_two_distinct_reentries(monkeypatch):
-    orchestrator, feedback_rows = _install_feedback_loop(
-        monkeypatch, failures_before_success=4
-    )
-
-    assert orchestrator.execute() == "done"
-    assert orchestrator.calls == 5
-    assert orchestrator._mmm_feedback_ledger.invalidations == 4
-    assert len(feedback_rows) == 4
-
-
-def test_execution_feedback_repair_stops_on_repeated_fingerprint(monkeypatch):
-    orchestrator, feedback_rows = _install_feedback_loop(
-        monkeypatch, failures_before_success=None
-    )
-
-    def repeated_feedback(_feedback):
-        orchestrator._mmm_feedback_ledger.invalidations += 1
-        return {
-            "feedback_fingerprint": "same-feedback",
-            "global_replan_required": False,
-            "impacted_generation_node_ids": ["generate-same"],
-        }
-
-    orchestrator._mmm_feedback_ledger.invalidate_execution_feedback = repeated_feedback
-
-    with pytest.raises(_FeedbackLoopError, match="failure-2"):
-        orchestrator.execute()
-    assert orchestrator.calls == 2
-    assert orchestrator._mmm_feedback_ledger.invalidations == 2
-    assert len(feedback_rows) == 2
 
 def test_verifier_infrastructure_failure_is_classified_by_feedback_owner():
     result = feedback._verifier_infrastructure_failure(
@@ -598,16 +523,6 @@ def test_gametest_timeout_is_never_classified_as_model_repairable():
     assert failure["code"] == "GRADLE_GAMETEST_TIMEOUT"
 
 
-def test_feedback_execute_wrapper_carries_semantic_convergence_marker(monkeypatch):
-    orchestrator, _feedback_rows = _install_feedback_loop(
-        monkeypatch, failures_before_success=0
-    )
-
-    assert getattr(orchestrator.execute, "_mmm_impacted_feedback_loop", False)
-    assert getattr(orchestrator.execute, "_mmm_semantic_convergence", False)
-
-
-
 def test_execution_feedback_boundaries_are_source_owned() -> None:
     assert inspect.getmodule(
         work_graph.DurableWorkLedger.invalidate_execution_feedback
@@ -615,14 +530,4 @@ def test_execution_feedback_boundaries_are_source_owned() -> None:
     assert (
         complete_orchestrator._semantic_execution_observation
         is feedback.semantic_execution_observation
-    )
-    assert getattr(
-        complete_orchestrator.CompleteProductionOrchestrator.execute,
-        "_mmm_impacted_feedback_loop",
-        False,
-    )
-    assert getattr(
-        complete_orchestrator.CompleteProductionOrchestrator._open_run,
-        "_mmm_feedback_context",
-        False,
     )

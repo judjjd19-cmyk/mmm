@@ -1,65 +1,64 @@
-"""Approved dependency recovery, no prompt vocabulary or fake producer IDs."""
+"""Source dependencies keep their ordering and report terminal failures."""
 from types import SimpleNamespace
 
-from minecraft_mod_ai.generation_source_recovery import (
-    SourceDependencyFailure, failure_record, select_recovery_requests,
-    invalidate_source_recovery, load_source_recovery_intents,
-)
-from minecraft_mod_ai.work_graph import WorkNode, WorkGraphPlan, DurableWorkLedger
+import pytest
+
+from minecraft_mod_ai import complete_orchestrator as production
+from minecraft_mod_ai.complete_spec import ProductionModule
+from minecraft_mod_ai.generation_source_recovery import SourceDependencyFailure
+from minecraft_mod_ai.work_graph import DurableWorkLedger, WorkGraphPlan, WorkNode
 
 
-def _plan():
-    def node(key, deps=()):
-        return WorkNode(key, "generate:content", key, deps,
-                        {"members": [{"module_id": key}]})
-    return WorkGraphPlan("test", "proposal", "graph", 3, (
-        node("producer"), node("consumer", ("producer",)), node("independent")))
-
-
-def test_missing_source_requeues_exact_producer_and_consumer(tmp_path, monkeypatch):
-    import minecraft_mod_ai.generation_source_recovery as recovery
-    plan = _plan()
-    path = "src/main/java/example/Producer.java"
-    monkeypatch.setattr(recovery, "_approved_java_jobs", lambda _, **kwargs: {
-        "p": ("producer", path), "c": ("consumer", "src/main/java/example/Consumer.java"),
-    })
-    monkeypatch.setattr(recovery, "approved_source_job_edges", lambda _: {"p": set(), "c": {"p"}})
+@pytest.mark.parametrize("error", [
+    SourceDependencyFailure("SOURCE_MEMBER_EFFECT_AUTHORING_STALLED", atomic_ref="producer[0]"),
+    RuntimeError("LLAMA_DEGENERATE_REPEATED_OUTPUT"),
+])
+def test_generation_fails_once_and_retains_independent_results(tmp_path, monkeypatch, error):
+    broken = ProductionModule("broken", "item", {})
+    consumer = ProductionModule("consumer", "item", {}, depends_on=("broken",))
+    peer = ProductionModule("peer", "item", {})
+    modules = [broken, consumer, peer]
+    nodes = tuple(
+        WorkNode(module.module_id, "generate:content", module.module_id, module.depends_on,
+                 {"kind": "module-shard", "generation_stage": "content",
+                  "members": [production._module_dict(module)]})
+        for module in modules
+    )
+    plan = WorkGraphPlan("test", "proposal", "graph", len(nodes), nodes)
     ledger = DurableWorkLedger(tmp_path / "ledger.sqlite3", proposal_hash="proposal", graph_hash="graph")
     ledger.sync_plan(plan)
-    ledger.begin("producer", worker_id="test")
-    ledger.succeed("producer", {"status": "PASS"})
-    ledger.begin("independent", worker_id="test")
-    ledger.succeed("independent", {"status": "PASS"})
-    ledger.begin("consumer", worker_id="test")
-    ledger.fail("consumer", "missing")
-    failure = SourceDependencyFailure("ARTIFACT_REQUIRED_JAVA_SOURCE_NOT_MATERIALIZED", path=path)
-    failure.job_id = "c"
-    requests = select_recovery_requests(plan, (), {"consumer": failure_record(failure)}, tmp_path)
-    assert len(requests) == 1 and requests[0]["seed_node_id"] == "producer"
-    impacted = invalidate_source_recovery(ledger, plan, requests)
-    assert set(impacted) == {"producer", "consumer"}
-    assert ledger.task("producer")["state"] == "pending"
-    assert ledger.task("consumer")["state"] == "pending"
-    assert ledger.task("independent")["state"] == "succeeded"
-    assert load_source_recovery_intents(ledger)["p"]["source_path"] == path
-    assert invalidate_source_recovery(ledger, plan, requests) == ()
+    if isinstance(error, SourceDependencyFailure):
+        error.job_id = "producer"
+    calls = []
 
+    def generate(*, modules, **kwargs):
+        module, = modules
+        calls.append(module.module_id)
+        if module.module_id == "broken":
+            raise error
+        return {"status": "SUCCEEDED", "module_id": module.module_id}
 
-def test_unapproved_or_present_dependency_is_never_repaired(tmp_path, monkeypatch):
-    import minecraft_mod_ai.generation_source_recovery as recovery
-    path = "src/main/java/example/Producer.java"
-    monkeypatch.setattr(recovery, "_approved_java_jobs", lambda _, **kwargs: {
-        "p": ("producer", path), "c": ("consumer", "src/main/java/example/Consumer.java"),
-    })
-    monkeypatch.setattr(recovery, "approved_source_job_edges", lambda _: {"p": set(), "c": {"p"}})
-    plan = _plan()
-    failure = SourceDependencyFailure("ARTIFACT_REQUIRED_JAVA_SOURCE_NOT_MATERIALIZED", path=path)
-    failure.job_id = "c"
-    assert select_recovery_requests(plan, (), {"independent": failure_record(failure)}, tmp_path) == []
-    target = tmp_path / path
-    target.parent.mkdir(parents=True)
-    target.write_text("changed")
-    assert select_recovery_requests(plan, (), {"consumer": failure_record(failure)}, tmp_path) == []
+    monkeypatch.setattr(production, "generate_extended_content", generate)
+    monkeypatch.setattr(production, "compile_production_routing", lambda *_a, **_k: SimpleNamespace(
+        route_by_module_id={module.module_id: SimpleNamespace(owner="native") for module in modules},
+        contract_sha256=""))
+    monkeypatch.setattr("minecraft_mod_ai.production_generation_preflight.validate_production_generation_project",
+                        lambda *_a, **_k: None)
+    platform = SimpleNamespace(minecraft_version=None, loader=None, yarn_mappings=None, host_facts_json=None)
+    spec = SimpleNamespace(mod_id="test", package_name="example", platform=platform)
+    approved = SimpleNamespace(base_proposal=SimpleNamespace(spec=spec), game_design={}, assets=())
+    result = production.CompleteProductionOrchestrator(workspace_root=tmp_path)._execute_generation_work(
+        approved=approved, ordered=modules, work_plan=plan, ledger=ledger,
+        project_root=tmp_path, run_root=tmp_path,
+        options=production.CompleteExecutionOptions(source_only=True), router=None)
+    assert sorted(calls) == ["broken", "peer"]
+    assert ledger.task("broken")["attempt"] == 1
+    report = result["partial_failure_report"]
+    assert report["failed_nodes"] == ["broken"]
+    assert report["blocked_dependents"] == ["consumer"]
+    assert report["independent_completed"] == ["peer"]
+    if isinstance(error, SourceDependencyFailure):
+        assert report["source_dependency_failures"]["broken"]["atomic_ref"] == "producer[0]"
 
 
 def test_explicit_source_path_is_a_real_job_dependency(monkeypatch):
@@ -80,36 +79,10 @@ def test_explicit_source_path_is_a_real_job_dependency(monkeypatch):
     assert recovery.approved_source_job_edges([c, p]) == {"p": set(), "c": {"p"}}
 
 
-def test_recovery_requires_actual_job_edge_and_accepts_noncreating_consumer(tmp_path, monkeypatch):
+def test_job_requiring_its_own_source_is_rejected_before_execution(monkeypatch):
     import minecraft_mod_ai.generation_source_recovery as recovery
     import minecraft_mod_ai.task_template_catalog as catalog
     from minecraft_mod_ai.implementation_identity import ExecutorType
-    path = "src/main/java/example/Producer.java"
-    def job(job_id, module, target, operation, required=()):
-        return SimpleNamespace(job_id=job_id, owner_module=module,
-            executor_type=ExecutorType.PYTHON_GENERATOR, canonical_leaf="example",
-            deterministic_inputs={"_canonical_inputs": {"language": "java",
-                "target_path": target, "operation": operation,
-                "bindings": {"required_content_source_paths_json": __import__("json").dumps(required)}}},
-            requires=(), produces=())
-    monkeypatch.setattr(catalog, "canonical_specification_input", lambda leaf, inputs: inputs)
-    producer = job("p", "producer", path, "CREATE_FILE")
-    consumer = job("c", "consumer", "src/main/java/example/Consumer.java",
-                   "INSERT_MEMBER", [path])
-    unrelated = job("c", "consumer", "src/main/java/example/Consumer.java", "INSERT_MEMBER")
-    failure = SourceDependencyFailure("ARTIFACT_REQUIRED_JAVA_SOURCE_NOT_MATERIALIZED", path=path)
-    failure.job_id = "c"
-    failures = {"consumer": failure_record(failure)}
-    assert select_recovery_requests(_plan(), [producer, unrelated], failures, tmp_path) == []
-    result = select_recovery_requests(_plan(), [producer, consumer], failures, tmp_path)
-    assert len(result) == 1 and result[0]["job_id"] == "p"
-
-
-def test_recovery_rejects_own_required_source_before_execution(monkeypatch):
-    import minecraft_mod_ai.generation_source_recovery as recovery
-    import minecraft_mod_ai.task_template_catalog as catalog
-    from minecraft_mod_ai.implementation_identity import ExecutorType
-    import pytest
     path = "src/main/java/example/Self.java"
     monkeypatch.setattr(catalog, "canonical_specification_input", lambda leaf, inputs: inputs)
     job = SimpleNamespace(job_id="self", owner_module="m",
@@ -120,92 +93,3 @@ def test_recovery_rejects_own_required_source_before_execution(monkeypatch):
         requires=(), produces=())
     with pytest.raises(ValueError, match="SOURCE_RECOVERY_SELF_DEPENDENCY"):
         recovery.approved_source_job_edges([job])
-
-
-def test_member_recovery_is_bound_to_exact_approved_atom_and_keeps_other_failures(tmp_path, monkeypatch):
-    import json
-    import minecraft_mod_ai.task_template_catalog as catalog
-    from minecraft_mod_ai.implementation_identity import ExecutorType
-    from minecraft_mod_ai.generation_source_recovery import source_recovery_for_atom
-    from minecraft_mod_ai.source_platform_member_units import source_platform_units
-
-    monkeypatch.setattr(catalog, "canonical_specification_input", lambda leaf, inputs: inputs)
-    records = [{"record_ref": "resources_and_ui.assets[0]",
-                "record": {"purpose": "Define the values; Publish the values",
-                           "source_requirement_id": "r", "kind": "data"}}]
-    units = source_platform_units(records, side="COMMON")
-    a, b = [unit["source_platform_atomic"]["atomic_ref"] for unit in units]
-    path = "src/main/java/example/Consumer.java"
-    job = SimpleNamespace(job_id="c", owner_module="consumer",
-        executor_type=ExecutorType.PYTHON_GENERATOR, canonical_leaf="example",
-        deterministic_inputs={"_canonical_inputs": {"language": "java",
-            "operation": "CREATE_FILE", "target_path": path, "side": "COMMON",
-            "bindings": {"source_platform_records_json": json.dumps(records)}}},
-        requires=(), produces=())
-    plan = _plan()
-    ledger = DurableWorkLedger(tmp_path / "ledger.sqlite3", proposal_hash="proposal", graph_hash="graph")
-    ledger.sync_plan(plan)
-    ledger.begin("producer", worker_id="test")
-    ledger.succeed("producer", {"status": "PASS"})
-
-    def request(ref, code, consumer=None):
-        failure = SourceDependencyFailure(code, atomic_ref=ref,
-                                          consumer_atomic_ref=consumer,
-                                          detail="Exact failure for " + ref)
-        failure.job_id = "c"
-        return select_recovery_requests(plan, [job], {"consumer": failure_record(failure)}, tmp_path)
-
-    assert request("invented[0]", "SOURCE_MEMBER_PRODUCER_UNRESOLVED") == []
-    for ref, code in ((a, "SOURCE_STORAGE_POPULATION_UNRESOLVED"),
-                      (b, "SOURCE_MEMBER_RECOVERY_NO_PROGRESS")):
-        ledger.begin("consumer", worker_id="test")
-        ledger.fail("consumer", "unresolved")
-        assert invalidate_source_recovery(ledger, plan, request(ref, code)) == ("consumer",)
-    recovery = load_source_recovery_intents(ledger)["c"]
-    assert source_recovery_for_atom(recovery, a)["code"] == "SOURCE_STORAGE_POPULATION_UNRESOLVED"
-    assert source_recovery_for_atom(recovery, b)["code"] == "SOURCE_MEMBER_RECOVERY_NO_PROGRESS"
-    assert source_recovery_for_atom(recovery, "other") is None
-    assert source_recovery_for_atom(recovery, a)["diagnostic"] == "Exact failure for " + a
-    assert source_recovery_for_atom(recovery, b)["diagnostic"] == "Exact failure for " + b
-    ledger.begin("consumer", worker_id="test")
-    ledger.fail("consumer", "unresolved")
-    assert request(a, "SOURCE_STORAGE_CONSUMER_UNCONNECTED", "invented[0]") == []
-    assert invalidate_source_recovery(
-        ledger, plan, request(a, "SOURCE_STORAGE_CONSUMER_UNCONNECTED", b)) == ("consumer",)
-    recovery = load_source_recovery_intents(ledger)["c"]
-    producer = source_recovery_for_atom(recovery, a)
-    assert producer["code"] == "SOURCE_STORAGE_CONSUMER_UNCONNECTED"
-    assert producer["previous_failures"][0]["code"] == "SOURCE_STORAGE_POPULATION_UNRESOLVED"
-    consumer = source_recovery_for_atom(recovery, b)
-    assert consumer["producer_atomic_ref"] == a
-    assert consumer["previous_failures"][0]["code"] == "SOURCE_MEMBER_RECOVERY_NO_PROGRESS"
-    ledger.begin("consumer", worker_id="test")
-    ledger.fail("consumer", "same stage")
-    assert not invalidate_source_recovery(
-        ledger, plan, request(a, "SOURCE_STORAGE_CONSUMER_UNCONNECTED", b))
-    assert not invalidate_source_recovery(
-        ledger, plan, request(b, "SOURCE_MEMBER_PRODUCER_UNRESOLVED"))
-    # Exhausted effect authoring is a distinct, bounded ABI planning recovery.
-    assert request("invented[0]", "SOURCE_MEMBER_EFFECT_AUTHORING_STALLED") == []
-    assert invalidate_source_recovery(
-        ledger, plan, request(b, "SOURCE_MEMBER_EFFECT_AUTHORING_STALLED")) == ("consumer",)
-    recovery = load_source_recovery_intents(ledger)["c"]
-    assert source_recovery_for_atom(recovery, b)["code"] == "SOURCE_MEMBER_EFFECT_AUTHORING_STALLED"
-    ledger.begin("consumer", worker_id="test")
-    ledger.fail("consumer", "same exhausted effect ABI")
-    assert not invalidate_source_recovery(
-        ledger, plan, request(b, "SOURCE_MEMBER_EFFECT_AUTHORING_STALLED"))
-
-
-def test_source_diagnostic_is_bounded_and_survives_wrapped_failure():
-    from minecraft_mod_ai.generation_source_recovery import source_recovery_for_atom
-    failure = SourceDependencyFailure("SOURCE_MEMBER_PRODUCER_UNRESOLVED",
-                                      atomic_ref="atom", detail="x" * 4000)
-    failure.job_id = "approved"
-    wrapper = RuntimeError("outer")
-    wrapper.__cause__ = failure
-    record = failure_record(wrapper)
-    assert record["job_id"] == "approved"
-    assert len(record["diagnostic"]) == 2048
-    assert source_recovery_for_atom(record, "atom")["diagnostic"] == record["diagnostic"]
-    assert source_recovery_for_atom(record, "different") is None

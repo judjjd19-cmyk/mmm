@@ -309,8 +309,6 @@ def scoped_java_member_messages(
         # echo registerBehavior* in place of the missing source operation.
         # Keep the immutable current member signature and exact producer
         # evidence; unrelated behavior helpers remain in the host compiler.
-        if frame.get("host_previous_source_failure"):
-            task["previous_source_failure"] = frame["host_previous_source_failure"]
         signature = str(task.get("host_signature") or "")
         source_members = task.get("declared_member_api")
         if isinstance(source_members, list):

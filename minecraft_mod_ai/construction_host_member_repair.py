@@ -123,7 +123,7 @@ def repair_compiler_member(router, source: str, diagnostic: str, *,
                            owned_runtime_records="[]",
                            runtime_value_producer_plans=None,
                            source_data_receipts=(), source_storage_plans=None,
-                           source_api_context=None, source_recovery=None,
+                           source_api_context=None,
                            source_sync_plans=None, typed_source_members=False,
                            original_requirement="", registry_collection_writes=None) -> str:
     from .host_java_imports import host_add_verified_imports
@@ -245,10 +245,7 @@ def repair_compiler_member(router, source: str, diagnostic: str, *,
         if scoped_reads is not None:
             frame["host_state_access"] = scoped_reads
         frame["host_source_atomic_contract"] = dict(atom)
-        from .generation_source_recovery import source_recovery_for_atom, SourceDependencyFailure
-        previous_failure = source_recovery_for_atom(source_recovery, atom["atomic_ref"])
-        if previous_failure is not None:
-            frame["host_previous_source_failure"] = previous_failure
+        from .generation_source_recovery import SourceDependencyFailure
         # Rebuild the original atom-specific API evidence against the current
         # classpath, not the broad feature search or a family-only subset.
         from .construction_file_author import source_atom_api_catalogue

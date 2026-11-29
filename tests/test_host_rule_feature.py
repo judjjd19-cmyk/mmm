@@ -195,9 +195,6 @@ def _boundary_source_router(compiler_failure):
         ("target", "{input}.effects"),
         ("value", '"missingAmount"' if compiler_failure else "1"),
     ]
-    if compiler_failure:
-        steps.append(("repair_target", {"repair": "mapped_operand"}))
-        expressions.append(("value", "1"))
     return IncrementalSourceRouter(steps, expressions)
 
 
@@ -232,7 +229,7 @@ def test_gate_and_rising_edge_execute_real_effects_with_explicit_first_policy(tm
 
 
 @pytest.mark.parametrize("compiler_failure", [False, True])
-def test_production_construction_authors_source_and_repairs_the_failing_member(tmp_path, monkeypatch, compiler_failure):
+def test_production_construction_compiles_and_reports_first_failure(tmp_path, monkeypatch, compiler_failure):
     from minecraft_mod_ai.construction_host_source import compose_host_java_source
 
     def forbidden(*args, **kwargs):
@@ -261,20 +258,24 @@ def test_production_construction_authors_source_and_repairs_the_failing_member(t
     spec = {"language": "java", "side": "COMMON", "target_path": "src/main/java/example/Bridge.java",
             "bindings": {"request_feature_entrypoint": "example.Bridge"}}
     router = _boundary_source_router(compiler_failure)
-    source = compose_host_java_source(router, spec, context, package="example", name="Bridge", owner="example.Bridge",
-            behaviors=[{"behavior_id": "world-boundary", "trigger": "Game time reaches a boundary",
-                        "intent": "Observe a boundary", "effects": "Increment effects", "state_reads": [], "state_writes": []}])
-    assert TICKS + ".END_LEVEL_TICK.register(" in "".join(source.split())
-    repairs = [task for task in router.expression_requests if "javac_diagnostic" in task]
-    assert len(repairs) == int(compiler_failure)
-    assert len(router.expression_requests) == 3 + int(compiler_failure)
-    if repairs:
-        assert repairs[0]["repair_slot"] == "value"
-        assert repairs[0]["rejected_operation"]["value"] == '"missingAmount"'
-        assert repairs[0]["rejected_operation"]["operator"] == "+="
-        assert "String" in repairs[0]["javac_diagnostic"]
+
+    def build():
+        return compose_host_java_source(router, spec, context, package="example", name="Bridge",
+            owner="example.Bridge", behaviors=[{"behavior_id": "world-boundary",
+                "trigger": "Game time reaches a boundary", "intent": "Observe a boundary",
+                "effects": "Increment effects", "state_reads": [], "state_writes": []}])
+
+    if compiler_failure:
+        with pytest.raises(RuntimeError, match="String"):
+            build()
+        assert not list((tmp_path / ".mmm/construction_host_files").glob("*.json"))
+    else:
+        source = build()
+        assert TICKS + ".END_LEVEL_TICK.register(" in "".join(source.split())
+        assert list((tmp_path / ".mmm/construction_host_files").glob("*.json"))
+    assert all("javac_diagnostic" not in task for task in router.expression_requests)
+    assert len(router.expression_requests) == 3
     assert not router.steps and not router.expressions
-    assert list((tmp_path / ".mmm/construction_host_files").glob("*.json"))
 
 
 def test_tracking_context_excludes_scalar_temporaries():

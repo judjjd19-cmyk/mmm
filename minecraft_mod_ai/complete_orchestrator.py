@@ -68,7 +68,6 @@ from .complete_orchestrator_support import (
 from .complete_spec import AssetRequest, CompleteProposal, CompleteProposalStatus, ProductionModule
 from .execution_feedback_replan_contract import (
     execution_feedback_scoped,
-    feedback_run_context,
     semantic_execution_observation as _semantic_execution_observation,
 )
 from .extended_content_generator import generate_extended_content
@@ -532,28 +531,10 @@ class CompleteProductionOrchestrator:
         project_root = run_named_checkpoint(ledger, 'prepare-project', stage='prepare', input_value={'graph_hash': work_plan.graph_hash, 'existing_input_sha256': approved.existing_input_sha256}, action=lambda: self._prepare_project(approved, run_root=run_root, existing_input=existing_input), encode=lambda value: {'project_root': str(value)}, decode=lambda receipt: Path(str(receipt['project_root'])).resolve(), validate_cached=self._valid_project_root)
         self._write_complete_approval(project_root, approved)
         self._succeed_work_node(ledger, 'prepare-project', {'schema_version': 'mmm/work-node-receipt-v1', 'status': 'SUCCEEDED', 'project_root': str(project_root)})
-        from .generation_source_recovery import (
-            select_recovery_requests, invalidate_source_recovery,
+        generation = self._execute_generation_work(
+            approved=approved, ordered=ordered, work_plan=work_plan, ledger=ledger,
+            project_root=project_root, run_root=run_root, options=options, router=router,
         )
-        generation_options = options
-        while True:
-            generation = self._execute_generation_work(approved=approved, ordered=ordered, work_plan=work_plan, ledger=ledger, project_root=project_root, run_root=run_root, options=generation_options, router=router)
-            failure = generation.get("partial_failure_report") or {}
-            failures = failure.get("source_dependency_failures", {})
-            requests = select_recovery_requests(
-                work_plan, parse_artifact_jobs(approved.game_design.get("_artifact_jobs", ())),
-                failures, project_root) if failures else []
-            impacted = invalidate_source_recovery(ledger, work_plan, requests) if requests else ()
-            if not impacted:
-                break
-            print("SOURCE_DEPENDENCY_RECOVERY: " + json.dumps({
-                "impacted_nodes": list(impacted), "requests": requests,
-                "runtime_verified": False,
-            }, ensure_ascii=False), flush=True)
-            router = generation.get("router") or router
-            # Same run and approved graph. Do not retry unrelated stopped
-            # nodes merely because this is an internal recovery attempt.
-            generation_options = replace(options, resume=False)
         mark_post_generation()
         # A failed feature is not a successful mod. However, failures in
         # independent feature nodes must not throw away a real, compiled
@@ -571,12 +552,11 @@ class CompleteProductionOrchestrator:
                 if not options.source_only else None
             )
             if candidate is None:
+                failed_node = failure["failed_nodes"][0]
                 raise CompleteProductionError(
-                    'GENERATION_PARTIAL_NO_VALID_COMPILED_JAR: '
-                    'independent features were preserved, but no matching '
-                    'compiled build-only candidate exists for this run. '
-                    'See failure report: '
-                    + str(generation.get('partial_failure_path') or '')
+                    f'GENERATION_PARTIAL_NO_VALID_COMPILED_JAR: {failed_node} '
+                    f'{failure["errors"][failed_node]}. '
+                    f'Failure report: {generation["partial_failure_path"]}'
                 )
             incomplete = tuple(sorted(set([
                 *unresolved,
@@ -887,61 +867,12 @@ class CompleteProductionOrchestrator:
                 build_input_manifest_sha256=build_input_manifest,
             ),
         )
-        if build.get('status') != 'PASS' and router is not None:
-            # Repair only a hash-bound typed source with its original
-            # persisted work order and an actual owned javac diagnostic.
-            # Never reinterpret Gradle, EULA or GameTest as source repair.
-            from .production_compiler_repair import repair_failed_build_with_model
-            repaired = repair_failed_build_with_model(router, project_root, build)
-            module_receipts.append(repaired)
-            if repaired.get('build_recheck_required'):
-                # A Java patch invalidates BOTH source validation and build
-                # manifest identities. Never reuse their old PASS receipts.
-                post_repair_validation = ScalableProjectValidator(
-                    policy=self.policy).validate(project_root, spec).to_dict()
-                if post_repair_validation.get('status') != 'PASS':
-                    raise CompleteProductionError(
-                        'Java compile repair did not pass regenerated source validation.'
-                    )
-                source_report = post_repair_validation
-                validation_manifest = self._project_manifest_hash(project_root)
-                if options.run_jdt:
-                    post_repair_jdt = _run_release_jdt_verification(project_root)
-                    if _blocking_jdt_errors(post_repair_jdt):
-                        raise CompleteProductionError(
-                            'Java compile repair left blocking JDT diagnostics.'
-                        )
-                    jdt_receipt = post_repair_jdt
-                build_input_manifest = build_input_manifest_sha256(project_root)
-                build = run_named_checkpoint(
-                    ledger,
-                    "gradle-build", stage="build",
-                    input_value={
-                        "graph_hash": work_plan.graph_hash,
-                        "project_manifest": validation_manifest,
-                        "build_input_manifest": build_input_manifest,
-                        "run_gametest": options.run_gametest,
-                        "require_clean_build": (
-                            approved.schema_version == 'mmm/complete-proposal-v2'
-                        ),
-                    },
-                    action=run_build,
-                    encode=lambda value: value,
-                    decode=lambda cached: cached,
-                    validate_cached=lambda cached: self._cached_build_exists(
-                        cached,
-                        require_gametest=options.run_gametest,
-                        spec=spec,
-                        build_input_manifest_sha256=build_input_manifest,
-                    ),
-                )
         if build.get('status') != 'PASS':
             from .compiler_diagnostics import gradle_failure_summary
 
             failure_detail = gradle_failure_summary(build)
             raise CompleteProductionError(
-                'Gradle/GameTest failed; Typed host production does not mutate '
-                'source through an AI repair fallback.'
+                'Gradle/GameTest failed.'
                 + (f' First failure: {failure_detail}' if failure_detail else ''),
                 checkpoint_id='gradle-build',
             )
@@ -1152,6 +1083,8 @@ class CompleteProductionOrchestrator:
                 + (f' {summary}' if summary else '')
             )
         self._succeed_work_node(ledger, 'validate-jar', {'schema_version': 'mmm/work-node-receipt-v1', 'status': 'PASS', 'jar_sha256': jar_validation_input_sha256, 'checks_run': jar_validation.get('checks_run', 0)})
+        from .runtime_gameplay_feedback import RuntimeGameplayFailure, persist_runtime_gameplay_observation
+
         runtime_manager: MinecraftRuntimeManager | None = None
         try:
             if options.run_runtime:
@@ -1256,6 +1189,9 @@ class CompleteProductionOrchestrator:
                     runtime_manager.status(),
                     require_client=options.run_client,
                 )
+        except RuntimeGameplayFailure as failure:
+            persist_runtime_gameplay_observation(ledger, failure.observation)
+            raise
         finally:
             if runtime_manager is not None and options.cleanup_runtime:
                 cleanup = runtime_manager.cleanup()
@@ -1895,14 +1831,6 @@ class CompleteProductionOrchestrator:
             active_profile,
             active_registry,
         )
-        if bool(getattr(options, "resume", False)):
-            for node in work_plan.nodes:
-                node_id = str(node.node_id)
-                if not str(node.stage).startswith("generate:"):
-                    continue
-                if str(ledger.task(node_id)["state"]) == "failed":
-                    ledger.retry(node_id)
-
         spec = approved.base_proposal.spec
         try:
             routing = compile_production_routing(approved, modules=ordered)
@@ -2168,12 +2096,6 @@ class CompleteProductionOrchestrator:
                         verified_sources.update({path: value.removeprefix('sha256:')
                             for path, value in completed.get('_mmm_output_hashes', {}).items()})
                     generation_context['_verified_prerequisite_source_hashes'] = verified_sources
-                    from .generation_source_recovery import load_source_recovery_intents
-                    intents = load_source_recovery_intents(ledger)
-                    generation_context["_source_generation_recovery_by_job"] = {
-                        job.job_id: intents[job.job_id] for job in artifact_jobs_to_run
-                        if job.job_id in intents
-                    }
                     # Establish the actual target before authoring: Java uses its
                     # APIs, while datapack resources use its registry definitions.
                     def _job_requires_target_classpath(job: ArtifactJob) -> bool:
@@ -2505,11 +2427,6 @@ class CompleteProductionOrchestrator:
             # later integration cannot yet implement the approved behavior.
             return _has_compilable_generation_prefix(generation_nodes, node_ids)
 
-        # A single failed coder decode must not discard accepted independent
-        # work or require a manual Colab restart. Failed tasks can be re-queued
-        # once within this invocation; the existing ledger and source
-        # checkpoints remain the authority.
-        generation_decode_retries: dict[str, int] = {}
         idle_wait = threading.Event()
         lease_seconds = 900
         heartbeat_seconds = 60.0
@@ -2572,28 +2489,9 @@ class CompleteProductionOrchestrator:
                             f"[ORCHESTRATOR MODULE] {__file__}\n",
                             flush=True,
                         )
-                        # The generation worker has fenced/persisted its failure.
-                        # Retry only the known side-effect-free decoder loop,
-                        # never an unknown compiler failure or an input-required
-                        # gate. This uses the same durable plan and leaves
-                        # succeeded independent nodes/checkpoints untouched.
-                        error_text = f'{type(exc).__name__}: {exc}'
-                        if (
-                            'LLAMA_DEGENERATE_REPEATED_OUTPUT' in error_text
-                            and generation_decode_retries.get(node_id, 0) < 1
-                            and str(ledger.task(node_id)['state']) == 'failed'
-                        ):
-                            generation_decode_retries[node_id] = 1
-                            ledger.retry(node_id)
-                            print(
-                                'GENERATION_RESUME: decoder loop; retry failed '
-                                f'node={node_id} once with saved work intact',
-                                flush=True,
-                            )
-                            continue
                         # Preserve this node's failure but continue ready,
                         # independent work; failed prerequisites remain blocked.
-                        generation_errors[node_id] = error_text
+                        generation_errors[node_id] = f'{type(exc).__name__}: {exc}'
                         from .generation_source_recovery import failure_record
                         source_failure = failure_record(exc)
                         if source_failure is not None:
@@ -3611,7 +3509,6 @@ class CompleteProductionOrchestrator:
         for path in (project_root / '.minecraft_ai/complete-proposal.json', project_root / 'src/main/resources/META-INF/mmm-complete-proposal.json'):
             write_sharded_complete_proposal(proposal, path, shard_size=max(1, self.policy.java_shard_size), policy=self.policy)
 
-    @feedback_run_context
     def _open_run(self, run_name: str, plan: WorkGraphPlan, *, resume: bool) -> tuple[Path, DurableWorkLedger, bool]:
         if not run_name or any(character not in 'abcdefghijklmnopqrstuvwxyz0123456789_-' for character in run_name):
             raise CompleteProductionError('run_name must use lowercase letters, numbers, underscore or hyphen.')
@@ -3633,16 +3530,6 @@ class CompleteProductionOrchestrator:
                         if 'different approved proposal' not in str(exc):
                             raise CompleteProductionError(f'Existing run ledger is invalid: {exc}') from exc
                     else:
-                        # A new explicit execute(resume=True) may retry stopped
-                        # generation tasks once. Within one execution the scheduler
-                        # never loops on the same failing work. All successful
-                        # independent nodes and per-member author checkpoints survive.
-                        for planned_node in plan.nodes:
-                            if not planned_node.stage.startswith('generate:'):
-                                continue
-                            previous = ledger.task(planned_node.node_id)
-                            if previous['state'] == 'failed':
-                                ledger.retry(planned_node.node_id)
                         self._write_work_graph_summary(root, plan)
                         return (root, ledger, True)
                 revision += 1

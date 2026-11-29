@@ -1267,7 +1267,6 @@ def compose_first_pass_java(
             router, atom_catalogue, (construction_context or {}).get(
                 "host_verified_prerequisite_api") or (),
             symbols=(construction_context or {}).get("symbols") or {},
-            recovery=(construction_context or {}).get("source_generation_recovery"),
             atom_api_catalogue=atom_api_catalogue)
         # Preserve route decisions as executable work, not as proof. A
         # rejected outgoing edge becomes a source-author task and must pass
@@ -1327,7 +1326,6 @@ def compose_first_pass_java(
             (construction_context or {}).get("host_verified_prerequisite_api") or (),
             ordered_atoms=atom_catalogue, dependency_graph=dependency_graph,
             symbols=(construction_context or {}).get("symbols") or {},
-            recovery=(construction_context or {}).get("source_generation_recovery"),
             atom_api_catalogue=atom_api_catalogue)
         # Make actual upstream reader contracts available before asking the
         # declaration author to design an owner. A consumer must not learn
@@ -1521,8 +1519,7 @@ def compose_first_pass_java(
                     data_name=f"submit_source_owner_auxiliaries_{index}",
                     state_plans=sync_callbacks,
                     source_inputs=planned_source_inputs,
-                    original_requirement=task["requirement"],
-                    recovery=(construction_context or {}).get("source_generation_recovery"))
+                    original_requirement=task["requirement"])
         else:
             member_schema = metadata_schema(kind, member_name)
             if host_mode and unit.get("host_handler_behavior"):
@@ -1819,12 +1816,6 @@ def compose_first_pass_java(
                 frame.get("host_state_access") or ())
             if scoped_reads is not None:
                 frame["host_state_access"] = scoped_reads
-            from .generation_source_recovery import source_recovery_for_atom
-            previous_failure = source_recovery_for_atom(
-                (construction_context or {}).get("source_generation_recovery"),
-                producer_atom["atomic_ref"])
-            if previous_failure is not None:
-                frame["host_previous_source_failure"] = previous_failure
             frame["host_source_readers"] = [
                 reader for reader in source_readers
                 if source_order[reader["atomic_ref"]] < source_order[producer_atom["atomic_ref"]]

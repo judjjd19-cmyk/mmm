@@ -150,7 +150,7 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                              behaviors=(), source_context=()) -> str:
     _verify_full_source = _verification_boundary()
     from .construction_implementation import construction_implementation_fingerprint
-    from .incremental_java_pipeline import (compose_source, candidate_data, load_candidate, compile_attempts, exhausted)
+    from .incremental_java_pipeline import candidate_data, compose_source, load_candidate
     from .first_pass_java_source import compose_first_pass_java
 
     if str(context.get("target", {}).get("loader", "")).casefold() != "fabric":
@@ -188,8 +188,6 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
         "classpath": context.get("java_classpath_fingerprint", ""),
         "prerequisites": context.get("prerequisite_hashes", {}),
         "work_order": context.get("feature_work_order_sha256", ""),
-        **({"source_generation_recovery": context["source_generation_recovery"]}
-           if context.get("source_generation_recovery") is not None else {}),
         "implementation": construction_implementation_fingerprint(),
     })
     checkpoint = root / ".mmm" / "construction_host_files" / (identifier + ".json")
@@ -375,23 +373,6 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                 source_platform_records=json.loads(
                     bindings.get("source_platform_records_json") or "[]"),
             )
-            timeout_recovery = context.get("artifact_timeout_recovery")
-            if timeout_recovery is not None:
-                if (not isinstance(timeout_recovery, dict)
-                        or timeout_recovery.get("target_path") != spec["target_path"]
-                        or timeout_recovery.get("next_engine") != "host_members"):
-                    raise HostJavaConstructionError("ARTIFACT_TIMEOUT_RECOVERY_SCOPE_INVALID")
-                if source_route is None:
-                    from .incremental_java_work_order import build_host_member_source_graph
-                    source_route = build_host_member_source_graph(
-                        behavior_rows, prompt["runtime_state_bindings"],
-                        context.get("symbols") or {}, prompt["available_fabric_callbacks"],
-                        source_ui_events=planned_ui_events,
-                        source_platform_records=json.loads(
-                            bindings.get("source_platform_records_json") or "[]"))
-                if source_route is None:
-                    raise HostJavaConstructionError("ARTIFACT_TIMEOUT_RECOVERY_GRAPH_UNAVAILABLE")
-                prompt["rejected_authoring_engine"] = timeout_recovery["rejected_engine"]
             if source_route is not None:
                 incremental_state["engine"] = "host_members"
                 context["host_source_owned"] = True
@@ -503,32 +484,18 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                             bindings.get("source_ui_callbacks_json") or "[]"),
                     ):
                         from .host_rule_feature import compose_rule_feature
-                        try:
-                            source = compose_rule_feature(
-                                router, effective_spec, context,
-                                package=package, name=name,
-                                behaviors=behavior_rows, state_access=state_access,
-                                prerequisite_apis=prompt["materialized_prerequisite_api"],
-                            )
-                        except (RuntimeError, ValueError) as rule_error:
-                            from .incremental_java_pipeline import checked_rule_fallback_graph
-                            graph = checked_rule_fallback_graph(
-                                rule_error, behavior_rows, prompt["runtime_state_bindings"],
-                                context.get("symbols") or {}, prompt["available_fabric_callbacks"])
-                            if graph is None:
-                                raise
-                            incremental_state["engine"] = "host_members"
-                            context["host_source_owned"] = True
-                            context["source_owned_work_graph"] = graph
-                            prompt["rejected_rule_strategy"] = str(rule_error)[:2048]
-                            print("JAVA_CHECKED_RULE_STRATEGY_CHANGED: " +
-                                  str(rule_error).split(":", 1)[0], flush=True)
-                        else:
-                            rule_template_used = True
-                            print("FEATURE_SOURCE_AUTHOR: " + json.dumps({
-                                "owner": owner, "mode": "checked_host_rule_template",
-                                "assigned_behaviors": len(behavior_rows),
-                            }, ensure_ascii=False), flush=True)
+                        source = compose_rule_feature(
+                            router, effective_spec, context,
+                            package=package, name=name,
+                            behaviors=behavior_rows, state_access=state_access,
+                            prerequisite_apis=prompt["materialized_prerequisite_api"],
+                        )
+                        rule_template_used = True
+                        print("FEATURE_SOURCE_AUTHOR: " + json.dumps({
+                            "owner": owner,
+                            "mode": "checked_host_rule_template",
+                            "assigned_behaviors": len(behavior_rows),
+                        }, ensure_ascii=False), flush=True)
                 if source is None:
                     source = compose_source(
                         router, effective_spec, [
@@ -549,224 +516,77 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                         },
                         behaviors=behavior_rows, legacy_author=compose_first_pass_java,
                     )
-                if (incremental_state.get("engine") == "host_members"
-                        and not context.get("source_owned_work_graph")):
-                    # The AST author may have switched strategies during the
-                    # FIRST creation pass. Preserve that graph in the outer
-                    # compiler/repair context too; a temporary child dict
-                    # alone would lose its source ownership on return.
-                    from .incremental_java_work_order import build_host_member_source_graph
-                    recovered_graph = build_host_member_source_graph(
-                        behavior_rows, prompt["runtime_state_bindings"],
-                        context.get("symbols") or {}, prompt["available_fabric_callbacks"],
-                        source_ui_events=planned_ui_events,
-                        source_platform_records=json.loads(
-                            bindings.get("source_platform_records_json") or "[]"),
-                    )
-                    if recovered_graph is None:
-                        raise HostJavaConstructionError(
-                            "JAVA_HOST_MEMBER_FALLBACK_SOURCE_GRAPH_UNAVAILABLE")
-                    context["host_source_owned"] = True
-                    context["source_owned_work_graph"] = recovered_graph
-            acceptance = (context.get("feature_work_order") or {}).get("acceptance") or {}
-            budget = acceptance.get("max_compiler_repair_attempts", 2)
-            if type(budget) is not int or budget < 0:
-                raise HostJavaConstructionError("JAVA_HOST_REPAIR_BUDGET_INVALID")
-            from .construction_host_member_repair import repair_compiler_member
-            from .construction_journal import JournaledConstructionRouter
-            # Parsed declarations are not compiler-verified repairs. Replaying
-            # a rejected correction would freeze a fresh session at the same
-            # failure. Resume the whole candidate, then author only its failing
-            # member against the latest compiler diagnostic.
-            repair_router = router.router if isinstance(router, JournaledConstructionRouter) else router
-            incremental_author = direct_feature and incremental_state.get("engine") != "host_members"
-            repair_switch_attempt = None
-            platform_proof = None
-            for attempt in compile_attempts(incremental_author, budget):
-                try:
-                    verification_context = ({**context, "host_direct_feature_source": False}
-                                            if incremental_state.get("engine") == "host_members" else context)
-                    _verify_full_source(source, spec, verification_context, package=package,
-                                        name=name, source_context=source_context)
-                except (RuntimeError, ValueError, OSError) as compiler_error:
-                    # A rejected rule has no incremental operation graph to
-                    # repair. Rebuild its original owned behavior work using
-                    # the independent member compiler; never pass its Java
-                    # text to an unrelated incremental repair route.
-                    if locals().get("rule_template_used", False):
-                        from .incremental_java_pipeline import checked_rule_fallback_graph
-                        graph = checked_rule_fallback_graph(
-                            compiler_error, behavior_rows, prompt["runtime_state_bindings"],
-                            context.get("symbols") or {}, prompt["available_fabric_callbacks"],
-                            compilation=True)
-                        if graph is None or budget == 0:
-                            raise HostJavaConstructionError(
-                                "HOST_RULE_TEMPLATE_COMPILATION_FAILED: "
-                                + str(compiler_error)) from compiler_error
-                        incremental_state["engine"] = "host_members"
-                        incremental_state.pop("program", None)
-                        context["host_source_owned"] = True
-                        context["source_owned_work_graph"] = graph
-                        incremental_author = False
-                        repair_switch_attempt = attempt
-                        rule_template_used = False
-                        prompt["rejected_rule_strategy"] = str(compiler_error)[:2048]
-                        source = compose_first_pass_java(
-                            repair_router, effective_spec, [
-                                {"role": "system", "content": instructions},
-                                {"role": "user", "content": json.dumps(
-                                    prompt, ensure_ascii=False, default=str)},
-                            ], source_context=source_context,
-                            construction_context={
-                                **context, "host_direct_feature_source": False,
-                                "host_typed_operation_members": True,
-                                "host_state_access": state_access,
-                                "host_verified_prerequisite_api": prompt["materialized_prerequisite_api"],
-                                "host_state_work_order_scope": prompt["host_state_work_order_scope"],
-                                "runtime_mutation_receipts": mutation_receipts,
-                                "incremental_state": incremental_state,
-                            }, behaviors=behavior_rows)
-                        print("JAVA_CHECKED_RULE_COMPILE_STRATEGY_CHANGED", flush=True)
-                        continue
-                    _save_checkpoint(candidate, identifier, candidate_data(
-                        source, str(compiler_error) or type(compiler_error).__name__, incremental_state))
-                    if (exhausted(incremental_author, attempt, budget)
-                            or (repair_switch_attempt is not None
-                                and attempt - repair_switch_attempt >= budget)):
-                        raise
-                    repair_context = _repair_context(spec, context, name, owner, prompt,
-                        state_access, behavior_rows, mutation_receipts, attempt)
-                    if incremental_author:
-                        from .incremental_java_pipeline import (
-                            repair_member, repair_requires_different_authoring_strategy,
-                        )
-                        try:
-                            source = repair_member(
-                                repair_router, source, str(compiler_error),
-                                context={**context, **repair_context,
-                                         "implementation_context": prompt,
-                                         "incremental_state": incremental_state,
-                                         "incremental_spec": effective_spec,
-                                         "incremental_messages": [{"role": "user", "content": json.dumps(
-                                             prompt, ensure_ascii=False)}],
-                                         "host_state_access": state_access},
-                            )
-                        except (RuntimeError, ValueError) as repair_error:
-                            if not repair_requires_different_authoring_strategy(repair_error):
-                                raise
-                            from .incremental_java_work_order import build_incremental_work_graph
-                            graph = build_incremental_work_graph(
-                                incremental_state.get("api"), behavior_rows,
-                            )
-                            if graph is None:
-                                raise  # No authoritative API graph for alternative.
-                            # Do not keep repairing the AST with different
-                            # thresholds after a structural failure. Rebuild the
-                            # *implementation strategy* from source-owned
-                            # event/producer/condition/effect member tasks.
-                            incremental_state["engine"] = "host_members"
-                            incremental_state.pop("program", None)
-                            context["host_source_owned"] = True
-                            context["source_owned_work_graph"] = graph
-                            incremental_author = False
-                            repair_switch_attempt = attempt
-                            source = compose_first_pass_java(
-                                repair_router, effective_spec, [
-                                    {"role": "system", "content": instructions},
-                                    {"role": "user", "content": json.dumps(
-                                        prompt, ensure_ascii=False, default=str)},
-                                ],
-                                source_context=source_context,
-                                construction_context={
-                                    **context, "host_direct_feature_source": False,
-                                    "host_typed_operation_members": True,
-                                    "host_state_access": state_access,
-                                    "host_verified_prerequisite_api": prompt["materialized_prerequisite_api"],
-                                    "host_state_work_order_scope": prompt["host_state_work_order_scope"],
-                                    "runtime_mutation_receipts": mutation_receipts,
-                                    "incremental_state": incremental_state,
-                                },
-                                behaviors=behavior_rows,
-                            )
-                            print("JAVA_INCREMENTAL_REPAIR_STRATEGY_CHANGED: "
-                                  + str(repair_error).split(":", 1)[0], flush=True)
-                    else:
-                        source = repair_compiler_member(
-                            repair_router, source, str(compiler_error), **repair_context)
-                else:
-                    # Source-job membership is not implementation proof.
-                    # Verify exact generated members and initializer reachability
-                    # for every assigned source record, including compiler repairs.
-                    from .source_platform_member_units import verify_source_platform_source
-                    from .source_storage_evidence import verify_storage_prerequisite_inputs
-                    if incremental_state.get("source_storage_plans"):
-                        from .host_prerequisite_api import read_prerequisite_apis
-                        verify_storage_prerequisite_inputs(
-                            incremental_state["source_storage_plans"],
-                            read_prerequisite_apis(context, target_path=spec["target_path"],
-                                                   source_context=source_context))
-                    platform_proof = verify_source_platform_source(
-                        source, spec,
-                        runtime_bindings=incremental_state.get("source_runtime_reuse_bindings", {}),
-                        runtime_plans=incremental_state.get("runtime_value_producer_plans", {}),
-                        storage_plans=incremental_state.get("source_storage_plans", {}),
-                        state_contracts=state_access,
-                        sync_plans=incremental_state.get("source_sync_callback_plans", {}),
-                        project_root=context["project_root"], source_context=source_context)
-                    if platform_proof is not None:
-                        platform_proof["compilation_verified"] = True
-                    # A compiler-valid edit may still delete a mandatory
-                    # checked mutation. Re-prove final source after every
-                    # repair and fail closed if a receipt's call disappeared.
-                    if required_native:
-                        verify_native_runtime_mutation_coverage(
-                            source, behavior_rows, mutation_receipts)
-                    from .source_runtime_values import verify_materialized_runtime_values
-                    if (incremental_state.get("engine") == "host_members"
-                            and "required_runtime_value_producers" not in incremental_state):
-                        raise ValueError("SOURCE_RUNTIME_VALUE_WORK_MANIFEST_MISSING")
-                    data_plans = incremental_state.get(
-                        "runtime_value_producer_plans", {})
-                    if (incremental_state.get("engine") == "host_members"
-                            and context.get("host_source_owned")):
-                        from .runtime_producer_preflight import (
-                            verify_producer_preflight,
-                        )
-                        verify_producer_preflight(
-                            incremental_state.get("runtime_producer_preflight"),
-                            data_plans,
-                            derived_plans=incremental_state.get(
-                                "derived_runtime_source_plans", {}),
-                        )
-                    data_proof = verify_materialized_runtime_values(
-                        source, runtime_value_behaviors,
-                        required_manifest=incremental_state.get(
-                            "required_runtime_value_producers"),
-                        required_plans=data_plans,
-                        derived_plans=incremental_state.get(
-                            "derived_runtime_source_plans", {}),
-                        registry_collection_writes=json.loads(
-                            spec.get("bindings", {}).get("registry_collection_writes_json") or "{}"),
-                        prerequisite_api=prompt["materialized_prerequisite_api"],
-                        state_contracts=state_access)
-                    data_proof["compilation_verified"] = True
-                    work_graph = incremental_state.get(
-                        "runtime_value_source_work_graph")
-                    if data_proof["required_manifest"] is not None:
-                        if not isinstance(work_graph, dict):
-                            raise ValueError("SOURCE_RUNTIME_VALUE_WORK_GRAPH_MISSING")
-                        from .feature_source_work_graph import materialize_source_work_evidence
-                        materialized_graph = materialize_source_work_evidence(
-                            work_graph, data_proof,
-                            source_sha256=data_proof["source_sha256"])
-                    break
+            verification_context = ({**context, "host_direct_feature_source": False}
+                                    if incremental_state.get("engine") == "host_members" else context)
+            try:
+                _verify_full_source(source, spec, verification_context, package=package,
+                                    name=name, source_context=source_context)
+            except (RuntimeError, ValueError, OSError) as compiler_error:
+                _save_checkpoint(candidate, identifier, candidate_data(
+                    source, str(compiler_error) or type(compiler_error).__name__, incremental_state))
+                raise
+
+            # Verify source and connections before publishing its checkpoint.
+            from .source_platform_member_units import verify_source_platform_source
+            from .source_storage_evidence import verify_storage_prerequisite_inputs
+            if incremental_state.get("source_storage_plans"):
+                from .host_prerequisite_api import read_prerequisite_apis
+                verify_storage_prerequisite_inputs(
+                    incremental_state["source_storage_plans"],
+                    read_prerequisite_apis(context, target_path=spec["target_path"],
+                                           source_context=source_context))
+            platform_proof = verify_source_platform_source(
+                source, spec,
+                runtime_bindings=incremental_state.get("source_runtime_reuse_bindings", {}),
+                runtime_plans=incremental_state.get("runtime_value_producer_plans", {}),
+                storage_plans=incremental_state.get("source_storage_plans", {}),
+                state_contracts=state_access,
+                sync_plans=incremental_state.get("source_sync_callback_plans", {}),
+                project_root=context["project_root"], source_context=source_context)
+            if platform_proof is not None:
+                platform_proof["compilation_verified"] = True
+            if required_native:
+                verify_native_runtime_mutation_coverage(
+                    source, behavior_rows, mutation_receipts)
+            from .source_runtime_values import verify_materialized_runtime_values
+            if (incremental_state.get("engine") == "host_members"
+                    and "required_runtime_value_producers" not in incremental_state):
+                raise ValueError("SOURCE_RUNTIME_VALUE_WORK_MANIFEST_MISSING")
+            data_plans = incremental_state.get(
+                "runtime_value_producer_plans", {})
+            if (incremental_state.get("engine") == "host_members"
+                    and context.get("host_source_owned")):
+                from .runtime_producer_preflight import (
+                    verify_producer_preflight,
+                )
+                verify_producer_preflight(
+                    incremental_state.get("runtime_producer_preflight"),
+                    data_plans,
+                    derived_plans=incremental_state.get(
+                        "derived_runtime_source_plans", {}),
+                )
+            data_proof = verify_materialized_runtime_values(
+                source, runtime_value_behaviors,
+                required_manifest=incremental_state.get(
+                    "required_runtime_value_producers"),
+                required_plans=data_plans,
+                derived_plans=incremental_state.get(
+                    "derived_runtime_source_plans", {}),
+                registry_collection_writes=json.loads(
+                    spec.get("bindings", {}).get("registry_collection_writes_json") or "{}"),
+                prerequisite_api=prompt["materialized_prerequisite_api"],
+                state_contracts=state_access)
+            data_proof["compilation_verified"] = True
+            work_graph = incremental_state.get(
+                "runtime_value_source_work_graph")
+            if data_proof["required_manifest"] is not None:
+                if not isinstance(work_graph, dict):
+                    raise ValueError("SOURCE_RUNTIME_VALUE_WORK_GRAPH_MISSING")
+                from .feature_source_work_graph import materialize_source_work_evidence
+                materialized_graph = materialize_source_work_evidence(
+                    work_graph, data_proof,
+                    source_sha256=data_proof["source_sha256"])
         except (RuntimeError, ValueError, OSError) as exc:
-            from .model_concurrency import ModelExecutionDeadlineExceeded
-            if isinstance(exc, ModelExecutionDeadlineExceeded) and direct_feature:
-                exc.source_authoring_engine = (
-                    "host_members" if incremental_state.get("engine") == "host_members"
-                    else "checked_host_rule_template" if locals().get("rule_template_used", False)
-                    else "incremental_java_operations")
             trace = root / ".mmm" / "construction_host_failures"
             trace.mkdir(parents=True, exist_ok=True)
             (trace / (identifier + ".json")).write_text(json.dumps({
@@ -898,7 +718,6 @@ def _repair_context(spec, context, name, owner, prompt, state_access, behaviors,
                 "authoring_contract": context.get("authoring_contract", {}),
                 "host_state_access": state_access,
             },
-            "source_recovery": context.get("source_generation_recovery"),
             "source_sync_plans": context.get("incremental_state", {}).get("source_sync_callback_plans", {}),
             "typed_source_members": True,
             "original_requirement": str(spec.get("requirement") or ""),

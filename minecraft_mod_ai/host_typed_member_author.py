@@ -496,8 +496,6 @@ class HostTypedMemberCompiler:
         diagnostics = [row["javac_diagnostic"] for row in _payloads(original_messages) if row.get("javac_diagnostic")]
         if diagnostics:
             intent += "\nRepair actual compiler diagnostic: " + str(diagnostics[-1])[:1500]
-        if frame.get("host_previous_source_failure"):
-            intent += "\nPrevious source contract failure: " + json.dumps(frame["host_previous_source_failure"], ensure_ascii=False)
         # Worksheet producers have their own operation and owner. The
         # containing feature entrypoint's instructions describe a different
         # job and can contradict the producer's immutable source work.
@@ -606,16 +604,14 @@ class HostTypedMemberCompiler:
                 return infer(router)[1]
             except ValueError as exc:
                 last = exc
-                # Widen only a genuinely missing/blocked evidence frontier.
-                # Replaying the same invalid graph is not recovery.
+                # A stalled model decision is terminal. Widen only when
+                # the typed author reports a missing API or type.
                 if expanded or not any(code in str(exc) for code in (
-                        "EVIDENCE_MISSING", "ALTERNATIVE_MISSING", "DECISION_NO_PROGRESS",
-                        "CONSTRUCTION_AUTHOR_NO_PROGRESS", "DECLARATION_TYPE_UNRESOLVED")):
+                        "EVIDENCE_MISSING", "ALTERNATIVE_MISSING", "DECLARATION_TYPE_UNRESOLVED")):
                     break
                 intent += "\nTyped frontier diagnostic: " + str(exc)[:1200]
         if record:
-            # A stalled body must return to the exact approved source ABI
-            # planning stage, not replay the same empty member scope.
+            # Keep the original atom in the failure report.
             code = ("SOURCE_MEMBER_EFFECT_AUTHORING_STALLED"
                     if operation_scope == "source_effect" and isinstance(last, _DecisionFrontierStalled)
                     else "SOURCE_MEMBER_PRODUCER_UNRESOLVED")

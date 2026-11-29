@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-"""Bind execution observations to validation feedback and re-run only impacted work.
+"""Bind validation diagnostics to the generation nodes that produced the affected files.
 
 The durable work graph already knows how to invalidate a node plus its dependents.  The
 missing link was semantic ownership: validation failures were not mapped back to the
@@ -13,16 +13,14 @@ This contract makes that link explicit:
   projection;
 * host diagnostics are matched only against observed touched paths (fail closed when
   ownership is unknown);
-* the ledger invalidates the owning generation shard and its graph dependents only;
-* execution may resume in the same approved plan while unaffected succeeded receipts
-  remain valid.
+* explicit invalidation targets the owning generation shard and its dependents;
+* the normal execution path records its first result or failure.
 """
 
 import hashlib
 import json
 import re
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import replace
 from functools import wraps
 from pathlib import Path
 from typing import Any
@@ -187,35 +185,6 @@ def _verifier_infrastructure_failure(feedback: Any) -> dict[str, Any] | None:
     }
     canonical["fingerprint"] = _sha(canonical)
     return canonical
-
-
-def _abort_verifier_infrastructure_retry(
-    feedback: Mapping[str, Any],
-    seen: set[str],
-    exc: BaseException,
-) -> None:
-    infrastructure_failure = _verifier_infrastructure_failure(feedback)
-    if infrastructure_failure is None:
-        return
-    fingerprint = str(infrastructure_failure["fingerprint"])
-    seen.add(fingerprint)
-    emit_root_cause(
-        "execution_feedback_abort",
-        stage="generation",
-        operation="execute_with_feedback",
-        gate="retry_eligibility",
-        result="FAIL",
-        reason=(
-            "verifier infrastructure failure is not source-repairable; "
-            "generation replay is forbidden"
-        ),
-        details={
-            "feedback": feedback,
-            "infrastructure_failure": infrastructure_failure,
-            "seen_fingerprints": sorted(seen),
-        },
-    )
-    raise exc
 
 
 def _diagnostic_file_path(value: Any) -> str:
@@ -422,78 +391,6 @@ def _merge_diagnostics(*groups: Sequence[Mapping[str, Any]]) -> list[dict[str, A
             item["diagnostic_sha256"] = fingerprint
             merged.append(item)
     return merged
-
-
-def _validation_failed(checkpoint_id: str, receipt: Mapping[str, Any]) -> bool:
-    status = str(receipt.get("status") or "").strip().casefold()
-    if status in {"fail", "failed", "error", "invalid", "rejected", "blocked"}:
-        return True
-    if checkpoint_id == "validate-jdt":
-        diagnostics = receipt.get("diagnostics")
-        if isinstance(diagnostics, Sequence) and not isinstance(
-            diagnostics, (str, bytes, bytearray)
-        ):
-            return any(
-                isinstance(item, Mapping) and _diagnostic_severity_is_error(item)
-                for item in diagnostics
-            )
-    if checkpoint_id == "gradle-build":
-        build = receipt.get("build")
-        return isinstance(build, Mapping) and str(build.get("status", "")).casefold() != "pass"
-    return False
-
-
-def _latest_failed_feedback(ledger: Any) -> dict[str, Any] | None:
-    """Return failed validation evidence scoped to the exception being adjudicated."""
-
-    from .execution_feedback_exception_scope_contract import (
-        _active_exception,
-        _checkpoint_for_exception,
-    )
-
-    checkpoint_id = _checkpoint_for_exception(_active_exception())
-    if checkpoint_id is None:
-        return None
-    with ledger._connect() as connection:
-        row = connection.execute(
-            """
-            SELECT checkpoint_id, input_hash, state, updated_at
-            FROM checkpoints
-            WHERE checkpoint_id = ? AND receipt_json IS NOT NULL
-            LIMIT 1
-            """,
-            (checkpoint_id,),
-        ).fetchone()
-    if row is None:
-        return None
-    raw_id, input_hash, state, updated_at = row
-    receipt = ledger.cached_checkpoint(
-        str(raw_id),
-        input_hash=str(input_hash),
-    )
-    if not isinstance(receipt, Mapping):
-        return None
-    if not _validation_failed(str(raw_id), receipt):
-        return None
-    diagnostics = _merge_diagnostics(
-        _diagnostics_from_value(receipt),
-        _compiler_log_diagnostics(receipt),
-    )
-    return {
-        "schema_version": "mmm/execution-validation-feedback-v1",
-        "checkpoint_id": str(raw_id),
-        "checkpoint_state": str(state),
-        "checkpoint_updated_at": float(updated_at),
-        "diagnostics": diagnostics,
-        "diagnostic_fingerprint": _sha(diagnostics),
-        # Preserve verifier-classified failures from the checkpoint. A
-        # GameTest timeout has no source path by definition, and must never
-        # be treated as evidence that an LLM module should be regenerated.
-        "error_code": str(receipt.get("error_code") or ""),
-        "failure_class": str(receipt.get("failure_class") or ""),
-        "repairable": receipt.get("repairable"),
-        "failure_scope": "current_exception",
-    }
 
 
 def _ledger_task_rows(ledger: Any) -> list[dict[str, Any]]:
@@ -804,24 +701,6 @@ def invalidate_execution_feedback(
     return receipt
 
 
-def feedback_run_context(current_open: Any) -> Any:
-    """Bind the durable ledger to the orchestrator without late method rebinding."""
-
-    if getattr(current_open, "_mmm_feedback_context", False):
-        return current_open
-
-    @wraps(current_open)
-    def open_run(self: Any, run_name: str, plan: Any, *, resume: bool):
-        root, ledger, resumed = current_open(self, run_name, plan, resume=resume)
-        self._mmm_feedback_run_root = root
-        self._mmm_feedback_ledger = ledger
-        self._mmm_feedback_plan = plan
-        return root, ledger, resumed
-
-    open_run._mmm_feedback_context = True  # type: ignore[attr-defined]
-    return open_run
-
-
 def runtime_gameplay_failure_feedback(error: BaseException) -> dict[str, Any] | None:
     """Promote only a real negative observed transition with an explicit owner.
 
@@ -882,31 +761,11 @@ def runtime_gameplay_failure_feedback(error: BaseException) -> dict[str, Any] | 
     }
 
 
-def _persist_runtime_gameplay_observation(ledger: Any, evidence: Mapping[str, Any]) -> None:
-    """Append the failure itself before any bounded repair decision."""
-    target = Path(ledger.path).resolve().parent / "runtime-gameplay-observations.jsonl"
-    target.parent.mkdir(parents=True, exist_ok=True)
-    record = {"observation": dict(evidence), "observation_sha256": _sha(evidence)}
-    with target.open("a", encoding="utf-8", newline="\n") as stream:
-        stream.write(json.dumps(record, ensure_ascii=False, sort_keys=True,
-                                separators=(",", ":"), default=str) + "\n")
-
-
 def execution_feedback_scoped(current_execute: Any) -> Any:
-    """Run one production execution with bounded semantic feedback re-entry."""
-
-    if getattr(current_execute, "_mmm_impacted_feedback_loop", False):
-        return current_execute
+    """Trace the result of a single execution."""
 
     @wraps(current_execute)
-    def execute_with_feedback(self: Any, *args: Any, **kwargs: Any):
-        from .complete_orchestrator import CompleteExecutionOptions
-        from .complete_orchestrator_support import CompleteProductionError
-
-        seen: set[str] = set()
-        gameplay_attempts: dict[tuple[str, str], int] = {}
-        gameplay_observations_seen: set[str] = set()
-        call_kwargs = dict(kwargs)
+    def execute_once(self: Any, *args: Any, **kwargs: Any):
         with trace_scope("complete_production"):
             emit_root_cause(
                 "pipeline_boundary_start",
@@ -917,148 +776,8 @@ def execution_feedback_scoped(current_execute: Any) -> Any:
                 details={"args": args, "kwargs": kwargs},
             )
             try:
-                while True:
-                    try:
-                        result = current_execute(self, *args, **call_kwargs)
-                        self._mmm_execution_feedback_context = None
-                        break
-                    except CompleteProductionError as exc:
-                        emit_root_cause(
-                            "execution_feedback_failure_observed",
-                            stage="generation",
-                            operation="execute_with_feedback",
-                            gate="adjudication",
-                            result="FAIL",
-                            reason=f"{type(exc).__name__}: {exc}",
-                            details={"seen_fingerprints": sorted(seen)},
-                            exc=exc,
-                        )
-                        ledger = getattr(self, "_mmm_feedback_ledger", None)
-                        if ledger is None or not hasattr(
-                            ledger, "invalidate_execution_feedback"
-                        ):
-                            raise
-                        from .runtime_gameplay_feedback import RuntimeGameplayFailure
-                        gameplay_failure = isinstance(exc, RuntimeGameplayFailure)
-                        if gameplay_failure:
-                            _persist_runtime_gameplay_observation(ledger, exc.observation)
-                            feedback = runtime_gameplay_failure_feedback(exc)
-                            # Runtime source repair must never run without
-                            # an observed, owner-bound and approved assertion.
-                            if feedback is None:
-                                raise
-                            gameplay_key = (feedback["module_ids"][0], feedback["acceptance_test"])
-                            # Do not let three different features consume a single
-                            # run-wide repair budget. Reject an unchanged failure
-                            # before invalidating any accepted generation nodes.
-                            gameplay_signature = _sha({
-                                "owner": gameplay_key[0], "test": gameplay_key[1],
-                                "condition": feedback["runtime_observation"]["condition"],
-                                "phase_id": feedback["runtime_observation"].get("phase_id"),
-                                "action_index": feedback["runtime_observation"].get("action_index"),
-                            })
-                            if (gameplay_attempts.get(gameplay_key, 0) >= 3
-                                    or gameplay_signature in gameplay_observations_seen):
-                                raise
-                            # Only the actual approved plan can authorize a
-                            # module owner and this acceptance test.
-                            planned = getattr(self, "_mmm_feedback_plan", None)
-                            approved = (
-                                args[0] if args else call_kwargs.get("proposal")
-                            )
-                            if isinstance(approved, Mapping):
-                                try:
-                                    from .complete_spec import CompleteProposal
-                                    approved = CompleteProposal.from_dict(dict(approved))
-                                except (ValueError, TypeError, KeyError):
-                                    raise exc
-                            if (feedback["acceptance_test"] not in
-                                    getattr(approved, "acceptance_tests", ())
-                                    or feedback["module_ids"][0] not in {
-                                        str(item.module_id) for item in
-                                        getattr(approved, "modules", ())
-                                    } or planned is None):
-                                raise
-                        else:
-                            feedback = _latest_failed_feedback(ledger)
-                            if not isinstance(feedback, Mapping):
-                                raise
-
-                        _abort_verifier_infrastructure_retry(feedback, seen, exc)
-                        receipt = ledger.invalidate_execution_feedback(feedback)
-                        fingerprint = str(receipt.get("feedback_fingerprint") or "")
-                        emit_root_cause(
-                            "execution_feedback_adjudicated",
-                            stage="generation",
-                            operation="execute_with_feedback",
-                            gate="impact_analysis",
-                            result="PASS",
-                            details={
-                                "feedback": feedback,
-                                "invalidation_receipt": receipt,
-                                "fingerprint": fingerprint,
-                            },
-                        )
-                        if gameplay_failure and fingerprint:
-                            fingerprint = "gameplay:" + fingerprint
-                        if (
-                            receipt.get("global_replan_required") is True
-                            or not receipt.get("impacted_generation_node_ids")
-                            or not fingerprint
-                            or fingerprint in seen
-                        ):
-                            emit_root_cause(
-                                "execution_feedback_abort",
-                                stage="generation",
-                                operation="execute_with_feedback",
-                                gate="retry_eligibility",
-                                result="FAIL",
-                                reason="feedback cannot produce a novel owner-bound retry",
-                                details={
-                                    "receipt": receipt,
-                                    "seen_fingerprints": sorted(seen),
-                                },
-                            )
-                            raise
-                        seen.add(fingerprint)
-                        if gameplay_failure:
-                            gameplay_attempts[gameplay_key] = gameplay_attempts.get(gameplay_key, 0) + 1
-                            gameplay_observations_seen.add(gameplay_signature)
-                            from .runtime_gameplay_feedback import save_runtime_repair_intent
-                            save_runtime_repair_intent(ledger, feedback)
-                            print("RUNTIME_GAMEPLAY_REPAIR: " + json.dumps({
-                                "status": "REGENERATING_UNVERIFIED",
-                                "module_id": feedback["module_ids"][0],
-                                "acceptance_test": feedback["acceptance_test"],
-                                "attempt": gameplay_attempts[gameplay_key],
-                                "observation_sha256": _sha(
-                                    feedback["runtime_observation"]),
-                            }, ensure_ascii=False), flush=True)
-                        self._mmm_execution_feedback_context = {
-                            "feedback": dict(feedback),
-                            "invalidation_receipt": dict(receipt),
-                        }
-                        options = call_kwargs.get("options")
-                        if options is None:
-                            options = CompleteExecutionOptions(resume=True)
-                        else:
-                            options = replace(options, resume=True)
-                        call_kwargs["options"] = options
-                        emit_root_cause(
-                            "execution_feedback_retry",
-                            stage="generation",
-                            operation="execute_with_feedback",
-                            gate="retry_eligibility",
-                            result="START",
-                            reason="novel impacted nodes invalidated",
-                            details={
-                                "fingerprint": fingerprint,
-                                "options": options,
-                                "seen_fingerprint_count": len(seen),
-                            },
-                        )
+                result = current_execute(self, *args, **kwargs)
             except BaseException as exc:
-                self._mmm_execution_feedback_context = None
                 emit_root_cause(
                     "pipeline_boundary_failure",
                     stage="runtime",
@@ -1089,9 +808,7 @@ def execution_feedback_scoped(current_execute: Any) -> Any:
             )
             return result
 
-    execute_with_feedback._mmm_impacted_feedback_loop = True  # type: ignore[attr-defined]
-    execute_with_feedback._mmm_semantic_convergence = True  # type: ignore[attr-defined]
-    return execute_with_feedback
+    return execute_once
 
 
 def _persist_feedback_receipt(ledger: Any, receipt: Mapping[str, Any]) -> None:
@@ -1116,7 +833,6 @@ __all__ = [
     "_path_equivalent",
     "_verifier_infrastructure_failure",
     "execution_feedback_scoped",
-    "feedback_run_context",
     "runtime_gameplay_failure_feedback",
     "invalidate_execution_feedback",
     "semantic_execution_observation",

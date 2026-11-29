@@ -377,16 +377,16 @@ def _rollback_uncommitted_artifact(target, job, registry, baseline_ports, sideca
         raise
 
 
-def _can_refresh_generator_validation(*, is_generator, repair_feedback, source_recovery,
+def _can_refresh_generator_validation(*, is_generator, repair_feedback,
                                       target_changed, sources_match, dependencies_match,
                                       compatible_input, language, java_classpath):
     """A validation-only refresh may not consume an explicit regeneration intent.
 
-    A changed runtime observation or source-production recovery changes the
-    authoring input, even if the consumed files and target classpath are equal.
+    A changed runtime observation can require new source even when the
+    consumed files and classpath match the earlier build.
     """
     return bool(
-        is_generator and repair_feedback is None and source_recovery is None
+        is_generator and repair_feedback is None
         and target_changed and sources_match and dependencies_match
         and compatible_input and (language != "java" or java_classpath)
     )
@@ -479,14 +479,6 @@ def execute_checkpointed_job(job, *, context, router, registry, base_dir, execut
             **target_inputs,
             "runtime_repair_feedback_sha256": digest(repair_feedback),
         }
-    recovery_scopes = context.get("_source_generation_recovery_by_job") or {}
-    source_recovery = recovery_scopes.get(job.job_id) if is_generator else None
-    if source_recovery is not None:
-        if (not isinstance(source_recovery, dict) or source_recovery.get("job_id") != job.job_id
-                or source_recovery.get("module_id") != job.owner_module
-                or source_recovery.get("source_path") != relative):
-            raise ValueError("ARTIFACT_SOURCE_RECOVERY_SCOPE_INVALID")
-        target_inputs = {**target_inputs, "source_recovery_sha256": digest(source_recovery)}
     sidecars = _sidecar_publications(root, spec) if is_generator else ()
 
     # Lock all exact publication identities rather than using one project-wide
@@ -514,11 +506,9 @@ def execute_checkpointed_job(job, *, context, router, registry, base_dir, execut
                     source_hashes[path] = _current_sha256(materialized) if materialized else None
         input_record = _input_record(approved_binding, dependencies, source_hashes, target_inputs)
         binding = input_record['input_hash']
-        missing_recovery = False
         if (prior is not None and current is None and is_generator
                 and spec.get("language") == "java" and spec.get("operation") == "CREATE_FILE"):
-            # Recover only an absent exclusively owned Java file, never
-            # overwrite edited bytes or remove a shared contribution.
+            # Report the exact missing generated owner from the last receipt.
             path_record = _read_record(root, "paths", relative)
             receipt = prior.get("receipt") or {}
             materialization = receipt.get("materialization") or {}
@@ -532,20 +522,8 @@ def execute_checkpointed_job(job, *, context, router, registry, base_dir, execut
                 raise ValueError("ARTIFACT_CHECKPOINT_TARGET_DRIFT: " + relative)
             if resolved is not None:
                 resolved.assert_context(receipt.get("context_id"), code="REUSE_VERSION_INCOMPATIBLE")
-            if source_recovery is None:
-                from .generation_source_recovery import SourceDependencyFailure
-                raise SourceDependencyFailure("ARTIFACT_APPROVED_PRODUCER_SOURCE_MISSING", path=relative)
-            # The old record remains durable until a newly generated artifact
-            # passes the ordinary validators and atomic publication.
-            missing_recovery = True
-            for path in previous_sources.keys() | source_hashes.keys():
-                value = source_hashes.get(path)
-                if value != previous_sources.get(path):
-                    proof = _read_path_hash(root, path) or (
-                        context.get("_verified_prerequisite_source_hashes") or {}).get(path)
-                    if value is None or proof != value:
-                        raise ValueError("ARTIFACT_PREREQUISITE_REFRESH_UNVERIFIED: " + path)
-            prior = None
+            from .generation_source_recovery import SourceDependencyFailure
+            raise SourceDependencyFailure("ARTIFACT_APPROVED_PRODUCER_SOURCE_MISSING", path=relative)
         if prior is not None:
             if resolved is not None:
                 resolved.assert_context(prior["receipt"].get("context_id"), code="REUSE_VERSION_INCOMPATIBLE")
@@ -597,7 +575,7 @@ def execute_checkpointed_job(job, *, context, router, registry, base_dir, execut
             if is_generator:
                 validation_refresh = _can_refresh_generator_validation(
                     is_generator=is_generator, repair_feedback=repair_feedback,
-                    source_recovery=source_recovery, target_changed=target_changed,
+                    target_changed=target_changed,
                     sources_match=sources_match,
                     dependencies_match=prior.get('dependency_hashes') == dependencies,
                     compatible_input=legacy_input_matches or prior.get('input_schema') == _INPUT_SCHEMA,
@@ -653,10 +631,9 @@ def execute_checkpointed_job(job, *, context, router, registry, base_dir, execut
             # Same approved inputs and verified output, new implementation:
             # regenerate under the normal target lock. Preserve old evidence
             # until a complete new receipt and target hash are committed.
-        if recorded is not None and current != recorded and not missing_recovery:
+        if recorded is not None and current != recorded:
             raise ValueError(f"ARTIFACT_CHECKPOINT_TARGET_DRIFT: {relative}")
         before = current
-        prior_path_hash = recorded
         baseline_ports = {name: registry.get(name) for name in job.produces}
         execution_inputs = context
         if prior is not None and is_generator and spec.get('operation') in {'CREATE_FILE', 'REPLACE_FILE'}:
@@ -703,8 +680,7 @@ def execute_checkpointed_job(job, *, context, router, registry, base_dir, execut
             # Re-read the per-target record after execution. This detects any mutation
             # that escaped the in-process target lock without serializing unrelated jobs.
             recorded = _read_path_hash(root, relative)
-            expected_path_hash = prior_path_hash if missing_recovery else before
-            if recorded is not None and recorded != expected_path_hash:
+            if recorded is not None and recorded != before:
                 raise ValueError(f"ARTIFACT_CHECKPOINT_TARGET_DRIFT: {relative}")
 
             checkpoint = {

@@ -503,7 +503,7 @@ def _compact_registered_context(context):
     return projected
 
 
-def plan_source_dependency_graph(router, atoms, prerequisites, *, symbols=None, recovery=None,
+def plan_source_dependency_graph(router, atoms, prerequisites, *, symbols=None,
                                  atom_api_catalogue=None):
     """Choose the real effect endpoints before allocating any collection.
 
@@ -515,9 +515,7 @@ def plan_source_dependency_graph(router, atoms, prerequisites, *, symbols=None, 
     """
     from .fixed_template_generation import _validate_native_arguments
     from .runtime_registry_projection import _fields
-    from .generation_source_recovery import (
-        SourceDependencyFailure, source_recovery_for_atom, stalled_without_owned_abi,
-    )
+    from .generation_source_recovery import SourceDependencyFailure
     atoms = list(atoms)
     if len({atom["atomic_ref"] for atom in atoms}) != len(atoms):
         raise ValueError("SOURCE_PRODUCER_WORK_GRAPH_INVALID")
@@ -554,9 +552,6 @@ def plan_source_dependency_graph(router, atoms, prerequisites, *, symbols=None, 
         schema = {"type": "object", "properties": properties,
                   "required": list(properties), "additionalProperties": False}
         payload = {"source_atom": atom, **context}
-        intent = source_recovery_for_atom(recovery, atom["atomic_ref"])
-        if intent is not None:
-            payload["previous_source_failure"] = intent
         digest = hashlib.sha256(json.dumps([payload, schema], sort_keys=True,
             ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()[:20]
         row = router.generate_structured_data("coder", [
@@ -615,10 +610,6 @@ def plan_source_dependency_graph(router, atoms, prerequisites, *, symbols=None, 
             # New implementation work is a first-class route, even when this
             # is the only atom or another atom already has a native effect.
             modes.append("authored_operation")
-        if stalled_without_owned_abi(source_recovery_for_atom(recovery, atom["atomic_ref"])):
-            # Native mode would re-enter the same fixed, zero-input method.
-            # Recovery can introduce owned declarations or select a typed edge.
-            modes = [mode for mode in modes if mode != "native_operation"]
         if candidates:
             modes.extend((*_STORAGE, *_NESTED))
             if can_author:
@@ -813,7 +804,7 @@ def source_dependency_order(atoms, graph):
 
 
 
-def plan_source_producer(router, unit, prerequisites, *, symbols=None, recovery=None,
+def plan_source_producer(router, unit, prerequisites, *, symbols=None,
                          prior_outputs=(), source_obligations=(), dependency_graph=None,
                          atom_api_catalogue=None):
     """Plan each original atomic output before any Java declaration/body.
@@ -872,10 +863,6 @@ def plan_source_producer(router, unit, prerequisites, *, symbols=None, recovery=
                  "responsibility": row.get("responsibility") or row["source_text"]}
                 for row in obligation_rows[current + 1:] if same_requirement(atom, row)]
 
-    def recovery_for(atom):
-        from .generation_source_recovery import source_recovery_for_atom
-        return source_recovery_for_atom(recovery, atom["atomic_ref"])
-
     def choose(atom, action, props, context):
         schema = {"type": "object", "properties": props,
                   "required": list(props), "additionalProperties": False}
@@ -899,9 +886,6 @@ def plan_source_producer(router, unit, prerequisites, *, symbols=None, recovery=
                         (atom_api_catalogue or {}).get(target, {}).get("target_api", ())
                     ),
                 }
-        intent = recovery_for(atom)
-        if intent is not None:
-            payload["previous_source_failure"] = intent
         # Bind the exact full host input BEFORE model-facing compaction.
         digest = hashlib.sha256(json.dumps(
             [payload, schema], ensure_ascii=False, sort_keys=True,
@@ -959,17 +943,10 @@ def plan_source_producer(router, unit, prerequisites, *, symbols=None, recovery=
                     or not same_requirement(atom, atom_by_ref[target])
                     or dependency_graph.get(target, {}).get("mode") not in _MODES):
                 raise ValueError("SOURCE_PRODUCER_CONSUMER_ROUTE_INVALID")
-            previous = recovery_for(atom)
-            prior_codes = {row["code"] for row in (
-                [*previous.get("previous_failures", ()), previous] if previous else [])}
-            # After a registered-source failure use a different backend,
-            # not another selection of registered values which do not exist.
             recovered = None
-            if not incoming and not (can_author and target and prior_codes & {
-                    "SOURCE_PRODUCER_ABI_UNRESOLVED", "SOURCE_STORAGE_POPULATION_UNRESOLVED"}):
+            if not incoming:
                 try:
-                    recovered = recover_materialized_source(atom, fields, choose,
-                                                            recovery=previous)
+                    recovered = recover_materialized_source(atom, fields, choose)
                 except SourceDependencyFailure as failure:
                     if (not can_author or not target
                             or failure.atomic_ref != atom["atomic_ref"]
@@ -1051,10 +1028,7 @@ def plan_source_producer(router, unit, prerequisites, *, symbols=None, recovery=
                 "runtime_verified": False,
             }}
 
-        previous = recovery_for(atom)
-        if needs_typed_population or (can_author_population and previous and any(
-                row.get("code") == "SOURCE_STORAGE_POPULATION_UNRESOLVED"
-                for row in [*previous.get("previous_failures", ()), previous])):
+        if needs_typed_population:
             plan = checked_population_work(SourceDependencyFailure(
                 "SOURCE_STORAGE_POPULATION_UNRESOLVED", atomic_ref=atom["atomic_ref"]))
         else:
@@ -1068,8 +1042,7 @@ def plan_source_producer(router, unit, prerequisites, *, symbols=None, recovery=
                         "type": "string", "enum": ["registered_values", "native_operation", "source_required"],
                     }}, {"storage": plan, "registered_operands": candidates})["population"]
                     if population == "source_required":
-                        recovered = recover_materialized_source(atom, fields, choose, prior_plan=plan,
-                                                                recovery=recovery_for(atom))
+                        recovered = recover_materialized_source(atom, fields, choose, prior_plan=plan)
                         if recovered is None:
                             raise SourceDependencyFailure("SOURCE_STORAGE_POPULATION_UNRESOLVED", atomic_ref=atom["atomic_ref"])
                         if route is not None:
@@ -1088,8 +1061,7 @@ def plan_source_producer(router, unit, prerequisites, *, symbols=None, recovery=
                         if count == 0:
                             raise SourceDependencyFailure("SOURCE_STORAGE_POPULATION_UNRESOLVED",
                                                           atomic_ref=atom["atomic_ref"])
-                        entries = _select_registered_entries(atom, plan, candidates, choose, count,
-                                                             recovery=recovery_for(atom))
+                        entries = _select_registered_entries(atom, plan, candidates, choose, count)
                         plan["registered_population"] = entries
                         plan["registered_inputs"] = candidates
                         plan["registered_writes"] = compile_registered_population(plan, candidates, entries)
@@ -1102,11 +1074,9 @@ def plan_source_producer(router, unit, prerequisites, *, symbols=None, recovery=
                         }}, {"storage": plan, "registered_operands": candidates,
                               "scalar_origin": "new_unverified_game_design"})["population"]
                         if mode == "typed_design_values":
-                            plan = plan_mixed_population(atom, plan, candidates, choose,
-                                                         recovery=recovery_for(atom))
+                            plan = plan_mixed_population(atom, plan, candidates, choose)
                         elif mode == "source_required":
-                            recovered = recover_materialized_source(atom, fields, choose, prior_plan=plan,
-                                                                recovery=recovery_for(atom))
+                            recovered = recover_materialized_source(atom, fields, choose, prior_plan=plan)
                             if recovered is None:
                                 raise SourceDependencyFailure("SOURCE_STORAGE_POPULATION_UNRESOLVED", atomic_ref=atom["atomic_ref"])
                             plan = recovered
@@ -1130,7 +1100,7 @@ def plan_source_producer(router, unit, prerequisites, *, symbols=None, recovery=
 
 
 def plan_source_producers(router, units, prerequisites, *, ordered_atoms, dependency_graph,
-                          symbols=None, recovery=None, atom_api_catalogue=None):
+                          symbols=None, atom_api_catalogue=None):
     """Materialize ABI plans in atom order, then assemble their owner types."""
     from .source_owned_producers import bind_source_producer_declaration
     owners = {}
@@ -1152,7 +1122,7 @@ def plan_source_producers(router, units, prerequisites, *, ordered_atoms, depend
             **unit["host_source_producer"], "atoms": [atom],
         }}
         declared = plan_source_producer(
-            router, scoped, prerequisites, symbols=symbols, recovery=recovery,
+            router, scoped, prerequisites, symbols=symbols,
             prior_outputs=prior_outputs, source_obligations=ordered_atoms,
             dependency_graph=dependency_graph, atom_api_catalogue=atom_api_catalogue)
         outputs = [method["host_storage_reader"] for method in declared["methods"]

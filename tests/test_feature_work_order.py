@@ -38,7 +38,6 @@ def test_work_order_preserves_all_behaviors_state_and_acceptance():
     assert data["state_reads"] == ["alien_population", "cooldown"]
     assert data["state_writes"] == ["alien_population", "cooldown"]
     assert data["acceptance"]["compile"] == "real_gradle_compileJava"
-    assert data["acceptance"]["max_compiler_repair_attempts"] == 2
     assert order.fingerprint() == _order().fingerprint()
 
 

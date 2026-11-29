@@ -205,7 +205,7 @@ def test_source_owner_can_use_the_same_api_for_distinct_inputs():
     assert "example.Delivery.register(second);" in result
 
 
-def test_source_owner_stall_does_not_repeat_an_identical_symbol_frontier(monkeypatch):
+def test_source_owner_stall_does_not_reopen_symbol_scope(monkeypatch):
     from minecraft_mod_ai import construction_author
     from minecraft_mod_ai.generation_source_recovery import SourceDependencyFailure
 
@@ -216,13 +216,19 @@ def test_source_owner_stall_does_not_repeat_an_identical_symbol_frontier(monkeyp
     scopes = []
 
     def repeat_question(router, task, context):
-        scopes.append(context["symbols"])
         for _ in range(2):
             router.generate_structured_data("coder", [], data_name="unchanged", parameters={})
 
     monkeypatch.setattr(construction_author, "author_task_operations", repeat_question)
     compiler = HostTypedMemberCompiler({"java.lang.Object": cls("java.lang.Object")},
         outer_owner="example.Host", target_path="src/main/java/example/Host.java")
+    original_scope = compiler.scope
+
+    def tracked_scope(*args, expanded=False, **kwargs):
+        scopes.append(expanded)
+        return original_scope(*args, expanded=expanded, **kwargs)
+
+    monkeypatch.setattr(compiler, "scope", tracked_scope)
     frame = {"kind": "method", "prefix": "private static void produce() {\n", "suffix": "\n}",
              "host_single_source_record": "source[0]", "host_source_producer_owner": "Publisher"}
     with pytest.raises(SourceDependencyFailure) as exc:
@@ -231,7 +237,7 @@ def test_source_owner_stall_does_not_repeat_an_identical_symbol_frontier(monkeyp
     assert exc.value.code == "SOURCE_MEMBER_EFFECT_AUTHORING_STALLED"
     assert exc.value.atomic_ref == "source[0]"
     assert "CONSTRUCTION_TYPED_DECISION_NO_PROGRESS" in exc.value.detail
-    assert len(scopes) == 1
+    assert scopes == [False]
 
 
 @pytest.mark.parametrize(("receiver_op", "receiver_type", "attributes", "failure"), [

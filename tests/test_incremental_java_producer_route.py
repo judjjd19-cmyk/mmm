@@ -55,44 +55,25 @@ def test_host_member_mode_bypasses_incremental_ast_ownership():
                           context["incremental_state"], True)["source"] == result
 
 
-def test_structural_stall_switches_authoring_strategy_not_retry_limit(monkeypatch):
+def test_structural_stall_propagates_without_switching_authoring_strategy(monkeypatch):
+    import pytest
     import minecraft_mod_ai.incremental_java_author as author
-    from minecraft_mod_ai.incremental_java_pipeline import compose_source
 
-    class StubApi:
-        symbols = _symbols()
-        bindings = {}
+    calls = []
 
-        def callbacks(self):
-            return []
+    def stalled(*args, **kwargs):
+        calls.append("incremental")
+        raise RuntimeError("INCREMENTAL_JAVA_NO_SEMANTIC_PROGRESS")
 
-    def stalled(_router, _spec, _messages, *, construction_context, behaviors):
-        construction_context["incremental_state"]["api"] = StubApi()
-        raise RuntimeError(
-            "INCREMENTAL_JAVA_NO_SEMANTIC_PROGRESS: model repeatedly called an empty helper"
-        )
+    def member_source(*args, **kwargs):
+        pytest.fail("A stalled feature started again through the Java member compiler")
 
     monkeypatch.setattr(author, "compose_incremental_feature", stalled)
-    visits = []
-
-    def member_source(_router, _spec, _messages, *, construction_context, **kwargs):
-        assert construction_context["host_direct_feature_source"] is False
-        assert construction_context["host_source_owned"] is True
-        assert construction_context["source_owned_work_graph"]["tasks"]
-        visits.append("source-member")
-        return "host source"
-
-    state = {}
-    context = {"host_direct_feature_source": True, "incremental_state": state}
-    result = compose_source(
-        None, {}, [], source_context=[], construction_context=context,
-        behaviors=[{"behavior_id": "b9", "trigger": "Custom world event",
-                    "effects": "Update game state"}],
-        legacy_author=member_source,
-    )
-    assert result == "host source"
-    assert visits == ["source-member"]
-    assert state["engine"] == "host_members"
+    context = {"host_direct_feature_source": True, "incremental_state": {}}
+    with pytest.raises(RuntimeError, match="INCREMENTAL_JAVA_NO_SEMANTIC_PROGRESS"):
+        compose_source(None, {}, [], source_context=[], construction_context=context,
+                       behaviors=[{"behavior_id": "observe"}], legacy_author=member_source)
+    assert calls == ["incremental"]
 
 
 def test_transport_failures_do_not_convert_to_unrelated_reimplementation(monkeypatch):
@@ -192,19 +173,6 @@ def test_platform_helper_sees_own_record_not_unrelated_records():
     assert task["source_platform_records"] == [rows[0]]
     assert task["assigned_behaviors"] == []
     assert task["requirement"] == "Wire alpha only"
-
-
-def test_structural_java_repair_can_trigger_new_implementation_strategy():
-    from minecraft_mod_ai.incremental_java_pipeline import repair_requires_different_authoring_strategy
-
-    assert repair_requires_different_authoring_strategy(ValueError(
-        "JAVA_INCREMENTAL_OPERATION_REPAIR_EXHAUSTED: m4:n7:value"))
-    assert repair_requires_different_authoring_strategy(ValueError(
-        "JAVA_INCREMENTAL_REPAIR_UNMAPPED_LINE: 122"))
-    assert not repair_requires_different_authoring_strategy(RuntimeError(
-        "LLAMA_SERVER_DISCONNECTED"))
-    assert not repair_requires_different_authoring_strategy(ValueError(
-        "cannot find symbol: a normal javac diagnostic"))
 
 
 def test_source_owned_candidate_persists_strategy_choice_across_restart():

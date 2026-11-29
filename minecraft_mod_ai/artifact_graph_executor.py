@@ -17,7 +17,6 @@ from .artifact_ports import PortRegistry
 from .model_completion_trace import completion_trace_context, report_active_completions
 from .model_concurrency import (
     ModelExecutionBudget,
-    ModelExecutionDeadlineExceeded,
     planning_work_unit_timeout_seconds,
     run_with_model_execution_deadline,
 )
@@ -358,32 +357,6 @@ def _validate_completed_job(
             )
 
 
-def _timeout_recovery_context(job, context, error, *, base_dir):
-    """Retry only a completed worker's rejected source authoring strategy."""
-    from .implementation_identity import ExecutorType
-    if (base_dir is None or job.executor_type is not ExecutorType.PYTHON_GENERATOR
-            or not isinstance(error, ModelExecutionDeadlineExceeded)
-            or getattr(error, "source_authoring_engine", None) not in {
-                "incremental_java_operations", "checked_host_rule_template"}):
-        return None
-    from .integrity_dispatcher import _canonical_inputs_for_job
-    from .task_template_catalog import load_template
-    inputs = _canonical_inputs_for_job(job, context)
-    if not isinstance(inputs, dict):
-        return None
-    manifest = load_template(job.canonical_leaf)
-    spec = inputs.get(next(row["name"] for row in manifest["inputs"] if row["type"] == "specification"))
-    if (not isinstance(spec, dict) or spec.get("language") != "java"
-            or not spec.get("bindings", {}).get("request_feature_entrypoint")):
-        return None
-    return {**context, "_artifact_timeout_recovery": {
-        "job_id": job.job_id, "owner_module": job.owner_module,
-        "target_path": spec["target_path"],
-        "rejected_engine": error.source_authoring_engine,
-        "next_engine": "host_members",
-    }}
-
-
 def _artifact_failure_evidence(job, error, *, stage, validated, dependency_ids):
     from .root_cause_trace import emit_root_cause
     emit_root_cause("artifact_job_failure", stage="generation", operation=stage,
@@ -499,7 +472,6 @@ def execute_artifact_graph(
     future_deadlines: dict[Future[Any], ModelExecutionBudget] = {}
     results: dict[str, dict[str, Any]] = {}
     validated_jobs: set[str] = set()
-    retry_contexts: dict[str, dict[str, Any]] = {}
     generation_workers = _generation_parallelism(len(ordered_jobs), router)
     validation_workers = _validation_parallelism(len(ordered_jobs), generation_workers)
 
@@ -518,7 +490,7 @@ def execute_artifact_graph(
                 deadline,
                 _execute_one,
                 job,
-                context=retry_contexts.get(job_id, context),
+                context=context,
                 router=router,
                 registry=registry,
                 base_dir=base_dir,
@@ -579,9 +551,8 @@ def execute_artifact_graph(
                 for future in expired:
                     future_deadlines[future].cancel()
                     future.cancel()
-                # An uncooperative worker may still hold a publication/target
-                # lock. Never run its replacement concurrently. A finished
-                # cooperative deadline failure can be rerouted below.
+                # A worker still holding a publication lock must unwind
+                # before anyone can reuse its work.
                 done = {future for future in expired if future.done() and not future.cancelled()}
                 if len(done) != len(expired):
                     error = ArtifactGraphError(f"ARTIFACT_GRAPH_WORK_TIMEOUT: {owners}")
@@ -601,20 +572,9 @@ def execute_artifact_graph(
                     try:
                         receipt = future.result(timeout=0)
                     except Exception as error:
-                        recovery = (None if job.job_id in retry_contexts else
-                                    _timeout_recovery_context(job, context, error, base_dir=base_dir))
                         _artifact_failure_evidence(job, error, stage="generation",
                             validated=validated_jobs, dependency_ids=dependency_ids)
-                        if recovery is None:
-                            raise
-                        # The old future has finished, including rollback of
-                        # unpublished artifacts. Only this job gets a new
-                        # lease and different source authoring representation.
-                        retry_contexts[job.job_id] = recovery
-                        job.status = "PENDING"
-                        pending_ids.add(job.job_id)
-                        heapq.heappush(ready_heap, (order[job.job_id], job.job_id))
-                        continue
+                        raise
                     validation_deadline = ModelExecutionBudget(
                         time.monotonic() + planning_work_unit_timeout_seconds()
                     )

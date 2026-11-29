@@ -38,13 +38,6 @@ def compose(router, spec, *, source_context=(), construction_context=None,
                 separators=(",", ":"), default=str,
             ).encode("utf-8")).hexdigest()
         )
-    if context.get("source_generation_recovery") is not None:
-        recovery = context["source_generation_recovery"]
-        if not isinstance(recovery, dict) or recovery.get("source_path") != spec["target_path"]:
-            raise ValueError("CONSTRUCTION_SOURCE_RECOVERY_SCOPE_INVALID")
-        context['authoring_contract']['source_generation_recovery_sha256'] = (
-            hashlib.sha256(json.dumps(recovery, ensure_ascii=False, sort_keys=True,
-                                      separators=(",", ":")).encode()).hexdigest())
     context['binding_pages'] = dict(binding_pages or {})
     header_policy = context['authoring_contract'].get('host_requirements', {}).get(
         'java_class_header', 'authored')

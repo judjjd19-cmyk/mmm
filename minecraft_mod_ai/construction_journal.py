@@ -132,7 +132,6 @@ class JournaledConstructionRouter:
         base_binding = _sha({
             "runtime_repair_feedback": observed,
             "typed_java_only": self.typed_java_only,
-            "source_generation_recovery": context.get("source_generation_recovery"),
             "schema": "mmm/construction-inference-v1",
             "construction_protocol": PROTOCOL_VERSION,
             "implementation": construction_implementation_fingerprint(),

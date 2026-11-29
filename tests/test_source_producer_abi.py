@@ -588,45 +588,6 @@ def test_repeated_invalid_page_switches_to_decoder_constrained_operands(mode):
     assert len(scalar_calls) == 19 * arity
 
 
-def test_approved_recovery_changes_only_failed_atom_inference(monkeypatch):
-    import minecraft_mod_ai.runtime_registry_projection as projection
-    rows = [{"type": "example.Token", "ref": f"example.Tokens#T{i}",
-             "owner": "example.Tokens", "name": f"T{i}", "source_hash": "a" * 64}
-            for i in range(4)]
-    monkeypatch.setattr(projection, "_fields", lambda _: rows)
-    units = source_platform_units([{"record_ref": "resources_and_ui.assets[0]",
-        "record": {"kind": "data", "purpose": "Produce values; publish the result",
-                   "source_requirement_id": "r"}}], side="COMMON")
-    unit = build_source_producer_units(units)[0]
-    atom = unit["host_source_producer"]["atoms"][0]
-    failed = atom["atomic_ref"]
-    intent = {"code": "SOURCE_STORAGE_POPULATION_UNRESOLVED", "atomic_ref": failed}
-    scalar_calls = []
-    class Router:
-        def generate_structured_data(self, role, messages, *, data_name, parameters):
-            payload = json.loads(messages[-1]["content"])
-            props = parameters["properties"]
-            if payload["source_atom"]["atomic_ref"] != failed:
-                assert "previous_source_failure" not in payload
-                return {"mode": "native_operation"}
-            assert payload["previous_source_failure"]["code"] == intent["code"]
-            if "mode" in props:
-                return {"mode": "source_required"}
-            if "shape" in props:
-                return {"shape": "list"}
-            if "operand" in props:
-                return {"operand": 0}
-            if "count" in props:
-                return {"count": 4}
-            assert "rows" not in props
-            scalar_calls.append(payload)
-            assert payload["page_recovery"]["reason"] == "approved_source_recovery"
-            return {"index": props["index"]["enum"][0]}
-    parts = plan_source_producer(Router(), unit, [], recovery=intent)
-    assert len(parts["methods"][0]["host_storage_write"]["registered_writes"]) == 4
-    assert len(scalar_calls) == 3
-
-
 def test_same_owner_storage_is_not_a_shared_mutable_field():
     own = compile_storage(ATOM, "list", storage_types([]), [2])
     other = compile_storage({**ATOM, "method": "produceSourcePartfedcba9876543210fedc",
@@ -1186,27 +1147,6 @@ def test_existing_native_effect_does_not_force_independent_source_to_storage():
         "first": {"mode": "native_operation"}, "second": {"mode": "authored_operation"}}
 
 
-def test_stalled_empty_abi_cannot_retry_native_mode_for_the_same_atom():
-    from minecraft_mod_ai.source_producer_abi import plan_source_dependency_graph
-
-    rows = [{"atomic_ref": ref, "record_ref": ref, "source_text": ref,
-             "record": {"source_requirement_id": "r"}} for ref in ("first", "second")]
-    evidence = {row["atomic_ref"]: {"target_api": [{"kind": "METHOD", "owner": "example.Sink",
-                "name": "publish"}]} for row in rows}
-    previous = {"atomic_ref": "first", "code": "SOURCE_MEMBER_EFFECT_AUTHORING_STALLED",
-                "diagnostic": "CONSTRUCTION_TYPED_DECISION_BUDGET; SOURCE_EFFECT_NO_OWNED_VALUE_ABI"}
-
-    class Router:
-        def generate_structured_data(self, role, messages, *, data_name, parameters):
-            atom = json.loads(messages[-1]["content"])["source_atom"]["atomic_ref"]
-            offered = parameters["properties"]["mode"]["enum"]
-            assert ("native_operation" in offered) == (atom == "second")
-            return {"mode": "authored_operation" if atom == "first" else "native_operation"}
-
-    graph = plan_source_dependency_graph(Router(), rows, [], recovery=previous, atom_api_catalogue=evidence)
-    assert graph == {"first": {"mode": "authored_operation"}, "second": {"mode": "native_operation"}}
-
-
 def test_missing_source_authoring_is_not_forced_to_be_a_collection():
     from minecraft_mod_ai.source_producer_abi import plan_source_dependency_graph
     rows = [
@@ -1282,7 +1222,7 @@ def test_rejected_storage_classification_opens_checked_work_not_fake_producer(sh
     assert len(source_dependency_order(atoms, graph)) == 2
 
 
-@pytest.mark.parametrize("case", ["unresolved_shape", "zero_entries", "approved_recovery"])
+@pytest.mark.parametrize("case", ["unresolved_shape", "zero_entries"])
 def test_population_failure_preserves_exact_reader_for_checked_typed_body(monkeypatch, case):
     from minecraft_mod_ai import source_producer_abi as abi
     import minecraft_mod_ai.runtime_registry_projection as projection
@@ -1312,10 +1252,8 @@ def test_population_failure_preserves_exact_reader_for_checked_typed_body(monkey
             if "shape" in props:
                 return {"shape": "unresolved"}
             raise AssertionError(data_name)
-    recovery = ({"code": "SOURCE_STORAGE_POPULATION_UNRESOLVED", "atomic_ref": producer["atomic_ref"]}
-                if case == "approved_recovery" else None)
     parts = abi.plan_source_producers(Router(), owners, [], ordered_atoms=[producer, consumer],
-        dependency_graph=graph, symbols=symbols, recovery=recovery)
+        dependency_graph=graph, symbols=symbols)
     methods = parts[owners[0]["name"]]["methods"]
     plan, = [method["host_storage_write"] for method in methods if "host_storage_write" in method]
     assert plan["java_type"] == "java.util.List<example.Token>"
@@ -1325,8 +1263,8 @@ def test_population_failure_preserves_exact_reader_for_checked_typed_body(monkey
     with pytest.raises(ValueError, match="SOURCE_STORAGE_"):
         verify_storage_write("return;", plan, owners[0]["name"])
     verify_storage_write(plan["field"] + ".add(example.Tokens.A);", plan, owners[0]["name"])
-    if case == "approved_recovery":
-        assert calls == [("type_index",)]
+    assert calls == [("type_index",), ("population",),
+                     ("count",) if case == "zero_entries" else ("shape",)]
 
 
 @pytest.mark.parametrize("shape", ["list", "map", "map_list", "scalar", "unresolved"])

@@ -1,70 +1,12 @@
-"""Owner-bound recovery of approved generation dependencies.
-
-The graph is immutable. Only exact host-originated failures may select an
-existing producer. Invalidation and the durable attempt receipt share one
-SQLite transaction; no unapproved module or foreign source is synthesized.
-"""
+"""Approved source dependencies and diagnostics from failed generation."""
 from __future__ import annotations
 
 import json
 import hashlib
-from pathlib import Path, PurePosixPath
+from pathlib import PurePosixPath
 
 
 _META = "source_dependency_recovery_v1"
-
-# Each stage has a distinct repair responsibility. A compiler/member failure
-# is not another attempt at the same data-population selection.
-_SOURCE_REPAIR_STAGES = {
-    "SOURCE_PRODUCER_ABI_UNRESOLVED": "abi",
-    "SOURCE_STORAGE_POPULATION_UNRESOLVED": "population",
-    "SOURCE_STORAGE_CONSUMER_UNCONNECTED": "consumer",
-    "SOURCE_MEMBER_RECOVERY_NO_PROGRESS": "member",
-    "SOURCE_MEMBER_PRODUCER_UNRESOLVED": "member",
-    # Re-enter source-role and owner-declaration planning once, rather than
-    # replaying the exhausted typed body with the same ABI.
-    "SOURCE_MEMBER_EFFECT_AUTHORING_STALLED": "effect_abi",
-}
-_SOURCE_ATOM_FAILURES = frozenset(_SOURCE_REPAIR_STAGES)
-
-
-def stalled_without_owned_abi(previous):
-    return (previous is not None
-            and previous.get("code") == "SOURCE_MEMBER_EFFECT_AUTHORING_STALLED"
-            and "SOURCE_EFFECT_NO_OWNED_VALUE_ABI" in previous.get("diagnostic", ""))
-
-
-def source_recovery_for_atom(recovery, atomic_ref):
-    """Keep the exact previous failure for this atom, not an unrelated job."""
-    if not isinstance(recovery, dict):
-        return None
-    history = recovery.get("atom_failures", [recovery])
-    if not isinstance(history, list):
-        raise ValueError("SOURCE_RECOVERY_HISTORY_INVALID")
-    applicable = []
-    for row in history:
-        if not isinstance(row, dict) or row.get("code") not in _SOURCE_ATOM_FAILURES:
-            continue
-        if row.get("atomic_ref") == atomic_ref:
-            item = {"code": row["code"], "atomic_ref": atomic_ref}
-            if row.get("consumer_atomic_ref"):
-                item["consumer_atomic_ref"] = row["consumer_atomic_ref"]
-        elif (row["code"] == "SOURCE_STORAGE_CONSUMER_UNCONNECTED"
-                and row.get("consumer_atomic_ref") == atomic_ref):
-            # The failure is a missing transfer in this consumer, not a
-            # request to regenerate an unrelated producer's data.
-            item = {"code": row["code"], "atomic_ref": atomic_ref,
-                    "producer_atomic_ref": row["atomic_ref"]}
-        else:
-            continue
-        if isinstance(row.get("diagnostic"), str) and row["diagnostic"]:
-            item["diagnostic"] = row["diagnostic"]
-        applicable.append(item)
-    if not applicable:
-        return None
-    return {"reason": "approved_source_recovery", **applicable[-1],
-            **({"previous_failures": applicable[:-1]} if len(applicable) > 1 else {})}
-
 
 class SourceDependencyFailure(ValueError):
     def __init__(self, code, *, path=None, atomic_ref=None, detail=None,
@@ -114,7 +56,7 @@ def _source_path(value):
     return value
 
 
-def _approved_java_jobs(jobs, *, create_only=True):
+def _approved_java_jobs(jobs):
     from .implementation_identity import ExecutorType
     from .task_template_catalog import canonical_specification_input
     result = {}
@@ -127,7 +69,7 @@ def _approved_java_jobs(jobs, *, create_only=True):
         spec = canonical_specification_input(job.canonical_leaf, inputs)
         path = _source_path(spec.get("target_path"))
         if (path and spec.get("language") == "java"
-                and (not create_only or spec.get("operation") == "CREATE_FILE")):
+                and spec.get("operation") == "CREATE_FILE"):
             result[job.job_id] = (job.owner_module, path)
     return result
 
@@ -185,135 +127,6 @@ def approved_source_job_edges(jobs):
     return edges
 
 
-def _ancestors(nodes, seed):
-    pending = [seed]
-    found = set()
-    while pending:
-        node = pending.pop()
-        if node in found or node not in nodes:
-            continue
-        found.add(node)
-        pending.extend(nodes[node].dependencies)
-    return found
-
-
-def select_recovery_requests(plan, approved_jobs, failures, project_root):
-    """Resolve exact source paths and job failures against the approved DAG."""
-    nodes = {n.node_id: n for n in plan.nodes}
-    module_nodes = {}
-    for node in plan.nodes:
-        if not node.stage.startswith("generate:"):
-            continue
-        for member in node.payload.get("members", ()):
-            owner = member.get("module_id")
-            if owner in module_nodes:
-                raise ValueError("SOURCE_RECOVERY_MODULE_OWNER_AMBIGUOUS")
-            module_nodes[owner] = node.node_id
-    approved_jobs = tuple(approved_jobs)
-    jobs = _approved_java_jobs(approved_jobs)
-    job_objects = {job.job_id: job for job in approved_jobs}
-    consumers = _approved_java_jobs(approved_jobs, create_only=False)
-    job_edges = approved_source_job_edges(approved_jobs)
-
-    def dependency_closure(job_id):
-        pending = list(job_edges.get(job_id, ()))
-        seen = set()
-        while pending:
-            dependency = pending.pop()
-            if dependency not in seen:
-                seen.add(dependency)
-                pending.extend(job_edges.get(dependency, ()))
-        return seen
-
-    paths = {}
-    for job_id, (_owner, path) in jobs.items():
-        paths.setdefault(path, []).append(job_id)
-    root = Path(project_root).resolve()
-    selected = {}
-    for failed_node, failure in sorted(failures.items()):
-        if failed_node not in nodes or not nodes[failed_node].stage.startswith("generate:"):
-            continue
-        origin = failure.get("job_id")
-        if origin not in consumers:
-            continue
-        allowed = _ancestors(nodes, failed_node)
-        if module_nodes.get(consumers[origin][0]) not in allowed:
-            continue
-        code = failure.get("code")
-        consumer_ref = None
-        if code in {"ARTIFACT_REQUIRED_JAVA_SOURCE_NOT_MATERIALIZED",
-                    "ARTIFACT_REQUIRED_SOURCE_NOT_MATERIALIZED",
-                    "ARTIFACT_APPROVED_PRODUCER_SOURCE_MISSING"}:
-            path = _source_path(failure.get("path"))
-            matching = paths.get(path, ())
-            if len(matching) != 1:
-                continue
-            job_id = matching[0]
-            # A module ancestor is not authority over every file it owns.
-            # A deleted own checkpoint is self-recovery; otherwise require
-            # a concrete approved job-level dependency on the producer.
-            if code == "ARTIFACT_APPROVED_PRODUCER_SOURCE_MISSING":
-                if job_id != origin:
-                    continue
-            elif job_id not in dependency_closure(origin):
-                continue
-            candidate = root / path
-            if (candidate.exists() or candidate.is_symlink()
-                    or any(parent.is_symlink() for parent in candidate.parents
-                           if parent != root and parent.is_relative_to(root))):
-                continue
-        elif code in _SOURCE_ATOM_FAILURES:
-            # This is an actual failed producer, not permission to invent an
-            # unknown dependency. Give its own approved source job a fresh
-            # bounded source-production attempt.
-            job_id = origin
-            if job_id not in jobs:
-                continue
-            path = jobs[job_id][1]
-            # Only the original approved worksheet can authorize atom-level
-            # replanning. A string from a compiler/model error is not authority.
-            from .task_template_catalog import canonical_specification_input
-            from .source_platform_member_units import source_platform_units
-            approved = job_objects[job_id]
-            spec = canonical_specification_input(
-                approved.canonical_leaf, approved.deterministic_inputs["_canonical_inputs"])
-            units = source_platform_units(
-                (spec.get("bindings") or {}).get("source_platform_records_json", "[]"),
-                side=spec.get("side") or "COMMON")
-            by_atom = {unit["source_platform_atomic"]["atomic_ref"]: unit
-                       for unit in units}
-            if failure.get("atomic_ref") not in by_atom:
-                continue
-            if code == "SOURCE_STORAGE_CONSUMER_UNCONNECTED":
-                consumer_ref = failure.get("consumer_atomic_ref")
-                if consumer_ref is not None:
-                    source = by_atom[failure["atomic_ref"]]
-                    target = by_atom.get(consumer_ref)
-                    owner = source["source_platform_record"].get("source_requirement_id")
-                    if (target is None or consumer_ref == failure["atomic_ref"] or not owner
-                            or target["source_platform_record"].get("source_requirement_id") != owner):
-                        continue
-        else:
-            continue
-        seed = module_nodes.get(jobs[job_id][0])
-        if seed not in allowed:
-            continue
-        key = hashlib.sha256(json.dumps(
-            [plan.graph_hash, job_id, code, path, failure.get("atomic_ref")],
-            separators=(",", ":"), sort_keys=True).encode()).hexdigest()
-        selected[key] = {
-            "fingerprint": key, "graph_hash": plan.graph_hash,
-            "job_id": job_id, "module_id": jobs[job_id][0],
-            "seed_node_id": seed, "failed_node_id": failed_node,
-            "source_path": path, "code": code,
-            "atomic_ref": failure.get("atomic_ref"),
-            **({"consumer_atomic_ref": consumer_ref} if consumer_ref else {}),
-            **({"diagnostic": failure["diagnostic"][:2048]}
-               if isinstance(failure.get("diagnostic"), str) and failure["diagnostic"] else {}),
-        }
-    return list(selected.values())
-
-
 def _read_attempts(connection, ledger):
     row = connection.execute("SELECT value FROM metadata WHERE key = ?",
                              (_META + ":" + ledger.graph_hash,)).fetchone()
@@ -327,7 +140,7 @@ def _read_attempts(connection, ledger):
 
 
 def source_recovery_node_epochs(ledger):
-    """A node's identity changes on every approved recovery invalidation."""
+    """Check old build candidates against recovery epochs recorded before retries were removed."""
     with ledger._connect() as connection:
         attempts = _read_attempts(connection, ledger)
     histories = {}
@@ -336,74 +149,3 @@ def source_recovery_node_epochs(ledger):
             histories.setdefault(node_id, []).append(row["fingerprint"])
     return {node: hashlib.sha256(json.dumps(history, separators=(",", ":")).encode()).hexdigest()
             for node, history in histories.items()}
-
-
-def load_source_recovery_intents(ledger):
-    with ledger._connect() as connection:
-        rows = _read_attempts(connection, ledger)
-    result = {}
-    for row in rows:
-        job = row["job_id"]
-        previous = result.get(job, {})
-        history = list(previous.get("atom_failures", ()))
-        if row.get("code") in _SOURCE_ATOM_FAILURES:
-            history.append({"atomic_ref": row["atomic_ref"], "code": row["code"],
-                            **({"consumer_atomic_ref": row["consumer_atomic_ref"]}
-                               if row.get("consumer_atomic_ref") else {}),
-                            **({"diagnostic": row["diagnostic"]}
-                               if isinstance(row.get("diagnostic"), str) and row["diagnostic"] else {})})
-        result[job] = {**row, "atom_failures": history}
-    return result
-
-
-def invalidate_source_recovery(ledger, plan, requests, *, max_attempts=None):
-    """Atomically requeue exact producer roots and their graph descendants."""
-    if plan.graph_hash != ledger.graph_hash:
-        raise ValueError("SOURCE_RECOVERY_GRAPH_MISMATCH")
-    with ledger._connect() as connection:
-        connection.execute("BEGIN IMMEDIATE")
-        attempts = _read_attempts(connection, ledger)
-        seen = {row["fingerprint"] for row in attempts}
-        # At most one structural recovery per approved atom and distinct
-        # backend stage. A changed diagnostic or synonymous member error
-        # cannot buy another attempt at the same failed strategy. Missing
-        # artifact restoration remains bounded once per producer job.
-        def scope(row):
-            stage = _SOURCE_REPAIR_STAGES.get(row.get("code"))
-            return (row["job_id"], row.get("atomic_ref") if stage else None, stage)
-        scopes_seen = {scope(row) for row in attempts}
-        jobs_in_batch = set()
-        novel = []
-        for row in requests:
-            if max_attempts is not None and len(attempts) + len(novel) >= max_attempts:
-                break
-            if (row["fingerprint"] in seen or scope(row) in scopes_seen
-                    or row["job_id"] in jobs_in_batch):
-                continue
-            if row["graph_hash"] != plan.graph_hash:
-                raise ValueError("SOURCE_RECOVERY_REQUEST_GRAPH_MISMATCH")
-            state = connection.execute("SELECT state FROM tasks WHERE node_id = ?",
-                                       (row["failed_node_id"],)).fetchone()
-            if state is None or state[0] != "failed":
-                continue
-            novel.append(row)
-            seen.add(row["fingerprint"])
-            scopes_seen.add(scope(row))
-            jobs_in_batch.add(row["job_id"])
-        if not novel:
-            return ()
-        # The orchestrator calls this only after all generation and review
-        # workers have drained. A different live lease must not be revoked.
-        if connection.execute("SELECT 1 FROM tasks WHERE state = 'running' LIMIT 1").fetchone():
-            return ()
-        if connection.execute("SELECT value FROM metadata WHERE key = 'cancel_requested'").fetchone():
-            return ()
-        impacted = ledger._invalidate_many(connection, sorted({r["seed_node_id"] for r in novel}))
-        if not impacted or any(r["failed_node_id"] not in impacted for r in novel):
-            raise ValueError("SOURCE_RECOVERY_DEPENDENCY_CLOSURE_INVALID")
-        attempts.extend({**r, "impacted_node_ids": list(impacted)} for r in novel)
-        connection.execute("INSERT OR REPLACE INTO metadata(key, value) VALUES (?, ?)",
-                           (_META + ":" + plan.graph_hash, json.dumps({"graph_hash": plan.graph_hash, "attempts": attempts},
-                                             sort_keys=True, ensure_ascii=False)))
-        connection.commit()
-        return impacted

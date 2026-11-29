@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 
-from test_construction_host_source import SPEC, Router, _context
+from test_construction_host_source import SPEC, _context
 
 from minecraft_mod_ai.construction_host_source import compose_host_java_source
 from minecraft_mod_ai.host_prerequisite_api import java_api_declarations
@@ -50,42 +50,29 @@ public final class AlienEntityRegistry {
     return context
 
 
-def test_generation_and_compiler_repair_receive_every_dependency_api(tmp_path, monkeypatch):
-    # The fifth dependency was omitted by the production four-file limit;
-    # the first file exceeded the previous size cap. Neither is optional ABI.
+def test_generation_receives_every_dependency_api(tmp_path, monkeypatch):
     source_context = _dependencies(tmp_path)
     monkeypatch.setattr("minecraft_mod_ai.construction_file_author._evidence", lambda *a, **k: {})
     monkeypatch.setattr("minecraft_mod_ai.construction_coverage.record_authored_source_calls", lambda *a, **k: None)
+    monkeypatch.setattr("minecraft_mod_ai.construction_file_author._verify_full_source", lambda *a, **k: None)
 
-    def compile_source(source, *a, **k):
-        if "return true;" not in source:
-            line = next(i for i, text in enumerate(source.splitlines(), 1) if "return " in text)
-            raise RuntimeError(f"Bridge.java:{line}: error: cannot find symbol")
+    def author(_router, _spec, messages, **kwargs):
+        payload = json.loads(next(row["content"] for row in messages if row["role"] == "user"))
+        apis = payload["materialized_prerequisite_api"]
+        assert len(apis) == 5
+        evidence = json.dumps(apis)
+        assert "boolean readState_ready()" in evidence
+        assert "void writeState_ready(boolean value)" in evidence
+        assert "getState(" not in evidence and "setState(" not in evidence
+        assert "Class<AlienEntity> ENTITY_TYPE" in evidence
+        assert "Object invoke(String action)" in evidence
+        assert "implementation detail" not in evidence and "hidden()" not in evidence
+        assert len(evidence) < 6_000
+        return "package example; public class Bridge { boolean ready() { return true; } }"
 
-    monkeypatch.setattr("minecraft_mod_ai.construction_file_author._verify_full_source", compile_source)
-
-    class DependencyAwareRouter(Router):
-        def generate_java_source(self, role, messages, *, data_name, source_frame):
-            payloads = [json.loads(m["content"]) for m in messages if m["role"] == "user"]
-            payload = payloads[0]
-            apis = payload["materialized_prerequisite_api"]
-            assert len(apis) == 5
-            evidence = json.dumps(apis)
-            assert "boolean readState_ready()" in evidence
-            assert "void writeState_ready(boolean value)" in evidence
-            assert "getState(" not in evidence and "setState(" not in evidence
-            assert "Class<AlienEntity> ENTITY_TYPE" in evidence
-            assert "Object invoke(String action)" in evidence
-            assert "implementation detail" not in evidence
-            assert "hidden()" not in evidence
-            assert len(evidence) < 6_000
-            body = "return missing;" if data_name.startswith("submit_") else "return true;"
-            return source_frame["prefix"] + body + source_frame["suffix"]
-
-    result = compose_host_java_source(
-        DependencyAwareRouter(), SPEC, _context(tmp_path), package="example", name="Bridge",
-        owner="example.Bridge", source_context=source_context,
-    )
+    monkeypatch.setattr("minecraft_mod_ai.first_pass_java_source.compose_first_pass_java", author)
+    result = compose_host_java_source(object(), SPEC, _context(tmp_path),
+        package="example", name="Bridge", owner="example.Bridge", source_context=source_context)
     assert "return true;" in result
 
 

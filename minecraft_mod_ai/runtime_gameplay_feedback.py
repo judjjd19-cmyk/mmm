@@ -49,6 +49,16 @@ class RuntimeGameplayFailure(CompleteProductionError):
         )
 
 
+def persist_runtime_gameplay_observation(ledger: Any, evidence: Mapping[str, Any]) -> None:
+    """Keep the actual observed failure with this run's receipts."""
+    target = Path(ledger.path).resolve().parent / "runtime-gameplay-observations.jsonl"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    record = {"observation": dict(evidence), "observation_sha256": _digest(evidence)}
+    with target.open("a", encoding="utf-8", newline="\n") as stream:
+        stream.write(json.dumps(record, ensure_ascii=False, sort_keys=True,
+                                separators=(",", ":"), default=str) + "\n")
+
+
 _RUNTIME_REPAIR_SCHEMA = "mmm/runtime-repair-intents-v1"
 
 

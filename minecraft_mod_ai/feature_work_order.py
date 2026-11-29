@@ -76,7 +76,6 @@ class FeatureWorkOrder:
                 "compile": "real_gradle_compileJava",
                 "integration": "linked_feature_entrypoint",
                 "runtime": "required_behavior_acceptance",
-                "max_compiler_repair_attempts": 2,
             },
         }
 

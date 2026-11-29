@@ -115,77 +115,15 @@ def test_runtime_feedback_persists_by_owner_and_detects_tampering(tmp_path):
         load_runtime_repair_intents(ledger)
 
 
-def test_execution_reenters_for_exact_approved_runtime_owner(tmp_path, monkeypatch):
-    monkeypatch.setattr(feedback, "emit_root_cause", lambda *a, **k: None)
+def test_gameplay_observation_is_saved_without_creating_a_repair_intent(tmp_path):
+    from minecraft_mod_ai.runtime_gameplay_feedback import persist_runtime_gameplay_observation
 
-    class _Ledger:
-        path = tmp_path / "work-ledger.sqlite3"
-        def __init__(self):
-            self.invalidations = []
-        def invalidate_execution_feedback(self, row):
-            self.invalidations.append(row)
-            return {
-                "feedback_fingerprint": "sha256:first",
-                "global_replan_required": False,
-                "impacted_generation_node_ids": ["generate:garden"],
-            }
-
-    class _Owner:
-        def __init__(self):
-            self.calls = 0
-            self.ledger = _Ledger()
-        @feedback.execution_feedback_scoped
-        def execute(self, proposal, **kwargs):
-            self.calls += 1
-            self._mmm_feedback_ledger = self.ledger
-            self._mmm_feedback_plan = object()
-            if self.calls == 1:
-                raise _failure()
-            assert kwargs["options"].resume is True
-            return "regenerated"
-
-    owner = _Owner()
-    proposal = SimpleNamespace(
-        acceptance_tests=("harvest adds item",),
-        modules=(SimpleNamespace(module_id="garden"),),
-    )
-    assert owner.execute(proposal) == "regenerated"
-    assert owner.calls == 2
-    assert len(owner.ledger.invalidations) == 1
-    assert owner.ledger.invalidations[0]["module_ids"] == ["garden"]
-    assert set(load_runtime_repair_intents(owner.ledger)) == {"garden"}
-
-
-def test_repeated_unfixed_observation_cannot_loop_forever(tmp_path, monkeypatch):
-    monkeypatch.setattr(feedback, "emit_root_cause", lambda *a, **k: None)
-
-    class _Ledger:
-        path = tmp_path / "work-ledger.sqlite3"
-        def invalidate_execution_feedback(self, row):
-            return {
-                "feedback_fingerprint": "sha256:repeat",
-                "global_replan_required": False,
-                "impacted_generation_node_ids": ["generate:garden"],
-            }
-
-    class _Owner:
-        def __init__(self):
-            self.calls = 0
-            self._mmm_feedback_ledger = _Ledger()
-            self._mmm_feedback_plan = object()
-        @feedback.execution_feedback_scoped
-        def execute(self, proposal, **kwargs):
-            self.calls += 1
-            raise _failure()
-
-    proposal = SimpleNamespace(
-        acceptance_tests=("harvest adds item",),
-        modules=(SimpleNamespace(module_id="garden"),),
-    )
-    owner = _Owner()
-    with pytest.raises(RuntimeGameplayFailure):
-        owner.execute(proposal)
-    assert owner.calls == 2
+    ledger = SimpleNamespace(path=tmp_path / "work-ledger.sqlite3")
+    persist_runtime_gameplay_observation(ledger, _failure().observation)
+    records = (tmp_path / "runtime-gameplay-observations.jsonl").read_text().splitlines()
+    assert len(records) == 1
+    assert json.loads(records[0])["observation"]["module_id"] == "garden"
+    assert load_runtime_repair_intents(ledger) == {}
 
 
 def test_observed_feedback_changes_generator_input_instead_of_reusing_cache():
@@ -197,17 +135,14 @@ def test_observed_feedback_changes_generator_input_instead_of_reusing_cache():
     assert '"runtime_repair_feedback_sha256": digest(repair_feedback)' in checkpoint
     from minecraft_mod_ai.artifact_job_checkpoint import _can_refresh_generator_validation
     inputs = {
-        "is_generator": True, "repair_feedback": None, "source_recovery": None,
+        "is_generator": True, "repair_feedback": None,
         "target_changed": True, "sources_match": True, "dependencies_match": True,
         "compatible_input": True, "language": "java", "java_classpath": ["target.jar"],
     }
     assert _can_refresh_generator_validation(**inputs) is True
     assert _can_refresh_generator_validation(
         **{**inputs, "repair_feedback": {"observation": "failed"}}) is False
-    assert _can_refresh_generator_validation(
-        **{**inputs, "source_recovery": {"job_id": "producer"}}) is False
-    assert _can_refresh_generator_validation(
-        **{**inputs, "repair_feedback": {}, "source_recovery": {}}) is False
+    assert _can_refresh_generator_validation(**{**inputs, "repair_feedback": {}}) is False
     for flag in ("is_generator", "target_changed", "sources_match",
                  "dependencies_match", "compatible_input"):
         assert _can_refresh_generator_validation(**{**inputs, flag: False}) is False
@@ -224,7 +159,7 @@ def test_observed_feedback_changes_generator_input_instead_of_reusing_cache():
         and isinstance(node.value, ast.Call)
         and isinstance(node.value.func, ast.Name)
         and node.value.func.id == "_can_refresh_generator_validation"
-        and {"repair_feedback", "source_recovery"} <= {kw.arg for kw in node.value.keywords}
+        and "repair_feedback" in {kw.arg for kw in node.value.keywords}
         for node in ast.walk(tree)
     )
     assert 'extra_context["runtime_repair_feedback"] = repair_feedback' in dispatcher
@@ -266,37 +201,6 @@ def test_phase_receipt_rejects_cross_feature_assertion_rebinding(monkeypatch):
     assert playtest_evidence_passed(receipt, ("harvest adds item",))
     receipt["results"][2]["phase_id"] = 9
     assert not playtest_evidence_passed(receipt, ("harvest adds item",))
-
-
-def test_distinct_features_do_not_share_three_attempt_budget(tmp_path, monkeypatch):
-    monkeypatch.setattr(feedback, "emit_root_cause", lambda *a, **k: None)
-    owners = tuple("feature" + str(i) for i in range(5))
-    class Ledger:
-        path = tmp_path / "work-ledger.sqlite3"
-        def __init__(self):
-            self.invalidations = []
-        def invalidate_execution_feedback(self, row):
-            owner = row["module_ids"][0]
-            self.invalidations.append(owner)
-            return {"feedback_fingerprint": owner,
-                    "global_replan_required": False,
-                    "impacted_generation_node_ids": ["generate:" + owner]}
-    class Production:
-        def __init__(self):
-            self.calls = 0
-            self._mmm_feedback_ledger = Ledger()
-            self._mmm_feedback_plan = object()
-        @feedback.execution_feedback_scoped
-        def execute(self, proposal, **kwargs):
-            self.calls += 1
-            if self.calls <= len(owners):
-                raise _failure(owner=owners[self.calls - 1])
-            return "finished"
-    production = Production()
-    proposal = SimpleNamespace(acceptance_tests=("harvest adds item",),
-        modules=tuple(SimpleNamespace(module_id=owner) for owner in owners))
-    assert production.execute(proposal) == "finished"
-    assert production._mmm_feedback_ledger.invalidations == list(owners)
 
 
 def test_different_feature_owners_require_separate_interactions(monkeypatch):

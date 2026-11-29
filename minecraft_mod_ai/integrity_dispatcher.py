@@ -262,19 +262,6 @@ def execute_generator_job(job, *, context, router, port_registry=None, base_dir=
                 target_override=resolved.to_dict()["target"],
             )
             extra_context["construction_context"]["_java_source_capture"] = source_capture
-            recovery = (context.get("_source_generation_recovery_by_job") or {}).get(job.job_id)
-            if recovery is not None:
-                extra_context["construction_context"]["source_generation_recovery"] = recovery
-            timeout_recovery = context.get("_artifact_timeout_recovery")
-            if timeout_recovery is not None:
-                if (not isinstance(timeout_recovery, dict)
-                        or timeout_recovery.get("job_id") != job.job_id
-                        or timeout_recovery.get("owner_module") != job.owner_module
-                        or timeout_recovery.get("target_path") != spec["target_path"]
-                        or timeout_recovery.get("next_engine") != "host_members"
-                        or not spec.get("bindings", {}).get("request_feature_entrypoint")):
-                    raise ValueError("ARTIFACT_TIMEOUT_RECOVERY_SCOPE_INVALID")
-                extra_context["construction_context"]["artifact_timeout_recovery"] = timeout_recovery
     output = generator(inputs, leaf_id=job.canonical_leaf, router=router, authority=authority, **extra_context)
     source = output[next(p["name"] for p in manifest["outputs"] if p["type"] == "code_fragment")]
     verify_candidate_content(job, resolved, context, spec, source)

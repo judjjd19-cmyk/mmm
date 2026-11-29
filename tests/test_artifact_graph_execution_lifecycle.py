@@ -176,19 +176,17 @@ def test_single_job_has_same_timeout_and_cancellation_fence(monkeypatch):
         assert stopped.wait(2)
 
 
-def test_completed_timeout_worker_retries_only_its_job_with_new_context(monkeypatch, tmp_path):
+def test_failed_authoring_deadline_does_not_start_a_second_job(monkeypatch, tmp_path):
     from minecraft_mod_ai.model_concurrency import ModelExecutionDeadlineExceeded
+
     calls = []
-    def execute(job, *, context, **kwargs):
-        calls.append((job.job_id, bool(context.get("_artifact_timeout_recovery"))))
-        if job.job_id == "slow" and not context.get("_artifact_timeout_recovery"):
-            raise ModelExecutionDeadlineExceeded("cooperative deadline")
-        return {"status": "PASS"}
-    def recover(job, context, error, *, base_dir):
-        assert isinstance(error, ModelExecutionDeadlineExceeded)
-        return {**context, "_artifact_timeout_recovery": {"job_id": job.job_id}}
+    def execute(job, **kwargs):
+        calls.append(job.job_id)
+        error = ModelExecutionDeadlineExceeded("cooperative deadline")
+        error.source_authoring_engine = "incremental_java_operations"
+        raise error
+
     monkeypatch.setattr(executor, "_execute_one", execute)
-    monkeypatch.setattr(executor, "_timeout_recovery_context", recover)
-    result = executor.execute_artifact_graph(_jobs(), base_dir=tmp_path)
-    assert result["status"] == "PASS"
-    assert sorted(calls) == [("peer", False), ("slow", False), ("slow", True)]
+    with pytest.raises(ModelExecutionDeadlineExceeded, match="cooperative deadline"):
+        executor.execute_artifact_graph([_jobs()[0]], base_dir=tmp_path)
+    assert calls == ["slow"]
