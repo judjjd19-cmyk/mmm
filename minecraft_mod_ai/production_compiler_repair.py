@@ -92,38 +92,43 @@ def repair_failed_build_with_model(
         receipt["status"] = "TYPED_REPAIR_CONTEXT_REQUIRED"
         return receipt
     from .focused_method_compile_repair import repair_staged_java_with_model
+    from .artifact_job_checkpoint import _file_publication_transaction, _locked_artifact_targets
+    from .construction_coverage import _authored_source_path, record_authored_source_calls
+    from .compiled_feature_patch import _path as patch_path, persist_compiled_repair
+    target_path = paths[0]
+    target = root / target_path
     try:
-        repair = repair_staged_java_with_model(router, root, target_path=paths[0],
-                                              typed_repair_context=repair_context)
+        sidecars = tuple(dict.fromkeys((
+            _authored_source_path(root, target_path), patch_path(root, target_path),
+            *(repair_context.get("_typed_publication_paths") or ()),
+        )))
+        with _locked_artifact_targets(root, "final-compile-repair:" + target_path, target_path, sidecars):
+            if hashlib.sha256(target.read_bytes()).hexdigest() != owned[target_path]:
+                raise ValueError("TYPED_FINAL_REPAIR_SOURCE_DRIFT")
+            with _file_publication_transaction((target, *sidecars)) as commit:
+                repair = repair_staged_java_with_model(router, root, target_path=target_path,
+                                                      typed_repair_context=repair_context)
+                receipt["repair"] = repair
+                if repair.get("status") != "COMPILED" or repair.get("compile_passed") is not True:
+                    receipt["status"] = "REPAIR_FAILED"
+                    return receipt
+                source = target.read_text(encoding="utf-8")
+                source_hash = hashlib.sha256(source.encode("utf-8")).hexdigest()
+                if (repair.get("original_sha256") != owned[target_path]
+                        or repair.get("compiled_sha256") != source_hash):
+                    raise ValueError("TYPED_FINAL_REPAIR_COMPILED_SOURCE_DRIFT")
+                record_authored_source_calls(root, target_path, source, source_kind="typed")
+                publish = repair_context.get("_typed_publish_candidate")
+                if callable(publish):
+                    publish(source)
+                patch = persist_compiled_repair(
+                    root, target_path, original_sha256=owned[target_path], compiled_source=source)
+                commit()
     except (ValueError, RuntimeError, OSError) as exc:
         receipt["status"] = "REPAIR_FAILED"
         receipt["diagnostic"] = str(exc)
         return receipt
-    receipt["repair"] = repair
-    if repair.get("status") == "COMPILED" and repair.get("compile_passed") is True:
-        # Rebind source authorship to the exact now-compiled bytes. Preserve
-        # the original authorship hash as provenance; compilation is not proof
-        # of gameplay. This invalidates stale old-source coverage receipts.
-        from .construction_coverage import record_authored_source_calls
-        source = (root / paths[0]).read_text(encoding="utf-8")
-        record_authored_source_calls(
-            root, paths[0], source,
-            source_kind="typed",
-        )
-        publish = repair_context.get("_typed_publish_candidate")
-        if callable(publish):
-            publish(source)
-        receipt["status"] = "COMPILER_REPAIRED"
-        receipt["repaired_files"] = paths
-        receipt["compiled_source_sha256"] = hashlib.sha256(
-            source.encode("utf-8")).hexdigest()
-        from .compiled_feature_patch import persist_compiled_repair
-        receipt["resume_patch"] = persist_compiled_repair(
-            root, paths[0],
-            original_sha256=str(repair["original_sha256"]),
-            compiled_source=source,
-        )
-        receipt["build_recheck_required"] = True
-    else:
-        receipt["status"] = "REPAIR_FAILED"
+    receipt.update(status="COMPILER_REPAIRED", repaired_files=paths,
+                   compiled_source_sha256=source_hash, resume_patch=patch,
+                   build_recheck_required=True)
     return receipt

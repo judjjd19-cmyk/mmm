@@ -34,8 +34,8 @@ def _path(root: Path, target_path: str) -> Path:
     target = (root / target_path).resolve()
     if not target.is_relative_to(root) or not target_path.endswith(".java"):
         raise ValueError("COMPILER_PATCH_TARGET_INVALID")
-    key = _sha(target_path.encode("utf-8"))
-    return root / ".mmm" / "compiled_feature_patches" / (key + ".json")
+    from .construction_coverage import _safe_source_evidence_path
+    return _safe_source_evidence_path(root, "compiled_feature_patches", target_path)
 
 
 def persist_compiled_repair(

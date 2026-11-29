@@ -210,4 +210,7 @@ def load_typed_repair_context(root, target_path, source_hash):
     repair["_typed_validate_candidate"] = validate
     repair["_typed_reauthor_candidate"] = reauthor
     repair["_typed_publish_candidate"] = publish
+    from .artifact_job_checkpoint import _sidecar_publications
+    repair["_typed_publication_paths"] = _sidecar_publications(
+        root, {**spec, "language": "java"})
     return repair

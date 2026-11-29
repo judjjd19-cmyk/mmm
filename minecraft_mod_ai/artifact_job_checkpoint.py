@@ -328,13 +328,9 @@ def _locked_artifact_targets(root, job_id, relative, sidecars=()):
 
 
 @contextmanager
-def _rollback_uncommitted_artifact(target, job, registry, baseline_ports, sidecars=()):
-    """Restore ALL known candidate outputs on a failed pre-commit operation.
-
-    A materialized Java source, ownership proof or retired prior source is
-    never durable until the matching path checkpoint is published.
-    """
-    tracked = tuple(dict.fromkeys((target, *sidecars)))
+def _file_publication_transaction(paths):
+    """Restore source and evidence bytes together on an uncommitted exit."""
+    tracked = tuple(dict.fromkeys(paths))
     originals = {}
     for path in tracked:
         if path.is_symlink():
@@ -351,14 +347,8 @@ def _rollback_uncommitted_artifact(target, job, registry, baseline_ports, sideca
 
     try:
         yield mark_committed
-    except BaseException:
-        job.status = "FAILED"
+    finally:
         if not committed:
-            for name in job.produces:
-                if baseline_ports.get(name) is None:
-                    candidate = registry.get(name)
-                    if candidate is not None:
-                        registry._retract_uncommitted(name, candidate)
             for path in reversed(tracked):
                 original = originals[path]
                 if original is None:
@@ -378,7 +368,29 @@ def _rollback_uncommitted_artifact(target, job, registry, baseline_ports, sideca
                         temporary.replace(path)
                     finally:
                         temporary.unlink(missing_ok=True)
-        raise
+
+
+@contextmanager
+def _rollback_uncommitted_artifact(target, job, registry, baseline_ports, sidecars=()):
+    """Restore candidate outputs and retract uncommitted typed ports."""
+    committed = False
+    with _file_publication_transaction((target, *sidecars)) as commit_files:
+        def mark_committed():
+            nonlocal committed
+            commit_files()
+            committed = True
+
+        try:
+            yield mark_committed
+        except BaseException:
+            job.status = "FAILED"
+            if not committed:
+                for name in job.produces:
+                    if baseline_ports.get(name) is None:
+                        candidate = registry.get(name)
+                        if candidate is not None:
+                            registry._retract_uncommitted(name, candidate)
+            raise
 
 
 def _can_refresh_generator_validation(*, is_generator, repair_feedback, source_recovery,

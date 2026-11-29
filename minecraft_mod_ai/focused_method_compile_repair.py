@@ -52,6 +52,7 @@ def repair_staged_java_with_model(
     validate = context.pop("_typed_validate_candidate", None)
     reauthor = context.pop("_typed_reauthor_candidate", None)
     context.pop("_typed_publish_candidate", None)
+    context.pop("_typed_publication_paths", None)
 
     def rewrite(source: str, diagnostics: tuple[dict[str, Any], ...], attempt: int) -> str:
         focused = "\n".join(
