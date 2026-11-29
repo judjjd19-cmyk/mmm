@@ -68,3 +68,26 @@ def test_producer_dag_fails_closed_on_missing_or_forged_compiler_evidence(corrup
     with pytest.raises(ValueError, match="FEATURE_WORK_"):
         materialize_source_work_evidence(
             graph, corrupt(proof), source_sha256="a" * 64)
+
+
+def test_missing_manifest_cannot_erase_planned_producer():
+    graph, proof = _graph()
+    for manifest in (None, {"b1": []}):
+        with pytest.raises(ValueError, match="FEATURE_WORK_SOURCE_PRODUCER_"):
+            materialize_source_work_evidence(
+                graph, {**proof, "required_manifest": manifest, "producers": []},
+                source_sha256="a" * 64)
+
+
+def test_selected_callback_input_needs_no_new_producer_receipt():
+    from minecraft_mod_ai.feature_source_work_graph import bind_available_callback_inputs, runtime_observer_methods
+    graph, proof = _graph()
+    amended = bind_available_callback_inputs(
+        graph, "b1", ["authored_table"], event_id="example.Events#ON_TICK")
+    assert runtime_observer_methods(amended, "b1") == []
+    assert len(runtime_observer_methods(graph, "b1")) == 1
+    actual = materialize_source_work_evidence(
+        amended, {**proof, "required_manifest": {"b1": []}, "producers": []},
+        source_sha256="a" * 64)
+    assert next(row for row in actual["tasks"] if row["kind"] == "runtime_producer")["status"] == "inspected_input_bound"
+    assert actual["runtime_verified"] is False

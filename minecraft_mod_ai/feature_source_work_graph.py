@@ -333,7 +333,7 @@ def runtime_observer_methods(graph: Mapping[str, Any], behavior_id: str) -> list
     for row in graph.get("tasks", ()):
         if (row.get("kind") != "runtime_producer"
                 or row.get("behavior_id") != behavior_id
-                or row.get("status") == "verified"):
+                or row.get("status") in {"verified", "inspected_input_bound"}):
             continue
         task_id = str(row.get("task_id") or "")
         if not task_id.startswith("runtime_producer:"):
@@ -345,6 +345,31 @@ def runtime_observer_methods(graph: Mapping[str, Any], behavior_id: str) -> list
             "required_action": str(row.get("evidence", {}).get("required_action") or ""),
         })
     return result
+
+
+def bind_available_callback_inputs(graph, behavior_id, available, *, event_id):
+    """Reconcile provisional producer duties with the selected inspected ABI.
+
+    Preserve task identity and dependencies for replay, but never open a new
+    producer body for a value already supplied by the selected receiver.
+    This records source planning evidence, not gameplay verification.
+    """
+    from copy import deepcopy
+    amended = deepcopy(dict(graph))
+    names = set(available)
+    for row in amended["tasks"]:
+        if (row.get("kind") == "runtime_producer"
+                and row.get("behavior_id") == behavior_id
+                and row.get("name") in names
+                and row.get("status") != "verified"):
+            row["status"] = "inspected_input_bound"
+            row.setdefault("evidence", {}).update({
+                "selected_callback_event_id": event_id,
+                "runtime_verified": False,
+            })
+    amended["unverified_obligations"] = sum(
+        row.get("status") != "verified" for row in amended["tasks"])
+    return amended
 
 
 def require_runtime_observers(graph, behavior, missing):
@@ -500,11 +525,16 @@ def materialize_source_work_evidence(graph, proof, *, source_sha256):
         row.setdefault("evidence", {})["source_sha256"] = source_sha256
         row["evidence"]["runtime_verified"] = False
     required = proof.get("required_manifest")
-    if required is not None:
-        named = {(behavior_id, name) for behavior_id, names in required.items()
-                 for name in names}
-        if seen != named:
-            raise ValueError("FEATURE_WORK_SOURCE_PRODUCER_COVERAGE_MISSING")
+    pending = {key for key, row in by_key.items()
+               if row.get("status") not in {"verified", "inspected_input_bound"}}
+    # A graph may contain provisional reads already bound to a selected
+    # callback, but every remaining independent producer must have a receipt.
+    if not isinstance(required, Mapping):
+        raise ValueError("FEATURE_WORK_SOURCE_PRODUCER_MANIFEST_REQUIRED")
+    named = {(behavior_id, name) for behavior_id, names in required.items()
+             for name in names}
+    if seen != named or seen != pending:
+        raise ValueError("FEATURE_WORK_SOURCE_PRODUCER_COVERAGE_MISSING")
     for row in tasks:
         if row.get("kind") == "target_compile":
             row["status"] = "source_compiled"
