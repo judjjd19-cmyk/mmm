@@ -238,7 +238,24 @@ def source_platform_units(encoded, *, side):
         if not isinstance(record, Mapping) or not record:
             raise ValueError("SOURCE_PLATFORM_UNIT_DATA_INVALID: " + name)
         observed.add(name)
-        if name.startswith("resources_and_ui.displayed_state[") and str(side).upper() != "CLIENT":
+        execution_side = str(side).upper()
+        if execution_side not in {"COMMON", "CLIENT"}:
+            raise ValueError("SOURCE_PLATFORM_UNIT_SIDE_MISMATCH: " + name)
+        # Apply the same side contract as the work planner. Only a checked
+        # asset partition can override the default execution side.
+        if name.startswith("resources_and_ui."):
+            concern = name.split(".", 1)[1].partition("[")[0]
+            if concern in {"data_resources", "registries", "displayed_state", "assets"}:
+                from .source_platform_work import _source_side
+                expected_side = _source_side(concern, record)
+                if (row.get("source_partition") is not None and concern != "assets"
+                        or concern == "assets" and row.get("source_partition") is not None
+                        and expected_side is None
+                        or row.get("source_partition") is None and expected_side is not None
+                        and expected_side != execution_side
+                        or expected_side is None and concern == "assets" and execution_side == "CLIENT"):
+                    raise ValueError("SOURCE_PLATFORM_UNIT_SIDE_MISMATCH: " + name)
+        elif name.startswith("authority_and_network.synchronization[") and execution_side != "COMMON":
             raise ValueError("SOURCE_PLATFORM_UNIT_SIDE_MISMATCH: " + name)
         # The original source record, not merely its row number, owns the
         # method identity. A changed requirement must invalidate stale Java
@@ -361,28 +378,6 @@ def verify_source_platform_source(source, spec, *, runtime_bindings=None, runtim
         bindings["source_platform_records_json"], side=side)
     if not required:
         return None
-    if side == "CLIENT" and any(
-            not (
-                unit["source_platform_record_ref"].startswith(
-                    "resources_and_ui.displayed_state[")
-                or (
-                    unit["source_platform_record_ref"].startswith(
-                        "resources_and_ui.assets[")
-                    and (
-                        # source_platform_units already validates the exact
-                        # record digest, side and assigned indices. A split
-                        # registry/data asset may have real client work.
-                        unit.get("source_platform_partition") is not None
-                        or str(unit["source_platform_record"].get("kind") or "")
-                        .casefold().replace("-", "_").replace(" ", "_")
-                        in {"ui", "ui_contract", "screen_contract"}
-                    )
-                )
-            ) for unit in required):
-        # A common/server data resource does not become a client rendering
-        # producer by rewriting the side of its canonical specification.
-        return None
-
     raw, root = _parse(source)
     expected_class = str(bindings.get("class_name") or "").strip()
     classes = [

@@ -32,11 +32,14 @@ def source_input_bindings(readers):
                 or reader.get("signature") != "public static " + java_type + " " + name + "()"):
             raise ValueError("SOURCE_INPUT_READER_ABI_INVALID")
         seen.add(ref)
-        alias = "__mmmSourceInput" + str(len(result))
-        result.append({"name": alias, "java_type": java_type, "atomic_ref": ref,
+        result.append({"java_type": java_type, "atomic_ref": ref,
                        "owner": owner, "reader": name,
                        "expression": owner + "." + name + "()"})
-    return result
+    # The persisted manifest is sorted by key; the original declaration
+    # list is in construction order. Neither order defines input identity.
+    result.sort(key=lambda row: row["atomic_ref"])
+    return [{"name": "__mmmSourceInput" + str(index), **row}
+            for index, row in enumerate(result)]
 
 
 def source_input_prelude(bindings):

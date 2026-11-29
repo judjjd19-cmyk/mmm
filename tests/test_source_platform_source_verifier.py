@@ -95,7 +95,8 @@ def test_helpers_in_an_unrelated_nested_owner_do_not_prove_source_work():
 def test_other_work_categories_do_not_receive_incorrect_platform_receipt():
     source, spec, _ = _source_and_spec()
     spec = {**spec, "side": "CLIENT"}
-    assert verify_source_platform_source(source, spec) is None
+    with pytest.raises(ValueError, match="SOURCE_PLATFORM_UNIT_SIDE_MISMATCH"):
+        verify_source_platform_source(source, spec)
     spec = {**spec, "bindings": {**spec["bindings"], "source_platform_records_json": "[]"}}
     assert verify_source_platform_source(source, spec) is None
 
@@ -343,3 +344,21 @@ def test_partitioned_registry_client_obligation_cannot_disappear_from_verificati
     proof = verify_source_platform_source(java, spec)
     assert proof["records"][0]["atomic_ref"] == unit["source_platform_atomic"]["atomic_ref"]
     assert proof["runtime_verified"] is False
+
+
+@pytest.mark.parametrize("concern,kind,side", [
+    ("data_resources", "data", "CLIENT"),
+    ("registries", "registry", "CLIENT"),
+    ("displayed_state", "", "COMMON"),
+    ("assets", "ui_contract", "COMMON"),
+    ("assets", "registry", "CLIENT"),
+])
+def test_wrong_execution_side_is_rejected_before_authoring_and_verification(concern, kind, side):
+    rows = [{"record_ref": f"resources_and_ui.{concern}[0]",
+             "record": {"kind": kind, "purpose": "real work", "source_requirement_id": "r"}}]
+    spec = {"side": side, "bindings": {"request_feature_entrypoint": True,
+            "class_name": "Owner", "source_platform_records_json": json.dumps(rows)}}
+    with pytest.raises(ValueError, match="SOURCE_PLATFORM_UNIT_SIDE_MISMATCH"):
+        source_platform_units(rows, side=side)
+    with pytest.raises(ValueError, match="SOURCE_PLATFORM_UNIT_SIDE_MISMATCH"):
+        verify_source_platform_source("class Owner {}", spec)

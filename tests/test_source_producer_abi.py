@@ -1444,3 +1444,31 @@ def test_effect_route_does_not_enter_storage_catalogue_or_type_budget(monkeypatc
     parts = declarations[owners[0]["name"]]
     assert not parts["fields"]
     assert [m["name"] for m in parts["methods"]] == [atom["method"]]
+
+
+def test_storage_access_requires_the_approved_consumer_not_a_later_method():
+    from minecraft_mod_ai.java_region_parser import _parse, _name
+    from minecraft_mod_ai.source_producer_abi import verify_storage_access_graph
+    plan = compile_storage(ATOM, "list", storage_types([]), [2])
+    field, reader, writer = plan["field"], plan["reader"], plan["method"]
+    def verify(extra):
+        raw, root = _parse(f"""
+        class Producer {{
+            private static final {plan["java_type"]} {field} = {plan["initializer"]};
+            static void {writer}() {{ {field}.add(1); }}
+            static {plan["java_type"]} {reader}() {{ return {reader_expression(plan)}; }}
+            static void approved() {{ External.publish({reader}()); }}
+            static void unrelated() {{ {extra} }}
+        }}
+        """)
+        body = root.named_children[0].child_by_field_name("body")
+        methods = {_name(m, raw): m for m in body.named_children if m.type == "method_declaration"}
+        outputs = [{"owner": "Producer", "plan": plan, "index": 0,
+                    "consumer_atomic_ref": "approved", "requirement_id": "r"}]
+        consumers = [{"owner": "Producer", "method": methods[name], "index": index,
+                      "atomic_ref": name, "requirement_id": "r"}
+                     for index, name in enumerate((writer, "approved", "unrelated"))]
+        verify_storage_access_graph(raw, root, outputs, consumers)
+    verify("")
+    with pytest.raises(ValueError, match="SOURCE_STORAGE_READER_CONSUMER_MISMATCH"):
+        verify(f"External.publish({reader}());")
