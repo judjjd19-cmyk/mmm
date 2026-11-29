@@ -243,8 +243,13 @@ def test_source_owned_candidate_persists_strategy_choice_across_restart():
         "runtime_value_source_work_graph": amended,
         "runtime_value_producer_plans": preflight["plans"],
         "runtime_producer_preflight": preflight["graph"],
-    })
-    assert load_candidate(stored, state, True, source_owned_expected=True)["source"] == "class Source {}"
+    }, source_owned_graph=graph)
+    assert load_candidate(stored, state, True, source_owned_expected=True,
+                          require_original_graph=True)["source"] == "class Source {}"
+    assert state["original_source_work_graph"] == graph
+    missing_graph = {key: value for key, value in stored.items()
+                     if key != "original_source_work_graph_json"}
+    assert load_candidate(missing_graph, {}, True, require_original_graph=True) == {}
     assert state["engine"] == "host_members"
     assert state["required_runtime_value_producers"] == {"b1": []}
     assert state["runtime_producer_preflight"] == preflight["graph"]

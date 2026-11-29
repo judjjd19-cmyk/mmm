@@ -104,13 +104,16 @@ def compose_source(router, spec, messages, *, source_context, construction_conte
         construction_context=construction_context, behaviors=behaviors)
 
 
-def candidate_data(source, diagnostic, state, *, native_receipts=None):
+def candidate_data(source, diagnostic, state, *, native_receipts=None, source_owned_graph=None):
     result = {"source": source, "diagnostic": diagnostic}
     if native_receipts is not None:
         result["native_mutation_receipts_json"] = json.dumps(
             native_receipts, ensure_ascii=False, sort_keys=True)
     if state.get("engine") == "host_members":
         result["engine"] = "host_members"
+        if source_owned_graph is not None:
+            result["original_source_work_graph_json"] = json.dumps(
+                source_owned_graph, ensure_ascii=False, sort_keys=True)
         manifest = state.get("required_runtime_value_producers")
         if manifest is not None:
             result["runtime_value_manifest_json"] = json.dumps(
@@ -155,6 +158,7 @@ def candidate_data(source, diagnostic, state, *, native_receipts=None):
 _CANDIDATE_STATE_KEYS = (
     "required_runtime_value_producers",
     "runtime_value_source_work_graph",
+    "original_source_work_graph",
     "runtime_value_producer_plans",
     "derived_runtime_source_plans",
     "source_platform_data_receipts",
@@ -168,7 +172,7 @@ _CANDIDATE_STATE_KEYS = (
 
 
 def load_candidate(pending, state, direct, *, source_owned_expected=False, spec=None,
-                   native_behaviors=None):
+                   native_behaviors=None, require_original_graph=False):
     """Restore a candidate as a single transaction; preserve routing separately.
 
     A rejected candidate may select the host-member strategy for reauthoring,
@@ -181,6 +185,9 @@ def load_candidate(pending, state, direct, *, source_owned_expected=False, spec=
               if key not in _CANDIDATE_STATE_KEYS}
     accepted = _load_candidate(pending, staged, direct,
                                source_owned_expected=source_owned_expected, spec=spec)
+    if accepted and require_original_graph and staged.get("engine") == "host_members":
+        if "original_source_work_graph" not in staged:
+            accepted = {}
     if accepted and native_behaviors is not None:
         # A compiler-rejected candidate can retain valid native calls. Keep
         # the exact receipts with its source instead of discarding every
@@ -211,7 +218,7 @@ def load_candidate(pending, state, direct, *, source_owned_expected=False, spec=
 
 
 def _load_candidate(pending, state, direct, *, source_owned_expected=False, spec=None):
-    if set(pending) - {"source", "diagnostic", "program_json", "engine", "runtime_value_manifest_json", "runtime_value_work_graph_json", "runtime_value_producer_plans_json", "source_platform_data_receipts_json", "runtime_producer_preflight_json", "derived_runtime_source_plans_json", "source_runtime_reuse_bindings_json", "source_storage_plans_json", "source_sync_callback_plans_json", "native_mutation_receipts_json"} or not {"source", "diagnostic"} <= set(pending):
+    if set(pending) - {"source", "diagnostic", "program_json", "engine", "runtime_value_manifest_json", "runtime_value_work_graph_json", "original_source_work_graph_json", "runtime_value_producer_plans_json", "source_platform_data_receipts_json", "runtime_producer_preflight_json", "derived_runtime_source_plans_json", "source_runtime_reuse_bindings_json", "source_storage_plans_json", "source_sync_callback_plans_json", "native_mutation_receipts_json"} or not {"source", "diagnostic"} <= set(pending):
         raise ValueError("JAVA_HOST_CANDIDATE_INVALID")
     if not isinstance(pending["source"], str) or not pending["source"].strip() or not isinstance(pending["diagnostic"], str):
         raise ValueError("JAVA_HOST_CANDIDATE_INVALID")
@@ -341,6 +348,37 @@ def _load_candidate(pending, state, direct, *, source_owned_expected=False, spec
             if not isinstance(graph, dict) or graph.get("schema") != "mmm/source-feature-work-v1":
                 raise ValueError("SOURCE_RUNTIME_VALUE_CANDIDATE_GRAPH_INVALID")
             state["runtime_value_source_work_graph"] = graph
+        original_json = pending.get("original_source_work_graph_json")
+        if original_json is not None:
+            original = json.loads(original_json)
+            if (not isinstance(original, dict)
+                    or original.get("schema") != "mmm/source-feature-work-v1"
+                    or original.get("completion_verified") is not False
+                    or not isinstance(original.get("tasks"), list)
+                    or raw_graph is None):
+                raise ValueError("SOURCE_RUNTIME_VALUE_ORIGINAL_GRAPH_INVALID")
+            # The materialized graph may add real producers and bind events,
+            # but it cannot erase or replace an original work identity.
+            rows = original["tasks"]
+            augmented = {row["task_id"]: row for row in graph.get("tasks", ())}
+            seen = set()
+            from .feature_source_work_graph import _id
+            for row in rows:
+                ref = row.get("task_id")
+                identity = ("kind", "behavior_id", "name")
+                if (not isinstance(ref, str) or ref in seen
+                        or any(not isinstance(row.get(key), str) for key in identity)
+                        or ref != _id(row["kind"], row["behavior_id"], row["name"])
+                        or ref not in augmented
+                        or any(row[key] != augmented[ref].get(key) for key in identity)
+                        or not set(row.get("depends_on", ())) <= seen
+                        or not set(row.get("depends_on", ())) <= set(augmented[ref].get("depends_on", ()))):
+                    raise ValueError("SOURCE_RUNTIME_VALUE_ORIGINAL_GRAPH_DRIFT")
+                seen.add(ref)
+            if not rows or original.get("unverified_obligations") != sum(
+                    row.get("status") != "verified" for row in rows):
+                raise ValueError("SOURCE_RUNTIME_VALUE_ORIGINAL_GRAPH_INVALID")
+            state["original_source_work_graph"] = original
         raw_plans = pending.get("runtime_value_producer_plans_json")
         if raw_plans is not None:
             if not isinstance(raw_plans, str):
