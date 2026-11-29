@@ -8,7 +8,6 @@ A registry's existence plus a callable clock alone is not sufficient.
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
 
 # These are time units, not names of gameplay systems or items.
 _TIME_UNITS = frozenset({
@@ -101,23 +100,6 @@ def recurrence_evidence(behavior, registry):
     return {"unit": next(iter(all_units)), "trigger": trigger,
             "sources": {label: texts[label] for label, units in matches.items()
                         if units}}
-
-
-def distinct_phase_membership_required(recurrence):
-    """Preserve an explicit per-phase distinction in the approved source."""
-    unit = recurrence.get("unit")
-    if unit not in _TIME_UNITS:
-        return False
-    sources = recurrence.get("sources") or {}
-    if not isinstance(sources, Mapping):
-        raise ValueError("CLOCK_REGISTRY_RECURRENCE_EVIDENCE_INVALID")
-    phase = re.compile(r"\b(?:each|every|per|successive) (?:game time |in game )?" + unit + r"s?\b")
-    group = re.compile(r"\b(?:distinct|different|unique) (?:[a-z]+ ){0,2}"
-                       r"(?:sets?|groups?|lists?|collections?|memberships?)\b")
-    return any(phase.search(text) and group.search(text)
-               for source in sources.values() if isinstance(source, str)
-               for clause in re.split(r"[.;!?\n]", source)
-               if (text := " ".join(words(clause))))
 
 
 def clock_boundary_trigger(trigger):
