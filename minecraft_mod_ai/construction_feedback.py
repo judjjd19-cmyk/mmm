@@ -33,16 +33,27 @@ def unresolved_api_cycle_parent(nodes, candidate, *, previous_validation, candid
 
     A new expression which repeats an ancestor's exact API and leaves its
     own dependencies unresolved has extended the same provisional branch.
-    Only intervene when no additional node has actually been type-validated.
+    Only progress on the candidate's own inputs can justify extending that
+    branch. Newly validated unrelated nodes do not resolve its dependencies.
     Closed nested calls and independently grounded repeated calls remain legal.
     """
     key = candidate.get('node_id')
     symbol = candidate.get('attributes', {}).get('symbol_ref')
     if not symbol or key not in candidate_validation.deferred_node_ids:
         return None
-    if set(candidate_validation.validated_node_ids) - set(previous_validation.validated_node_ids):
-        return None
     by_id = {row['node_id']: row for row in nodes}
+    # Bound inputs may be newly emitted alongside the candidate, so keep
+    # their IDs even if they are not yet in the original graph.
+    inputs, pending = set(), list(candidate.get('input_refs', ()))
+    while pending:
+        ref = pending.pop()
+        if ref in inputs:
+            continue
+        inputs.add(ref)
+        pending.extend(by_id.get(ref, {}).get('input_refs', ()))
+    newly_validated = set(candidate_validation.validated_node_ids) - set(previous_validation.validated_node_ids)
+    if newly_validated & inputs:
+        return None
     deferred = set(previous_validation.deferred_node_ids)
     for parent in consumer_ancestors(nodes, key):
         row = by_id[parent]
