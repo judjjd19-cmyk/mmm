@@ -131,10 +131,10 @@ def test_member_recovery_is_bound_to_exact_approved_atom_and_keeps_other_failure
 
     monkeypatch.setattr(catalog, "canonical_specification_input", lambda leaf, inputs: inputs)
     records = [{"record_ref": "resources_and_ui.assets[0]",
-                "record": {"purpose": "Define the values; Publish the values",
+                "record": {"purpose": "Define the values; Publish the values; Display the values",
                            "source_requirement_id": "r", "kind": "data"}}]
     units = source_platform_units(records, side="COMMON")
-    a, b = [unit["source_platform_atomic"]["atomic_ref"] for unit in units]
+    a, b, c = [unit["source_platform_atomic"]["atomic_ref"] for unit in units]
     path = "src/main/java/example/Consumer.java"
     job = SimpleNamespace(job_id="c", owner_module="consumer",
         executor_type=ExecutorType.PYTHON_GENERATOR, canonical_leaf="example",
@@ -157,13 +157,13 @@ def test_member_recovery_is_bound_to_exact_approved_atom_and_keeps_other_failure
 
     assert request("invented[0]", "SOURCE_MEMBER_PRODUCER_UNRESOLVED") == []
     for ref, code in ((a, "SOURCE_STORAGE_POPULATION_UNRESOLVED"),
-                      (b, "SOURCE_MEMBER_RECOVERY_NO_PROGRESS")):
+                      (b, "SOURCE_PRODUCER_ABI_UNRESOLVED")):
         ledger.begin("consumer", worker_id="test")
         ledger.fail("consumer", "unresolved")
         assert invalidate_source_recovery(ledger, plan, request(ref, code)) == ("consumer",)
     recovery = load_source_recovery_intents(ledger)["c"]
     assert source_recovery_for_atom(recovery, a)["code"] == "SOURCE_STORAGE_POPULATION_UNRESOLVED"
-    assert source_recovery_for_atom(recovery, b)["code"] == "SOURCE_MEMBER_RECOVERY_NO_PROGRESS"
+    assert source_recovery_for_atom(recovery, b)["code"] == "SOURCE_PRODUCER_ABI_UNRESOLVED"
     assert source_recovery_for_atom(recovery, "other") is None
     assert source_recovery_for_atom(recovery, a)["diagnostic"] == "Exact failure for " + a
     assert source_recovery_for_atom(recovery, b)["diagnostic"] == "Exact failure for " + b
@@ -178,23 +178,26 @@ def test_member_recovery_is_bound_to_exact_approved_atom_and_keeps_other_failure
     assert producer["previous_failures"][0]["code"] == "SOURCE_STORAGE_POPULATION_UNRESOLVED"
     consumer = source_recovery_for_atom(recovery, b)
     assert consumer["producer_atomic_ref"] == a
-    assert consumer["previous_failures"][0]["code"] == "SOURCE_MEMBER_RECOVERY_NO_PROGRESS"
+    assert consumer["previous_failures"][0]["code"] == "SOURCE_PRODUCER_ABI_UNRESOLVED"
     ledger.begin("consumer", worker_id="test")
     ledger.fail("consumer", "same stage")
     assert not invalidate_source_recovery(
         ledger, plan, request(a, "SOURCE_STORAGE_CONSUMER_UNCONNECTED", b))
     assert not invalidate_source_recovery(
         ledger, plan, request(b, "SOURCE_MEMBER_PRODUCER_UNRESOLVED"))
-    # Exhausted effect authoring is a distinct, bounded ABI planning recovery.
-    assert request("invented[0]", "SOURCE_MEMBER_EFFECT_AUTHORING_STALLED") == []
-    assert invalidate_source_recovery(
-        ledger, plan, request(b, "SOURCE_MEMBER_EFFECT_AUTHORING_STALLED")) == ("consumer",)
-    recovery = load_source_recovery_intents(ledger)["c"]
-    assert source_recovery_for_atom(recovery, b)["code"] == "SOURCE_MEMBER_EFFECT_AUTHORING_STALLED"
+    # A different approved consumer is a different connection failure.
+    first = request(a, "SOURCE_STORAGE_CONSUMER_UNCONNECTED", b)
+    second = request(a, "SOURCE_STORAGE_CONSUMER_UNCONNECTED", c)
+    assert first[0]["fingerprint"] != second[0]["fingerprint"]
+    assert invalidate_source_recovery(ledger, plan, second) == ("consumer",)
     ledger.begin("consumer", worker_id="test")
-    ledger.fail("consumer", "same exhausted effect ABI")
-    assert not invalidate_source_recovery(
-        ledger, plan, request(b, "SOURCE_MEMBER_EFFECT_AUTHORING_STALLED"))
+    ledger.fail("consumer", "terminal authoring failure")
+    # Exhausted authoring never restarts the unchanged approved job.
+    for code in ("SOURCE_MEMBER_EFFECT_AUTHORING_STALLED",
+                 "SOURCE_MEMBER_RECOVERY_NO_PROGRESS",
+                 "SOURCE_MEMBER_PRODUCER_UNRESOLVED"):
+        assert request(b, code) == []
+    assert not invalidate_source_recovery(ledger, plan, request(a, "SOURCE_STORAGE_CONSUMER_UNCONNECTED", c))
 
 
 def test_source_diagnostic_is_bounded_and_survives_wrapped_failure():

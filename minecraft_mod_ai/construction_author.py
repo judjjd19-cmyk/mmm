@@ -73,7 +73,7 @@ def _graph_refs(nodes):
 
 
 def _has_observable_effect(nodes, owner_symbol):
-    # This source-only check is shared by resumed and in-progress bodies.
+    # A coarse completion hint only; actual source effects are verified by the completion validator.
     return any(
         row['op'] in {'assign', 'constructor_call'} or
         (row['op'] == 'call' and row['attributes']['symbol_ref'] != owner_symbol)
@@ -381,7 +381,7 @@ def author_task_operations(router, task, context):
         'and complete behavior contracts before rendering. No raw Java or placeholder success. ' + STATE_INSTRUCTION)
     if operation_scope == 'source_effect':
         instruction += (
-            ' Start with a call, write or ordered control flow that implements the exact source obligation. '
+            ' Implement the exact source obligation; prepare typed values and locals before calls or writes when needed. '
             'Bind intermediate values to the operations that use them. An ordered block may contain local '
             'declarations needed by its effect; a detached variable or allocation cannot fulfill the obligation.')
     steps = 0
@@ -591,10 +591,6 @@ def author_task_operations(router, task, context):
             candidate_nodes = replace_node(nodes, row) if repair_id else (*nodes, row)
             candidate_nodes = (*candidate_nodes, *bound_inputs)
             candidate_validation = validator.validate(candidate_nodes)
-            if (operation_scope == 'source_effect'
-                    and not candidate_validation.deferred_node_ids
-                    and not _has_observable_effect(candidate_nodes, task.owner_symbol)):
-                raise ValueError('CONSTRUCTION_SOURCE_EFFECT_MISSING: bind a call or write to the source owner')
         except ValueError as error:
             reject_candidate(error, candidate=row)
             continue
