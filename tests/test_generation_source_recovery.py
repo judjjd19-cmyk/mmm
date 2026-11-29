@@ -169,6 +169,7 @@ def test_member_recovery_is_bound_to_exact_approved_atom_and_keeps_other_failure
     assert source_recovery_for_atom(recovery, b)["diagnostic"] == "Exact failure for " + b
     ledger.begin("consumer", worker_id="test")
     ledger.fail("consumer", "unresolved")
+    assert request(a, "SOURCE_STORAGE_CONSUMER_UNCONNECTED") == []
     assert request(a, "SOURCE_STORAGE_CONSUMER_UNCONNECTED", "invented[0]") == []
     assert invalidate_source_recovery(
         ledger, plan, request(a, "SOURCE_STORAGE_CONSUMER_UNCONNECTED", b)) == ("consumer",)

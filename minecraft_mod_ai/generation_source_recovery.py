@@ -283,13 +283,14 @@ def select_recovery_requests(plan, approved_jobs, failures, project_root):
                 continue
             if code == "SOURCE_STORAGE_CONSUMER_UNCONNECTED":
                 consumer_ref = failure.get("consumer_atomic_ref")
-                if consumer_ref is not None:
-                    source = by_atom[failure["atomic_ref"]]
-                    target = by_atom.get(consumer_ref)
-                    owner = source["source_platform_record"].get("source_requirement_id")
-                    if (target is None or consumer_ref == failure["atomic_ref"] or not owner
-                            or target["source_platform_record"].get("source_requirement_id") != owner):
-                        continue
+                source = by_atom[failure["atomic_ref"]]
+                target = by_atom.get(consumer_ref)
+                owner = source["source_platform_record"].get("source_requirement_id")
+                # Without an exact consumer ID the failed connection cannot
+                # authorize another generation attempt.
+                if (target is None or consumer_ref == failure["atomic_ref"] or not owner
+                        or target["source_platform_record"].get("source_requirement_id") != owner):
+                    continue
         else:
             continue
         seed = module_nodes.get(jobs[job_id][0])

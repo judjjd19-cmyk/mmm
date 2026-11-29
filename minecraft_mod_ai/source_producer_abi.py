@@ -1047,16 +1047,29 @@ def plan_source_producers(router, units, prerequisites, *, ordered_atoms, depend
     """Materialize ABI plans in atom order, then assemble their owner types."""
     from .source_owned_producers import bind_source_producer_declaration
     owners = {}
+    originals = {}
     for unit in units:
         for atom in unit["host_source_producer"]["atoms"]:
             ref = atom["atomic_ref"]
             if ref in owners:
                 raise ValueError("SOURCE_PRODUCER_WORK_GRAPH_INVALID")
             owners[ref] = unit
+            originals[ref] = atom
     ordered_atoms = list(ordered_atoms)
     if len(ordered_atoms) != len(owners) or {
             atom["atomic_ref"] for atom in ordered_atoms} != set(owners):
         raise ValueError("SOURCE_PRODUCER_WORK_GRAPH_INVALID")
+    for atom in ordered_atoms:
+        original = originals[atom["atomic_ref"]]
+        # Optional authoring evidence may be attached to a work order, but
+        # its original source identity, responsibility and execution side
+        # cannot be rewritten between graph planning and ABI lowering.
+        if any(atom.get(key) != original.get(key) for key in (
+                "record_ref", "source_text", "record", "responsibility", "method",
+                "route", "execution_side")):
+            raise ValueError("SOURCE_PRODUCER_WORK_GRAPH_ATOM_DRIFT: " + atom["atomic_ref"])
+    if source_dependency_order(ordered_atoms, dependency_graph) != ordered_atoms:
+        raise ValueError("SOURCE_PRODUCER_WORK_GRAPH_ORDER_DRIFT")
     plans = {unit["name"]: [] for unit in units}
     prior_outputs = []
     for atom in ordered_atoms:
@@ -1070,6 +1083,16 @@ def plan_source_producers(router, units, prerequisites, *, ordered_atoms, depend
             dependency_graph=dependency_graph, atom_api_catalogue=atom_api_catalogue)
         outputs = [method["host_storage_reader"] for method in declared["methods"]
                    if method.get("host_storage_reader")]
+        route = dependency_graph[atom["atomic_ref"]]
+        if route["mode"] in _EFFECT_MODES:
+            if outputs:
+                raise ValueError("SOURCE_PRODUCER_EFFECT_OUTPUT_DRIFT: " + atom["atomic_ref"])
+        elif (len(outputs) != 1
+                or outputs[0].get("atomic_ref") != atom["atomic_ref"]
+                or outputs[0].get("method") != atom["method"]
+                or outputs[0].get("consumer_atomic_ref") != route.get("consumer_atomic_ref")
+                or (route["mode"] != "source_required" and outputs[0].get("kind") != route["mode"])):
+            raise ValueError("SOURCE_PRODUCER_OUTPUT_ABI_DRIFT: " + atom["atomic_ref"])
         for plan in outputs:
             plans[unit["name"]].append(plan)
             prior_outputs.append((unit["name"], plan))
