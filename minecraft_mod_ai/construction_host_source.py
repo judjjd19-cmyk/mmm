@@ -320,18 +320,18 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                 # Do not certify an old source after a prerequisite change.
                 pass
             else:
-                # A completed compiler-verified source wins over an abandoned
-                # producer-progress snapshot from a crash after publication.
-                if saved_platform is not None:
-                    from .source_runtime_reuse import save_runtime_reuse_evidence
-                    save_runtime_reuse_evidence(root, spec["target_path"], saved["source"],
-                                                saved_runtime_bindings, required_plans)
-                    from .source_storage_evidence import save_source_storage_evidence
-                    save_source_storage_evidence(root, spec["target_path"], saved["source"], saved_storage_plans)
-                    from .source_sync_callback import save_sync_evidence
-                    save_sync_evidence(root, spec["target_path"], saved["source"], saved_sync_plans)
+                # Check the source-bound final repair contract BEFORE touching
+                # sidecars. A later accepted repair owns different source bytes.
                 from .typed_repair_context import has_typed_repair_context
                 if has_typed_repair_context(root, spec["target_path"], saved["source"]):
+                    if saved_platform is not None:
+                        from .source_runtime_reuse import save_runtime_reuse_evidence
+                        save_runtime_reuse_evidence(root, spec["target_path"], saved["source"],
+                                                    saved_runtime_bindings, required_plans)
+                        from .source_storage_evidence import save_source_storage_evidence
+                        save_source_storage_evidence(root, spec["target_path"], saved["source"], saved_storage_plans)
+                        from .source_sync_callback import save_sync_evidence
+                        save_sync_evidence(root, spec["target_path"], saved["source"], saved_sync_plans)
                     source_preflight_path.unlink(missing_ok=True)
                     return saved["source"]
                 # The source checkpoint alone lacks the original final-build
@@ -417,25 +417,6 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
         effective_spec["requirement"] = requirement
         try:
             pending = _read_checkpoint(candidate, identifier)
-            if (direct_feature and pending.get("engine") == "host_members"
-                    and not context.get("source_owned_work_graph")):
-                # Recover the changed implementation representation and its
-                # API-backed work graph, rather than repeating the entire old
-                # model-generated AST after process restart.
-                from .incremental_java_work_order import build_host_member_source_graph
-                recovered_graph = build_host_member_source_graph(
-                    behavior_rows, prompt["runtime_state_bindings"],
-                    context.get("symbols") or {}, prompt["available_fabric_callbacks"],
-                    source_ui_events=planned_ui_events,
-                    source_platform_records=json.loads(
-                        bindings.get("source_platform_records_json") or "[]"),
-                )
-                if recovered_graph is None:
-                    raise HostJavaConstructionError(
-                        "JAVA_HOST_MEMBER_CHECKPOINT_SOURCE_GRAPH_UNAVAILABLE")
-                incremental_state["engine"] = "host_members"
-                context["host_source_owned"] = True
-                context["source_owned_work_graph"] = recovered_graph
             if (direct_feature and incremental_state.get("engine") != "host_members"
                     and not pending):
                 saved_partial = _read_checkpoint(partial_checkpoint, identifier)
@@ -456,7 +437,25 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                 source_owned_expected=bool(context.get("host_source_owned")),
                 spec=spec,
                 native_behaviors=behavior_rows if required_native else None,
+                require_original_graph=direct_feature,
             )
+            if direct_feature and incremental_state.get("engine") == "host_members":
+                if pending:
+                    context["host_source_owned"] = True
+                    context["source_owned_work_graph"] = incremental_state["original_source_work_graph"]
+                elif not context.get("source_owned_work_graph"):
+                    # Only rejected/absent candidates need a fresh route.
+                    from .incremental_java_work_order import build_host_member_source_graph
+                    graph = build_host_member_source_graph(
+                        behavior_rows, prompt["runtime_state_bindings"],
+                        context.get("symbols") or {}, prompt["available_fabric_callbacks"],
+                        source_ui_events=planned_ui_events,
+                        source_platform_records=json.loads(
+                            bindings.get("source_platform_records_json") or "[]"))
+                    if graph is None:
+                        raise HostJavaConstructionError("JAVA_HOST_MEMBER_CHECKPOINT_SOURCE_GRAPH_UNAVAILABLE")
+                    context["host_source_owned"] = True
+                    context["source_owned_work_graph"] = graph
             if pending:
                 if required_native:
                     mutation_receipts[:] = incremental_state.pop("native_mutation_receipts")
@@ -616,7 +615,8 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                         continue
                     _save_checkpoint(candidate, identifier, candidate_data(
                         source, str(compiler_error) or type(compiler_error).__name__, incremental_state,
-                        native_receipts=mutation_receipts if required_native else None))
+                        native_receipts=mutation_receipts if required_native else None,
+                        source_owned_graph=context.get("source_owned_work_graph")))
                     if (exhausted(incremental_author, attempt, budget)
                             or (repair_switch_attempt is not None
                                 and attempt - repair_switch_attempt >= budget)):
