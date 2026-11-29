@@ -328,6 +328,8 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                                                 saved_runtime_bindings, required_plans)
                     from .source_storage_evidence import save_source_storage_evidence
                     save_source_storage_evidence(root, spec["target_path"], saved["source"], saved_storage_plans)
+                    from .source_sync_callback import save_sync_evidence
+                    save_sync_evidence(root, spec["target_path"], saved["source"], saved_sync_plans)
                 from .typed_repair_context import has_typed_repair_context
                 if has_typed_repair_context(root, spec["target_path"], saved["source"]):
                     source_preflight_path.unlink(missing_ok=True)
@@ -529,44 +531,31 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                                 "assigned_behaviors": len(behavior_rows),
                             }, ensure_ascii=False), flush=True)
                 if source is None:
+                    author_context = {
+                        **context, "host_state_access": state_access,
+                        "host_typed_operation_members": True,
+                        "host_verified_prerequisite_api": prompt["materialized_prerequisite_api"],
+                        "host_state_work_order_scope": prompt["host_state_work_order_scope"],
+                        "runtime_mutation_receipts": mutation_receipts,
+                        "incremental_state": incremental_state,
+                        "incremental_partial_checkpoint_path": str(partial_checkpoint),
+                        "incremental_partial_checkpoint_identity": identifier,
+                        "incremental_partial_checkpoint_mirror_path": str(partial_mirror) if partial_mirror else "",
+                    }
                     source = compose_source(
                         router, effective_spec, [
                             {"role": "system", "content": instructions},
                             {"role": "user", "content": json.dumps(
                                 prompt, ensure_ascii=False, default=str)},
                         ], source_context=source_context,
-                        construction_context={
-                            **context, "host_state_access": state_access,
-                            "host_typed_operation_members": True,
-                            "host_verified_prerequisite_api": prompt["materialized_prerequisite_api"],
-                            "host_state_work_order_scope": prompt["host_state_work_order_scope"],
-                            "runtime_mutation_receipts": mutation_receipts,
-                            "incremental_state": incremental_state,
-                            "incremental_partial_checkpoint_path": str(partial_checkpoint),
-                            "incremental_partial_checkpoint_identity": identifier,
-                            "incremental_partial_checkpoint_mirror_path": str(partial_mirror) if partial_mirror else "",
-                        },
+                        construction_context=author_context,
                         behaviors=behavior_rows, legacy_author=compose_first_pass_java,
                     )
-                if (incremental_state.get("engine") == "host_members"
-                        and not context.get("source_owned_work_graph")):
-                    # The AST author may have switched strategies during the
-                    # FIRST creation pass. Preserve that graph in the outer
-                    # compiler/repair context too; a temporary child dict
-                    # alone would lose its source ownership on return.
-                    from .incremental_java_work_order import build_host_member_source_graph
-                    recovered_graph = build_host_member_source_graph(
-                        behavior_rows, prompt["runtime_state_bindings"],
-                        context.get("symbols") or {}, prompt["available_fabric_callbacks"],
-                        source_ui_events=planned_ui_events,
-                        source_platform_records=json.loads(
-                            bindings.get("source_platform_records_json") or "[]"),
-                    )
-                    if recovered_graph is None:
-                        raise HostJavaConstructionError(
-                            "JAVA_HOST_MEMBER_FALLBACK_SOURCE_GRAPH_UNAVAILABLE")
-                    context["host_source_owned"] = True
-                    context["source_owned_work_graph"] = recovered_graph
+                    if author_context.get("host_source_owned"):
+                        # Use the exact graph which authored the returned
+                        # source, not a separately reconstructed work order.
+                        context["host_source_owned"] = True
+                        context["source_owned_work_graph"] = author_context["source_owned_work_graph"]
             acceptance = (context.get("feature_work_order") or {}).get("acceptance") or {}
             budget = acceptance.get("max_compiler_repair_attempts", 2)
             if type(budget) is not int or budget < 0:
