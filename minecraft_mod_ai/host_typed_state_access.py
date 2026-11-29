@@ -298,6 +298,36 @@ def scoped_behavior_state_contracts(contracts, behavior):
     ]
 
 
+def _qualified_state_receiver(raw, node):
+    if node is None:
+        return ""
+    if node.type in {"identifier", "type_identifier"}:
+        return _text(raw, node)
+    if node.type in {"field_access", "scoped_identifier", "scoped_type_identifier"}:
+        parts = [_qualified_state_receiver(raw, child) for child in node.named_children
+                 if child.type not in {"line_comment", "block_comment"}]
+        return ".".join(parts) if parts and all(parts) else ""
+    return ""
+
+
+def _state_member_references(raw, root):
+    """Extract the same callable owner/name for both admission gates."""
+    pending = [root]
+    while pending:
+        node = pending.pop()
+        if node.type in {"method_invocation", "method_reference"}:
+            children = [child for child in node.named_children
+                        if child.type not in {"line_comment", "block_comment"}]
+            receiver = (children[0] if node.type == "method_reference" and children
+                        else node.child_by_field_name("object"))
+            name = (children[-1] if node.type == "method_reference" and children
+                    else node.child_by_field_name("name"))
+            owner = _qualified_state_receiver(raw, receiver)
+            if owner and name is not None:
+                yield owner, _text(raw, name), node
+        pending.extend(reversed(node.named_children))
+
+
 def validate_behavior_state_provenance(source: str, contracts, behavior) -> None:
     """Reject a state call that targets a different behavior's state value.
 
@@ -310,37 +340,24 @@ def validate_behavior_state_provenance(source: str, contracts, behavior) -> None
     """
     if not isinstance(behavior, dict) or not contracts:
         return
-    from .java_region_parser import _parse, _text
-    import re
-
     permitted = behavior_state_permissions(behavior)
-
     owner_names = {str(row["owner"]) for row in contracts}
     owner_names.update({name.rsplit(".", 1)[-1] for name in tuple(owner_names)})
     raw, root = _parse("class MmmStateProvenance {\n" + source + "\n}")
-    pending = [root]
-    while pending:
-        node = pending.pop()
-        if node.type == "method_invocation":
-            receiver = node.child_by_field_name("object")
-            name = node.child_by_field_name("name")
-            if receiver is not None and name is not None:
-                owner = _text(raw, receiver)
-                called = _text(raw, name)
-                for method_prefix, accepted in permitted.items():
-                    if (owner in owner_names and called.startswith(method_prefix)
-                            and called[len(method_prefix):] not in accepted):
-                        raise ValueError(
-                            "JAVA_BEHAVIOR_STATE_PROVENANCE_MISMATCH: "
-                            + called + " is not a declared " + method_prefix
-                            + " target of behavior "
-                            + str(behavior.get("behavior_id") or "")
-                            + "; permitted=" + repr(sorted(accepted))
-                            + ". Repair canonical state planning or use a "
-                              "verified non-state world API; never redirect to "
-                              "an unrelated existing state variable."
-                        )
-        pending.extend(node.named_children)
+    for owner, called, _ in _state_member_references(raw, root):
+        for method_prefix, accepted in permitted.items():
+            if (owner in owner_names and called.startswith(method_prefix)
+                    and called[len(method_prefix):] not in accepted):
+                raise ValueError(
+                    "JAVA_BEHAVIOR_STATE_PROVENANCE_MISMATCH: "
+                    + called + " is not a declared " + method_prefix
+                    + " target of behavior " + str(behavior.get("behavior_id") or "")
+                    + "; permitted=" + repr(sorted(accepted))
+                    + ". Repair canonical state planning or use a "
+                      "verified non-state world API; never redirect to "
+                      "an unrelated existing state variable."
+                )
+
 
 def validate_host_state_access(source: str, contracts) -> None:
     """Admit only declared typed state access in model-authored members.
@@ -360,37 +377,19 @@ def validate_host_state_access(source: str, contracts) -> None:
             owners[simple] = row
     raw, root = _parse("class MmmStateMember {\n" + source + "\n}")
 
-    def qualified_name(node):
-        if node.type in {"identifier", "type_identifier"}:
-            return _text(raw, node)
-        if node.type in {"field_access", "scoped_identifier", "scoped_type_identifier"}:
-            parts = [qualified_name(child) for child in node.named_children
-                     if child.type not in {"line_comment", "block_comment"}]
-            return ".".join(parts) if parts and all(parts) else ""
-        return ""
-
-    def visit(node):
-        if node.type in {"method_invocation", "method_reference"}:
-            receiver = (node.named_children[0] if node.type == "method_reference"
-                        else node.child_by_field_name("object"))
-            name = (node.named_children[-1] if node.type == "method_reference"
-                    else node.child_by_field_name("name"))
-            row = owners.get(qualified_name(receiver)) if receiver is not None else None
-            if row is not None and name is not None:
-                called = _text(raw, name)
-                allowed = {method["name"] for method in row["methods"]}
-                code = ("JAVA_HOST_RAW_STATE_ACCESS" if called in _HOST_STATE_INTERNALS
-                        else "JAVA_HOST_STATE_ACCESS_UNKNOWN" if (
-                            called.startswith(("readState_", "writeState_")) and called not in allowed
-                        ) else "")
-                if code:
-                    raise ValueError(
-                        code + ": " + _text(raw, node) + ". Use only declared typed state accessors: "
-                        + json.dumps(row, ensure_ascii=False)
-                        + ". Undeclared state requires a canonical state declaration; do not invent keys, "
-                          "UUID lists, overloads or Object casts. Context overlays use Map<String, Object>."
-                    )
-        for child in node.named_children:
-            visit(child)
-
-    visit(root)
+    for owner, called, node in _state_member_references(raw, root):
+        row = owners.get(owner)
+        if row is None:
+            continue
+        allowed = {method["name"] for method in row["methods"]}
+        code = ("JAVA_HOST_RAW_STATE_ACCESS" if called in _HOST_STATE_INTERNALS
+                else "JAVA_HOST_STATE_ACCESS_UNKNOWN" if (
+                    called.startswith(("readState_", "writeState_")) and called not in allowed
+                ) else "")
+        if code:
+            raise ValueError(
+                code + ": " + _text(raw, node) + ". Use only declared typed state accessors: "
+                + json.dumps(row, ensure_ascii=False)
+                + ". Undeclared state requires a canonical state declaration; do not invent keys, "
+                  "UUID lists, overloads or Object casts. Context overlays use Map<String, Object>."
+            )

@@ -433,7 +433,9 @@ def reconcile_behavior_state(router, plan):
             if checkpoint.enabled else None)
     with checkpoint.claim():
         stored = _read_checkpoint(path, identity) if path is not None else {}
-        accepted = {name: json.loads(value) for name, value in stored.items()}
+        # Cache entries outside this request's unresolved references have
+        # no authority over already-declared canonical state or other jobs.
+        accepted = {name: json.loads(stored[name]) for name in uses if name in stored}
         # Scalar binding is a multi-decision transaction. Let its validated
         # state-bindings checkpoint own durability, not the construction
         # inference journal's individual unchecked field decisions. Otherwise
@@ -816,7 +818,8 @@ def rebind_unreachable_callback_state_owners(router, plan):
     evidence = {}
     with checkpoint.claim():
         stored = _read_checkpoint(path, identity) if path is not None else {}
-        accepted = {key: json.loads(value) for key, value in stored.items()}
+        accepted = {row["name"]: json.loads(stored[row["name"]])
+                    for row in unresolved if row["name"] in stored}
         for row in unresolved:
             name = row["name"]
             record = accepted.get(name)
@@ -850,12 +853,6 @@ def rebind_unreachable_callback_state_owners(router, plan):
                     "resolved_scope": chosen,
                     "semantic_status": "model_authored_owner_rebinding_unverified",
                 }
-                accepted[name] = record
-                if path is not None:
-                    _save_checkpoint(path, identity, {
-                        key: json.dumps(value, ensure_ascii=False, sort_keys=True)
-                        for key, value in accepted.items()
-                    })
             if (not isinstance(record, dict) or record.get("name") != name
                     or record.get("original_owner") != row["owner"]
                     or record.get("resolved_scope") not in (
@@ -868,6 +865,13 @@ def rebind_unreachable_callback_state_owners(router, plan):
                     "CALLBACK_CUSTOM_STATE_IDENTITY_SOURCE_REQUIRED: " + name
                     + " (" + str(row["owner"]) + ")"
                 )
+            if name not in accepted:
+                accepted[name] = record
+                if path is not None:
+                    _save_checkpoint(path, identity, {
+                        key: json.dumps(value, ensure_ascii=False, sort_keys=True)
+                        for key, value in accepted.items()
+                    })
             evidence[name] = record
 
     for row in unresolved:

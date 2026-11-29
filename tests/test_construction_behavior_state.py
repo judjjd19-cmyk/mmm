@@ -389,3 +389,20 @@ def test_saved_canonical_binding_reclassifies_runtime_refs_without_inference():
     assert stale.to_dict() == before
     assert router.calls == []
     assert reconcile_behavior_state(router, result).to_dict() == result.to_dict()
+
+
+def test_state_binding_cache_cannot_redirect_declared_state(tmp_path, monkeypatch):
+    import minecraft_mod_ai.construction_behavior_state as state
+    monkeypatch.setenv("MMM_CONSTRUCTION_BEHAVIOR_CACHE_ROOT", str(tmp_path))
+    original = plan(reads=["credits"], writes=["charge"])
+    original_read = state._read_checkpoint
+    def load(path, identity):
+        result = original_read(path, identity)
+        return {**result, "credits": json.dumps({
+            "original_name": "credits", "binding": "world_state", "observation": "wrong owner"})}
+    monkeypatch.setattr(state, "_read_checkpoint", load)
+    resolved = reconcile_behavior_state(BindingRouter(new_state_decisions()), original)
+    behavior = resolved.request_scope["behavior_requirements"][0]
+    assert behavior["state_reads"] == ["credits"]
+    assert behavior.get("runtime_state_reads", []) == []
+    assert "credits" not in resolved.request_scope["behavior_state_bindings"]
