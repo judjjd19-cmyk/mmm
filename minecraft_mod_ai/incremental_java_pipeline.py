@@ -81,6 +81,10 @@ def compose_source(router, spec, messages, *, source_context, construction_conte
             if graph is None:
                 raise  # Without real API evidence, another mode would guess.
             state["engine"] = "host_members"
+            state.pop("program", None)
+            state.pop("partial_program", None)
+            construction_context["host_source_owned"] = True
+            construction_context["source_owned_work_graph"] = graph
             print("JAVA_INCREMENTAL_STRUCTURAL_REROUTE: " + json.dumps({
                 "reason": str(exc).split(":", 1)[0],
                 "diagnostic": str(exc),
@@ -91,8 +95,6 @@ def compose_source(router, spec, messages, *, source_context, construction_conte
                 construction_context={
                     **construction_context,
                     "host_direct_feature_source": False,
-                    "host_source_owned": True,
-                    "source_owned_work_graph": graph,
                 },
                 behaviors=behaviors,
             )
@@ -102,8 +104,11 @@ def compose_source(router, spec, messages, *, source_context, construction_conte
         construction_context=construction_context, behaviors=behaviors)
 
 
-def candidate_data(source, diagnostic, state):
+def candidate_data(source, diagnostic, state, *, native_receipts=None):
     result = {"source": source, "diagnostic": diagnostic}
+    if native_receipts is not None:
+        result["native_mutation_receipts_json"] = json.dumps(
+            native_receipts, ensure_ascii=False, sort_keys=True)
     if state.get("engine") == "host_members":
         result["engine"] = "host_members"
         manifest = state.get("required_runtime_value_producers")
@@ -158,10 +163,12 @@ _CANDIDATE_STATE_KEYS = (
     "source_runtime_reuse_bindings",
     "runtime_producer_preflight",
     "program",
+    "native_mutation_receipts",
 )
 
 
-def load_candidate(pending, state, direct, *, source_owned_expected=False, spec=None):
+def load_candidate(pending, state, direct, *, source_owned_expected=False, spec=None,
+                   native_behaviors=None):
     """Restore a candidate as a single transaction; preserve routing separately.
 
     A rejected candidate may select the host-member strategy for reauthoring,
@@ -174,6 +181,24 @@ def load_candidate(pending, state, direct, *, source_owned_expected=False, spec=
               if key not in _CANDIDATE_STATE_KEYS}
     accepted = _load_candidate(pending, staged, direct,
                                source_owned_expected=source_owned_expected, spec=spec)
+    if accepted and native_behaviors is not None:
+        # A compiler-rejected candidate can retain valid native calls. Keep
+        # the exact receipts with its source instead of discarding every
+        # candidate merely because it contains a native mutation.
+        encoded = pending.get("native_mutation_receipts_json")
+        if not isinstance(encoded, str):
+            accepted = {}
+        else:
+            from .runtime_mutation_author import verify_native_runtime_mutation_coverage
+            try:
+                receipts = json.loads(encoded)
+                if not isinstance(receipts, list):
+                    raise ValueError("NATIVE_MUTATION_PROOF_RECEIPTS_REQUIRED")
+                verify_native_runtime_mutation_coverage(pending["source"], native_behaviors, receipts)
+            except (TypeError, ValueError):
+                accepted = {}
+            else:
+                staged["native_mutation_receipts"] = receipts
     if accepted:
         state.clear()
         state.update(staged)
@@ -186,10 +211,13 @@ def load_candidate(pending, state, direct, *, source_owned_expected=False, spec=
 
 
 def _load_candidate(pending, state, direct, *, source_owned_expected=False, spec=None):
-    if set(pending) - {"source", "diagnostic", "program_json", "engine", "runtime_value_manifest_json", "runtime_value_work_graph_json", "runtime_value_producer_plans_json", "source_platform_data_receipts_json", "runtime_producer_preflight_json", "derived_runtime_source_plans_json", "source_runtime_reuse_bindings_json", "source_storage_plans_json", "source_sync_callback_plans_json"} or not {"source", "diagnostic"} <= set(pending):
+    if set(pending) - {"source", "diagnostic", "program_json", "engine", "runtime_value_manifest_json", "runtime_value_work_graph_json", "runtime_value_producer_plans_json", "source_platform_data_receipts_json", "runtime_producer_preflight_json", "derived_runtime_source_plans_json", "source_runtime_reuse_bindings_json", "source_storage_plans_json", "source_sync_callback_plans_json", "native_mutation_receipts_json"} or not {"source", "diagnostic"} <= set(pending):
         raise ValueError("JAVA_HOST_CANDIDATE_INVALID")
-    if source_owned_expected and pending.get("engine") != "host_members":
-        # A fresh host-owned graph cannot inherit an unbound compiler candidate.
+    if not isinstance(pending["source"], str) or not pending["source"].strip() or not isinstance(pending["diagnostic"], str):
+        raise ValueError("JAVA_HOST_CANDIDATE_INVALID")
+    if (source_owned_expected or state.get("engine") == "host_members") and pending.get("engine") != "host_members":
+        # A host-owned graph cannot inherit Java bytes without its engine
+        # identity and proof manifests, including candidates with no AST.
         return {}
     if "engine" in pending:
         if pending["engine"] != "host_members" or "program_json" in pending:
@@ -250,7 +278,10 @@ def _load_candidate(pending, state, direct, *, source_owned_expected=False, spec
                     raise ValueError("SOURCE_SYNC_CANDIDATE_MANIFEST_INVALID: " + ref)
             state["source_sync_callback_plans"] = sync_plans
         source_data_json = pending.get("source_platform_data_receipts_json")
-        if "__mmmSourceData" in pending["source"] and not isinstance(source_data_json, str):
+        from .source_platform_data_compiler import source_data_candidate
+        source_units = required_source_platform_units(spec or {}, host_mode=True)
+        requires_source_data = any(source_data_candidate(unit) for unit in source_units)
+        if (requires_source_data or "__mmmSourceData" in pending["source"]) and not isinstance(source_data_json, str):
             # A legacy checkpoint has Java bytes but no exact typed producer.
             # Recreate the producer; do not ask a Java model to fabricate it.
             return {}
@@ -268,15 +299,12 @@ def _load_candidate(pending, state, direct, *, source_owned_expected=False, spec
             # Legacy candidates without their source contract must re-author.
             if spec is None and data_rows:
                 return {}
-            from .source_platform_member_units import required_source_platform_units
             from .source_platform_data_compiler import (
-                materialize_source_data, source_data_candidate,
-                verify_materialized_source_data,
+                materialize_source_data, verify_materialized_source_data,
             )
             from .java_region_parser import _parse, _name
-            units = required_source_platform_units(spec or {}, host_mode=True)
             expected = [materialize_source_data(None, unit, original_requirement="")
-                        for unit in units if source_data_candidate(unit)]
+                        for unit in source_units if source_data_candidate(unit)]
             if data_rows != expected:
                 raise ValueError("SOURCE_DATA_CANDIDATE_RECEIPT_UNVERIFIED")
             if expected or "__mmmSourceData" in pending["source"]:
@@ -287,7 +315,7 @@ def _load_candidate(pending, state, direct, *, source_owned_expected=False, spec
                 if len(classes) != 1:
                     raise ValueError("SOURCE_DATA_CANDIDATE_RECEIPT_UNVERIFIED")
                 try:
-                    verify_materialized_source_data(raw, classes[0].child_by_field_name("body"), units)
+                    verify_materialized_source_data(raw, classes[0].child_by_field_name("body"), source_units)
                 except ValueError as exc:
                     raise ValueError("SOURCE_DATA_CANDIDATE_RECEIPT_UNVERIFIED") from exc
             state["source_platform_data_receipts"] = expected
@@ -338,17 +366,6 @@ def _load_candidate(pending, state, direct, *, source_owned_expected=False, spec
             # caller flag when replaying an old candidate with no graph.
             # Do not spend a compiler repair on Java that cannot demonstrate
             # the source work it was supposed to materialize.
-            for key in (
-                "required_runtime_value_producers",
-                "runtime_value_source_work_graph",
-                "runtime_value_producer_plans",
-                "derived_runtime_source_plans",
-                "source_platform_data_receipts",
-                "source_storage_plans",
-                "source_runtime_reuse_bindings",
-                "runtime_producer_preflight",
-            ):
-                state.pop(key, None)
             return {}
         if raw_graph is not None:
             if not isinstance(raw_preflight, str):
@@ -356,17 +373,6 @@ def _load_candidate(pending, state, direct, *, source_owned_expected=False, spec
                 # its partial manifest/work receipts before reauthoring under
                 # a new full dependency graph, while preserving host-member
                 # routing as the requested implementation strategy.
-                for key in (
-                    "required_runtime_value_producers",
-                    "runtime_value_source_work_graph",
-                    "runtime_value_producer_plans",
-                    "derived_runtime_source_plans",
-                    "source_platform_data_receipts",
-                    "source_storage_plans",
-                    "source_runtime_reuse_bindings",
-                    "runtime_producer_preflight",
-                ):
-                    state.pop(key, None)
                 return {}
             try:
                 preflight = json.loads(raw_preflight)

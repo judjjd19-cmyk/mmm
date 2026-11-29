@@ -52,7 +52,7 @@ def test_host_member_mode_bypasses_incremental_ast_ownership():
     )
     assert result == "class Generated {}" and called == [True]
     assert load_candidate({"source": result, "diagnostic": "bad syntax"},
-                          context["incremental_state"], True)["source"] == result
+                          context["incremental_state"], True) == {}
 
 
 def test_structural_stall_switches_authoring_strategy_not_retry_limit(monkeypatch):
@@ -82,7 +82,7 @@ def test_structural_stall_switches_authoring_strategy_not_retry_limit(monkeypatc
         visits.append("source-member")
         return "host source"
 
-    state = {}
+    state = {"program": {"stale": True}, "partial_program": {"stale": True}}
     context = {"host_direct_feature_source": True, "incremental_state": state}
     result = compose_source(
         None, {}, [], source_context=[], construction_context=context,
@@ -93,6 +93,9 @@ def test_structural_stall_switches_authoring_strategy_not_retry_limit(monkeypatc
     assert result == "host source"
     assert visits == ["source-member"]
     assert state["engine"] == "host_members"
+    assert "program" not in state and "partial_program" not in state
+    assert context["host_source_owned"] is True
+    assert context["source_owned_work_graph"]["tasks"]
 
 
 def test_transport_failures_do_not_convert_to_unrelated_reimplementation(monkeypatch):
@@ -411,3 +414,46 @@ def test_rejected_candidate_never_leaks_partial_receipts_into_reauthoring():
     assert load_candidate({"source": "class Old {}", "diagnostic": "bad"}, state, True,
                           source_owned_expected=True) == {}
     assert state == before
+
+
+def test_candidate_cannot_omit_required_data_receipt_by_deleting_source_marker():
+    import hashlib
+    import json
+    from minecraft_mod_ai.incremental_java_pipeline import candidate_data
+    value = {"fixed": True}
+    row = {"record_ref": "resources_and_ui.data_resources[0]",
+           "record": {"kind": "data", "purpose": "Fixed data",
+                      "source_requirement_id": "r", "source_value": value,
+                      "source_value_origin": "accepted_design_value",
+                      "source_value_sha256": hashlib.sha256(json.dumps(value,
+                          ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()).hexdigest()}}
+    spec = {"side": "COMMON", "bindings": {"request_feature_entrypoint": True,
+            "class_name": "Owner", "source_platform_records_json": json.dumps([row])}}
+    pending = candidate_data("class Owner {}", "compile error", {
+        "engine": "host_members", "required_runtime_value_producers": {}})
+    state = {}
+    assert load_candidate(pending, state, True, spec=spec) == {}
+    assert state == {"engine": "host_members"}
+
+
+def test_native_candidate_resumes_only_with_its_exact_mutation_receipt():
+    import hashlib
+    from minecraft_mod_ai.incremental_java_pipeline import candidate_data
+    behavior = [{"behavior_id": "b", "runtime_state_writes": ["value"]}]
+    handler = "applyBehavior" + hashlib.sha256(b"b").hexdigest()[:20]
+    source = "class Owner { void " + handler + "(Target target) { target.setValue(1); } }"
+    receipt = [{"behavior_id": "b", "state_name": "value",
+                "verified_signature": "Target#setValue(int)", "statement": "target.setValue(1);"}]
+    pending = candidate_data(source, "compiler error elsewhere", {
+        "engine": "host_members", "required_runtime_value_producers": {}},
+        native_receipts=receipt)
+    state = {}
+    assert load_candidate(pending, state, True, native_behaviors=behavior) == pending
+    assert state["native_mutation_receipts"] == receipt
+    missing = {key: value for key, value in pending.items()
+               if key != "native_mutation_receipts_json"}
+    assert load_candidate(missing, state, True, native_behaviors=behavior) == {}
+    assert "native_mutation_receipts" not in state
+    invalid = dict(pending, source=source.replace("target.setValue(1);", "target.getValue();"))
+    assert load_candidate(invalid, state, True, native_behaviors=behavior) == {}
+    assert "native_mutation_receipts" not in state
