@@ -603,3 +603,21 @@ def test_unresolved_api_dependency_cycle_rewinds_actual_ancestor():
         nodes, sibling, previous_validation=previous,
         candidate_validation=validation(("independent",), ("root", "middle", "unrelated")),
     ) is None
+
+
+@pytest.mark.parametrize("receiver", ["AuthoredStateModel", "sample.AuthoredStateModel",
+                                      "sample /* qualifier */ . AuthoredStateModel"])
+def test_behavior_state_provenance_checks_method_references(receiver):
+    from minecraft_mod_ai.host_typed_state_access import (
+        validate_behavior_state_provenance, validate_host_state_access,
+    )
+    contracts = [{"owner": "sample.AuthoredStateModel", "methods": [
+        {"name": "readState_first"}, {"name": "writeState_second"}]}]
+    behavior = {"behavior_id": "reader", "state_reads": ["first"], "state_writes": []}
+    read = "void check() { java.util.function.IntSupplier f = " + receiver + "::readState_first; }"
+    write = "void check() { java.util.function.IntConsumer f = " + receiver + "::writeState_second; }"
+    validate_host_state_access(read, contracts)
+    validate_behavior_state_provenance(read, contracts, behavior)
+    validate_host_state_access(write, contracts)
+    with pytest.raises(ValueError, match="JAVA_BEHAVIOR_STATE_PROVENANCE_MISMATCH"):
+        validate_behavior_state_provenance(write, contracts, behavior)
