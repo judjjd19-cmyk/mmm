@@ -388,6 +388,28 @@ def reconcile_behavior_state(router, plan):
     _audit_saved_bindings(scope, variables)
     collection_writes(scope, sections)
     known = {row["name"] for row in variables}
+    # Earlier plans may put a reference into the runtime list even after its
+    # exact canonical owner has been accepted. Normalize that reference using
+    # the audited binding before the no-unresolved-state fast return. Never
+    # guess a canonical owner solely from a similar native observation name.
+    restored_canonical = False
+    saved_bindings = scope.get("behavior_state_bindings", {})
+    for behavior in behaviors:
+        for field, runtime_field in (("state_reads", "runtime_state_reads"),
+                                     ("state_writes", "runtime_state_writes")):
+            canonical = list(behavior.get(field, ()))
+            runtime = []
+            for name in behavior.get(runtime_field, ()):
+                binding = saved_bindings.get(name)
+                if (binding is not None and binding["binding"] != "world_state"
+                        and binding.get("state_name") in known):
+                    canonical.append(binding["state_name"])
+                    restored_canonical = True
+                else:
+                    runtime.append(name)
+            if len(runtime) != len(behavior.get(runtime_field, ())):
+                behavior[field] = list(dict.fromkeys(canonical))
+                behavior[runtime_field] = list(dict.fromkeys(runtime))
     uses = {}
     for behavior in behaviors:
         for field in ("state_reads", "state_writes"):
@@ -401,7 +423,7 @@ def reconcile_behavior_state(router, plan):
                         "effects": behavior["effects"], "source_quote": behavior["source_quote"],
                     })
     if not uses:
-        return plan
+        return replace(plan, request_scope=scope) if restored_canonical else plan
 
     from .construction_behavior_checkpoint import BehaviorPlanningCheckpoint
     checkpoint = BehaviorPlanningCheckpoint(scope, router)
