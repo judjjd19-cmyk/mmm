@@ -116,3 +116,16 @@ def test_context_overflow_splits_owner_work_at_atom_boundary_and_retains_signatu
     assert [row["name"] for row in result["methods"]] == ["produceResult", "consumeResult"]
     assert base["methods"] == []
     assert calls[0][0] == ["r[0]", "r[1]"]
+
+
+def test_dynamic_storage_and_effects_share_owner_declaration_planning():
+    from minecraft_mod_ai.source_owner_declaration_author import source_atoms_needing_authoring
+    atoms = [{"atomic_ref": ref} for ref in ("live", "compiled", "effect", "legacy")]
+    base = {"methods": [
+        {"host_storage_write": {"atomic_ref": "live", "kind": "list"}},
+        {"host_storage_write": {"atomic_ref": "compiled", "kind": "list",
+                                "registered_writes": ["real.add(value);"]}},
+    ]}
+    graph = {"live": {"mode": "list"}, "compiled": {"mode": "list"},
+             "effect": {"mode": "authored_operation"}, "legacy": {"mode": "native_operation"}}
+    assert source_atoms_needing_authoring(atoms, base, graph) == [atoms[0], atoms[2]]

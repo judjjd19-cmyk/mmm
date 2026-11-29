@@ -229,6 +229,22 @@ def _signature_view(parts):
             for row in parts[key]]
 
 
+def source_atoms_needing_authoring(atoms, base, dependency_graph):
+    """Plan helpers for every model-authored body, not compiled storage writes."""
+    storage = {method["host_storage_write"]["atomic_ref"]: method["host_storage_write"]
+               for method in base.get("methods", ()) if method.get("host_storage_write")}
+    result = []
+    for atom in atoms:
+        ref = atom["atomic_ref"]
+        output = storage.get(ref)
+        if output is not None:
+            if not any(output.get(key) for key in ("mixed_writes", "registered_writes")):
+                result.append(atom)
+        elif dependency_graph[ref]["mode"] == "authored_operation":
+            result.append(atom)
+    return result
+
+
 def author_source_owner_declarations(router, unit, base, *, authored_atoms,
                                      atom_api_catalogue, inventory, data_name,
                                      state_plans=(), source_inputs=None,
@@ -245,6 +261,8 @@ def author_source_owner_declarations(router, unit, base, *, authored_atoms,
                       for key in ("field_count", "method_count")})
     from .generation_source_recovery import source_recovery_for_atom
     work = []
+    storage = {method["host_storage_write"]["atomic_ref"]: method["host_storage_write"]
+               for method in base.get("methods", ()) if method.get("host_storage_write")}
     for atom in authored_atoms:
         evidence = atom_api_catalogue.get(atom["atomic_ref"], {})
         checked = target_interfaces(evidence)
@@ -253,6 +271,13 @@ def author_source_owner_declarations(router, unit, base, *, authored_atoms,
         item = {"atom": atom, "target_api": checked["target_api"],
                 "typed_input_producers": checked["typed_input_producers"],
                 "required_source_inputs": list((source_inputs or {}).get(atom["atomic_ref"], ()))}
+        output = storage.get(atom["atomic_ref"])
+        if output is not None:
+            item["required_source_output"] = {
+                key: output[key] for key in
+                ("atomic_ref", "field", "reader", "kind", "java_type", "types", "consumer_atomic_ref")
+                if key in output
+            }
         if "source_operation_work" in evidence:
             item["source_operation_work"] = evidence["source_operation_work"]
         plan = dict(state_plans).get(atom["atomic_ref"])
