@@ -104,8 +104,11 @@ def compose_source(router, spec, messages, *, source_context, construction_conte
         construction_context=construction_context, behaviors=behaviors)
 
 
-def candidate_data(source, diagnostic, state):
+def candidate_data(source, diagnostic, state, *, native_receipts=None):
     result = {"source": source, "diagnostic": diagnostic}
+    if native_receipts is not None:
+        result["native_mutation_receipts_json"] = json.dumps(
+            native_receipts, ensure_ascii=False, sort_keys=True)
     if state.get("engine") == "host_members":
         result["engine"] = "host_members"
         manifest = state.get("required_runtime_value_producers")
@@ -160,10 +163,12 @@ _CANDIDATE_STATE_KEYS = (
     "source_runtime_reuse_bindings",
     "runtime_producer_preflight",
     "program",
+    "native_mutation_receipts",
 )
 
 
-def load_candidate(pending, state, direct, *, source_owned_expected=False, spec=None):
+def load_candidate(pending, state, direct, *, source_owned_expected=False, spec=None,
+                   native_behaviors=None):
     """Restore a candidate as a single transaction; preserve routing separately.
 
     A rejected candidate may select the host-member strategy for reauthoring,
@@ -176,6 +181,24 @@ def load_candidate(pending, state, direct, *, source_owned_expected=False, spec=
               if key not in _CANDIDATE_STATE_KEYS}
     accepted = _load_candidate(pending, staged, direct,
                                source_owned_expected=source_owned_expected, spec=spec)
+    if accepted and native_behaviors is not None:
+        # A compiler-rejected candidate can retain valid native calls. Keep
+        # the exact receipts with its source instead of discarding every
+        # candidate merely because it contains a native mutation.
+        encoded = pending.get("native_mutation_receipts_json")
+        if not isinstance(encoded, str):
+            accepted = {}
+        else:
+            from .runtime_mutation_author import verify_native_runtime_mutation_coverage
+            try:
+                receipts = json.loads(encoded)
+                if not isinstance(receipts, list):
+                    raise ValueError("NATIVE_MUTATION_PROOF_RECEIPTS_REQUIRED")
+                verify_native_runtime_mutation_coverage(pending["source"], native_behaviors, receipts)
+            except (TypeError, ValueError):
+                accepted = {}
+            else:
+                staged["native_mutation_receipts"] = receipts
     if accepted:
         state.clear()
         state.update(staged)
@@ -188,7 +211,7 @@ def load_candidate(pending, state, direct, *, source_owned_expected=False, spec=
 
 
 def _load_candidate(pending, state, direct, *, source_owned_expected=False, spec=None):
-    if set(pending) - {"source", "diagnostic", "program_json", "engine", "runtime_value_manifest_json", "runtime_value_work_graph_json", "runtime_value_producer_plans_json", "source_platform_data_receipts_json", "runtime_producer_preflight_json", "derived_runtime_source_plans_json", "source_runtime_reuse_bindings_json", "source_storage_plans_json", "source_sync_callback_plans_json"} or not {"source", "diagnostic"} <= set(pending):
+    if set(pending) - {"source", "diagnostic", "program_json", "engine", "runtime_value_manifest_json", "runtime_value_work_graph_json", "runtime_value_producer_plans_json", "source_platform_data_receipts_json", "runtime_producer_preflight_json", "derived_runtime_source_plans_json", "source_runtime_reuse_bindings_json", "source_storage_plans_json", "source_sync_callback_plans_json", "native_mutation_receipts_json"} or not {"source", "diagnostic"} <= set(pending):
         raise ValueError("JAVA_HOST_CANDIDATE_INVALID")
     if not isinstance(pending["source"], str) or not pending["source"].strip() or not isinstance(pending["diagnostic"], str):
         raise ValueError("JAVA_HOST_CANDIDATE_INVALID")

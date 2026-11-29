@@ -451,17 +451,15 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                         raise HostJavaConstructionError("JAVA_INCREMENTAL_PARTIAL_CHECKPOINT_INVALID")
                     incremental_state["partial_program"] = partial_program
                     print("JAVA_INCREMENTAL_RESUME: preserved accepted member AST", flush=True)
-            if required_native:
-                # A compiler candidate saved before successful source proof is
-                # never trusted to own real mutations on resume. Reconstruct
-                # the checked calls and receipt together, not separately.
-                pending = {}
             pending = load_candidate(
                 pending, incremental_state, direct_feature,
                 source_owned_expected=bool(context.get("host_source_owned")),
                 spec=spec,
+                native_behaviors=behavior_rows if required_native else None,
             )
             if pending:
+                if required_native:
+                    mutation_receipts[:] = incremental_state.pop("native_mutation_receipts")
                 # A candidate is work in progress, never a successful receipt.
                 # Recheck it with the real compiler before any repair or return.
                 source = pending["source"]
@@ -617,7 +615,8 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                         print("JAVA_CHECKED_RULE_COMPILE_STRATEGY_CHANGED", flush=True)
                         continue
                     _save_checkpoint(candidate, identifier, candidate_data(
-                        source, str(compiler_error) or type(compiler_error).__name__, incremental_state))
+                        source, str(compiler_error) or type(compiler_error).__name__, incremental_state,
+                        native_receipts=mutation_receipts if required_native else None))
                     if (exhausted(incremental_author, attempt, budget)
                             or (repair_switch_attempt is not None
                                 and attempt - repair_switch_attempt >= budget)):

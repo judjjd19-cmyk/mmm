@@ -434,3 +434,26 @@ def test_candidate_cannot_omit_required_data_receipt_by_deleting_source_marker()
     state = {}
     assert load_candidate(pending, state, True, spec=spec) == {}
     assert state == {"engine": "host_members"}
+
+
+def test_native_candidate_resumes_only_with_its_exact_mutation_receipt():
+    import hashlib
+    from minecraft_mod_ai.incremental_java_pipeline import candidate_data
+    behavior = [{"behavior_id": "b", "runtime_state_writes": ["value"]}]
+    handler = "applyBehavior" + hashlib.sha256(b"b").hexdigest()[:20]
+    source = "class Owner { void " + handler + "(Target target) { target.setValue(1); } }"
+    receipt = [{"behavior_id": "b", "state_name": "value",
+                "verified_signature": "Target#setValue(int)", "statement": "target.setValue(1);"}]
+    pending = candidate_data(source, "compiler error elsewhere", {
+        "engine": "host_members", "required_runtime_value_producers": {}},
+        native_receipts=receipt)
+    state = {}
+    assert load_candidate(pending, state, True, native_behaviors=behavior) == pending
+    assert state["native_mutation_receipts"] == receipt
+    missing = {key: value for key, value in pending.items()
+               if key != "native_mutation_receipts_json"}
+    assert load_candidate(missing, state, True, native_behaviors=behavior) == {}
+    assert "native_mutation_receipts" not in state
+    invalid = dict(pending, source=source.replace("target.setValue(1);", "target.getValue();"))
+    assert load_candidate(invalid, state, True, native_behaviors=behavior) == {}
+    assert "native_mutation_receipts" not in state
