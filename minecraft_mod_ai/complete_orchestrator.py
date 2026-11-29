@@ -361,7 +361,9 @@ def _mandatory_blockbench_execution_options(
     This enables the actual Blockbench execution path; it does not manufacture
     an attestation. A missing or failing review remains an unresolved gate.
     """
-    if options.source_only or options.run_blockbench:
+    # Build-only users can opt out of auxiliary visual verification.
+    # Full certification still requires the real entity review.
+    if options.source_only or options.run_blockbench or options.allow_unverified_build:
         return options
     if not any(
         getattr(module, "kind", "") in {"entity", "boss", "npc"}
