@@ -65,7 +65,7 @@ def _producer(behavior, output_name, registries, bindings, variables):
 
 
 def reconcile_registry_collections(scope, sections, typed_plan):
-    """Migrate generated scalar aliases after proving a common collection owner."""
+    """Bind declared collections and migrate older generated scalar aliases."""
     from .runtime_registry_projection import _registry_records
     from .runtime_source_authority import original_source_mutates_named_value
 
@@ -82,6 +82,28 @@ def reconcile_registry_collections(scope, sections, typed_plan):
                  and row.get("original_name") == label and row.get("state_name") == _identifier(label)
                  and row.get("variable") == variables.get(row["state_name"])
                  and row.get("variable", {}).get("owner") in {"world", "dimension"}}
+    # A correctly declared list can use the same deterministic input producer as
+    # an older plan that needed type repair. Preserve its store and all consumers.
+    remap = {}
+    writers = defaultdict(list)
+    for behavior in behaviors:
+        for name in behavior.get("state_writes", ()):
+            writers[name].append(behavior)
+    bound = {row.get("state_name") for row in bindings.values()
+             if isinstance(row, Mapping) and row.get("binding") == KIND}
+    for name, variable in variables.items():
+        if (variable.get("type") != "list" or variable.get("owner") not in {"world", "dimension"}
+                or name in bound or name in bindings or len(writers[name]) != 1):
+            continue
+        writer = writers[name][0]
+        producer = _producer(writer, name, registries, bindings, variables)
+        if producer is None:
+            continue
+        bindings[name] = {"original_name": name, "binding": KIND, "state_name": name,
+                          "producer": producer}
+        _bind_registry_input(writer, producer["source_name"], bindings)
+        remap[name] = name
+
     groups = defaultdict(list)
     for behavior in behaviors:
         for name in behavior.get("state_writes", ()):
@@ -99,7 +121,6 @@ def reconcile_registry_collections(scope, sections, typed_plan):
             return any(mentions(child, names) for child in value)
         return isinstance(value, str) and value in names
 
-    remap = {}
     for group in groups.values():
         candidates = [(behavior, name, label, producer) for behavior, name, label in group
                       if collection_type(label, None)
@@ -151,16 +172,19 @@ def reconcile_registry_collections(scope, sections, typed_plan):
             behavior["state_reads"] = list(dict.fromkeys(reads))
             behavior["state_writes"] = list(dict.fromkeys(
                 [name for name in writes if name not in old] + ([state_name] if behavior is writer else [])))
-        source_name = producer["source_name"]
-        writer["state_reads"] = [name for name in writer["state_reads"] if name != source_name]
-        writer["runtime_state_reads"] = list(dict.fromkeys([*writer.get("runtime_state_reads", ()), source_name]))
-        bindings.setdefault(source_name, {"original_name": source_name, "binding": "world_state",
-            "observation": source_name, "semantic_status": "host_classified_unbound_read"})
+        _bind_registry_input(writer, producer["source_name"], bindings)
         remap.update({name: state_name for name in old})
     if remap:
         sections.setdefault("state_model", {})["specification"] = spec
         scope["behavior_state_bindings"] = bindings
     return remap
+
+
+def _bind_registry_input(writer, name, bindings):
+    writer["state_reads"] = [read for read in writer.get("state_reads", ()) if read != name]
+    writer["runtime_state_reads"] = list(dict.fromkeys([*writer.get("runtime_state_reads", ()), name]))
+    bindings.setdefault(name, {"original_name": name, "binding": "world_state",
+        "observation": name, "semantic_status": "host_classified_unbound_read"})
 
 
 def collection_writes(scope, sections):
@@ -184,7 +208,7 @@ def collection_writes(scope, sections):
                 or len(writer) != 1 or variable.get("type") != "list"
                 or variable.get("owner") not in {"world", "dimension"}
                 or domain_words(label) != domain_words(producer.get("output"))
-                or not collection_type(producer.get("output"), None)
+                or (producer.get("output") != name and not collection_type(producer.get("output"), None))
                 or producer.get("source_name") not in writer[0].get("runtime_state_reads", ())
                 or _producer(writer[0], producer["output"], registries, bindings, variables) != producer):
             raise ValueError("REGISTRY_COLLECTION_STATE_OWNER_DRIFT: " + label)

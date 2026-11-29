@@ -532,3 +532,55 @@ def test_actionable_work_survives_request_scope_without_atomic_mutations():
     assert len(rows) == 2
     assert rows[0]["requirement_id"] == "doors"
     assert rows[1]["design_context"]["source_concern"] == "steps"
+
+
+def test_recipe_collection_ownership_requires_every_concrete_recipe(monkeypatch):
+    from types import SimpleNamespace
+
+    from minecraft_mod_ai.authored_content_contract import (
+        data_resource_source_json, materialized_data_resource_indices,
+    )
+    from minecraft_mod_ai.content_design_contract import CONTENT_KIND_TO_FACT_TYPE
+    from minecraft_mod_ai.source_recipe_collection import materialize_recipe_collection
+
+    row = {"kind": "recipe_collection", "purpose": "Supply two independent crafting recipes",
+           "owner": "crafting_table", "source_requirement_id": "craft-items"}
+    items = {key: {"kind": "item", "role": key} for key in ("ore", "ingot", "wood", "plank")}
+    calls = []
+
+    def author(router, role, messages, *, response_schema, **kwargs):
+        calls.append(response_schema)
+        if response_schema["required"] == ["count"]:
+            return {"count": 2}
+        assert response_schema["required"] == ["recipes"]
+        return {"recipes": [
+            {"recipe_id": "press_ingot", "kind": "crafting_recipe",
+             "ingredients": ["ore"], "result": "ingot"},
+            {"recipe_id": "split_wood", "kind": "crafting_recipe",
+             "ingredients": ["wood"], "result": "plank"},
+        ]}
+
+    monkeypatch.setattr("minecraft_mod_ai.fixed_template_generation.generate_fixed_template_value", author)
+    nodes = materialize_recipe_collection(
+        row, row["purpose"], items, source_record_index=0, router=SimpleNamespace(generate_text=lambda: None))
+    assert len(calls) == 2
+    expected = sorted(node["entity_id"] for node in nodes)
+    assert all(node["source_recipe_collection_members"] == expected for node in nodes)
+    design = {"_mod_id": "test", "_content_entities": nodes, "modules": [], "_implementation_facts": []}
+    for node in nodes:
+        entity = node["entity_id"]
+        edges = node["recipe_collection_links"]
+        ingredient = next(edge["target_id"] for edge in edges if edge["relation_type"] == "consumes")
+        result = next(edge["target_id"] for edge in edges if edge["relation_type"] == "produces")
+        design["modules"].append({"module_id": entity, "kind": "recipe",
+            "config": {"requirement_refs": ["craft-items"]}})
+        design["_implementation_facts"].append({
+            "fact_id": entity + ".resource", "subject": entity,
+            "fact_type": CONTENT_KIND_TO_FACT_TYPE["crafting_recipe"].value,
+            "parent_requirement": "craft-items", "source_clause": data_resource_source_json(row),
+            "value": {"kind": "shapeless", "count": 1,
+                      "ingredients": ["test:" + ingredient], "result_id": "test:" + result},
+        })
+    assert materialized_data_resource_indices([row], design) == frozenset({0})
+    design["_implementation_facts"].pop()
+    assert materialized_data_resource_indices([row], design) == frozenset()

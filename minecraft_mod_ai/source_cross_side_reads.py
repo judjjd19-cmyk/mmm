@@ -14,9 +14,9 @@ def _digest(value):
 
 
 def validate_read_bindings(record, partition):
-    from .source_platform_member_units import _atomic_source_spans
+    from .source_platform_partitions import partition_spans
     value = partition["read_bindings"]
-    spans = _atomic_source_spans(record)
+    spans = partition_spans(record, partition)
     if (not isinstance(value, Mapping) or set(value) != {"catalogue_sha256", "atoms"}
             or not isinstance(value["catalogue_sha256"], str)
             or len(value["catalogue_sha256"]) != 64
@@ -85,8 +85,7 @@ def _owned_projection_reads(record, quote, catalogue, projections):
 def rebind_projected_state_fields(partitions, previous_sections, sections, aliases, projections):
     """Retarget authorized reads when their generated aliases acquire a real producer."""
     from .authored_structured_design import active_concern_records
-    from .source_platform_member_units import _atomic_source_spans
-    from .source_platform_partitions import validate_partition
+    from .source_platform_partitions import partition_spans, validate_partition
 
     previous, current = _catalogue(previous_sections), _catalogue(sections)
     previous_hash, current_hash = _digest(previous), _digest(current)
@@ -106,7 +105,7 @@ def rebind_projected_state_fields(partitions, previous_sections, sections, alias
                or (field["name"] not in aliases and previous[field["name"]] != current[name])
                for field in fields for name in (names[field["name"]],)):
             continue
-        spans = _atomic_source_spans(record)
+        spans = partition_spans(record, partition)
         for index, atom in saved["atoms"].items():
             selected = dict.fromkeys(names[field["name"]] for field in atom["fields"])
             start, end = spans[int(index)]
@@ -121,8 +120,7 @@ def rebind_projected_state_fields(partitions, previous_sections, sections, alias
 
 def author_cross_side_read_bindings(router, plan, partitions, *, budget=None):
     from .registry_collection_state import collection_writes
-    from .source_platform_member_units import _atomic_source_spans
-    from .source_platform_partitions import asset_records, validate_partition
+    from .source_platform_partitions import asset_records, partition_spans, validate_partition
     from .fixed_template_generation import generate_fixed_template_value
     if not any("COMMON_CLIENT" in p["routes"] for p in partitions.values()):
         return partitions
@@ -140,7 +138,7 @@ def author_cross_side_read_bindings(router, plan, partitions, *, budget=None):
         indices = [i for i, route in enumerate(partition["routes"]) if route == "COMMON_CLIENT"]
         if not indices:
             continue
-        spans = _atomic_source_spans(record)
+        spans = partition_spans(record, partition)
         quotes = {index: record["purpose"][spans[index][0]:spans[index][1]] for index in indices}
         required = {index: _owned_projection_reads(record, quote, catalogue, projections)
                     for index, quote in quotes.items()}

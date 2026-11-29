@@ -215,6 +215,8 @@ def _typed_resource_definition_kind(
     choices = ["none"]
     if any(node["kind"] == "item" for node in target_rows):
         choices.extend(("crafting_recipe", "smelting_recipe", "recipe_collection"))
+        if row.get("kind") == "recipe_collection":
+            return "recipe_collection"
     if target_rows:
         choices.append("registry_tag")
     if len(choices) == 1:

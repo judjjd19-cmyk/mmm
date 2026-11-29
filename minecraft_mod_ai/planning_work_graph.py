@@ -72,7 +72,7 @@ _WORK_SURFACE_CONCERNS: dict[str, tuple[str, ...]] = {
         "verification.failure_cases",
     ),
 }
-_GRAPH_REVISION = "source_scoped_capability_work_graph_v2"
+_GRAPH_REVISION = "source_scoped_capability_work_graph_v3"
 
 
 def mandatory_concerns(role: str) -> frozenset[str]:
@@ -192,7 +192,7 @@ def author_feature_work_graph(
             for surface, refs in _WORK_SURFACE_CONCERNS.items()
         },
     }
-    stage = "planning::source-scoped-work-graph-v2"
+    stage = "planning::source-scoped-work-graph-v3"
     cached = (
         checkpoint.load_request_design_stage(
             feature, shared_state_variables, stage, evidence,
@@ -218,11 +218,16 @@ def author_feature_work_graph(
                     "are already host-owned. State is for persistent or changing "
                     "state_transitions for temporal/conditional state transitions; " 
                     "content for registries and data; interaction "
-                    "for player UI/actions; persistence for saved data; network "
+                    "only for an explicitly requested interface, screen, command or custom action. "
+                    "Built-in game interactions belong to gameplay behavior. "
+                    "Persistence is for saved data; network "
                     "for explicit multiplayer synchronization; branching for "
                     "conditional logic; randomness for random rules; timing for "
                     "specified timing; failure for explicit failure policy; "
-                    "assets for requested visual/audio resources; verification_detail "
+                    "assets for explicitly needed visual/audio resources; registry tables, "
+                    "recipes and gameplay state are not assets. Use the smallest set of "
+                    "surfaces that implements the source, and assign each output to one "
+                    "surface. Verification_detail is "
                     "for explicit negative tests. A surface is not necessary "
                     "just because the system supports it. Do not invent "
                     "requirements. Every source action remains preserved in the "

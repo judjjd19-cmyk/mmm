@@ -129,7 +129,68 @@ def unique_argument_indices(declared, input_types, symbols):
                    for i, typ in enumerate(input_types)], symbols)
 
 
-def checked_projection_value_port(unit, *, plan, source_name):
+def _compiled_projection_digest(plan, fact):
+    from .runtime_registry_projection import _lower
+
+    try:
+        lowered = _lower(fact)
+    except (KeyError, TypeError, ValueError):
+        return None
+    if any(key not in plan or plan[key] != value for key, value in lowered.items()):
+        return None
+    return lowered["clock_registry_projection_sha256"]
+
+
+def _asset_projection_port(unit, record, atom, *, plan, fact, source_name, projections):
+    """Reuse an exact value name on a single authoritative work unit."""
+    from .source_platform_partitions import record_digest
+
+    ref = unit["source_platform_record_ref"]
+    if (not re.fullmatch(r"resources_and_ui\.assets\[\d+\]", ref)
+            or not isinstance(record, Mapping) or record.get("kind") != "registry"
+            or "source_value" in record or not isinstance(atom, Mapping)
+            or atom.get("route") != "COMMON" or atom.get("execution_side") != "COMMON"):
+        return None
+    registry = fact.get("registry") or {}
+    definition = registry.get("record")
+    if not isinstance(definition, Mapping):
+        return None
+    requirement = record.get("source_requirement_id")
+    if (not requirement or fact.get("original_requirement_id") != requirement
+            or definition.get("source_requirement_id") != requirement
+            or definition.get("binding_requirement") != requirement
+            or fact.get("source_name") != source_name):
+        return None
+    names = [definition.get("identifier"), source_name]
+    approved = [
+        row for row in (projections or {}).values()
+        if row.get("requirement_id") == requirement and row.get("source_name") == source_name
+        and row.get("record_ref") == registry.get("record_ref")
+        and row.get("record_sha256") == record_digest(definition)
+    ]
+    if len(approved) == 1:
+        names.append(approved[0]["output"])
+
+    def normalized(text):
+        return re.sub(r"[\s_-]+", " ", text.strip(" ,.;\r\n").casefold())
+
+    purpose = record.get("purpose")
+    quote = atom.get("source_text")
+    start, end = atom.get("start"), atom.get("end")
+    if (not isinstance(purpose, str) or not isinstance(quote, str)
+            or type(start) is not int or type(end) is not int
+            or not 0 <= start < end <= len(purpose) or purpose[start:end] != quote
+            or normalized(quote).removeprefix("authoritative ") not in {
+                normalized(name) for name in names if isinstance(name, str) and name.strip()}):
+        return None
+    digest = _compiled_projection_digest(plan, fact)
+    if digest is None:
+        return None
+    return _digest({"kind": "compiled_registry_alias", "record_ref": ref, "record": record,
+                    "atom": atom, "projection_sha256": digest})
+
+
+def checked_projection_value_port(unit, *, plan, source_name, projections=None):
     """A compiler-owned value port for an exact canonical registry definition.
 
     Older approved worksheets have no source_output field. Do not modify
@@ -151,6 +212,9 @@ def checked_projection_value_port(unit, *, plan, source_name):
     record = unit.get("source_platform_record")
     atom = unit.get("source_platform_atomic")
     ref = unit.get("source_platform_record_ref")
+    if isinstance(ref, str) and ref.startswith("resources_and_ui.assets["):
+        return _asset_projection_port(unit, record, atom, plan=plan, fact=fact,
+                                      source_name=source_name, projections=projections)
     if (not isinstance(record, Mapping) or not isinstance(atom, Mapping)
             or not isinstance(ref, str)
             or not re.fullmatch(r"resources_and_ui\.registries\[\d+\]", ref)
@@ -186,14 +250,9 @@ def checked_projection_value_port(unit, *, plan, source_name):
             or not isinstance(recurrence.get("sources"), Mapping)
             or recurrence["sources"].get("registry_purpose") != purpose):
         return None
-    from .runtime_registry_projection import _lower
-    try:
-        lowered = _lower(fact)
-    except (KeyError, TypeError, ValueError):
-        return None
-    if any(key not in plan or plan[key] != value for key, value in lowered.items()):
+    digest = _compiled_projection_digest(plan, fact)
+    if digest is None:
         return None
     return _digest({"kind": "compiled_registry_definition", "record_ref": ref,
-                    "record": record, "atom": atom,
-                    "source_name": source_name, "java_type": lowered["java_type"],
-                    "projection_sha256": lowered["clock_registry_projection_sha256"]})
+                    "record": record, "atom": atom, "output": source_name,
+                    "java_type": plan["java_type"], "projection_sha256": digest})

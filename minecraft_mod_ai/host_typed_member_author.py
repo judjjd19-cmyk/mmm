@@ -48,6 +48,54 @@ def _payloads(messages):
             yield row
 
 
+def _api_evidence(payloads):
+    for payload in payloads:
+        for key in ("inspected_target_api", "inspected_api", "api_evidence"):
+            evidence = payload.get(key)
+            if isinstance(evidence, Mapping):
+                yield evidence
+
+
+def _api_rows(evidence):
+    for key in ("target_api", "selected_target_api", "class_members"):
+        yield from (row for row in evidence.get(key, ()) or () if isinstance(row, Mapping))
+    for slot in evidence.get("typed_input_producers", ()) or ():
+        if not isinstance(slot, Mapping):
+            continue
+        if isinstance(slot.get("owner"), str):
+            yield slot
+        yield from (row for row in slot.get("verified_producers", ()) or ()
+                    if isinstance(row, Mapping))
+
+
+def _member_work(frame, symbols, key):
+    member = symbols[key]
+    sources = {
+        row["name"]: row["atomic_ref"]
+        for row in frame.get("host_source_input_bindings", ())
+    }
+    sources.update({
+        row["name"]: row.get("producer_value_ref") or row.get("observation")
+        for row in frame.get("host_runtime_value_inputs", ())
+    })
+    behavior = frame.get("host_behavior_contract") or {}
+    wanted = {"writeState_" + name for name in behavior.get("state_writes", ())}
+    state_owners = {row["owner"] for row in frame.get("host_state_access", ()) if row.get("owner")}
+    storage = frame.get("host_source_storage") or {}
+    return {
+        "inputs": [{
+            "name": row["name"], "type": row["generic_type"],
+            **({"producer": sources[row["name"]]} if sources.get(row["name"]) else {}),
+        } for row in member["parameters"]],
+        "result_type": member["generic_return_type"],
+        "state_write_symbols": [
+            ref for ref, row in symbols.items()
+            if row.get("owner") in state_owners and row.get("name") in wanted
+        ],
+        **({"owned_output_field": storage["field"]} if storage.get("field") else {}),
+    }
+
+
 def _contract_from_declaration(value, owner, kind, *, frame=None):
     from .java_region_parser import _parse, _class_body, _node_contracts, _text
     simple = owner.rsplit(".", 1)[-1]
@@ -353,17 +401,9 @@ class HostTypedMemberCompiler:
         # Include their full callable families and parent types, not only
         # a ranked single overload. The host never adds a guessed API.
         roots = set()
-        selected_rows = []
-        for payload in payloads:
-            for label in ("inspected_target_api", "inspected_api", "api_evidence"):
-                evidence = payload.get(label) or {}
-                if not isinstance(evidence, Mapping):
-                    continue
-                for group in ("target_api", "selected_target_api", "class_members", "typed_input_producers"):
-                    for row in evidence.get(group, ()) or ():
-                        if isinstance(row, Mapping) and isinstance(row.get("owner"), str):
-                            roots.add(row["owner"])
-                            selected_rows.append(row)
+        selected_rows = [row for evidence in _api_evidence(payloads)
+                         for row in _api_rows(evidence)]
+        roots.update(row["owner"] for row in selected_rows if isinstance(row.get("owner"), str))
         for row in result.values():
             for value in [row.get("return_type", ""), *parameter_types(row),
                           *row.get("throws", ()), row.get("superclass", ""),
@@ -439,6 +479,18 @@ class HostTypedMemberCompiler:
                     add_class(value)
         return result, key, prelude
 
+    def _reference_pages(self, evidence, symbols):
+        """Carry only indexed source pages relevant to the current member."""
+        paths = dict.fromkeys(symbols[row["symbol_id"]].get("source_path")
+                             for item in evidence for row in _api_rows(item)
+                             if isinstance(row.get("symbol_id"), str) and row["symbol_id"] in symbols)
+        paths.update(dict.fromkeys(
+            row.get("path") for item in evidence for row in item.get("source", ()) or ()
+            if isinstance(row, Mapping)))
+        return {path: self.source_pages[path] for path in paths
+                if isinstance(path, str) and path in self.source_pages
+                and (self.path.startswith("src/client/") or not path.startswith("src/client/"))}
+
     def author(self, router, messages, *, data_name, frame, owner, purpose,
                declarations=(), class_headers=None, require_effect=False, rejected_source=None,
                source_validator=None, graph_validator=None, validation_identity="",
@@ -470,6 +522,7 @@ class HostTypedMemberCompiler:
         # Preserve the actual scoped semantics, not just the member-purpose label.
         behavior = frame.get("host_behavior_contract") or {}
         payloads = list(_payloads(messages))
+        evidence = tuple(_api_evidence(_payloads(original_messages)))
         semantic = {field: behavior[field] for field in (
             "behavior_id", "requirement_id", "intent", "source_quote", "trigger", "effects",
             "state_reads", "state_writes", "runtime_state_reads", "runtime_state_writes",
@@ -514,7 +567,9 @@ class HostTypedMemberCompiler:
             except ValueError as exc:
                 last = exc
                 break
-            scope_digest = _hash(symbols)
+            reference_pages = self._reference_pages(evidence, symbols)
+            work = _member_work(frame, symbols, key)
+            scope_digest = _hash([symbols, reference_pages, work])
             current = symbols[key]
             empty_owned_value_abi = (
                 operation_scope == "source_effect"
@@ -578,7 +633,8 @@ class HostTypedMemberCompiler:
             def infer(base_router):
                 scoped_router = _DecisionBudget(base_router)
                 context = {
-                    "symbols": symbols, "source_pages": {},
+                    "symbols": symbols, "source_pages": reference_pages,
+                    "member_work": work,
                     "operation_scope": operation_scope,
                     "authoring_contract": {**contract,
                         "responsibility": intent, "typed_member_only": True,

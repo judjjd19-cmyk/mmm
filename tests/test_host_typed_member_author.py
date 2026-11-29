@@ -592,3 +592,33 @@ def test_unresolved_api_dependency_cycle_rewinds_actual_ancestor():
         nodes, sibling, previous_validation=previous,
         candidate_validation=validation(("independent",), ("root", "middle", "unrelated")),
     ) is None
+
+
+def test_real_operand_producer_and_source_reach_the_member_work_request():
+    from minecraft_mod_ai.host_typed_member_author import _member_work
+
+    table = "example.Table"
+    symbol = table + "#read()"
+    path = "src/main/java/example/Table.java"
+    symbols = {
+        "java.lang.Object": cls("java.lang.Object"),
+        table: cls(table),
+        symbol: {"kind": "METHOD", "owner": table, "name": "read", "access": 9,
+                 "static": True, "parameters": [], "return_type": "int", "source_path": path},
+    }
+    pages = {path: [{"signature": "public static int read()", "code": "return limit;"}],
+             "src/main/java/example/Unrelated.java": [{"signature": "unused", "code": ""}]}
+    compiler = HostTypedMemberCompiler(symbols, outer_owner="example.Host",
+        target_path="src/main/java/example/Host.java", source_pages=pages)
+    evidence = {"typed_input_producers": [{"required_type": "int",
+        "verified_producers": [{"owner": table, "symbol_id": symbol, "return_type": "int"}]}]}
+    frame = {"kind": "method", "prefix": "public void update(int current) {\n", "suffix": "\n}",
+             "host_runtime_value_inputs": [{"name": "current", "producer_value_ref": "read-current"}]}
+    scope, key, _ = compiler.scope([{"role": "user",
+        "content": json.dumps({"inspected_target_api": evidence})}], frame, owner="Host")
+    assert symbol in scope
+    assert compiler._reference_pages([evidence], scope) == {path: pages[path]}
+    assert _member_work(frame, scope, key) == {
+        "inputs": [{"name": "current", "type": "int", "producer": "read-current"}],
+        "result_type": "void", "state_write_symbols": [],
+    }

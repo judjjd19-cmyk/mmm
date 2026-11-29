@@ -23,6 +23,9 @@ record_schema:
   - production_owner
   additionalProperties: false
 rules:
+- Describe one concrete presentation asset or surface per record. Do not bundle different outputs in one purpose.
+- Put registry tables and recipes in registries/data_resources. World updates, timers and gameplay effects belong to the behavior and state sections.
+- Do not add custom screens, commands or feedback requirements just because a gameplay feature can be presented through them.
 - Return only the next record for this concern; do not plan neighboring concerns.
 - Preserve supplied evidence identifiers. Never invent external APIs, paths or facts.
 - Return done only after all records for this concern are supplied.

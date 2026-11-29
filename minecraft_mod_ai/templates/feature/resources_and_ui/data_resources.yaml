@@ -24,6 +24,9 @@ record_schema:
   - owner
   additionalProperties: false
 rules:
+- Describe exactly one loadable resource or one homogeneous recipe collection. Identify the existing registered inputs, concrete output and consumer when the design supplies them.
+- Use kind recipe_collection for multiple independent executable recipes. Use crafting_recipe or smelting_recipe for a single recipe.
+- Put timers, event registration and UI behavior in their own sections. Do not treat an entire feature's registry, rules and screen as a data resource.
 - Return only the next record for this concern; do not plan neighboring concerns.
 - Preserve supplied evidence identifiers. Never invent external APIs, paths or facts.
 - Return done only after all records for this concern are supplied.

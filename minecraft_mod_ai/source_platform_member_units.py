@@ -154,7 +154,9 @@ def inspected_source_record_apis(record: Mapping, symbols: Mapping, *,
     return selected[:12]
 
 
-def _top_level_clause_boundaries(purpose: str) -> tuple[int, ...]:
+def _top_level_clause_boundaries(
+    purpose: str, *, separators: str = ";\n",
+) -> tuple[int, ...]:
     """Preserve complete lists and split only explicit top-level clauses.
 
     A comma-separated list is not a list of independent executable duties.
@@ -185,7 +187,7 @@ def _top_level_clause_boundaries(purpose: str) -> tuple[int, ...]:
             depth += 1
         elif char in ")]}":
             depth = max(0, depth - 1)
-        elif depth == 0 and char in ";\n":
+        elif depth == 0 and char in separators:
             if 0 < pos + 1 < len(purpose):
                 boundaries.append(pos + 1)
     return tuple(boundaries)
@@ -248,12 +250,13 @@ def source_platform_units(encoded, *, side):
             ensure_ascii=False, sort_keys=True, separators=(",", ":"),
             allow_nan=False,
         )
-        spans = _atomic_source_spans(record)
         partition = row.get("source_partition")
         if partition is not None:
-            from .source_platform_partitions import assigned_part_indices
+            from .source_platform_partitions import assigned_part_indices, partition_spans
             indices = assigned_part_indices(record, partition, side=side)
+            spans = partition_spans(record, partition)
         else:
+            spans = _atomic_source_spans(record)
             indices = tuple(range(len(spans)))
         original_purpose = str(record.get("purpose") or "")
         parent_id = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:20]
@@ -438,7 +441,9 @@ def verify_source_platform_source(source, spec, *, runtime_bindings=None, runtim
         raise ValueError("SOURCE_RUNTIME_REUSE_UNKNOWN_SOURCE_ATOM")
     if runtime_bindings is not None:
         from .source_runtime_reuse import verify_runtime_binding_manifest
-        verify_runtime_binding_manifest(required, reused, runtime_bindings, runtime_plans)
+        verify_runtime_binding_manifest(
+            required, reused, runtime_bindings, runtime_plans,
+            projections=json.loads(bindings.get("registry_collection_writes_json") or "{}"))
     from .source_platform_data_compiler import verify_materialized_source_data
     verified_data_members = verify_materialized_source_data(raw, body, required)
     proof = []

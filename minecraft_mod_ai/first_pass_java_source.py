@@ -1228,7 +1228,8 @@ def compose_first_pass_java(
         select_source_runtime_bindings, planned_runtime_binding_manifest,
     )
     reused_source_outputs = select_source_runtime_bindings(
-        router, source_units, value_producers, bound_events) if host_mode else {}
+        router, source_units, value_producers, bound_events,
+        projections=registry_collection_writes) if host_mode else {}
     if host_mode and isinstance((construction_context or {}).get("incremental_state"), dict):
         construction_context["incremental_state"]["source_runtime_reuse_bindings"] = (
             planned_runtime_binding_manifest(source_units))

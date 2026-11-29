@@ -2413,6 +2413,8 @@ def author_structured_sections(
                 checkpoint_prerequisites["_source_evidence_contract"] = (
                     "verified_bindings_only_v3"
                 )
+            if section == "resources_and_ui":
+                checkpoint_prerequisites["_source_work_contract"] = "one_output_per_record_v1"
             if section == "persistence":
                 # Old optional-transfer counts and accepted whole sections
                 # were selected before an independent source-only review.

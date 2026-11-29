@@ -110,6 +110,8 @@ def author_task_operations(router, task, context):
             'declaration': symbol_record(task.owner_symbol, declaration), 'target_path': task.target_path,
             'task_context_bindings': task_pointers,
             'port_source_ref': context.get('port_source_ref', '')}
+    if context.get('member_work'):
+        base['member_work'] = context['member_work']
     resume = context.get('resume_nodes')
     existing, stage = resume(task) if callable(resume) else ((), '')
     nodes = [deepcopy(node) for node in existing]
@@ -340,7 +342,9 @@ def author_task_operations(router, task, context):
         'required_task is the immutable intended behavior. slot_context states this local value or '
         'statement purpose and shows the exact selected signatures which consume it; do not replace '
         'a receiver or argument value purpose with the whole task effect. '
-        'Choose the Java operation from the required behavior and known values first. '
+        'Choose the operation from the required behavior and known values first. '
+        'member_work lists actual operands, their upstream producers, and admitted write destinations. '
+        'Use these values and their exact types before searching for another API. '
         'Read configuration or source only for a specific missing fact. API and type lookup happens '
         'after the operation is selected; do not browse APIs to decide whether to implement it. '
         'Exact API names come from returned declarations. Context reads keep '

@@ -137,3 +137,39 @@ def test_sync_candidate_restores_exact_callback_plan_or_reauthorizes():
     invalid = dict(pending, source_sync_callback_plans_json=json.dumps({}))
     with pytest.raises(ValueError, match="MANIFEST_COVERAGE_DRIFT"):
         load_candidate(invalid, {}, True, spec=spec)
+
+
+def test_saved_common_work_can_split_without_reasking_the_ui_read(monkeypatch):
+    from minecraft_mod_ai.source_cross_side_reads import _digest
+
+    plan, record, ref = fixture()
+    record["purpose"] = "Authoritative device registry, update the live value; UI reads the value."
+    split = record["purpose"].index(",") + 1
+    common_end = record["purpose"].index(";") + 1
+    snapshot = {"mode": "operation", "fields": [],
+                "source_sha256": _digest(record["purpose"][common_end:])}
+    prior = {ref: {"record_sha256": record_digest(record), "routes": ["COMMON", "COMMON_CLIENT"],
+                  "read_bindings": {"catalogue_sha256": "a" * 64, "atoms": {"1": snapshot}}}}
+    calls = []
+
+    def choose(router, role, messages, **kwargs):
+        clauses = json.loads(messages[-1]["content"])["clauses"]
+        assert len(clauses) == 1
+        assert clauses[0]["allowed_ends"] == [split, common_end]
+        calls.append(clauses)
+        return {"part0": [{"end": split, "side": "COMMON"},
+                          {"end": common_end, "side": "COMMON"}]}
+
+    monkeypatch.setattr("minecraft_mod_ai.fixed_template_generation.generate_fixed_template_value", choose)
+    router = SimpleNamespace(generate_text=lambda: None)
+    updated = author_asset_partitions(router, plan, prior=prior)
+    assert updated[ref]["routes"] == ["COMMON", "COMMON", "COMMON_CLIENT"]
+    assert updated[ref]["read_bindings"]["atoms"] == {"2": snapshot}
+    assert prior[ref]["read_bindings"]["atoms"] == {"1": snapshot}
+    plan = replace(plan, content_design={PARTITION_KEY: updated})
+    work = [row for row in source_platform_work(plan, host_target("26.2")) if row.record_ref == ref]
+    common, client = [source_platform_units([row.binding()], side=row.side) for row in work]
+    assert "".join(row["source_platform_atomic"]["source_text"] for row in common) == record["purpose"]
+    assert client[0]["source_platform_atomic"]["source_text"] == record["purpose"][common_end:]
+    assert author_asset_partitions(router, plan, prior=updated) == updated
+    assert len(calls) == 1

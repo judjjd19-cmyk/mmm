@@ -24,6 +24,8 @@ record_schema:
   - client_feedback
   additionalProperties: false
 rules:
+- Author one explicitly required UI gesture or custom action per record. Name the actual input, the one server action it triggers and the value presented to the player.
+- Keep built-in game events in behavior_contract. Opening a screen does not also perform independent world actions.
 - Return only the next record for this concern; do not plan neighboring concerns.
 - Preserve supplied evidence identifiers. Never invent external APIs, paths or facts.
 - Return done only after all records for this concern are supplied.

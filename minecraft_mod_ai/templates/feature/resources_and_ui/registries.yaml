@@ -24,6 +24,8 @@ record_schema:
   - binding_requirement
   additionalProperties: false
 rules:
+- Describe exactly one registry and the value produced for its named consumer. Separate independent tables and keep related keys and values together.
+- Give the registry's stable identifier and the requirement that uses it. Put resource payloads in data_resources and live updates in behavior_contract/state_model.
 - Return only the next record for this concern; do not plan neighboring concerns.
 - Preserve supplied evidence identifiers. Never invent external APIs, paths or facts.
 - Return done only after all records for this concern are supplied.

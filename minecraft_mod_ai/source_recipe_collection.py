@@ -22,7 +22,8 @@ def materialize_recipe_collection(
     entities: Mapping[str, Mapping], *,
     source_record_index: int, router, progress=None, checkpoint=None,
 ) -> list[dict]:
-    if not callable(getattr(router, "generate_text", None)):
+    if not (callable(getattr(router, "generate_text", None))
+            or callable(getattr(router, "generate_tool_decision", None))):
         return []
     item_rows = [
         {"id": name, "role": str(item.get("role") or "")}
@@ -36,73 +37,71 @@ def materialize_recipe_collection(
         "exact_source_record": dict(row),
         "materialized_item_targets": item_rows,
     }
-    identity = "recipe-collection-v1:" + sha256(
+    identity = "recipe-collection-v2:" + sha256(
         json.dumps(source, ensure_ascii=False, sort_keys=True,
                    separators=(",", ":"), default=str).encode("utf-8")
     ).hexdigest()
     saved = (progress or {}).get(identity)
     if saved is None:
+        from .execution_contract_policy import PLANNER_RECORD_PAGE_OUTPUT_TOKEN_CEILING
         from .fixed_template_generation import generate_fixed_template_value
+        from .model_output_atomicity_contract import effective_structured_output_token_ceiling
+
+        def author(context, schema, instruction):
+            return generate_fixed_template_value(
+                router, "planner", (
+                    {"role": "system", "content": instruction},
+                    {"role": "user", "content": json.dumps(
+                        {**source, **context}, sort_keys=True, ensure_ascii=False)},
+                ), response_schema=schema, enable_tools=False)
 
         allowed = [row["id"] for row in item_rows]
-        schema = {
-            "type": "object",
-            "properties": {
-                "role": {"type": "string", "enum": ["not_recipes", "recipe_collection"]},
-                "recipes": {
-                    "type": "array", "maxItems": 24,
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "recipe_id": {
-                                "type": "string", "minLength": 2, "maxLength": 64,
-                                "pattern": r"^[a-z][a-z0-9_]*$",
-                            },
-                            "kind": {
-                                "type": "string", "enum": [
-                                    "crafting_recipe", "smelting_recipe",
-                                ],
-                            },
-                            "ingredients": {
-                                "type": "array", "minItems": 1, "maxItems": 9,
-                                "items": {"type": "string", "enum": allowed},
-                            },
-                            "result": {"type": "string", "enum": allowed},
-                        },
-                        "required": [
-                            "recipe_id", "kind", "ingredients", "result",
-                        ],
-                        "additionalProperties": False,
-                    },
-                },
-            },
-            "required": ["role", "recipes"], "additionalProperties": False,
-        }
-        saved = generate_fixed_template_value(
-            router, "planner", (
-                {"role": "system", "content": (
-                    "Classify the ORIGINAL resource: is this one source-owned "
-                    "collection of independent executable Minecraft recipes? "
-                    "A generic registry, table, UI model, or individual recipe "
-                    "is NOT a recipe collection. If not, select not_recipes "
-                    "and empty recipes. Otherwise supply concrete original "
-                    "ingredient/output relations using ONLY the actual "
-                    "registered item identities in the source data. Do not "
-                    "invent IDs, API members, or another feature."
-                )},
-                {"role": "user", "content": json.dumps(
-                    source, sort_keys=True, ensure_ascii=False)},
-            ),
-            response_schema=schema, enable_tools=False,
-            description="Author item-bound recipes from a source-owned collection",
-        )
-    if not isinstance(saved, Mapping) or set(saved) != {"role", "recipes"}:
+        count_answer = author({}, {
+            "type": "object", "properties": {
+                "count": {"type": "integer", "enum": list(range(1, 25))},
+            }, "required": ["count"], "additionalProperties": False,
+        }, "Select the number of distinct recipes in this already chosen collection. "
+           "Cover the original request using the supplied item identities.")
+        count = count_answer["count"]
+        if type(count) is not int or not 1 <= count <= 24:
+            raise ValueError("SOURCE_RECIPE_COLLECTION_CARDINALITY_INVALID")
+        item = {"type": "object", "properties": {
+            "recipe_id": {"type": "string", "minLength": 2, "maxLength": 64,
+                          "pattern": r"^[a-z][a-z0-9_]*$"},
+            "kind": {"type": "string", "enum": ["crafting_recipe", "smelting_recipe"]},
+            "ingredients": {"type": "array", "minItems": 1, "maxItems": 9,
+                            "items": {"type": "string", "enum": allowed}},
+            "result": {"type": "string", "enum": allowed},
+        }, "required": ["recipe_id", "kind", "ingredients", "result"], "additionalProperties": False}
+
+        def page_schema(size):
+            return {"type": "object", "properties": {
+                "recipes": {"type": "array", "minItems": size, "maxItems": size, "items": item},
+            }, "required": ["recipes"], "additionalProperties": False}
+
+        page_size = count
+        while effective_structured_output_token_ceiling(
+                page_schema(page_size), absolute_ceiling=None) > PLANNER_RECORD_PAGE_OUTPUT_TOKEN_CEILING:
+            page_size -= 1
+            if page_size == 0:
+                raise ValueError("SOURCE_RECIPE_RECORD_OUTPUT_EXCEEDS_MODEL_PAGE")
+        recipes = []
+        for offset in range(0, count, page_size):
+            size = min(count - offset, page_size)
+            page = author({"count": count, "offset": offset, "accepted_recipes": recipes},
+                page_schema(size),
+                "Fill this page of the selected collection using only the supplied item IDs. "
+                "Each new recipe has a stable ID and consumes the supplied ingredients to produce its output. "
+                "Keep accepted recipes unchanged. Match the original request and the assigned row count.")
+            added = page.get("recipes")
+            if not isinstance(added, list) or len(added) != size:
+                raise ValueError("SOURCE_RECIPE_COLLECTION_PAGE_COUNT_INVALID")
+            recipes.extend(added)
+        saved = {"recipes": recipes}
+    if not isinstance(saved, Mapping) or set(saved) != {"recipes"}:
         raise ValueError("SOURCE_RECIPE_COLLECTION_RESPONSE_INVALID")
-    role, recipes = saved["role"], saved["recipes"]
-    if (role not in {"not_recipes", "recipe_collection"}
-            or not isinstance(recipes, list) or len(recipes) > 24
-            or (role == "not_recipes" and recipes)
-            or (role == "recipe_collection" and not recipes)):
+    recipes = saved["recipes"]
+    if not isinstance(recipes, list) or not 1 <= len(recipes) <= 24:
         raise ValueError("SOURCE_RECIPE_COLLECTION_CARDINALITY_INVALID")
     allowed = {item["id"] for item in item_rows}
     used_names, used_signatures = set(), set()
@@ -157,10 +156,11 @@ def materialize_recipe_collection(
                  "source_id": entity_id, "target_id": output},
             ],
         })
+    members = sorted(node["entity_id"] for node in result)
+    for node in result:
+        node["source_recipe_collection_members"] = members
     if (progress or {}).get(identity) is None:
-        payload = {"role": role, "recipes": [
-            dict(recipe) for recipe in recipes
-        ]}
+        payload = {"recipes": [dict(recipe) for recipe in recipes]}
         if checkpoint is not None:
             checkpoint(identity, payload)
         elif isinstance(progress, dict):

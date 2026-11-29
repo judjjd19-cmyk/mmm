@@ -451,3 +451,41 @@ def test_canonical_registry_definition_reuses_compiled_projection_without_second
         alternate_units = source_platform_units(alternate, side="COMMON")
         assert checked_projection_value_port(alternate_units[0], plan=plan,
                                             source_name=args["source_name"]) is None
+
+
+def test_split_registry_value_uses_the_existing_callback_output():
+    from minecraft_mod_ai.source_platform_member_units import source_platform_units
+    from minecraft_mod_ai.source_platform_partitions import record_digest
+    from minecraft_mod_ai.source_runtime_reuse import select_source_runtime_bindings
+
+    args = fixture()
+    registry = {"identifier": "token_registry", "binding_requirement": "feature-owner",
+                "source_requirement_id": "feature-owner",
+                "purpose": "Define token membership for each timed phase."}
+    args["source_records"][0]["record"] = registry
+    router = Router()
+    plan = plan_runtime_value(router, **args)
+    purpose = "Authoritative token registry, redeemable token set, update the reward timer."
+    first = purpose.index(",") + 1
+    second = purpose.index(",", first) + 1
+    asset = {"kind": "registry", "production_owner": "token_manager",
+             "purpose": purpose, "source_requirement_id": "feature-owner"}
+    units = source_platform_units([{"record_ref": "resources_and_ui.assets[0]", "record": asset,
+        "source_partition": {"record_sha256": record_digest(asset), "side": "COMMON",
+                             "routes": ["COMMON", "COMMON", "COMMON"],
+                             "spans": [[0, first], [first, second], [second, len(purpose)]]}}],
+        side="COMMON")
+    projections = {"redeemable_tokens": {
+        "requirement_id": "feature-owner", "source_name": args["source_name"],
+        "output": "redeemable token set", "record_ref": "resources_and_ui.registries[0]",
+        "record_sha256": record_digest(registry)}}
+    calls = len(router.calls)
+    heads = select_source_runtime_bindings(
+        router, units, {"feature-observer": [{"plan": plan, "source_name": args["source_name"]}]},
+        {"feature-observer": {"parameters": ["example.World"], "return_type": "void"}},
+        projections=projections)
+    assert heads == {plan["name"]: units[0]["name"]}
+    assert units[0]["host_source_runtime_binding"]["next_method"] == units[1]["name"]
+    assert units[1]["host_source_runtime_binding"]["next_method"] is None
+    assert "host_source_runtime_binding" not in units[2]
+    assert len(router.calls) == calls

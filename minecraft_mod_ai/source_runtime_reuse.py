@@ -18,7 +18,7 @@ _PRODUCER = re.compile(r"produceRuntime[a-f0-9]{16,64}")
 _HANDLER = re.compile(r"handleBehavior[a-f0-9]{20}")
 
 
-def select_source_runtime_bindings(router, units, runtime_slots, events):
+def select_source_runtime_bindings(router, units, runtime_slots, events, *, projections=None):
     """Offer already verified live outputs, never a fabricated candidate.
 
     Scope to the exact declared value-only source port. No model choice
@@ -71,7 +71,8 @@ def select_source_runtime_bindings(router, units, runtime_slots, events):
             if not requirement or candidate["source_requirement_id"] != requirement:
                 continue
             port = checked_projection_value_port(
-                unit, plan=candidate["_checked_plan"], source_name=candidate["source_name"])
+                unit, plan=candidate["_checked_plan"], source_name=candidate["source_name"],
+                projections=projections)
             if port is not None:
                 available.append(dict(
                     {key: value for key, value in candidate.items() if key != "_checked_plan"},
@@ -315,7 +316,7 @@ def planned_runtime_binding_manifest(units):
     }
 
 
-def verify_runtime_binding_manifest(units, reused, manifest, plans):
+def verify_runtime_binding_manifest(units, reused, manifest, plans, *, projections=None):
     """Check exact source-atom ownership against accepted producer receipts.
 
     Compiler repair must not swap the selected output or replace a planned
@@ -337,7 +338,8 @@ def verify_runtime_binding_manifest(units, reused, manifest, plans):
         plan = plans.get(owner, {}).get(source_name)
         fact = plan.get("clock_registry_projection") if isinstance(plan, Mapping) else None
         from .producer_port_graph import checked_projection_value_port
-        port = checked_projection_value_port(unit, plan=plan, source_name=source_name)
+        port = checked_projection_value_port(
+            unit, plan=plan, source_name=source_name, projections=projections)
         if (port is None or entry.get("source_port_sha256") != port
                 or not isinstance(fact, Mapping)
                 or entry.get("source_requirement_id") != unit["source_platform_record"].get("source_requirement_id")

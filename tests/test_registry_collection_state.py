@@ -276,3 +276,27 @@ def test_reconciled_registry_state_reaches_production_abi_gate():
     assert "redeemable_tokens" not in str(schema)
     assert "phase" in str(schema)
     assert collection_writes(plan.request_scope, plan.structured_sections)["redeemable_tokens"]
+
+
+def test_an_already_declared_world_list_gets_the_checked_registry_producer():
+    plan = projection_plan()
+    scope = deepcopy(plan.request_scope)
+    sections = deepcopy(plan.structured_sections)
+    variables = sections["state_model"]["specification"]["variables"]
+    variables[:] = [variables[0], {
+        "name": "redeemable_tokens", "owner": "world", "type": "list",
+        "unit": "registry identifiers", "default": "empty_list", "domain": "projected registry membership",
+    }]
+    first, second = scope["behavior_requirements"]
+    first["state_writes"] = ["redeemable_tokens"]
+    second["state_writes"] = ["phase"]
+    for name in ("redeemable token set", "redeemable_tokens"):
+        del scope["behavior_state_bindings"][name]
+    original = replace(plan, request_scope=scope, structured_sections=sections, content_design={})
+    updated = reconcile_behavior_state(None, original)
+    assert updated.structured_sections["state_model"]["specification"]["variables"] == variables
+    writer = collection_writes(updated.request_scope, updated.structured_sections)["redeemable_tokens"]
+    assert writer["source_name"] == "available token list"
+    assert writer["behavior_id"] == "write-tokens"
+    assert writer["record_ref"] == "resources_and_ui.registries[0]"
+    assert "redeemable_tokens" not in original.request_scope["behavior_state_bindings"]
