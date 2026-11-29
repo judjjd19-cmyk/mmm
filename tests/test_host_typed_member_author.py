@@ -141,12 +141,12 @@ def test_source_owner_starts_with_an_effect_instead_of_detached_local_declaratio
             if data_name == "construction_operation_next":
                 slot = prompt["slot_context"]["node_id"]
                 self.selected += 1
-                if self.selected == 1:
+                if self.selected <= 2:
                     assert not Draft202012Validator(parameters).is_valid({
                         "action": "declare", "node_id": slot, "purpose": "Declare an available set",
                     })
                     return {"action": "call", "node_id": slot, "purpose": "Register the delivery"}
-                assert self.selected == 2
+                assert self.selected == 3
                 return {"action": "complete", "purpose": "Delivery registration is connected"}
             assert data_name == "construction_operation_bind"
             register = next(branch["properties"]["symbol_ref"]["const"]
@@ -162,8 +162,47 @@ def test_source_owner_starts_with_an_effect_instead_of_detached_local_declaratio
     )
     result = compiler.author(router, [], data_name="delivery", owner="Publisher", frame=frame,
                              purpose="Register the delivery", require_effect=True)
-    assert "example.Delivery.register();" in result
-    assert router.selected == 2
+    assert result.count("example.Delivery.register();") == 1
+    assert router.selected == 3
+
+
+def test_source_owner_can_use_the_same_api_for_distinct_inputs():
+    from minecraft_mod_ai.host_prerequisite_api import java_api_declarations
+
+    delivery = java_api_declarations(
+        "package example; public class Delivery { public static void register(String name) {} }",
+        path="src/main/java/example/Delivery.java",
+    )
+
+    class Router:
+        effect = 0
+
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            prompt = json.loads(messages[-1]["content"])
+            if data_name == "construction_operation_next":
+                self.effect += 1
+                if self.effect == 3:
+                    return {"action": "complete", "purpose": "Both inputs are registered"}
+                return {"action": "call", "node_id": prompt["slot_context"]["node_id"],
+                        "purpose": "Register the delivery"}
+            if data_name == "construction_operation_bind":
+                symbol = next(branch["properties"]["symbol_ref"]["const"]
+                              for branch in parameters["oneOf"] if "symbol_ref" in branch["properties"]
+                              and "const" in branch["properties"]["symbol_ref"])
+                return {"action": "api", "symbol_ref": symbol,
+                        "intended_contribution": "Register this input", "input_purposes": ["The input name"]}
+            assert data_name == "construction_operation_api_operand"
+            return {"value_ref": "parameter:first" if self.effect == 1 else "parameter:second"}
+
+    compiler = HostTypedMemberCompiler({name: cls(name) for name in ("java.lang.Object", "java.lang.String")},
+        outer_owner="example.Host", target_path="src/main/java/example/Host.java", prerequisites=[delivery])
+    frame = {"kind": "method", "prefix": "private static void produce(String first, String second) {\n",
+             "suffix": "\n}", "host_single_source_record": "source[0]",
+             "host_source_producer_owner": "Publisher", "host_verified_prerequisite_api": [delivery]}
+    result = compiler.author(Router(), [], data_name="delivery", owner="Publisher", frame=frame,
+                             purpose="Register both names", require_effect=True)
+    assert "example.Delivery.register(first);" in result
+    assert "example.Delivery.register(second);" in result
 
 
 def test_source_owner_stall_does_not_repeat_an_identical_symbol_frontier(monkeypatch):
