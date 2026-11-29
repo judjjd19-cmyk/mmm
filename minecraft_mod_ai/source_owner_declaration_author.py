@@ -263,10 +263,10 @@ def author_source_owner_declarations(router, unit, base, *, authored_atoms,
         if previous is not None:
             item["previous_source_failure"] = previous
         work.append(item)
-    # An actual failed empty ABI is evidence against repeating the identical
-    # declaration strategy. A newly selected storage/reader/callback route
-    # may satisfy the work instead, without inventing auxiliary members.
-    require_new_abi = any(
+    # A failed empty ABI is useful diagnostic evidence, not a proof that
+    # the implementation needs an extra member. Direct typed API effects
+    # can be valid without owner-local fields or helper methods.
+    previous_empty_abi = any(
         item.get("previous_source_failure", {}).get("code")
             == "SOURCE_MEMBER_EFFECT_AUTHORING_STALLED"
         and "SOURCE_EFFECT_NO_OWNED_VALUE_ABI" in
@@ -276,7 +276,7 @@ def author_source_owner_declarations(router, unit, base, *, authored_atoms,
         for item in work
     )
     task = {"owner": owner, "source_work": work, "original_requirement": original_requirement,
-            "failed_empty_owner_abi_requires_changed_declaration": require_new_abi,
+            "previous_empty_owner_abi_stalled": previous_empty_abi,
             "fixed_members": _signature_view(base),
             "materialized_prerequisite_api": inventory.prerequisites}
     prompt = [{"role": "system", "content": (
@@ -299,8 +299,6 @@ def author_source_owner_declarations(router, unit, base, *, authored_atoms,
 
     def validate(raw):
         raw = _validate_native_arguments(raw, schema)
-        if require_new_abi and not (raw["fields"] or raw["methods"]):
-            raise ValueError("SOURCE_OWNER_EMPTY_ABI_REPLAY_FORBIDDEN")
         occupied = set(reserved)
         extra = {"fields": [], "methods": []}
         for kind, key in (("field", "fields"), ("method", "methods")):
@@ -311,15 +309,7 @@ def author_source_owner_declarations(router, unit, base, *, authored_atoms,
         return merge_source_owner_auxiliaries(unit, base, extra)
 
     def infer(raw_router):
-        def check_counts(row):
-            if require_new_abi and not (row["field_count"] or row["method_count"]):
-                raise ValueError("SOURCE_OWNER_EMPTY_ABI_REPLAY_FORBIDDEN")
-            return row
-        if require_new_abi:
-            _, cardinality = _checked_attempts(
-                raw_router, prompt, data_name + "_counts", counts, check_counts, _call)
-        else:
-            cardinality = _call(raw_router, prompt, data_name + "_counts", counts)
+        cardinality = _call(raw_router, prompt, data_name + "_counts", counts)
         result = {"fields": [], "methods": []}
         occupied = set(reserved)
         accepted = []

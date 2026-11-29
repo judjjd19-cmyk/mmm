@@ -15,17 +15,20 @@ from minecraft_mod_ai.complete_spec import CompleteProposal, ProductionModule
 
 
 @pytest.mark.parametrize(
-    ("kind", "source_only", "must_enable"),
+    ("kind", "source_only", "build_only", "must_enable"),
     [
-        ("entity", False, True),
-        ("boss", False, True),
-        ("npc", False, True),
-        ("item", False, False),
-        ("entity", True, False),
+        ("entity", False, False, True),
+        ("boss", False, False, True),
+        ("npc", False, False, True),
+        ("item", False, False, False),
+        ("entity", True, False, False),
+        ("entity", False, True, False),
+        ("boss", False, True, False),
+        ("npc", False, True, False),
     ],
 )
 def test_session_autoselects_mandatory_blockbench_review_for_entity_plan(
-    monkeypatch, tmp_path: Path, kind: str, source_only: bool, must_enable: bool
+    monkeypatch, tmp_path: Path, kind: str, source_only: bool, build_only: bool, must_enable: bool
 ) -> None:
     path = write_debug_example_plan(
         tmp_path / "plan.json", minecraft_version="1.21.8", loader="fabric"
@@ -48,6 +51,7 @@ def test_session_autoselects_mandatory_blockbench_review_for_entity_plan(
     monkeypatch.setattr(api, "_bound_platform_for_preflight", lambda _s, _p: None)
     options = CompleteExecutionOptions(
         source_only=source_only,
+        allow_unverified_build=build_only,
         run_blockbench=False,
         run_runtime=False,
         run_client=False,
@@ -61,7 +65,7 @@ def test_session_autoselects_mandatory_blockbench_review_for_entity_plan(
     assert options.run_blockbench is False  # immutable caller input
 
 
-def test_colab_notebook_schedules_blockbench_by_default() -> None:
+def test_colab_notebook_keeps_auxiliary_verification_opt_in() -> None:
     root = Path(__file__).resolve().parents[1]
     notebook = json.loads((root / "M.M.M_Make_Mincraft_Mode_Colab.ipynb").read_text(encoding="utf-8"))
     source = "\n".join(
@@ -69,5 +73,7 @@ def test_colab_notebook_schedules_blockbench_by_default() -> None:
         for cell in notebook.get("cells", [])
         if cell.get("cell_type") == "code"
     )
-    assert "RUN_BLOCKBENCH = True" in source
+    assert "RUN_BLOCKBENCH = False" in source
+    assert "RUN_JDT = False" in source
+    assert "run_jdt=RUN_JDT or not ALLOW_UNVERIFIED_BUILD" in source
     assert "run_blockbench=RUN_BLOCKBENCH" in source

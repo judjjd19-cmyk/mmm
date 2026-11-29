@@ -852,7 +852,8 @@ class CompleteModAISession:
             for module in proposal.modules
             if module.kind in {"entity", "boss", "npc"}
         )
-        if required_entity_ids and not selected.source_only and not selected.run_blockbench:
+        if (required_entity_ids and not selected.source_only
+                and not selected.run_blockbench and not selected.allow_unverified_build):
             selected = replace(selected, run_blockbench=True)
             print(
                 "BLOCKBENCH_REQUIRED_AUTO_ENABLED: modules="
