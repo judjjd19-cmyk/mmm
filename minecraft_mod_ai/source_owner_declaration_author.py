@@ -263,20 +263,7 @@ def author_source_owner_declarations(router, unit, base, *, authored_atoms,
         if previous is not None:
             item["previous_source_failure"] = previous
         work.append(item)
-    # A failed empty ABI is useful diagnostic evidence, not a proof that
-    # the implementation needs an extra member. Direct typed API effects
-    # can be valid without owner-local fields or helper methods.
-    previous_empty_abi = any(
-        item.get("previous_source_failure", {}).get("code")
-            == "SOURCE_MEMBER_EFFECT_AUTHORING_STALLED"
-        and "SOURCE_EFFECT_NO_OWNED_VALUE_ABI" in
-            item["previous_source_failure"].get("diagnostic", "")
-        and not item["required_source_inputs"]
-        and not item.get("host_runtime_contract")
-        for item in work
-    )
     task = {"owner": owner, "source_work": work, "original_requirement": original_requirement,
-            "previous_empty_owner_abi_stalled": previous_empty_abi,
             "fixed_members": _signature_view(base),
             "materialized_prerequisite_api": inventory.prerequisites}
     prompt = [{"role": "system", "content": (

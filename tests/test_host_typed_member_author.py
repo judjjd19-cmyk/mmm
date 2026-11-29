@@ -119,7 +119,7 @@ def test_block_does_not_offer_an_unresolved_statement_twice():
     assert result.count("Host.publish();") == 1
 
 
-def test_source_owner_starts_with_an_effect_instead_of_detached_local_declarations():
+def test_source_owner_allows_local_setup_but_requires_effect_for_completion():
     from minecraft_mod_ai.host_prerequisite_api import java_api_declarations
 
     delivery = java_api_declarations(
@@ -142,9 +142,13 @@ def test_source_owner_starts_with_an_effect_instead_of_detached_local_declaratio
                 slot = prompt["slot_context"]["node_id"]
                 self.selected += 1
                 if self.selected <= 2:
-                    assert not Draft202012Validator(parameters).is_valid({
+                    assert Draft202012Validator(parameters).is_valid({
                         "action": "declare", "node_id": slot, "purpose": "Declare an available set",
                     })
+                    if self.selected == 1:
+                        assert not Draft202012Validator(parameters).is_valid({
+                            "action": "complete", "purpose": "No effect yet",
+                        })
                     return {"action": "call", "node_id": slot, "purpose": "Register the delivery"}
                 assert self.selected == 3
                 return {"action": "complete", "purpose": "Delivery registration is connected"}

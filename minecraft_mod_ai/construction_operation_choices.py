@@ -132,11 +132,8 @@ def operation_next_schema(state, *, nodes, declaration, can_complete, context_br
             other_roots = {row['node_id'] for row in nodes} - referenced - {slot}
             root_actions.intersection_update(() if other_roots else ('return',))
         elif operation_scope == 'source_effect':
-            # A source producer has an externally observable responsibility.
-            # Locals belong to an ordered statement group or a shared operand,
-            # where their consumers can use them. A fresh root cannot be a
-            # detached declaration/allocation that only advances the revision.
-            root_actions.difference_update(('declare', 'new'))
+            # Local setup is valid before the observable effect. Completion
+            # still requires the actual source obligation, not a local value.
             if not nodes:
                 root_actions.difference_update(('return', 'throw'))
         if root_actions:

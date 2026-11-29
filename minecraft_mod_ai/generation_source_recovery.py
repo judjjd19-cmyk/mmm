@@ -13,19 +13,22 @@ from pathlib import Path, PurePosixPath
 
 _META = "source_dependency_recovery_v1"
 
-# Each stage has a distinct repair responsibility. A compiler/member failure
-# is not another attempt at the same data-population selection.
+# Historical stage identities are retained only to read existing ledgers.
+# Exhausted member authoring is terminal: replaying an unchanged approved
+# job is not a repair. Only explicit unresolved binding stages can requeue.
 _SOURCE_REPAIR_STAGES = {
     "SOURCE_PRODUCER_ABI_UNRESOLVED": "abi",
     "SOURCE_STORAGE_POPULATION_UNRESOLVED": "population",
     "SOURCE_STORAGE_CONSUMER_UNCONNECTED": "consumer",
     "SOURCE_MEMBER_RECOVERY_NO_PROGRESS": "member",
     "SOURCE_MEMBER_PRODUCER_UNRESOLVED": "member",
-    # Re-enter source-role and owner-declaration planning once, rather than
-    # replaying the exhausted typed body with the same ABI.
     "SOURCE_MEMBER_EFFECT_AUTHORING_STALLED": "effect_abi",
 }
 _SOURCE_ATOM_FAILURES = frozenset(_SOURCE_REPAIR_STAGES)
+_RECOVERABLE_SOURCE_ATOM_FAILURES = frozenset(
+    code for code, stage in _SOURCE_REPAIR_STAGES.items()
+    if stage in {"abi", "population", "consumer"}
+)
 
 
 def source_recovery_for_atom(recovery, atomic_ref):
@@ -256,7 +259,7 @@ def select_recovery_requests(plan, approved_jobs, failures, project_root):
                     or any(parent.is_symlink() for parent in candidate.parents
                            if parent != root and parent.is_relative_to(root))):
                 continue
-        elif code in _SOURCE_ATOM_FAILURES:
+        elif code in _RECOVERABLE_SOURCE_ATOM_FAILURES:
             # This is an actual failed producer, not permission to invent an
             # unknown dependency. Give its own approved source job a fresh
             # bounded source-production attempt.
@@ -293,7 +296,7 @@ def select_recovery_requests(plan, approved_jobs, failures, project_root):
         if seed not in allowed:
             continue
         key = hashlib.sha256(json.dumps(
-            [plan.graph_hash, job_id, code, path, failure.get("atomic_ref")],
+            [plan.graph_hash, job_id, code, path, failure.get("atomic_ref"), consumer_ref],
             separators=(",", ":"), sort_keys=True).encode()).hexdigest()
         selected[key] = {
             "fingerprint": key, "graph_hash": plan.graph_hash,
@@ -364,11 +367,14 @@ def invalidate_source_recovery(ledger, plan, requests, *, max_attempts=None):
         # artifact restoration remains bounded once per producer job.
         def scope(row):
             stage = _SOURCE_REPAIR_STAGES.get(row.get("code"))
-            return (row["job_id"], row.get("atomic_ref") if stage else None, stage)
+            return (row["job_id"], row.get("atomic_ref") if stage else None, stage,
+                    row.get("consumer_atomic_ref") if stage == "consumer" else None)
         scopes_seen = {scope(row) for row in attempts}
         jobs_in_batch = set()
         novel = []
         for row in requests:
+            if row.get("code") in _SOURCE_ATOM_FAILURES - _RECOVERABLE_SOURCE_ATOM_FAILURES:
+                continue
             if max_attempts is not None and len(attempts) + len(novel) >= max_attempts:
                 break
             if (row["fingerprint"] in seen or scope(row) in scopes_seen
