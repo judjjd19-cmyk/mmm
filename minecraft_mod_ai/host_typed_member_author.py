@@ -48,6 +48,35 @@ def _payloads(messages):
             yield row
 
 
+def source_member_input_contract(frame):
+    """Describe host-provided values by original source, not just Java type."""
+    from .source_consumer_inputs import source_input_bindings
+    from .source_sync_callback import sync_value_prelude
+
+    result = []
+    if not frame.get("host_source_sync_callback"):
+        readers = frame.get("host_required_source_readers") or ()
+        by_ref = {row["atomic_ref"]: row for row in readers}
+        for row in source_input_bindings(readers):
+            origin = by_ref[row["atomic_ref"]]
+            result.append({
+                "name": row["name"], "java_type": row["java_type"],
+                "producer_atomic_ref": row["atomic_ref"],
+                "source_definition": origin.get("source_definition"),
+                "required_use": "Consume this already supplied value in the owned operation.",
+            })
+    values = frame.get("host_sync_value_sources") or {}
+    if values:
+        rows, _ = sync_value_prelude(values)
+        for row in rows:
+            result.append({
+                "name": row["local"], "java_type": row["java_type"],
+                "source_name": row["name"],
+                "required_use": "Use the supplied value for this exact named synchronization field.",
+            })
+    return result
+
+
 def _contract_from_declaration(value, owner, kind, *, frame=None):
     from .java_region_parser import _parse, _class_body, _node_contracts, _text
     simple = owner.rsplit(".", 1)[-1]
@@ -490,6 +519,9 @@ class HostTypedMemberCompiler:
             semantic["source_atomic_contract"] = frame["host_source_atomic_contract"]
         if frame.get("host_runtime_value_inputs"):
             semantic["runtime_value_inputs"] = frame["host_runtime_value_inputs"]
+        inputs = source_member_input_contract(frame)
+        if inputs:
+            semantic["host_bound_source_inputs"] = inputs
         for field in ("host_presentation_recipient", "host_presentation_recipient_units"):
             if frame.get(field):
                 semantic[field] = frame[field]

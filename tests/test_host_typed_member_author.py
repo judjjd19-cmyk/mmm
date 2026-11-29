@@ -141,7 +141,7 @@ def test_source_owner_allows_local_setup_but_requires_effect_for_completion():
             if data_name == "construction_operation_next":
                 slot = prompt["slot_context"]["node_id"]
                 self.selected += 1
-                if self.selected <= 2:
+                if self.selected == 1:
                     assert Draft202012Validator(parameters).is_valid({
                         "action": "declare", "node_id": slot, "purpose": "Declare an available set",
                     })
@@ -150,7 +150,7 @@ def test_source_owner_allows_local_setup_but_requires_effect_for_completion():
                             "action": "complete", "purpose": "No effect yet",
                         })
                     return {"action": "call", "node_id": slot, "purpose": "Register the delivery"}
-                assert self.selected == 3
+                assert self.selected == 2
                 return {"action": "complete", "purpose": "Delivery registration is connected"}
             assert data_name == "construction_operation_bind"
             register = next(branch["properties"]["symbol_ref"]["const"]
@@ -167,7 +167,7 @@ def test_source_owner_allows_local_setup_but_requires_effect_for_completion():
     result = compiler.author(router, [], data_name="delivery", owner="Publisher", frame=frame,
                              purpose="Register the delivery", require_effect=True)
     assert result.count("example.Delivery.register();") == 1
-    assert router.selected == 3
+    assert router.selected == 2
 
 
 def test_source_owner_can_use_the_same_api_for_distinct_inputs():
@@ -621,3 +621,58 @@ def test_behavior_state_provenance_checks_method_references(receiver):
     validate_host_state_access(write, contracts)
     with pytest.raises(ValueError, match="JAVA_BEHAVIOR_STATE_PROVENANCE_MISMATCH"):
         validate_behavior_state_provenance(write, contracts, behavior)
+
+
+def test_source_member_input_contract_preserves_original_reader_meaning():
+    from minecraft_mod_ai.host_typed_member_author import source_member_input_contract
+    suffix = "a" * 20
+    reader = {"owner": "Producer", "name": "readSourcePart" + suffix,
+              "field": "__mmmSourceSlot" + suffix, "java_type": "java.util.List",
+              "atomic_ref": "source[0]#part0", "source_definition": "The selected registered members",
+              "signature": "public static java.util.List readSourcePart" + suffix + "()"}
+    frame = {"host_required_source_readers": [reader]}
+    rows = source_member_input_contract(frame)
+    assert rows[0]["name"] == "__mmmSourceInput0"
+    assert rows[0]["java_type"] == "java.util.List"
+    assert rows[0]["producer_atomic_ref"] == reader["atomic_ref"]
+    assert rows[0]["source_definition"] == reader["source_definition"]
+    sync = source_member_input_contract({"host_source_sync_callback": True,
+        "host_required_source_readers": [reader],
+        "host_sync_value_sources": {"count": {"java_type": "int", "expression": "read()"}}})
+    assert len(sync) == 1 and sync[0]["name"] == "__mmmSyncValue0"
+    assert sync[0]["source_name"] == "count"
+
+
+def test_source_owner_can_repeat_zero_argument_effect_when_required():
+    from minecraft_mod_ai.host_prerequisite_api import java_api_declarations
+    delivery = java_api_declarations(
+        "package example; public class Delivery { public static void advance() {} }",
+        path="src/main/java/example/Delivery.java")
+    class Router:
+        effects = 0
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            prompt = json.loads(messages[-1]["content"])
+            if data_name == "construction_operation_next":
+                self.effects += 1
+                if self.effects == 3:
+                    return {"action": "complete", "purpose": "Advance twice"}
+                return {"action": "call", "node_id": prompt["slot_context"]["node_id"],
+                        "purpose": "Advance step " + str(self.effects)}
+            assert data_name == "construction_operation_bind"
+            symbol = next(branch["properties"]["symbol_ref"]["const"]
+                          for branch in parameters["oneOf"]
+                          if "#advance(" in branch["properties"].get("symbol_ref", {}).get("const", ""))
+            return {"action": "api", "symbol_ref": symbol, "input_purposes": [],
+                    "intended_contribution": "Advance step " + str(self.effects)}
+    compiler = HostTypedMemberCompiler({"java.lang.Object": cls("java.lang.Object")},
+        outer_owner="example.Host", target_path="src/main/java/example/Host.java",
+        prerequisites=[delivery])
+    frame = {"kind": "method", "prefix": "private static void produce() {\\n", "suffix": "\\n}",
+             "host_single_source_record": "source[0]", "host_source_producer_owner": "Publisher",
+             "host_verified_prerequisite_api": [delivery]}
+    # The immutable frame uses actual line breaks.
+    frame["prefix"] = frame["prefix"].replace("\\n", "\n")
+    frame["suffix"] = frame["suffix"].replace("\\n", "\n")
+    result = compiler.author(Router(), [], data_name="repeat", owner="Publisher",
+                             frame=frame, purpose="Advance twice", require_effect=True)
+    assert result.count("example.Delivery.advance();") == 2
