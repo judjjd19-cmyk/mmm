@@ -100,8 +100,12 @@ def test_saved_registry_collection_reuses_one_world_slot_and_ui_field():
     assert viewer["state_reads"] == ["phase", "redeemable_tokens"]
     routes = cross_side_ui_routes(resolved.structured_sections,
         resolved.content_design[PARTITION_KEY], {}, {}).values()
-    assert len(routes) == 2
-    assert all(route["fields"] == {"redeemable_tokens": {"type": "list", "scope": "world"}} for route in routes)
+    route, = routes
+    assert route["record_ref"] == "resources_and_ui.assets[0]"
+    assert route["fields"] == {"redeemable_tokens": {"type": "list", "scope": "world"}}
+    other = resolved.content_design[PARTITION_KEY]["resources_and_ui.assets[1]"]["read_bindings"]["atoms"]["0"]
+    assert other["mode"] == "operation"
+    assert other["fields"] == []
     assert plan.to_dict() == before
     assert reconcile_behavior_state(object(), resolved).to_dict() == resolved.to_dict()
 

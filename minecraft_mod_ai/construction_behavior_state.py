@@ -372,8 +372,7 @@ def reconcile_behavior_state(router, plan):
             from .source_platform_partitions import PARTITION_KEY
             if PARTITION_KEY in content:
                 content = {**content, PARTITION_KEY: rebind_projected_state_fields(
-                    content[PARTITION_KEY], plan.structured_sections, sections, projected,
-                    collection_writes(scope, sections))}
+                    content[PARTITION_KEY], plan.structured_sections, sections, projected)}
         plan = replace(plan, request_scope=scope, structured_sections=sections,
                        content_design=content, typed_plan_ir=_rebind_state_stores(plan, sections))
     section = sections.get("state_model") or {"specification": {"variables": []}}

@@ -441,9 +441,7 @@ def verify_source_platform_source(source, spec, *, runtime_bindings=None, runtim
         raise ValueError("SOURCE_RUNTIME_REUSE_UNKNOWN_SOURCE_ATOM")
     if runtime_bindings is not None:
         from .source_runtime_reuse import verify_runtime_binding_manifest
-        verify_runtime_binding_manifest(
-            required, reused, runtime_bindings, runtime_plans,
-            projections=json.loads(bindings.get("registry_collection_writes_json") or "{}"))
+        verify_runtime_binding_manifest(required, reused, runtime_bindings, runtime_plans)
     from .source_platform_data_compiler import verify_materialized_source_data
     verified_data_members = verify_materialized_source_data(raw, body, required)
     proof = []

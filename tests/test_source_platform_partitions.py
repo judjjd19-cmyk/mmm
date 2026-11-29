@@ -140,16 +140,18 @@ def test_sync_candidate_restores_exact_callback_plan_or_reauthorizes():
 
 
 def test_saved_common_work_can_split_without_reasking_the_ui_read(monkeypatch):
-    from minecraft_mod_ai.source_cross_side_reads import _digest
+    from minecraft_mod_ai.source_cross_side_reads import _catalogue, _digest
 
-    plan, record, ref = fixture()
+    plan, _, ref = fixture()
+    record = plan.structured_sections["resources_and_ui"]["specification"]["assets"][0]
     record["purpose"] = "Authoritative device registry, update the live value; UI reads the value."
     split = record["purpose"].index(",") + 1
     common_end = record["purpose"].index(";") + 1
     snapshot = {"mode": "operation", "fields": [],
                 "source_sha256": _digest(record["purpose"][common_end:])}
+    catalogue_hash = _digest(_catalogue(plan.structured_sections))
     prior = {ref: {"record_sha256": record_digest(record), "routes": ["COMMON", "COMMON_CLIENT"],
-                  "read_bindings": {"catalogue_sha256": "a" * 64, "atoms": {"1": snapshot}}}}
+                  "read_bindings": {"catalogue_sha256": catalogue_hash, "atoms": {"1": snapshot}}}}
     calls = []
 
     def choose(router, role, messages, **kwargs):
