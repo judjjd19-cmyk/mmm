@@ -723,3 +723,19 @@ if __name__ == "__main__":
         )
         # Item-only feature plans retain the previous build-only contract.
         assert _has_accepted_runtime_feature((item,), ("generated-item",))
+        from minecraft_mod_ai.progressive_builds import _has_compilable_generation_prefix
+        assert _has_compilable_generation_prefix(graph, ("generated-item",))
+        assert not _has_compilable_generation_prefix(graph, ("generated-host",))
+        assert not _has_compilable_generation_prefix(graph, ("generated-seasonal-feature",))
+        # Preparation is not a generation-node ID. Its completed ledger gate
+        # was checked before scheduling the actual content producer.
+        prepared = node("prepared-item", "content", "item",
+                        dependencies=("prepare-project",))
+        assert _has_compilable_generation_prefix(
+            (prepared, host, gameplay), ("prepared-item",),
+        )
+        research = node("research", "content", "integration",
+                        integration_type=progressive_builds.RESEARCH_SHARD_INTEGRATION_TYPE)
+        assert not _has_compilable_generation_prefix(
+            (research, host, gameplay), ("research",),
+        )

@@ -555,3 +555,34 @@ def test_typed_scope_matches_behavior_state_provenance(behavior, expected, expan
         else:
             with pytest.raises(ValueError, match="JAVA_BEHAVIOR_STATE_PROVENANCE_MISMATCH"):
                 validate_behavior_state_provenance(source, contracts, behavior)
+
+
+def test_unresolved_api_dependency_cycle_rewinds_actual_ancestor():
+    from minecraft_mod_ai.construction_feedback import unresolved_api_cycle_parent
+
+    def call(key, symbol, *refs):
+        return {"node_id": key, "op": "call", "typed_result": "T",
+                "attributes": {"symbol_ref": symbol}, "input_refs": list(refs)}
+
+    def validation(validated, deferred):
+        return SimpleNamespace(validated_node_ids=validated, deferred_node_ids=deferred)
+
+    nodes = [call("root", "A#lookup", "middle"),
+             call("middle", "B#factory", "missing"),
+             call("independent", "A#lookup", "other")]
+    candidate = call("missing", "A#lookup", "new-input")
+    previous = validation(("independent",), ("root", "middle"))
+    assert unresolved_api_cycle_parent(
+        nodes, candidate, previous_validation=previous,
+        candidate_validation=validation(("independent",), ("root", "middle", "missing")),
+    ) == "root"
+    # Closed calls and real validation progress are not a dependency stall.
+    assert unresolved_api_cycle_parent(
+        nodes, candidate, previous_validation=previous,
+        candidate_validation=validation(("independent", "missing"), ("root", "middle")),
+    ) is None
+    sibling = call("unrelated", "A#lookup", "another")
+    assert unresolved_api_cycle_parent(
+        nodes, sibling, previous_validation=previous,
+        candidate_validation=validation(("independent",), ("root", "middle", "unrelated")),
+    ) is None

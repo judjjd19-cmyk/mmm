@@ -2001,7 +2001,7 @@ class CompleteProductionOrchestrator:
             )
         from .progressive_builds import (
             ProgressiveBuildManager,
-            _has_accepted_runtime_feature,
+            _has_compilable_generation_prefix,
             progressive_builds_enabled,
             progressive_persistent_directory,
             select_first_native_feature,
@@ -2498,9 +2498,10 @@ class CompleteProductionOrchestrator:
             return tuple(sorted(generation_completed_ids))
 
         def has_completed_module(node_ids: tuple[str, ...]) -> bool:
-            # Research-only ledger modules explicitly generate no Java or
-            # gameplay and must never be counted as the first playable feature.
-            return _has_accepted_runtime_feature(generation_nodes, node_ids)
+            # This gate permits only a real build attempt, not gameplay
+            # completion. Preserve successfully generated content even if a
+            # later integration cannot yet implement the approved behavior.
+            return _has_compilable_generation_prefix(generation_nodes, node_ids)
 
         # A single failed coder decode must not discard accepted independent
         # work or require a manual Colab restart. Failed tasks can be re-queued

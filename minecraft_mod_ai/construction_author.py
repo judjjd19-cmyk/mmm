@@ -125,7 +125,10 @@ def author_task_operations(router, task, context):
         if callable(context.get("completion_validator")):
             context["completion_validator"](tuple(nodes))
         return tuple(nodes)
-    from .construction_feedback import graph_digest, replace_node, rejection, admission, value_revision_target
+    from .construction_feedback import (
+        graph_digest, replace_node, rejection, admission, value_revision_target,
+        unresolved_api_cycle_parent,
+    )
     validator = JavaOperations(task, (), symbols, partial=True)
     validation = validator.validate(nodes)
     declaration_ids = context.get('construction_declaration_ids')
@@ -595,6 +598,27 @@ def author_task_operations(router, task, context):
         except ValueError as error:
             reject_candidate(error, candidate=row)
             continue
+        # A forward-reference graph can grow forever without proving any
+        # input. Rewind the actual repeated parent strategy before admitting
+        # another copy; do not let new operand IDs reset semantic progress.
+        if not repair_id:
+            cyclic_parent = unresolved_api_cycle_parent(
+                nodes, row, previous_validation=validation,
+                candidate_validation=candidate_validation)
+            if cyclic_parent is not None:
+                symbol = by_id[cyclic_parent]['attributes']['symbol_ref']
+                reason = 'Unresolved API dependency repeats its own ancestor without a validated input; use a grounded value or different parent strategy.'
+                state.reject_api(cyclic_parent, symbol, reason)
+                reconsider_node({'action': 'revise_node', 'node_ref': cyclic_parent,
+                                 'reason': reason})
+                print('CONSTRUCTION_UNRESOLVED_API_CYCLE: ' + json.dumps({
+                    'rejected_symbol_ref': symbol, 'parent_node_id': cyclic_parent,
+                    'proposed_node_id': row['node_id'],
+                    'validated_node_count': len(validation.validated_node_ids),
+                    'deferred_node_count': len(validation.deferred_node_ids),
+                    'behavior_verified': False,
+                }, ensure_ascii=False), flush=True)
+                continue
         responsibility = state.node_purposes.get(row['node_id'], choice['purpose'])
         purposes = {row['node_id']: responsibility}
         api_use = None
