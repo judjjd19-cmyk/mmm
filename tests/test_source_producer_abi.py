@@ -1501,3 +1501,36 @@ def test_source_abi_lowering_rejects_drift_before_model_calls(monkeypatch):
     monkeypatch.setattr(abi, "plan_source_producer", wrong_output)
     with pytest.raises(ValueError, match="SOURCE_PRODUCER_OUTPUT_ABI_DRIFT"):
         abi.plan_source_producers(None, owners, [], ordered_atoms=[producer, consumer], dependency_graph=graph)
+
+
+def test_only_selected_storage_operands_are_live_dependencies(monkeypatch):
+    from minecraft_mod_ai import runtime_registry_projection as projection
+    from minecraft_mod_ai.source_storage_evidence import verify_storage_prerequisite_inputs
+    from minecraft_mod_ai.source_producer_abi import registered_population_candidates, compile_registered_population
+    rows = [{"type": "example.Token", "ref": "example." + label + "#ITEM",
+             "owner": "example." + label, "name": "ITEM", "source_hash": "a" * 64}
+            for label in ("A", "B")]
+    plan = compile_storage(ATOM, "list", ["example.Token"], [0])
+    candidates = registered_population_candidates(plan, rows)
+    plan.update(registered_inputs=candidates, registered_population=[[0]],
+                registered_writes=compile_registered_population(plan, candidates, [[0]]))
+    plans = {plan["atomic_ref"]: {"owner": "Producer", "plan": plan}}
+    monkeypatch.setattr(projection, "_fields", lambda _: [rows[0]])
+    verify_storage_prerequisite_inputs(plans, [])
+    monkeypatch.setattr(projection, "_fields", lambda _: [rows[1]])
+    with pytest.raises(ValueError, match="SOURCE_STORAGE_PREREQUISITE_DRIFT"):
+        verify_storage_prerequisite_inputs(plans, [])
+
+
+def test_storage_manifest_checks_declared_reader_and_duplicate_owner():
+    from minecraft_mod_ai.source_consumer_inputs import storage_manifest
+    from minecraft_mod_ai.source_producer_abi import storage_reader
+    plan = compile_storage(ATOM, "list", ["java.lang.String"], [0])
+    method = storage_reader(plan)
+    parts = {"methods": [method]}
+    assert storage_manifest([("Producer", parts)]) == {
+        plan["atomic_ref"]: {"owner": "Producer", "plan": plan}}
+    with pytest.raises(ValueError, match="SOURCE_STORAGE_DECLARED_READER_DRIFT"):
+        storage_manifest([("Producer", {"methods": [{**method, "static": False}]})])
+    with pytest.raises(ValueError, match="SOURCE_STORAGE_MANIFEST_DUPLICATE_ATOM"):
+        storage_manifest([("Producer", parts), ("Other", parts)])

@@ -101,3 +101,24 @@ def required_storage_readers(units, storage_plans, consumer_ref):
         })
     source_input_bindings(result)
     return sorted(result, key=lambda row: row["atomic_ref"])
+
+
+def storage_manifest(owner_declarations):
+    """Extract the one authoritative storage contract from declared owners."""
+    result = {}
+    for owner, parts in owner_declarations:
+        for method in parts["methods"]:
+            plan = method.get("host_storage_reader")
+            if plan is None:
+                continue
+            ref = plan["atomic_ref"]
+            if ref in result:
+                raise ValueError("SOURCE_STORAGE_MANIFEST_DUPLICATE_ATOM")
+            if (method["name"] != plan["reader"]
+                    or method["return_type"] != plan["java_type"]
+                    or method.get("parameters") != []
+                    or method.get("visibility") != "public"
+                    or method.get("static") is not True):
+                raise ValueError("SOURCE_STORAGE_DECLARED_READER_DRIFT: " + ref)
+            result[ref] = {"owner": owner, "plan": plan}
+    return result

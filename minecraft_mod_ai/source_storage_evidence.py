@@ -65,13 +65,24 @@ def verify_storage_prerequisite_inputs(plans, declarations):
     for entry in plans.values():
         plan = entry["plan"]
         storage_plan_writes(plan)
-        for key in ("registered_inputs", "mixed_inputs"):
-            for page in plan.get(key, ()):
-                for row in page:
-                    ref = row["ref"]
-                    if ref in required and required[ref] != row:
-                        raise ValueError("SOURCE_STORAGE_PLAN_INPUT_IDENTITY_DRIFT")
-                    required[ref] = row
+        # The offered catalogue is not the dependency set. Revalidate only
+        # operands actually selected and emitted by the deterministic backend.
+        if "registered_population" in plan:
+            selected = [plan["registered_inputs"][slot][index]
+                        for entry in plan["registered_population"]
+                        for slot, index in enumerate(entry)]
+        elif "mixed_entries" in plan:
+            selected = [plan["mixed_inputs"][slot][operand["index"]]
+                        for entry in plan["mixed_entries"]
+                        for slot, operand in enumerate(entry)
+                        if operand["origin"] == "registered"]
+        else:
+            selected = []
+        for row in selected:
+            ref = row["ref"]
+            if ref in required and required[ref] != row:
+                raise ValueError("SOURCE_STORAGE_PLAN_INPUT_IDENTITY_DRIFT")
+            required[ref] = row
     if required:
         live = {row["ref"]: row for row in _fields(declarations)}
         for ref, row in required.items():

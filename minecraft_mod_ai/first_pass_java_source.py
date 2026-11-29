@@ -1299,8 +1299,10 @@ def compose_first_pass_java(
         state["required_runtime_value_producers"] = normalize_runtime_value_manifest(
             manifest, behaviors)
         state["runtime_value_source_work_graph"] = deepcopy(source_work_graph)
+    from .source_consumer_inputs import required_storage_readers, storage_manifest
     source_declarations = {}
     planned_source_inputs = {}
+    planned_storage = {}
     if dependency_graph is not None:
         from .source_producer_abi import plan_source_producers
         source_declarations = plan_source_producers(
@@ -1313,21 +1315,12 @@ def compose_first_pass_java(
         # Make actual upstream reader contracts available before asking the
         # declaration author to design an owner. A consumer must not learn
         # about its input ABI only after all of its fields/helpers are fixed.
-        source_atoms = {atom["atomic_ref"]: atom for atom in atom_catalogue}
-        for support in source_support_units:
-            for method in source_declarations[support["name"]]["methods"]:
-                plan = method.get("host_storage_reader")
-                if not plan or not plan.get("consumer_atomic_ref"):
-                    continue
-                atom = source_atoms[plan["atomic_ref"]]
-                planned_source_inputs.setdefault(plan["consumer_atomic_ref"], []).append({
-                    "owner": support["name"], "name": method["name"],
-                    "signature": declaration_header("method", method["name"], method),
-                    "atomic_ref": plan["atomic_ref"], "java_type": plan["java_type"],
-                    "field": plan["field"], "source_definition": atom["responsibility"],
-                    "requirement_id": atom["record"].get("source_requirement_id"),
-                    "consumer_atomic_ref": plan["consumer_atomic_ref"],
-                })
+        planned_storage = deepcopy(storage_manifest(source_declarations.items()))
+        for atom in atom_catalogue:
+            ref = atom["atomic_ref"]
+            readers = required_storage_readers(source_units, planned_storage, ref)
+            if readers:
+                planned_source_inputs[ref] = readers
     # Structured runtime synchronization is a real callback job, not
     # model-authored registration text. Its exact SAM exists before any body.
     sync_callbacks = {}
@@ -1556,30 +1549,17 @@ def compose_first_pass_java(
 
     source_order = {u["source_platform_atomic"]["atomic_ref"]: i
                     for i, u in enumerate(source_units)}
-    source_atoms_by_ref = {atom["atomic_ref"]: atom
-                           for atom in source_producer_methods.values()}
-    source_readers = []
-    source_storage_plans = {}
-    for unit, parts in declarations:
-        if not unit.get("host_source_producer"):
-            continue
-        for method in parts["methods"]:
-            plan = method.get("host_storage_reader")
-            if plan is not None:
-                if plan["atomic_ref"] in source_storage_plans:
-                    raise ValueError("SOURCE_STORAGE_MANIFEST_DUPLICATE_ATOM")
-                source_storage_plans[plan["atomic_ref"]] = {"owner": unit["name"], "plan": plan}
-                source_readers.append({
-                    "owner": unit["name"], "name": method["name"],
-                    "signature": declaration_header("method", method["name"], method),
-                    "atomic_ref": plan["atomic_ref"],
-                    "source_definition": source_atoms_by_ref[plan["atomic_ref"]]["responsibility"],
-                    "requirement_id": source_atoms_by_ref[plan["atomic_ref"]]["record"].get(
-                        "source_requirement_id"),
-                    "java_type": plan["java_type"],
-                    "field": plan["field"],
-                    "consumer_atomic_ref": plan.get("consumer_atomic_ref"),
-                })
+    source_storage_plans = storage_manifest(
+        (unit["name"], parts) for unit, parts in declarations
+        if unit.get("host_source_producer"))
+    if source_storage_plans != planned_storage:
+        raise ValueError("SOURCE_STORAGE_DECLARATION_CONTRACT_DRIFT")
+
+    def inputs_for(ref):
+        readers = required_storage_readers(source_units, source_storage_plans, ref)
+        if any(source_order[reader["atomic_ref"]] >= source_order[ref] for reader in readers):
+            raise ValueError("SOURCE_STORAGE_READ_BEFORE_PRODUCTION: " + ref)
+        return readers
 
     if host_mode and construction_context is not None:
         construction_context.setdefault("incremental_state", {})[
@@ -1719,11 +1699,7 @@ def compose_first_pass_java(
                 # The actual consumer is the deferred callback, NOT its
                 # registration method. Supply the existing graph's exact
                 # readers, including producer owners declared in this file.
-                frame["host_source_readers"] = [
-                    reader for reader in source_readers
-                    if reader.get("consumer_atomic_ref") == ref
-                    and source_order[reader["atomic_ref"]] < source_order[ref]
-                    and reader["requirement_id"] == record.get("source_requirement_id")]
+                frame["host_source_readers"] = inputs_for(ref)
                 frame["host_required_source_readers"] = frame["host_source_readers"]
                 from .source_sync_callback import materialize_sync_values
                 value_sources = materialize_sync_values(
@@ -1805,13 +1781,7 @@ def compose_first_pass_java(
                 producer_atom["atomic_ref"])
             if previous_failure is not None:
                 frame["host_previous_source_failure"] = previous_failure
-            frame["host_source_readers"] = [
-                reader for reader in source_readers
-                if reader.get("consumer_atomic_ref") == producer_atom["atomic_ref"]
-                and source_order[reader["atomic_ref"]] < source_order[producer_atom["atomic_ref"]]
-                and reader["requirement_id"]
-                and reader["requirement_id"] == producer_atom["record"].get("source_requirement_id")
-            ]
+            frame["host_source_readers"] = inputs_for(producer_atom["atomic_ref"])
             frame["host_required_source_readers"] = frame["host_source_readers"]
             if (frame["host_required_source_readers"]
                     and not frame.get("host_source_sync_callback")):
@@ -1823,41 +1793,15 @@ def compose_first_pass_java(
                 if frame["host_required_source_readers"] and any(
                         parts["host_storage_write"].get(key) for key in ("mixed_writes", "registered_writes")):
                     raise ValueError("SOURCE_STORAGE_INCOMING_DEPENDENCY_NOT_COMPILED")
-                if parts["host_storage_write"].get("mixed_writes"):
-                    from .source_producer_values import compile_mixed_population
-                    from .source_producer_abi import registered_population_candidates, verify_storage_write
-                    from .runtime_registry_projection import _fields
+                from .source_storage_evidence import storage_plan_writes, verify_storage_prerequisite_inputs
+                plan = parts["host_storage_write"]
+                statements = storage_plan_writes(plan)
+                if statements is not None:
+                    from .source_producer_abi import verify_storage_write
                     from .construction_source_repair import validate_generated_java_source
-                    plan = parts["host_storage_write"]
-                    live_inputs = registered_population_candidates(plan, _fields(
-                        (construction_context or {}).get("host_verified_prerequisite_api") or ()))
-                    if live_inputs != plan["mixed_inputs"]:
-                        raise ValueError("SOURCE_MIXED_INPUT_CATALOGUE_DRIFT")
-                    statements = compile_mixed_population(plan, live_inputs, plan["mixed_entries"])
-                    if statements != plan["mixed_writes"]:
-                        raise ValueError("SOURCE_MIXED_WRITE_DRIFT")
-                    body = "\n".join(statements)
-                    verify_storage_write(body, plan, owner)
-                    parts["source"] = validate_generated_java_source(
-                        frame["prefix"] + body + frame["suffix"], frame,
-                        frame["prefix"], frame["suffix"])
-                    return
-                if parts["host_storage_write"].get("registered_writes"):
-                    from .source_producer_abi import (
-                        compile_registered_population, registered_population_candidates,
-                        verify_storage_write,
-                    )
-                    from .runtime_registry_projection import _fields
-                    from .construction_source_repair import validate_generated_java_source
-                    plan = parts["host_storage_write"]
-                    live_inputs = registered_population_candidates(plan, _fields(
-                        (construction_context or {}).get("host_verified_prerequisite_api") or ()))
-                    if live_inputs != plan["registered_inputs"]:
-                        raise ValueError("SOURCE_STORAGE_REGISTERED_INPUT_CATALOGUE_DRIFT")
-                    statements = compile_registered_population(
-                        plan, live_inputs, plan["registered_population"])
-                    if statements != plan["registered_writes"]:
-                        raise ValueError("SOURCE_STORAGE_REGISTERED_WRITE_DRIFT")
+                    verify_storage_prerequisite_inputs(
+                        {plan["atomic_ref"]: {"owner": owner, "plan": plan}},
+                        (construction_context or {}).get("host_verified_prerequisite_api") or ())
                     body = "\n".join(statements)
                     verify_storage_write(body, plan, owner)
                     parts["source"] = validate_generated_java_source(
