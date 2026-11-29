@@ -11,18 +11,35 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from pathlib import PurePosixPath
 
-from .registry_projection_contract import (
-    collection_type, distinct_phase_membership_required, field_matches, recurrence_evidence, registry_matches,
-)
-
 from .registry_membership_constraints import (
-    feasible_membership_masks, validate_complete_membership,
+    feasible_membership_masks,
+    validate_complete_membership,
+)
+from .registry_projection_contract import (
+    collection_type,
+    field_matches,
+    recurrence_evidence,
+    registry_matches,
 )
 
-_CONTRACT = "mmm/clock-indexed-registry-projection-v4"
+LEGACY_CLOCK_REGISTRY_PROJECTION = "mmm/clock-indexed-registry-projection-v4"
+_CONTRACT = "mmm/clock-indexed-registry-projection-v5"
+_MEMBERSHIP_RULES = ("varying", "pairwise_distinct")
+_MEMBERSHIP_INSTRUCTION = (
+    "Read the original approved requirement and registry purpose as whole texts. "
+    "Select pairwise_distinct only when they require every pair of phases in one "
+    "cycle to have different sets of members. Shared individual members are allowed. "
+    "Select varying if a set can recur in different phases, or if an overall change "
+    "is specified without ruling out repeat sets. Honor exceptions and negation. "
+    "The original approved requirement takes precedence over the registry purpose. "
+    "Give the ID of the supplied evidence that establishes the rule. If neither "
+    "text defines a rule about repeat sets, select varying and cite original_source."
+)
+_GAME_DAY_TICKS_REF = "net.minecraft.SharedConstants#TICKS_PER_GAME_DAYI"
+_GAME_DAY_TICKS_JAVA = "net.minecraft.SharedConstants.TICKS_PER_GAME_DAY"
 _FQCN = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)+")
 _IDENT = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*")
 _MAX_FIELDS = 128
@@ -93,14 +110,14 @@ def _fields(declarations):
     return result
 
 
-def inspected_game_clock(callback_params, symbols, inspected_planner=None):
-    """Resolve an unambiguous live game-time read on these inspected receivers."""
+def inspected_game_clock(callback_params, symbols, inspected_planner=None, *, source="game_time"):
+    """Resolve an unambiguous clock read on these inspected receivers."""
     from .runtime_source_graph import unique_inspected_runtime_read
     from .runtime_source_scheduler import _inspected_chain_candidates
-    clock = unique_inspected_runtime_read("game_time", callback_params, symbols, "long")
+    clock = unique_inspected_runtime_read(source, callback_params, symbols, "long")
     if clock is None:
         options = _inspected_chain_candidates(
-            "game_time", callback_params, symbols, "long",
+            source, callback_params, symbols, "long",
             inspected_planner=inspected_planner)
         if len(options) == 1:
             clock = options[0]
@@ -115,14 +132,44 @@ def inspected_game_clock(callback_params, symbols, inspected_planner=None):
     return {"expression": expression, "refs": sorted(set(refs)), "java_type": "long"}
 
 
+def _projection_clock(unit, callback_params, symbols, inspected_planner):
+    if unit != "day":
+        return inspected_game_clock(callback_params, symbols, inspected_planner)
+    # A Minecraft date follows the world's calendar clock, which can be
+    # advanced or paused independently of the server's elapsed game ticks.
+    field = symbols.get(_GAME_DAY_TICKS_REF, {})
+    if (field.get("kind") != "FIELD" or field.get("return_type") != "int"
+            or int(field.get("access") or 0) & 0x19 != 0x19):
+        return None
+    for source in ("overworld_clock_time", "day_time"):
+        clock = inspected_game_clock(callback_params, symbols, inspected_planner, source=source)
+        if clock is not None:
+            return {**clock, "phase_duration_ref": _GAME_DAY_TICKS_REF}
+    return None
+
+
+def _membership_sources(source_quote, registry_record):
+    texts = {"original_source": source_quote, "registry_purpose": registry_record.get("purpose")}
+    return {name: value for name, value in texts.items()
+            if isinstance(value, str) and value.strip()}
+
+
+def _distinct_memberships(policy, sources):
+    if (not isinstance(policy, Mapping) or set(policy) != {"rule", "evidence_source"}
+            or policy["rule"] not in _MEMBERSHIP_RULES
+            or policy["evidence_source"] not in tuple(sources)):
+        raise ValueError("CLOCK_REGISTRY_MEMBERSHIP_RULE_INVALID")
+    return policy["rule"] == "pairwise_distinct"
+
+
 def _lower(fact):
-    if (not isinstance(fact, Mapping) or fact.get("schema") != _CONTRACT
+    if (not isinstance(fact, Mapping)
+            or fact.get("schema") not in (_CONTRACT, LEGACY_CLOCK_REGISTRY_PROJECTION)
             or fact.get("runtime_verified") is not False):
         raise ValueError("CLOCK_REGISTRY_RECEIPT_INVALID")
     fields, masks = fact["fields"], fact["masks"]
     phases, ticks = fact["phase_count"], fact["ticks_per_phase"]
     if (type(phases) is not int or not 2 <= phases <= 8
-            or type(ticks) is not int or not 1 <= ticks <= 2147483647
             or not isinstance(fields, list) or not 1 <= len(fields) <= _MAX_FIELDS
             or not isinstance(masks, list) or len(fields) != len(masks)
             or any(type(mask) is not int or not 0 <= mask < (1 << phases)
@@ -141,8 +188,16 @@ def _lower(fact):
                 or not _IDENT.fullmatch(field["name"])
                 or field["ref"] != "materialized:" + field["owner"] + "#" + field["name"]):
             raise ValueError("CLOCK_REGISTRY_FIELD_IDENTITY_INVALID")
-    validate_complete_membership(phases, len(fields), masks,
-        distinct_phases=distinct_phase_membership_required(fact["recurrence_evidence"]))
+    # Old receipts can reproduce their accepted Java and digest. They have
+    # no stored membership rule and are re-planned for active authoring.
+    distinct_phases = False
+    if fact["schema"] == _CONTRACT:
+        distinct_phases = _distinct_memberships(
+            fact.get("membership_rule"),
+            _membership_sources(fact["source_quote"], fact["registry"]["record"]))
+    elif "membership_rule" in fact:
+        raise ValueError("CLOCK_REGISTRY_RECEIPT_INVALID")
+    validate_complete_membership(phases, len(fields), masks, distinct_phases=distinct_phases)
     groups = [
         [field for field, mask in zip(fields, masks) if mask & (1 << phase)]
         for phase in range(phases)
@@ -151,6 +206,19 @@ def _lower(fact):
     if (clock.get("java_type") != "long" or not clock.get("refs")
             or not re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*\(\))+", clock["expression"])):
         raise ValueError("CLOCK_REGISTRY_LIVE_CLOCK_INVALID")
+    refs = set(clock["refs"])
+    if fact["schema"] == _CONTRACT and fact["recurrence_evidence"].get("unit") == "day":
+        if (ticks is not None or clock.get("phase_duration_ref") != _GAME_DAY_TICKS_REF
+                or not clock["expression"].endswith((".getOverworldClockTime()", ".getDayTime()"))):
+            raise ValueError("CLOCK_REGISTRY_GAME_DAY_CLOCK_INVALID")
+        refs.add(_GAME_DAY_TICKS_REF)
+        cycle = str(phases) + "L * " + _GAME_DAY_TICKS_JAVA
+        duration = _GAME_DAY_TICKS_JAVA
+    else:
+        if type(ticks) is not int or not 1 <= ticks <= 2147483647:
+            raise ValueError("CLOCK_REGISTRY_PHASE_TICKS_INVALID")
+        cycle = str(phases * ticks) + "L"
+        duration = str(ticks) + "L"
     # The value is selected on each actual callback invocation, not cached as
     # a fixed list and not derived from wall-clock time. FloorMod handles
     # negative game time, and the host bounds the cycle before emitting Java.
@@ -166,12 +234,11 @@ def _lower(fact):
         groups_java = ["java.util.Set.copyOf(" + group + ")" for group in groups]
     expression = ("java.util.List.of(" + ", ".join(groups_java)
                   + ").get((int) (java.lang.Math.floorMod("
-                  + clock["expression"] + ", " + str(phases * ticks)
-                  + "L) / " + str(ticks) + "L))")
+                  + clock["expression"] + ", " + cycle + ") / " + duration + "))")
     return {
         "java_type": kind, "expression": expression,
         "provenance": "host_authored_checked_source_unverified",
-        "source_symbol_refs": sorted(set(clock["refs"]) | {
+        "source_symbol_refs": sorted(refs | {
             field["ref"] for group in groups for field in group
         }),
         "key_types": {}, "item_types": [fields[0]["type"]],
@@ -183,7 +250,7 @@ def _lower(fact):
     }
 
 
-def _decision(delegate, schema, context, name):
+def _decision(delegate, schema, context, name, *, instruction=""):
     from .fixed_template_generation import _validate_native_arguments
     return _validate_native_arguments(delegate.generate_structured_data(
         "coder", [{"role": "system", "content": (
@@ -192,7 +259,7 @@ def _decision(delegate, schema, context, name):
             "Java names. The host has already selected a periodic source "
             "contract. Author only its requested policy page; do not replace "
             "live mutable storage or invent registry entries. Unspecified "
-            "cycle lengths and memberships are new unverified design choices.")},
+            "cycle lengths and memberships are new unverified design choices. " + instruction)},
             {"role": "user", "content": json.dumps(context, ensure_ascii=False,
                                                   sort_keys=True)}],
         data_name=name, parameters=schema,
@@ -237,7 +304,7 @@ def try_clock_registry_projection(
     if len(registries) != 1:
         return None
     recurrence = recurrence_evidence(behavior, registries[0]["record"])
-    clock = inspected_game_clock(callback_params, symbols, inspected_planner)
+    clock = _projection_clock(recurrence["unit"], callback_params, symbols, inspected_planner)
     if clock is None:
         return None
     all_fields = [row for row in _fields(materialized_prerequisite_api)
@@ -248,7 +315,7 @@ def try_clock_registry_projection(
     if not types:
         return None
     all_fields = [row for row in all_fields if row["type"] in types]
-    distinct_phases = distinct_phase_membership_required(recurrence)
+    membership_sources = _membership_sources(behavior["source_quote"], registries[0]["record"])
     evidence = {
         "source_name": name,
         "original_requirement_id": behavior.get("requirement_id"),
@@ -262,7 +329,6 @@ def try_clock_registry_projection(
         "available_registry_element_types": types,
         "registered_fields": all_fields,
         "required_type": requested,
-        **({"distinct_phase_memberships": True} if distinct_phases else {}),
     }
     ident = _digest([_CONTRACT, evidence])[:20]
     # A transaction is journaled only after the complete selected policy
@@ -279,6 +345,10 @@ def try_clock_registry_projection(
         "element_type_index": _int(0, len(types)-1),
         "format": {"type": "string", "enum": formats},
     })
+    membership_schema = _schema({
+        "rule": {"type": "string", "enum": list(_MEMBERSHIP_RULES)},
+        "evidence_source": {"type": "string", "enum": list(membership_sources)},
+    })
     # Source ownership, recurrence, registered fields and collection ABI
     # are host facts. If they determine a unique executable route, never
     # ask a model to reclassify that route or to return a successful no-op.
@@ -289,7 +359,7 @@ def try_clock_registry_projection(
 
     def materialize(policy):
         if not isinstance(policy, Mapping) or set(policy) != {
-                "selection", "phase_count", "ticks_per_phase", "masks"}:
+                "selection", "membership_rule", "phase_count", "ticks_per_phase", "masks"}:
             raise ValueError("CLOCK_REGISTRY_POLICY_SHAPE_INVALID")
         from .fixed_template_generation import _validate_native_arguments
         selected = _validate_native_arguments(policy["selection"], select_schema)
@@ -308,6 +378,7 @@ def try_clock_registry_projection(
             "registry": registries[selected["registry_index"]],
             "recurrence_evidence": recurrence,
             "source_quote": str(behavior["source_quote"]).strip(),
+            "membership_rule": policy["membership_rule"],
             "fields": fields, "clock": clock, "result_type": kind,
             "phase_count": policy["phase_count"],
             "ticks_per_phase": policy["ticks_per_phase"],
@@ -323,13 +394,20 @@ def try_clock_registry_projection(
                                  "registry_projection_kind_" + ident)
         fields = [row for row in all_fields
                   if row["type"] == types[selected["element_type_index"]]]
+        membership = _decision(delegate, membership_schema, {
+            "recurrence_unit": recurrence["unit"], "approved_texts": membership_sources,
+        }, "registry_projection_membership_rule_" + ident, instruction=_MEMBERSHIP_INSTRUCTION)
+        distinct_phases = _distinct_memberships(membership, membership_sources)
         max_phases = min(8, (1 << len(fields)) - 1) if distinct_phases else 8
-        timing_schema = _schema({"phase_count": _int(2, max_phases),
-                                 "ticks_per_phase": _int(1, 2147483647)})
-        context = {**evidence, "selected_registry": registries[selected["registry_index"]],
+        timing_properties = {"phase_count": _int(2, max_phases)}
+        if "phase_duration_ref" not in clock:
+            timing_properties["ticks_per_phase"] = _int(1, 2147483647)
+        context = {**evidence, "membership_rule": membership["rule"],
+                   "selected_registry": registries[selected["registry_index"]],
                    "selected_fields": fields, "selected_format": selected["format"]}
-        timing = _decision(delegate, timing_schema, context,
-                           "registry_projection_timing_" + ident)
+        timing = dict(_decision(delegate, _schema(timing_properties), context,
+                                "registry_projection_timing_" + ident))
+        timing.setdefault("ticks_per_phase", None)
         phases = timing["phase_count"]
         masks = []
         for offset, field in enumerate(fields):
@@ -368,7 +446,7 @@ def try_clock_registry_projection(
             if type(mask) is not int or mask not in allowed:
                 raise ValueError("MEMBERSHIP_CONSTRAINT_UNADMITTED_CHOICE")
             masks.append(mask)
-        policy = {"selection": selected, **timing, "masks": masks}
+        policy = {"selection": selected, "membership_rule": membership, **timing, "masks": masks}
         return policy, materialize(policy)
 
     from .construction_journal import JournaledConstructionRouter
@@ -399,6 +477,9 @@ def verify_clock_registry_projection(plan, *, graph, behavior=None,
     if any(plan.get(key) != value for key, value in expected.items()):
         raise ValueError("CLOCK_REGISTRY_EXPRESSION_OR_POLICY_DRIFT")
     if behavior is not None:
+        if (fact["original_requirement_id"] != behavior.get("requirement_id")
+                or fact["source_quote"] != str(behavior.get("source_quote") or "").strip()):
+            raise ValueError("CLOCK_REGISTRY_ORIGINAL_REQUIREMENT_DRIFT")
         if fact["registry"] not in _registry_records(behavior, fact["source_name"], source_records or ()):
             raise ValueError("CLOCK_REGISTRY_SOURCE_RECORD_DRIFT")
         if fact["recurrence_evidence"] != recurrence_evidence(
@@ -408,5 +489,7 @@ def verify_clock_registry_projection(plan, *, graph, behavior=None,
                    if field_matches(fact["source_name"], row)]
         if fact["fields"] != [row for row in current if row["type"] == fact["fields"][0]["type"]]:
             raise ValueError("CLOCK_REGISTRY_MATERIALIZED_FIELD_DRIFT")
-        if fact["clock"] != inspected_game_clock(callback_params or (), symbols or {}, inspected_planner):
+        unit = (fact["recurrence_evidence"]["unit"]
+                if fact["schema"] == _CONTRACT else None)
+        if fact["clock"] != _projection_clock(unit, callback_params or (), symbols or {}, inspected_planner):
             raise ValueError("CLOCK_REGISTRY_LIVE_CLOCK_DRIFT")

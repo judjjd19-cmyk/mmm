@@ -25,6 +25,8 @@ _PRODUCTION_SMOKE_TESTS = (
     "tests/test_production_state_compiler.py",
     "tests/test_host_typed_state_access.py",
     "tests/test_runtime_source_scheduler.py",
+    "tests/test_runtime_registry_projection.py",
+    "tests/test_registry_membership_constraints.py",
     "tests/test_host_authored_data_producer.py",
     "tests/test_generation_output_budget_structural.py",
     "tests/test_host_owned_source_production.py",

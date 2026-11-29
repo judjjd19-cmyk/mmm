@@ -760,8 +760,11 @@ def plan_runtime_value(
                 )
                 verify_runtime_source_execution_receipt(
                     prior_plan, behavior_id=behavior_id, source_name=source_name)
-                if prior_plan.get("clock_registry_projection") is not None:
-                    from .runtime_registry_projection import verify_clock_registry_projection
+                projection = prior_plan.get("clock_registry_projection")
+                if projection is not None:
+                    from .runtime_registry_projection import (
+                        LEGACY_CLOCK_REGISTRY_PROJECTION, verify_clock_registry_projection,
+                    )
                     old_graph = prior_plan["source_work_receipt"]["graph"]
                     verify_clock_registry_projection(
                         prior_plan, graph=old_graph, behavior=behavior,
@@ -771,6 +774,17 @@ def plan_runtime_value(
                         inspected_planner=inspected_planner)
                     if compiler_diagnostic:
                         raise ValueError("CLOCK_REGISTRY_HOST_COMPILER_REPAIR_REQUIRED")
+                    if (allow_source_authoring
+                            and projection["schema"] == LEGACY_CLOCK_REGISTRY_PROJECTION):
+                        return _schedule_missing_runtime_value(
+                            behavior=behavior, source_name=source_name,
+                            callback_params=callback_params,
+                            required_java_type=prior_plan["java_type"],
+                            binding=binding, symbols=symbols, source_records=source_records,
+                            verified_state_access=verified_state_access,
+                            inspected_planner=inspected_planner, router=router,
+                            allow_source_authoring=True,
+                            materialized_prerequisite_api=materialized_prerequisite_api)
                 if not compiler_diagnostic:
                     return dict(prior_plan)
                 if not allow_source_authoring:
