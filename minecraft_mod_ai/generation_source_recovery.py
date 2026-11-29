@@ -21,6 +21,9 @@ _SOURCE_REPAIR_STAGES = {
     "SOURCE_STORAGE_CONSUMER_UNCONNECTED": "consumer",
     "SOURCE_MEMBER_RECOVERY_NO_PROGRESS": "member",
     "SOURCE_MEMBER_PRODUCER_UNRESOLVED": "member",
+    # Re-enter source-role and owner-declaration planning once, rather than
+    # replaying the exhausted typed body with the same ABI.
+    "SOURCE_MEMBER_EFFECT_AUTHORING_STALLED": "effect_abi",
 }
 _SOURCE_ATOM_FAILURES = frozenset(_SOURCE_REPAIR_STAGES)
 
