@@ -1472,3 +1472,30 @@ def test_storage_access_requires_the_approved_consumer_not_a_later_method():
     verify("")
     with pytest.raises(ValueError, match="SOURCE_STORAGE_READER_CONSUMER_MISMATCH"):
         verify(f"External.publish({reader}());")
+
+
+def test_source_abi_lowering_rejects_drift_before_model_calls(monkeypatch):
+    from minecraft_mod_ai import source_producer_abi as abi
+    units = source_platform_units([{"record_ref": "resources_and_ui.assets[0]",
+        "record": {"kind": "data", "purpose": "Produce values; publish values",
+                   "source_requirement_id": "r"}}], side="COMMON")
+    owners = build_source_producer_units(units)
+    producer, consumer = owners[0]["host_source_producer"]["atoms"]
+    graph = {producer["atomic_ref"]: {"mode": "list", "consumer_atomic_ref": consumer["atomic_ref"]},
+             consumer["atomic_ref"]: {"mode": "authored_operation"}}
+    def forbidden(*args, **kwargs):
+        raise AssertionError("No authoring before exact graph identity is established")
+    monkeypatch.setattr(abi, "plan_source_producer", forbidden)
+    with pytest.raises(ValueError, match="SOURCE_PRODUCER_WORK_GRAPH_ATOM_DRIFT"):
+        abi.plan_source_producers(None, owners, [], ordered_atoms=[
+            {**producer, "source_text": "different work"}, consumer], dependency_graph=graph)
+    with pytest.raises(ValueError, match="SOURCE_PRODUCER_WORK_GRAPH_ORDER_DRIFT"):
+        abi.plan_source_producers(None, owners, [], ordered_atoms=[consumer, producer], dependency_graph=graph)
+
+    def wrong_output(router, unit, prerequisites, **kwargs):
+        atom, = unit["host_source_producer"]["atoms"]
+        plan = abi.compile_storage(atom, "list", abi.storage_types([]), [0])
+        return {"methods": [abi.storage_reader(plan)]}
+    monkeypatch.setattr(abi, "plan_source_producer", wrong_output)
+    with pytest.raises(ValueError, match="SOURCE_PRODUCER_OUTPUT_ABI_DRIFT"):
+        abi.plan_source_producers(None, owners, [], ordered_atoms=[producer, consumer], dependency_graph=graph)
