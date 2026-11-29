@@ -1921,8 +1921,9 @@ def compose_first_pass_java(
                     "Implement the current source-owned producer method using "
                     "the already declared class members and verified external "
                     "APIs. The source link and Java frame are host-owned. "
-                    "Every operation must affect the actual source owner; "
-                    "a local-only value or missing method is not completion."
+                    "Local variables, computations and receiver preparation are allowed. "
+                    "The completed method must realize the exact owned effect or "
+                    "produce its approved output; local preparation alone is not completion."
                 )},
                 {"role": "user", "content": json.dumps(
                     current, ensure_ascii=False, default=str)},

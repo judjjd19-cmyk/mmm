@@ -1284,6 +1284,8 @@ def test_population_failure_preserves_exact_reader_for_checked_typed_body(monkey
     verify_storage_write(plan["field"] + ".add(example.Tokens.A);", plan, owners[0]["name"])
     if case == "approved_recovery":
         assert calls == [("type_index",)]
+    elif case != "zero_entries":
+        assert calls == [("type_index",), ("population",)]
 
 
 @pytest.mark.parametrize("shape", ["list", "map", "map_list", "scalar", "unresolved"])
