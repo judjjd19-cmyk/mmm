@@ -265,9 +265,7 @@ def verify_native_runtime_mutation_coverage(source, behaviors, receipts):
     not certify a repaired handler after it dropped a mandatory mutation.
     This proves call preservation/owner placement, not in-game semantics.
     """
-    import re
-
-    from .java_region_parser import _parse, _text
+    from .java_region_parser import _parse, _text, class_body_token_identity
 
     required = {
         (str(row.get("behavior_id") or ""), str(name))
@@ -298,43 +296,44 @@ def verify_native_runtime_mutation_coverage(source, behaviors, receipts):
     # handlers. Each obligation below must still retain its exact live call.
 
     raw, tree = _parse(source)
+    # Host handlers are direct members of the generated top-level class.
+    # A same-named method in an unrelated nested type cannot discharge them.
     methods = {}
-    pending = [tree]
-    while pending:
-        node = pending.pop()
-        if node.type == "method_declaration":
+    for owner in tree.named_children:
+        if owner.type != "class_declaration":
+            continue
+        class_body = owner.child_by_field_name("body")
+        if class_body is None:
+            continue
+        for node in class_body.named_children:
+            if node.type != "method_declaration":
+                continue
             name = node.child_by_field_name("name")
             body = node.child_by_field_name("body")
             if name is not None and body is not None:
-                methods[_text(raw, name)] = body
-        pending.extend(node.named_children)
+                methods.setdefault(_text(raw, name), []).append(body)
     for (behavior_id, state_name), item in by_key.items():
         handler = "applyBehavior" + hashlib.sha256(
             behavior_id.encode("utf-8")).hexdigest()[:20]
-        method = methods.get(handler)
-        if method is None:
+        matches = methods.get(handler, ())
+        if not matches:
             raise ValueError("NATIVE_MUTATION_PROOF_HANDLER_MISSING: " + behavior_id)
-        expected = re.sub(r"\s+", "", item["statement"].rstrip(";"))
+        if len(matches) != 1:
+            raise ValueError("NATIVE_MUTATION_PROOF_HANDLER_AMBIGUOUS: " + behavior_id)
+        method = matches[0]
+        def invocation_identity(statement):
+            return class_body_token_identity("void __mmmEffect() { " + statement + " }")
+        expected = invocation_identity(item["statement"])
         found = False
-        pending = [method]
-        while pending:
-            node = pending.pop()
-            if node.type == "method_invocation":
-                candidate = re.sub(r"\s+", "", _text(raw, node))
-                statement = node.parent
-                # Runtime writes are direct statements of the already-guarded
-                # effect method. A repair cannot hide an identical call in an
-                # unreachable branch, lambda or nested block.
-                direct = (
-                    statement is not None
-                    and statement.type == "expression_statement"
-                    and statement.parent is not None
-                    and statement.parent.id == method.id
-                )
-                if candidate == expected and direct:
-                    found = True
-                    break
-            pending.extend(node.named_children)
+        for statement in method.named_children:
+            if statement.type in {"return_statement", "throw_statement"}:
+                break
+            if statement.type != "expression_statement":
+                continue
+            calls = [child for child in statement.named_children if child.type == "method_invocation"]
+            if len(calls) == 1 and invocation_identity(_text(raw, statement)) == expected:
+                found = True
+                break
         if not found:
             raise ValueError(
                 "NATIVE_MUTATION_PROOF_EFFECT_DROPPED: " +

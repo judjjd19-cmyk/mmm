@@ -248,3 +248,26 @@ def test_compiler_repair_cannot_drop_a_checked_native_mutation():
         verify_native_runtime_mutation_coverage(
             source.replace(method, "otherMethod"), behavior, receipt,
         )
+
+
+def test_native_mutation_proof_keeps_literal_identity_and_handler_ownership():
+    import hashlib
+    from minecraft_mod_ai.runtime_mutation_author import verify_native_runtime_mutation_coverage
+    behavior = [{"behavior_id": "native", "runtime_state_writes": ["text"]}]
+    name = "applyBehavior" + hashlib.sha256(b"native").hexdigest()[:20]
+    receipt = [{"behavior_id": "native", "state_name": "text",
+                "verified_signature": "Target#setText(String)",
+                "statement": 'target.setText("a b");'}]
+    signature = "void " + name + "(Target target)"
+    body = signature + ' { target.setText("a b"); }'
+    source = "class Bridge { " + body + " }"
+    verify_native_runtime_mutation_coverage(source, behavior, receipt)
+    verify_native_runtime_mutation_coverage(source.replace("target.setText(", "target . setText ( "), behavior, receipt)
+    with pytest.raises(ValueError, match="NATIVE_MUTATION_PROOF_EFFECT_DROPPED"):
+        verify_native_runtime_mutation_coverage(source.replace('"a b"', '"ab"'), behavior, receipt)
+    with pytest.raises(ValueError, match="NATIVE_MUTATION_PROOF_EFFECT_DROPPED"):
+        verify_native_runtime_mutation_coverage(source.replace('target.setText("a b");', 'return; target.setText("a b");'), behavior, receipt)
+    with pytest.raises(ValueError, match="NATIVE_MUTATION_PROOF_HANDLER_MISSING"):
+        verify_native_runtime_mutation_coverage("class Bridge { static class Other {" + body + "}}", behavior, receipt)
+    with pytest.raises(ValueError, match="NATIVE_MUTATION_PROOF_HANDLER_AMBIGUOUS"):
+        verify_native_runtime_mutation_coverage("class Bridge {" + body + body + "}", behavior, receipt)

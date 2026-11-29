@@ -342,7 +342,11 @@ def test_generator_sidecar_and_retired_java_are_rolled_back_before_checkpoint(tm
     from minecraft_mod_ai.construction_coverage import _safe_source_evidence_path
     storage = storage_evidence_path(tmp_path, spec["target_path"])
     reuse = _safe_source_evidence_path(tmp_path, "construction_runtime_reuse", spec["target_path"])
-    assert set(sidecars) == {legacy, authorship, coverage, storage, reuse}
+    sync = _safe_source_evidence_path(tmp_path, "construction_source_sync", spec["target_path"])
+    repair = _safe_source_evidence_path(tmp_path, "construction_typed_repair", spec["target_path"])
+    assert set(sidecars) == {legacy, authorship, coverage, storage, reuse, sync, repair}
+    sync.parent.mkdir(parents=True)
+    sync.write_bytes(b"previous sync evidence")
     storage.parent.mkdir(parents=True)
     storage.write_bytes(b"previous producer evidence")
     authorship.parent.mkdir(parents=True)
@@ -359,6 +363,9 @@ def test_generator_sidecar_and_retired_java_are_rolled_back_before_checkpoint(tm
             storage.write_bytes(b"uncommitted producer evidence")
             reuse.parent.mkdir(parents=True)
             reuse.write_bytes(b"uncommitted reuse evidence")
+            sync.write_bytes(b"uncommitted sync evidence")
+            repair.parent.mkdir(parents=True)
+            repair.write_bytes(b"uncommitted repair contract")
             raise ValueError("LATE_REJECTION")
     assert not output.exists()
     assert legacy.read_bytes() == b"old compilable client source"
@@ -366,6 +373,8 @@ def test_generator_sidecar_and_retired_java_are_rolled_back_before_checkpoint(tm
     assert not coverage.exists()
     assert storage.read_bytes() == b"previous producer evidence"
     assert not reuse.exists()
+    assert sync.read_bytes() == b"previous sync evidence"
+    assert not repair.exists()
     assert job.status == "FAILED"
 
 
