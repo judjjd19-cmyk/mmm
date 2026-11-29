@@ -75,7 +75,7 @@ def _source_side(concern: str, row: Mapping) -> str | None:
     # Older worksheets put code-owned data and UI contracts in the asset list.
     # Dispatch only these declared kinds. A texture, model, sound, recipe or tag
     # still needs its own resource producer and cannot be covered by Java glue.
-    kind = re.sub(r"[^a-z0-9]+", "_", row["kind"].casefold()).strip("_")
+    kind = re.sub(r"[^a-z0-9]+", "_", str(row.get("kind") or "").casefold()).strip("_")
     if kind in {"ui", "ui_contract", "screen_contract"}:
         return "CLIENT"
     if kind in {"registry", "data"} or kind.endswith("_registry"):

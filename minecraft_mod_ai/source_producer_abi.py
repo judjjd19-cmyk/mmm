@@ -1811,7 +1811,11 @@ def verify_storage_access_graph(raw, root, storage_outputs, source_consumers):
                     consumer = execution.get((_name(member, raw), actual_owner))
                     if consumer is not None and consumer["index"] <= output["index"]:
                         raise ValueError("SOURCE_STORAGE_READ_BEFORE_PRODUCTION: " + name)
-                elif member is not None:
+                    target = output.get("consumer_atomic_ref")
+                    if target is not None and (consumer is None or consumer.get("atomic_ref") != target
+                            or consumer.get("requirement_id") != output.get("requirement_id")):
+                        raise ValueError("SOURCE_STORAGE_READER_CONSUMER_MISMATCH: " + name)
+                else:
                     raise ValueError("SOURCE_STORAGE_READ_BEFORE_PRODUCTION: " + name)
         pending.extend(node.named_children)
 

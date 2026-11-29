@@ -585,6 +585,19 @@ def test_unresolved_api_dependency_cycle_rewinds_actual_ancestor():
         nodes, candidate, previous_validation=previous,
         candidate_validation=validation(("independent", "missing"), ("root", "middle")),
     ) is None
+    # An unrelated completed node must not hide the same unresolved ancestor.
+    assert unresolved_api_cycle_parent(
+        nodes, candidate, previous_validation=previous,
+        candidate_validation=validation(("independent", "other-completed"),
+                                        ("root", "middle", "missing")),
+    ) == "root"
+    # A real newly grounded operand of this candidate is legitimate progress.
+    partially_grounded = call("missing", "A#lookup", "new-input", "grounded")
+    assert unresolved_api_cycle_parent(
+        nodes, partially_grounded, previous_validation=previous,
+        candidate_validation=validation(("independent", "grounded"),
+                                        ("root", "middle", "missing")),
+    ) is None
     sibling = call("unrelated", "A#lookup", "another")
     assert unresolved_api_cycle_parent(
         nodes, sibling, previous_validation=previous,

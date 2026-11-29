@@ -408,3 +408,18 @@ def test_recovery_context_binds_journal_identity(tmp_path):
         router, tmp_path, spec, {**base, "source_generation_recovery": {"attempt": 1}})
     assert first.path != second.path
     assert first.binding != second.binding
+
+
+def test_host_source_input_aliases_do_not_depend_on_manifest_order():
+    from minecraft_mod_ai.source_consumer_inputs import source_input_bindings, source_input_prelude
+    def reader(ref, suffix):
+        name = "readSourcePart" + suffix
+        return {"owner": "Producer", "name": name, "java_type": "java.lang.Integer",
+                "atomic_ref": ref, "field": "__mmmSourceSlot" + suffix,
+                "signature": "public static java.lang.Integer " + name + "()"}
+    rows = [reader("r[1]", "b" * 20), reader("r[0]", "a" * 20)]
+    first = source_input_bindings(rows)
+    second = source_input_bindings(list(reversed(rows)))
+    assert first == second
+    assert first[0]["atomic_ref"] == "r[0]"
+    assert source_input_prelude(first) == source_input_prelude(second)
