@@ -364,3 +364,28 @@ def test_new_consumer_reuses_exact_saved_runtime_observation():
     assert second.request_scope["behavior_requirements"][1]["runtime_state_reads"] == [reference]
     assert second.request_scope["behavior_state_bindings"] == first.request_scope["behavior_state_bindings"]
     assert second.structured_sections == first.structured_sections
+
+
+def test_saved_canonical_binding_reclassifies_runtime_refs_without_inference():
+    from dataclasses import replace
+    from copy import deepcopy
+    original = plan(reads=["Credits"], writes=["Credits"])
+    first = reconcile_behavior_state(BindingRouter(), original)
+    scope = deepcopy(first.request_scope)
+    behavior = scope["behavior_requirements"][0]
+    behavior["state_reads"] = []
+    behavior["state_writes"] = ["credits"]
+    behavior["runtime_state_reads"] = ["Credits", "unbound_native_observation"]
+    behavior["runtime_state_writes"] = ["Credits"]
+    stale = replace(first, request_scope=scope)
+    before = deepcopy(stale.to_dict())
+    router = BindingRouter()
+    result = reconcile_behavior_state(router, stale)
+    actual = result.request_scope["behavior_requirements"][0]
+    assert actual["state_reads"] == actual["state_writes"] == ["credits"]
+    assert actual["runtime_state_reads"] == ["unbound_native_observation"]
+    assert actual["runtime_state_writes"] == []
+    assert result.typed_plan_ir == first.typed_plan_ir
+    assert stale.to_dict() == before
+    assert router.calls == []
+    assert reconcile_behavior_state(router, result).to_dict() == result.to_dict()

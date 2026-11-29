@@ -159,6 +159,11 @@ def select_feature_execution_route(
             # callback is instead a deferred callback/value JOIN. The
             # selected event determines precisely which names need source
             # authoring; do not create speculative producer tasks here.
+            if any(row.get("reason") == "runtime_binding_namespace_conflict"
+                   for row in error.missing):
+                # A conflicting canonical/runtime namespace is not an absent
+                # observer. Authoring a second value would duplicate authority.
+                raise
             if all(row.get("reason") == "no_single_callback_supplies_required_sources"
                    for row in error.missing):
                 source_join_required = True
@@ -172,9 +177,9 @@ def select_feature_execution_route(
                                 "reason": "occurrence_hook_not_owned",
                                 "required_action": "bind a checked event or implement an owned hook"})
         elif not eligible:
-            obligations.append({"behavior_id": behavior_id,
-                                "reason": "no_compatible_runtime_occurrence",
-                                "required_action": "materialize a callback with real receiver inputs"})
+            # This is a callback selection problem, not a value named after
+            # a diagnostic. Resolve real inputs against the selected hook.
+            source_join_required = True
         else:
             # Only all-required-reads on ONE inspected callback makes this
             # an eligible typed rule. Gameplay/effect execution still needs
