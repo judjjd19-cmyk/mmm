@@ -376,6 +376,11 @@ def author_task_operations(router, task, context):
         'before complete. Finish only after all effects and return paths are represented. '
         'Only the supported typed operations can be authored; the host validates operation/type/access '
         'and complete behavior contracts before rendering. No raw Java or placeholder success. ' + STATE_INSTRUCTION)
+    if operation_scope == 'source_effect':
+        instruction += (
+            ' Start with a call, write or ordered control flow that implements the exact source obligation. '
+            'Bind intermediate values to the operations that use them. An ordered block may contain local '
+            'declarations needed by its effect; a detached variable or allocation cannot fulfill the obligation.')
     steps = 0
     while True:
         steps += 1
@@ -583,6 +588,10 @@ def author_task_operations(router, task, context):
             candidate_nodes = replace_node(nodes, row) if repair_id else (*nodes, row)
             candidate_nodes = (*candidate_nodes, *bound_inputs)
             candidate_validation = validator.validate(candidate_nodes)
+            if (operation_scope == 'source_effect'
+                    and not candidate_validation.deferred_node_ids
+                    and not _has_observable_effect(candidate_nodes, task.owner_symbol)):
+                raise ValueError('CONSTRUCTION_SOURCE_EFFECT_MISSING: bind a call or write to the source owner')
         except ValueError as error:
             reject_candidate(error, candidate=row)
             continue

@@ -1,12 +1,14 @@
 """Finite-domain constraint propagation for incrementally authored membership.
 
 One bit per phase, one mask per registered object. A completed policy must
-cover every phase and have at least one object whose membership varies.
+cover every phase and vary, with pairwise distinct phases when required.
 The host never chooses the creative assignment: it exposes precisely the
 choices that still admit a complete policy, then validates the whole result.
 This works with overlapping memberships and any number of eligible objects.
 """
 from __future__ import annotations
+
+from collections import Counter
 
 
 def _prefix_state(phase_count, field_count, prefix):
@@ -36,18 +38,36 @@ def _can_complete(full, coverage, varies, remaining):
     return coverage == full and varies
 
 
-def feasible_membership_masks(phase_count, field_count, prefix):
+def _phase_signatures(phase_count, masks):
+    return [sum(1 << i for i, mask in enumerate(masks) if mask & (1 << phase))
+            for phase in range(phase_count)]
+
+
+def feasible_membership_masks(phase_count, field_count, prefix, *, distinct_phases=False):
     """Exact domain for the next choice, not a heuristic or fallback."""
     full, coverage, varies, remaining = _prefix_state(
         phase_count, field_count, prefix)
     if remaining == 0:
         raise ValueError("MEMBERSHIP_CONSTRAINT_ALREADY_COMPLETE")
+    if distinct_phases:
+        signatures = _phase_signatures(phase_count, prefix)
+        capacity = 1 << (remaining - 1)
+
+        def extendable(mask):
+            groups = Counter((signature << 1) | ((mask >> phase) & 1)
+                             for phase, signature in enumerate(signatures))
+            # Equal prefixes need different remaining bit patterns. Empty
+            # prefixes also need at least one selected member to be nonempty.
+            return all(size <= capacity - (signature == 0)
+                       for signature, size in groups.items())
+
+        return tuple(mask for mask in range(full + 1) if extendable(mask))
     return tuple(mask for mask in range(full + 1)
                  if _can_complete(full, coverage | mask,
                                   varies or 0 < mask < full, remaining - 1))
 
 
-def validate_complete_membership(phase_count, field_count, masks):
+def validate_complete_membership(phase_count, field_count, masks, *, distinct_phases=False):
     """Independent final check; never silently fix an invalid saved policy."""
     full, coverage, varies, remaining = _prefix_state(
         phase_count, field_count, masks)
@@ -57,3 +77,5 @@ def validate_complete_membership(phase_count, field_count, masks):
         raise ValueError("CLOCK_REGISTRY_EMPTY_PHASE")
     if not varies:
         raise ValueError("CLOCK_REGISTRY_NOT_A_CHANGING_VALUE")
+    if distinct_phases and len(set(_phase_signatures(phase_count, masks))) != phase_count:
+        raise ValueError("CLOCK_REGISTRY_PHASE_MEMBERSHIP_DUPLICATE")

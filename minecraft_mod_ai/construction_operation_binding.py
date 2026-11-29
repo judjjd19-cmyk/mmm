@@ -746,7 +746,9 @@ def bind_operation(router, state, *, goal, payload, nodes, source_units, pinned_
                 reference_schema = (string_excluding(blocked | set(references), alphabet=NODE_ID_ALPHABET)
                                     if op == 'block' else schema['properties']['input_refs']['items'])
                 actions = {'input': {'node_ref': reference_schema, 'purpose': ID}}
-                if references or op != 'block' or not state.operation_rejections:
+                needs_statement = op == 'block' and (
+                    state.operation_rejections or (operation_scope == 'source_effect' and not requirements))
+                if references or not needs_statement:
                     actions['finish_inputs'] = {}
                 reference = sequence_item(router, state, 'construction_' + op + '_input_next',
                     {**current, 'input_count': len(references), 'recent_input_refs': references[-RECENT_SIZE:]},

@@ -135,6 +135,21 @@ def test_no_empty_phase_or_constant_list_is_admitted(masks):
         plan_runtime_value(Router(masks), **fixture())
 
 
+def test_distinct_phase_contract_rejects_masks_that_only_change_one_phase():
+    from minecraft_mod_ai.runtime_registry_projection import verify_clock_registry_projection
+
+    args = fixture()
+    # Nine universal memberships and one phase-specific member left three
+    # of four phases identical in production. Exercise the same shape.
+    plan = plan_runtime_value(Router([1, 2, 4]), **args)
+    invalid = copy.deepcopy(plan)
+    invalid["clock_registry_projection"]["masks"] = [7, 7, 1]
+    with pytest.raises(ValueError, match="CLOCK_REGISTRY_PHASE_MEMBERSHIP_DUPLICATE"):
+        verify_clock_registry_projection(invalid, graph=plan["source_work_receipt"]["graph"])
+    with pytest.raises(AssertionError, match="outside constrained domain"):
+        plan_runtime_value(Router([7, 7, 1]), **args)
+
+
 def test_no_clock_or_owned_registry_does_not_invent_a_source():
     for key in ("symbols", "source_records", "materialized_prerequisite_api"):
         args = fixture()

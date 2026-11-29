@@ -8,21 +8,23 @@ from minecraft_mod_ai.registry_membership_constraints import (
 )
 
 
-def oracle(phases, masks):
+def oracle(phases, masks, *, distinct_phases):
     groups = [tuple(i for i, mask in enumerate(masks) if mask & (1 << phase))
               for phase in range(phases)]
-    return all(groups) and len(set(groups)) > 1
+    return all(groups) and len(set(groups)) >= (phases if distinct_phases else 2)
 
 
 @pytest.mark.parametrize("phases,count", [(2, 2), (2, 3), (3, 2), (3, 3), (4, 3)])
-def test_each_enum_is_exactly_the_set_of_extendable_choices(phases, count):
+@pytest.mark.parametrize("distinct_phases", [False, True])
+def test_each_enum_is_exactly_the_set_of_extendable_choices(phases, count, distinct_phases):
     universe = tuple(range(1 << phases))
     for depth in range(count):
         for prefix in product(universe, repeat=depth):
             expected = tuple(choice for choice in universe if any(
-                oracle(phases, (*prefix, choice, *suffix))
+                oracle(phases, (*prefix, choice, *suffix), distinct_phases=distinct_phases)
                 for suffix in product(universe, repeat=count-depth-1)))
-            assert feasible_membership_masks(phases, count, prefix) == expected
+            assert feasible_membership_masks(
+                phases, count, prefix, distinct_phases=distinct_phases) == expected
 
 
 def test_last_choice_cannot_leave_uncovered_phase():

@@ -15,7 +15,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import PurePosixPath
 
 from .registry_projection_contract import (
-    collection_type, field_matches, recurrence_evidence, registry_matches,
+    collection_type, distinct_phase_membership_required, field_matches, recurrence_evidence, registry_matches,
 )
 
 from .registry_membership_constraints import (
@@ -141,15 +141,12 @@ def _lower(fact):
                 or not _IDENT.fullmatch(field["name"])
                 or field["ref"] != "materialized:" + field["owner"] + "#" + field["name"]):
             raise ValueError("CLOCK_REGISTRY_FIELD_IDENTITY_INVALID")
-    validate_complete_membership(phases, len(fields), masks)
+    validate_complete_membership(phases, len(fields), masks,
+        distinct_phases=distinct_phase_membership_required(fact["recurrence_evidence"]))
     groups = [
         [field for field, mask in zip(fields, masks) if mask & (1 << phase)]
         for phase in range(phases)
     ]
-    if any(not group for group in groups):
-        raise ValueError("CLOCK_REGISTRY_EMPTY_PHASE")
-    if len({tuple(field["ref"] for field in group) for group in groups}) < 2:
-        raise ValueError("CLOCK_REGISTRY_NOT_A_CHANGING_VALUE")
     clock = fact["clock"]
     if (clock.get("java_type") != "long" or not clock.get("refs")
             or not re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*\(\))+", clock["expression"])):
@@ -251,6 +248,7 @@ def try_clock_registry_projection(
     if not types:
         return None
     all_fields = [row for row in all_fields if row["type"] in types]
+    distinct_phases = distinct_phase_membership_required(recurrence)
     evidence = {
         "source_name": name,
         "original_requirement_id": behavior.get("requirement_id"),
@@ -264,6 +262,7 @@ def try_clock_registry_projection(
         "available_registry_element_types": types,
         "registered_fields": all_fields,
         "required_type": requested,
+        **({"distinct_phase_memberships": True} if distinct_phases else {}),
     }
     ident = _digest([_CONTRACT, evidence])[:20]
     # A transaction is journaled only after the complete selected policy
@@ -322,10 +321,11 @@ def try_clock_registry_projection(
         if selected is None:
             selected = _decision(delegate, select_schema, evidence,
                                  "registry_projection_kind_" + ident)
-        timing_schema = _schema({"phase_count": _int(2, 8),
-                                 "ticks_per_phase": _int(1, 2147483647)})
         fields = [row for row in all_fields
                   if row["type"] == types[selected["element_type_index"]]]
+        max_phases = min(8, (1 << len(fields)) - 1) if distinct_phases else 8
+        timing_schema = _schema({"phase_count": _int(2, max_phases),
+                                 "ticks_per_phase": _int(1, 2147483647)})
         context = {**evidence, "selected_registry": registries[selected["registry_index"]],
                    "selected_fields": fields, "selected_format": selected["format"]}
         timing = _decision(delegate, timing_schema, context,
@@ -337,7 +337,7 @@ def try_clock_registry_projection(
             # that make the global policy impossible. Project the exact
             # remaining feasible domain into the sampler's closed enum BEFORE
             # inference. Every admitted prefix has a valid completion.
-            allowed = feasible_membership_masks(phases, len(fields), masks)
+            allowed = feasible_membership_masks(phases, len(fields), masks, distinct_phases=distinct_phases)
             if not allowed:
                 raise ValueError("MEMBERSHIP_CONSTRAINT_NO_COMPLETION")
             page_schema = _schema({
