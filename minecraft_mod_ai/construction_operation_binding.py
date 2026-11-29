@@ -265,6 +265,17 @@ def bind_operation(router, state, *, goal, payload, nodes, source_units, pinned_
     current_member = payload['declaration']['symbol_id']
     rejected_symbols = set((state.selection_goal or {}).get('rejected_symbol_refs', ()))
     rejected_symbols.update(state.rejected_apis(goal['node_id']))
+    completed_calls = set()
+    if (operation_scope == 'source_effect' and op == 'call' and not requirements
+            and not any(node['node_id'] == goal['node_id'] for node in nodes)):
+        referenced = {ref for node in nodes for ref in node['input_refs']}
+        # A repeated standalone call with no receiver or operands cannot
+        # select different inputs. Nested statements and calls with operands
+        # may express deliberately repeated work and keep their normal scope.
+        completed_calls = {node['attributes']['symbol_ref'] for node in nodes
+                           if node['op'] == 'call' and not node['input_refs']
+                           and node['node_id'] not in referenced}
+        rejected_symbols.update(completed_calls)
 
     def fits(type_):
         return result_fits(type_, requirements, state.evidence_index)
@@ -365,6 +376,12 @@ def bind_operation(router, state, *, goal, payload, nodes, source_units, pinned_
             shown = {row['symbol_id'] for row in matches}
             matches.extend(symbol_record(key, state.symbols[key]) for key in sorted(required_types - shown)
                            if state.symbols.get(key, {}).get('kind') == 'CLASS' and state.evidence_index.accessible(key))
+        if (completed_calls and not matches and evidence.get('scope') == 'package:'
+                and evidence.get('total_count') == 0):
+            state.reject_operation(goal, 'No distinct callable for this slot. Existing zero-input '
+                                   'effects are already connected. Complete the work or choose another effect.')
+            save_author()
+            return None
         if op in API_KINDS and not matches and max(len(state.requests), state.operation_reads) >= MAX_OPERATION_EVIDENCE_READS:
             # No verified API found in this evidence window. Return to the
             # operation selector instead of reading 484,405 candidates forever.

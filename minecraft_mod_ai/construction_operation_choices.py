@@ -142,7 +142,11 @@ def operation_next_schema(state, *, nodes, declaration, can_complete, context_br
         if root_actions:
             branches.append(obj({'action': {'enum': sorted(root_actions)}, 'node_id': {'const': slot}, 'purpose': ID}))
     if can_complete:
-        branches.append(action_schema('complete', {'purpose': ID}))
+        done = action_schema('complete', {'purpose': ID})
+        if operation_scope == 'source_effect':
+            branches.insert(0, done)
+        else:
+            branches.append(done)
     if ((state.validation_observation or {}).get('status') == 'rejected'
             and not (state.selection_goal or {}).get('revising')):
         visible = {row['node_id'] for row in nodes[-PAGE_SIZE:]}
