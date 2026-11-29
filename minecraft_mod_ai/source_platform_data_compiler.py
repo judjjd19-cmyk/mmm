@@ -18,17 +18,6 @@ from .java_region_parser import _parse
 
 _SOURCE_TABLE = "__mmmSourceData"
 _SOURCE_GETTER = "mmmSourceRecordData"
-_SOURCE_BACKEND_SCHEMA = {
-    "type": "object",
-    "properties": {
-        "producer_kind": {
-            "type": "string", "enum": ["immutable_data", "native_or_live"]
-        }
-    },
-    "required": ["producer_kind"],
-    "additionalProperties": False,
-}
-
 
 
 # Model output is a bounded, NON-RECURSIVE typed value tree.  Unlike a JSON
@@ -560,14 +549,6 @@ def source_data_candidate(unit: Mapping) -> bool:
     return _canonical_source_data_payload(unit) is not None
 
 
-def select_source_producer(router, unit: Mapping, *,
-                           original_requirement: str,
-                           verified_prerequisites=()) -> str:
-    """Host-owned source/data distinction, without an LLM classification call."""
-    del router, original_requirement, verified_prerequisites
-    return "immutable_data" if source_data_candidate(unit) else "native_or_live"
-
-
 def materialize_source_data(router, unit: Mapping, *,
                             original_requirement: str) -> dict:
     """Compile an existing source-owned immutable value into real Java, no LLM.
@@ -668,6 +649,6 @@ def verify_materialized_source_data(raw, class_body, units):
 
 
 __all__ = [
-    "source_data_candidate", "select_source_producer",
+    "source_data_candidate",
     "materialize_source_data", "source_data_support_members",
 ]

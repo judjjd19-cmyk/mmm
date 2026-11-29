@@ -10,7 +10,7 @@ from minecraft_mod_ai.runtime_source_graph import (
 )
 from minecraft_mod_ai.source_runtime_values import plan_runtime_value
 from minecraft_mod_ai.source_platform_data_compiler import (
-    source_data_candidate, select_source_producer, materialize_source_data,
+    source_data_candidate, materialize_source_data,
 )
 from minecraft_mod_ai.java_region_parser import _parse
 
@@ -96,8 +96,6 @@ def test_unique_checksum_owned_data_is_materialized_and_reused_without_inference
     entry = source_record(value)
     unit = source_unit(entry)
     assert source_data_candidate(unit)
-    assert select_source_producer(
-        NoInference(), unit, original_requirement="anything") == "immutable_data"
     output = materialize_source_data(
         NoInference(), unit, original_requirement="anything")
     assert output["java_type"] == "java.util.Map"
@@ -130,8 +128,6 @@ def test_pure_worksheet_prose_never_qualifies_as_immutable_data():
     }
     unit = source_unit(entry)
     assert not source_data_candidate(unit)
-    assert select_source_producer(NoInference(), unit,
-                                  original_requirement="any") == "native_or_live"
     with pytest.raises(ValueError, match="WORK_NOT_MATERIALIZED"):
         materialize_source_data(NoInference(), unit, original_requirement="any")
 
@@ -141,8 +137,6 @@ def test_registry_and_asset_ownership_are_not_replaced_by_static_java_map():
     for ref in ("resources_and_ui.registries[0]", "resources_and_ui.assets[0]"):
         unit = source_unit({**record, "record_ref": ref})
         assert not source_data_candidate(unit)
-        assert select_source_producer(NoInference(), unit,
-                                      original_requirement="any") == "native_or_live"
 
 
 def test_modified_digest_and_other_source_owner_never_fall_back_to_model():
