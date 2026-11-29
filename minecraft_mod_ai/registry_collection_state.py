@@ -101,6 +101,11 @@ def reconcile_registry_collections(scope, sections, typed_plan):
 
     remap = {}
     for group in groups.values():
+        # Earlier groups may have retired names or installed a new state
+        # owner. Never use a stale variable catalogue to admit a later group.
+        variables = {row["name"]: row for row in variable_rows}
+        if any(name in remap for _, name, _ in group):
+            continue
         candidates = [(behavior, name, label, producer) for behavior, name, label in group
                       if collection_type(label, None)
                       and (producer := _producer(behavior, label, registries, bindings, variables))]

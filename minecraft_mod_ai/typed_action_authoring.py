@@ -1115,11 +1115,13 @@ def migrate_ui_action_plan(router, plan, *, minecraft_version=""):
         b for b in ir.get("event_bindings", ())
         if not is_ui_binding(b) or b["function"] in retained_functions
     ]
-    # A legacy function can also have a genuinely independent command
-    # alias. Remove only its retired UI binding, not the other command.
-    independent_legacy = {b["function"] for b in ir["event_bindings"]
-                          if not is_ui_binding(b) and b["function"].startswith("uiAction")}
-    removed -= independent_legacy
+    # Independent bindings own their original callable even if a UI alias
+    # is retired. This is true for both legacy and current action IDs.
+    # When the same function ID will be regenerated, keep the replacement
+    # path so that its existing callers must pass the exact ABI check below.
+    replacement_ids = {"ui_" + identity for identity in final_records}
+    independent = {b["function"] for b in ir["event_bindings"] if not is_ui_binding(b)}
+    removed -= independent - replacement_ids
     ir["functions"] = [fn for fn in ir.get("functions", ()) if fn["id"] not in removed]
     # Other callers may only follow a source-identified action replacement
     # with the identical callable parameter ABI. Never keep an obsolete
@@ -1145,6 +1147,7 @@ def migrate_ui_action_plan(router, plan, *, minecraft_version=""):
         for node in _nodes([ir["functions"], ir.get("initialize", [])])
         if node.get("op") == "call"
     }
+    calls.update(binding["function"] for binding in ir["event_bindings"])
     if "ui_action_dispatch" not in calls:
         ir["functions"] = [
             fn for fn in ir["functions"] if fn["id"] != "ui_action_dispatch"
