@@ -659,9 +659,6 @@ def test_host_source_data_record_generates_real_java_reader_not_model_statements
             super().__init__(units=[])
 
         def generate_structured_data(self, role, messages, *, data_name, parameters):
-            if data_name.startswith("select_source_producer_"):
-                self.data_calls.append((data_name, parameters))
-                return {"producer_kind": "immutable_data"}
             if data_name.startswith("materialize_source_data_"):
                 self.data_calls.append((data_name, parameters))
                 index = sum(name.startswith("materialize_source_data_")

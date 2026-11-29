@@ -12,28 +12,32 @@ from pathlib import Path
 from typing import Any
 
 
-def _owned_typed_sources(root: Path) -> dict[str, str]:
-    record_root = root / ".mmm" / "construction_authorship"
+def _owned_typed_sources(root: Path, targets) -> dict[str, str]:
+    """Read ownership only for actual compiler-diagnostic targets."""
+    from .construction_coverage import _authored_source_path
+
     owned: dict[str, str] = {}
-    if not record_root.is_dir():
-        return owned
-    for path in sorted(record_root.glob("*.json"))[:256]:
-        if path.is_symlink() or path.stat().st_size > 32 * 1024:
+    for rel in dict.fromkeys(targets):
+        if not isinstance(rel, str) or not rel.startswith(("src/main/java/", "src/client/java/")) or not rel.endswith(".java"):
+            continue
+        raw = root / rel
+        if (raw.relative_to(root).as_posix() != rel or ".." in Path(rel).parts
+                or any(parent.is_symlink() for parent in (raw, *raw.parents)
+                       if parent != root and parent.is_relative_to(root))):
             continue
         try:
+            path = _authored_source_path(root, rel)
+            if not path.is_file() or path.stat().st_size > 32 * 1024:
+                continue
             row = json.loads(path.read_text(encoding="utf-8"))
+            if (not isinstance(row, Mapping)
+                    or row.get("schema_version") != "mmm/construction-authorship-v2"
+                    or row.get("status") != "TYPED_SOURCE_RENDERED_RUNTIME_UNVERIFIED"
+                    or row.get("target_path") != rel
+                    or not raw.is_file()
+                    or hashlib.sha256(raw.read_bytes()).hexdigest() != row.get("source_sha256")):
+                continue
         except (OSError, ValueError):
-            continue
-        if (row.get("schema_version") != "mmm/construction-authorship-v2"
-                or row.get("status") != "TYPED_SOURCE_RENDERED_RUNTIME_UNVERIFIED"):
-            continue
-        rel = str(row.get("target_path") or "")
-        if not rel.startswith(("src/main/java/", "src/client/java/")) or not rel.endswith(".java"):
-            continue
-        file = (root / rel).resolve()
-        if not file.is_relative_to(root) or not file.is_file() or file.is_symlink():
-            continue
-        if hashlib.sha256(file.read_bytes()).hexdigest() != row.get("source_sha256"):
             continue
         owned[rel] = row["source_sha256"]
     return owned
@@ -60,14 +64,15 @@ def repair_failed_build_with_model(
         return receipt
     if max_files != 1:
         raise ValueError("PRODUCTION_COMPILE_REPAIR_LIMIT_INVALID")
-    owned = _owned_typed_sources(root)
-    errors = [
+    compiler_errors = [
         row for row in build.get("diagnostics", ())
         if isinstance(row, Mapping)
         and row.get("severity") == 1
-        and str(row.get("source") or "") == "javac"
-        and str(row.get("path") or "") in owned
+        and row.get("source") == "javac"
+        and isinstance(row.get("path"), str)
     ]
+    owned = _owned_typed_sources(root, (row["path"] for row in compiler_errors))
+    errors = [row for row in compiler_errors if row["path"] in owned]
     if not errors:
         receipt["status"] = "NO_OWNED_JAVAC_ERROR"
         return receipt

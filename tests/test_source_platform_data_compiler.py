@@ -12,7 +12,7 @@ from minecraft_mod_ai.java_region_parser import _parse
 from minecraft_mod_ai.source_platform_data_compiler import (
     _SOURCE_DATA_PAGE_SCHEMA, _source_data_from_nodes,
     _collect_source_data_pages, source_data_candidate,
-    select_source_producer, materialize_source_data,
+    materialize_source_data,
     source_data_support_members,
 )
 
@@ -44,8 +44,6 @@ def _unit(value=None, *, with_value=True, concern="data_resources", digest=None,
 def test_description_without_payload_remains_source_production_work():
     unit = _unit(with_value=False)
     assert not source_data_candidate(unit)
-    assert select_source_producer(
-        NoModel(), unit, original_requirement="Any request") == "native_or_live"
     with pytest.raises(ValueError, match="PRODUCER_WORK_NOT_MATERIALIZED"):
         materialize_source_data(
             NoModel(), unit, original_requirement="Any request")
@@ -55,8 +53,6 @@ def test_registry_and_asset_jobs_cannot_be_hidden_in_java_configuration():
     for concern in ("registries", "assets", "displayed_state"):
         unit = _unit({"value": 1}, concern=concern)
         assert not source_data_candidate(unit)
-        assert select_source_producer(
-            NoModel(), unit, original_requirement="Any request") == "native_or_live"
 
 
 @pytest.mark.parametrize("value,java_type", [
@@ -68,8 +64,6 @@ def test_registry_and_asset_jobs_cannot_be_hidden_in_java_configuration():
 def test_host_compiles_any_authenticated_json_domain_without_inference(value, java_type):
     unit = _unit(value)
     assert source_data_candidate(unit)
-    assert select_source_producer(
-        NoModel(), unit, original_requirement="Arbitrary user request") == "immutable_data"
     output = materialize_source_data(
         NoModel(), unit, original_requirement="Arbitrary user request")
     assert output["java_type"] == java_type
@@ -119,8 +113,6 @@ def test_source_digest_mismatch_and_missing_origin_fail_closed():
     unit = _unit({"ok": True}, digest="0" * 64)
     with pytest.raises(ValueError, match="DIGEST_MISMATCH"):
         source_data_candidate(unit)
-    with pytest.raises(ValueError, match="DIGEST_MISMATCH"):
-        select_source_producer(NoModel(), unit, original_requirement="Any")
     with pytest.raises(ValueError, match="DIGEST_MISMATCH"):
         materialize_source_data(NoModel(), unit, original_requirement="Any")
     with pytest.raises(ValueError, match="ORIGIN_REQUIRED"):
@@ -199,10 +191,8 @@ def test_typed_page_collector_rejects_root_drift_and_duplicate_nodes():
 
 
 def test_model_is_not_queried_on_source_selection_or_existing_data():
-    for unit in (_unit({"a": [1, 2]}), _unit(with_value=False)):
-        select_source_producer(NoModel(), unit,
-                               original_requirement="Source-neutral request")
     assert source_data_candidate(_unit({"a": [1, 2]}))
+    assert not source_data_candidate(_unit(with_value=False))
 
 
 
