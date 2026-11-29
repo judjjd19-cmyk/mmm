@@ -111,3 +111,39 @@ def test_typed_final_repair_requires_original_scope(tmp_path):
         "source": "javac", "severity": 1}]})
     assert result["status"] == "TYPED_REPAIR_CONTEXT_REQUIRED"
     assert target.read_text() == SOURCE
+
+
+def test_final_repair_rolls_back_source_and_partial_evidence_on_publication_failure(tmp_path, monkeypatch):
+    from minecraft_mod_ai.construction_coverage import _authored_source_path
+    from minecraft_mod_ai.compiled_feature_patch import _path as patch_path
+    target = _fixture(tmp_path)
+    evidence = tmp_path / ".mmm" / "old-proof.json"
+    evidence.write_bytes(b"original proof")
+    created = tmp_path / ".mmm" / "new-proof.json"
+    authored = _authored_source_path(tmp_path, TARGET)
+    original_sha = hashlib.sha256(SOURCE.encode()).hexdigest()
+    def repair(router, root, *, target_path, typed_repair_context):
+        source = SOURCE.replace("BAD()", "System.out.println(1)")
+        target.write_text(source, encoding="utf-8")
+        return {"status": "COMPILED", "compile_passed": True,
+                "original_sha256": original_sha,
+                "compiled_sha256": hashlib.sha256(source.encode()).hexdigest()}
+    def publish(source):
+        evidence.write_bytes(b"new proof")
+        created.write_bytes(b"uncommitted")
+        raise OSError("publication interrupted")
+    monkeypatch.setattr(
+        "minecraft_mod_ai.focused_method_compile_repair.repair_staged_java_with_model", repair)
+    result = pc.repair_failed_build_with_model(object(), tmp_path, {
+        "status": "FAIL", "diagnostics": [{
+            "path": TARGET, "line": 1, "source": "javac", "severity": 1}]},
+        typed_repair_contexts={TARGET: {"target_path": TARGET,
+            "source_sha256": original_sha, "_typed_publish_candidate": publish,
+            "_typed_publication_paths": (evidence, created)}})
+    assert result["status"] == "REPAIR_FAILED"
+    assert not result["build_recheck_required"]
+    assert target.read_text() == SOURCE
+    assert evidence.read_bytes() == b"original proof"
+    assert not created.exists()
+    assert not authored.exists()
+    assert not patch_path(tmp_path, TARGET).exists()
