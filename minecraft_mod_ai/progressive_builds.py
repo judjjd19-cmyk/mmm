@@ -21,6 +21,9 @@ from .platform_backend_contract import (
 )
 
 from .runner import GradleRunner, production_gradle_cache_dir
+from .compiled_fabric_classes import (
+    missing_compiled_fabric_classes, source_ui_requires_feature_closure,
+)
 
 
 def progressive_builds_enabled() -> bool:
@@ -70,9 +73,11 @@ def _has_accepted_runtime_feature(
         ):
             authored_feature_nodes.append(node)
     if authored_feature_nodes:
+        generation_ids = {getattr(node, "node_id", None) for node in generation_nodes}
         return any(
             getattr(node, "node_id", None) in accepted
-            and all(dep in accepted for dep in getattr(node, "dependencies", ()))
+            and all(dep not in generation_ids or dep in accepted
+                    for dep in getattr(node, "dependencies", ()))
             for node in authored_feature_nodes
         )
     # A typed host may contain real executable IR, but it is NOT a complete
@@ -167,6 +172,34 @@ def _has_compilable_generation_prefix(
                 continue
             return True
     return False
+
+
+def has_publishable_generation_prefix(generation_nodes, accepted_node_ids, manifest):
+    """Do not publish registry inputs as an implemented authored feature.
+
+    Source UI is scaffolded as one exposed dispatch surface, so a candidate
+    with any of its approved source owners missing can invoke an unbound
+    listener. Other authored plans retain independent feature candidates.
+    """
+    units = manifest.get("request_feature_units") or ()
+    if not units:
+        return _has_compilable_generation_prefix(generation_nodes, accepted_node_ids)
+    if not _has_accepted_runtime_feature(generation_nodes, accepted_node_ids):
+        return False
+    if not source_ui_requires_feature_closure(manifest):
+        return True
+    accepted = set(accepted_node_ids)
+    generation_ids = {getattr(node, "node_id", None) for node in generation_nodes}
+    module_ids = {
+        member.get("module_id")
+        for node in generation_nodes
+        if getattr(node, "node_id", None) in accepted
+        and all(dep not in generation_ids or dep in accepted
+                for dep in getattr(node, "dependencies", ()))
+        for member in getattr(node, "payload", {}).get("members", ())
+        if isinstance(member, Mapping)
+    }
+    return all(unit["module_id"] in module_ids for unit in units)
 
 
 def select_first_native_feature(
@@ -277,7 +310,8 @@ def _jar_matches_mod_id(path: Path, mod_id: str) -> bool:
             if archive.testzip() is not None:
                 return False
             descriptor = json.loads(archive.read("fabric.mod.json"))
-            return isinstance(descriptor, dict) and descriptor.get("id") == mod_id
+            return (isinstance(descriptor, dict) and descriptor.get("id") == mod_id
+                    and not missing_compiled_fabric_classes(archive))
     except (OSError, ValueError, UnicodeError, KeyError, zipfile.BadZipFile):
         return False
 
@@ -371,6 +405,9 @@ def _compile_candidate(
             metadata = json.loads(archive.read("fabric.mod.json"))
             if metadata.get("id") != mod_id:
                 raise ValueError("PROGRESSIVE_JAR_MOD_ID_MISMATCH")
+            missing_classes = missing_compiled_fabric_classes(archive, project_root=snapshot)
+            if missing_classes:
+                raise ValueError("PROGRESSIVE_JAR_MISSING_CLASSES: " + ", ".join(missing_classes))
         from .compiled_resource_integrity import missing_compiled_resource_references
         missing_resources = missing_compiled_resource_references(
             jar, mod_id=mod_id,
@@ -538,6 +575,8 @@ class ProgressiveBuildManager:
                     return
                 metadata = json.loads(archive.read("fabric.mod.json"))
                 if not isinstance(metadata, dict) or metadata.get("id") != self.mod_id:
+                    return
+                if missing_compiled_fabric_classes(archive):
                     return
             local = self.output_dir / "jars" / f"recovered-{digest[:12]}.jar"
             local.parent.mkdir(parents=True, exist_ok=True)

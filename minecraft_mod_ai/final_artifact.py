@@ -251,7 +251,14 @@ def verify_final_mod_artifact(
 
     if loader == "fabric":
         from .compiled_resource_integrity import missing_compiled_resource_references
+        from .compiled_fabric_classes import missing_compiled_fabric_classes
 
+        with zipfile.ZipFile(jar) as archive:
+            missing_classes = missing_compiled_fabric_classes(archive, final=True)
+        if missing_classes:
+            raise FinalArtifactError(
+                "FINAL_JAR_MISSING_CLASSES: " + ", ".join(missing_classes)
+            )
         unresolved = missing_compiled_resource_references(jar, mod_id=mod_id)
         if unresolved:
             raise FinalArtifactError(
