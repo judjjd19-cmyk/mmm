@@ -173,6 +173,7 @@ def validate_complete_source_member(raw: Any, frame: Mapping[str, Any],
         validate_sync_callback_body(body, frame)
     elif require_effect and frame.get("host_source_storage") is None and not _executable_effect(
             body, source_connection=bool(frame.get("host_single_source_record")),
+            owned_fields=frame.get("host_source_owner_fields", ()),
             owned_method_effect=frame_source_owner_effect(frame)):
         raise ValueError("JAVA_MEMBER_RECOVERY_EFFECT_REQUIRED")
     if frame.get("host_source_storage") is not None:
@@ -214,8 +215,7 @@ def author_scoped_source_body(router, messages, *, data_name, frame, require_eff
         producer_instruction = (
             "Use materialized prerequisite fields as inputs. Implement the current source "
             "obligation by storing or publishing its result through the declared owner. "
-            "Qualify assignments to a static field as Owner.field, using the actual declared "
-            "owner and field names. Local preparation alone leaves no usable output. "
+            "Use the declared owner and field names. Local preparation alone leaves no usable output. "
         )
     instruction = {
         "role": "system",

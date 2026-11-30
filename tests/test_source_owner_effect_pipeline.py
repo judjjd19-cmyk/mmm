@@ -30,3 +30,25 @@ def test_initial_and_final_effect_verification_share_real_helper_bodies(helpers,
     else:
         with pytest.raises(ValueError, match="EFFECT_REQUIRED"):
             validate_complete_source_member({"implementation": body}, frame, True)
+
+
+@pytest.mark.parametrize("body,expected", [
+    ("catalog = java.util.List.of(Item.KEY);", True),
+    ("java.util.List catalog; catalog = java.util.List.of(Item.KEY);", False),
+])
+def test_static_owner_field_assignment_is_bound_through_replay(body, expected):
+    frame = {"kind": "method", "prefix": "private static void produceSourcePartX(){",
+             "suffix": "}", "host_single_source_record": "record[0]",
+             "host_source_producer_owner": "Owner", "host_completed_owner_auxiliaries": [],
+             "host_source_owner_fields": ["catalog"]}
+    raw, tree = _parse("class Owner { private static java.util.List catalog; "
+                       + frame["prefix"] + body + "}}")
+    nested = tree.named_children[0]
+    producer = next(n for n in nested.child_by_field_name("body").named_children
+                    if n.type == "method_declaration")
+    assert verify_source_owner_effect(raw, nested, producer) is expected
+    if expected:
+        assert validate_complete_source_member({"implementation": body}, frame, True)
+    else:
+        with pytest.raises(ValueError, match="EFFECT_REQUIRED"):
+            validate_complete_source_member({"implementation": body}, frame, True)

@@ -265,9 +265,13 @@ def repair_compiler_member(router, source: str, diagnostic: str, *,
                              "target_api": [*native, *api_evidence.get("target_api", ())]}
         frame["host_inspected_source_api"] = atom_evidence.get(
             "native_validation_api", atom_evidence.get("target_api", ()))
-        from .source_owned_producers import source_owner_member_api, source_owner_auxiliary_sources
-        frame["host_completed_owner_auxiliaries"] = source_owner_auxiliary_sources(raw, node.parent.parent)
-        members = source_owner_member_api(raw, node.parent.parent)
+        from .source_owned_producers import (
+            source_owner_auxiliary_sources, source_owner_fields, source_owner_member_api,
+        )
+        nested = node.parent.parent
+        frame["host_completed_owner_auxiliaries"] = source_owner_auxiliary_sources(raw, nested)
+        frame["host_source_owner_fields"] = sorted(source_owner_fields(raw, nested))
+        members = source_owner_member_api(raw, nested)
         from .source_consumer_inputs import required_storage_readers
         required = required_storage_readers(units, source_storage_plans, atom["atomic_ref"])
         for entry in (source_storage_plans or {}).values():

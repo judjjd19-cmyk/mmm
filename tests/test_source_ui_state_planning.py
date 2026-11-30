@@ -114,6 +114,30 @@ def test_missing_logical_state_cannot_invent_a_source_span():
         bind_source_ui_behavior_scope(Bad(), plan, package="demo")
 
 
+def test_saved_action_recovers_declared_trigger_read_without_model_call():
+    plan, record = fixture()
+    record["trigger"] = "Player submits using current quota"
+    plan.structured_sections["state_model"]["specification"]["variables"][0]["name"] = "current_quota"
+
+    class EmptyPlanner:
+        def generate_structured_data(self, *args, **kwargs):
+            return {"choice": "done"}
+
+    planned = bind_source_ui_behavior_scope(EmptyPlanner(), plan, package="demo")
+    key = action_record_identity(record)
+    event = planned.request_scope[PLAN_KEY][key]["event"]
+    action = planned.request_scope["behavior_requirements"][-1]
+    assert action["state_reads"] == ["current_quota"]
+    action["state_reads"] = []
+    saved = finalize_source_ui_behavior_scope(planned, package="demo")
+    recovered = bind_source_ui_behavior_scope(None, saved, package="demo")
+    updated = finalize_source_ui_behavior_scope(recovered, package="demo")
+    receipt = updated.request_scope[PLAN_KEY][key]
+    assert receipt["event"] == event
+    assert receipt["resolved"]["state_reads"] == ["current_quota"]
+    assert not receipt["resolved"]["state_writes"]
+
+
 def test_compound_source_is_never_a_state_identity():
     from minecraft_mod_ai.source_ui_state_planning import _atomic_source_pages
     clause = "Service returns current_stage, unlocked item set, and per-item progress timers"

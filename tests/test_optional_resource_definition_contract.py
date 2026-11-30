@@ -270,8 +270,8 @@ def test_ambiguous_resource_kind_uses_exact_original_requirement_and_typed_selec
         assert role == "planner"
         schema = kwargs["response_schema"]
         assert set(schema["properties"]["kind"]["enum"]) == {
-            "none", "crafting_recipe", "smelting_recipe", "registry_tag",
-            "recipe_collection",
+            "none", "crafting_recipe", "smelting_recipe",
+            "recipe_collection", "recipe_components",
         }
         source = __import__("json").loads(messages[1]["content"])
         assert source["original_requirement_id"] == "req-one"
@@ -363,7 +363,7 @@ def test_ambiguous_data_selector_may_reject_unproven_single_recipe(
     assert set(entities) == {"ingot"}
 
 
-def test_typed_ambiguous_resource_reaches_coverage_only_with_proven_facts(
+def test_declared_tag_reaches_coverage_only_with_proven_facts(
     monkeypatch,
 ) -> None:
     from types import SimpleNamespace
@@ -378,7 +378,7 @@ def test_typed_ambiguous_resource_reaches_coverage_only_with_proven_facts(
     specification = {key: [] for key in DETAIL_RECORDS["resources_and_ui"]}
     specification["inapplicable_concerns"] = []
     specification["data_resources"] = [{
-        "kind": "registry", "purpose": "Named ingot tag resource",
+        "kind": "item_tag", "purpose": "Named ingot tag resource",
         "owner": "ingot", "source_requirement_id": "ingot_owner",
     }]
     sections = {
@@ -426,7 +426,7 @@ def test_typed_ambiguous_resource_reaches_coverage_only_with_proven_facts(
         node for node in design["_content_entities"]
         if node["kind"] == "registry_tag"
     )
-    assert tag["typed_resource_selection_v1"] == "registry_tag"
+    assert tag["kind"] == "registry_tag"
     assert content_owned_refs(sections, design) == {
         "resources_and_ui.data_resources",
     }
@@ -438,6 +438,20 @@ def test_typed_ambiguous_resource_reaches_coverage_only_with_proven_facts(
         if row["fact_type"] != "REGISTRY_TAG"
     ]
     assert content_owned_refs(sections, without_fact) == set()
+    legacy = __import__("copy").deepcopy(design)
+    source_row = specification["data_resources"][0]
+    source_row["kind"] = "registry"
+    from minecraft_mod_ai.authored_content_contract import data_resource_source_json
+    import hashlib
+    serialized = data_resource_source_json(source_row)
+    for node in legacy["_content_entities"]:
+        if node["entity_id"] == tag["entity_id"]:
+            node["source_resource_record_sha256"] = hashlib.sha256(serialized.encode()).hexdigest()
+            node["typed_resource_selection_v1"] = "registry_tag"
+    for fact in legacy["_implementation_facts"]:
+        if fact["subject"] == tag["entity_id"]:
+            fact["source_clause"] = serialized
+    assert content_owned_refs(sections, legacy) == set()
 
 
 def test_source_owned_recipe_collection_materializes_each_valid_input_and_output(monkeypatch):
@@ -450,10 +464,9 @@ def test_source_owned_recipe_collection_materializes_each_valid_input_and_output
             return {"kind": "recipe_collection"}
         calls.append(kwargs["response_schema"])
         return {"role": "recipe_collection", "recipes": [{
-            "recipe_id": "baked_apple_recipe",
             "kind": "smelting_recipe",
-            "ingredients": ["raw_apple"],
-            "result": "baked_apple",
+            "ingredients": [1],
+            "result": 0,
         }]}
     monkeypatch.setattr(fixed_template_generation, "generate_fixed_template_value", author)
     original = {"raw_apple": _primary("item", "raw_apple"),
@@ -491,20 +504,17 @@ def test_source_owned_recipe_collection_materializes_each_valid_input_and_output
     assert again == created and len(calls) == 1
 
 
-def test_source_recipe_collection_fails_closed_on_unowned_item(monkeypatch):
+def test_source_recipe_collection_fails_closed_on_unowned_item():
     from types import SimpleNamespace
     import pytest
-    from minecraft_mod_ai import fixed_template_generation
+    from minecraft_mod_ai.structured_output import StructuredOutputValidationError
 
-    def wrong(_router, role, messages, **kwargs):
+    def wrong(role, messages, **kwargs):
         if "kind" in kwargs["response_schema"]["properties"]:
-            return {"kind": "recipe_collection"}
-        return {"role": "recipe_collection", "recipes": [{
-            "recipe_id": "invalid_item_recipe", "kind": "smelting_recipe",
-            "ingredients": ["unregistered_item"], "result": "baked_apple",
-        }]}
-    monkeypatch.setattr(fixed_template_generation, "generate_fixed_template_value", wrong)
-    with pytest.raises(ValueError, match="SOURCE_RECIPE_COLLECTION_OWNERSHIP_INVALID"):
+            return '{"kind":"recipe_collection"}'
+        return '{"role":"recipe_collection","recipes":[{"kind":"smelting_recipe","ingredients":[3],"result":0}]}'
+
+    with pytest.raises(StructuredOutputValidationError):
         _materialize_authored_resource_definitions(
             {"baked_apple": _primary("item", "baked_apple")},
             {"data_resources": [{
@@ -512,7 +522,7 @@ def test_source_recipe_collection_fails_closed_on_unowned_item(monkeypatch):
                 "source_requirement_id": "cooking-feature",
             }]},
             [{"requirement_id": "cooking-feature", "requirement": "Cook fruit"}],
-            router=SimpleNamespace(generate_text=lambda *a, **kw: None),
+            router=SimpleNamespace(generate_text=wrong),
         )
 
 
@@ -524,8 +534,9 @@ def test_source_recipe_collection_enters_actual_resource_lowering(monkeypatch):
         if "kind" in kwargs["response_schema"]["properties"]:
             return {"kind": "recipe_collection"}
         return {"role": "recipe_collection", "recipes": [{
-            "recipe_id": "baked_apple_recipe", "kind": "smelting_recipe",
-            "ingredients": ["raw_apple"], "result": "baked_apple",
+            "kind": "smelting_recipe", "ingredients": [1], "result": 0,
+        }, {
+            "kind": "crafting_recipe", "ingredients": [1, 1], "result": 0,
         }]}
     monkeypatch.setattr(fixed_template_generation, "generate_fixed_template_value", choose)
 
@@ -549,6 +560,8 @@ def test_source_recipe_collection_enters_actual_resource_lowering(monkeypatch):
             elif kind == "smelting_recipe":
                 props = {"cooking_type": "smelting",
                          "experience": "0.1", "cookingtime": "200"}
+            elif kind == "crafting_recipe":
+                props = {"count": "1"}
             else:
                 raise AssertionError(kind)
             return {"records": [
@@ -558,28 +571,36 @@ def test_source_recipe_collection_enters_actual_resource_lowering(monkeypatch):
         raise AssertionError(identifier)
     monkeypatch.setattr(content_design_graph, "run_record_template", records)
     prompt = "Cook fruit into baked meals."
+    source_rows = [{"kind": "registry", "purpose": "Collection of cooking recipes",
+                    "owner": "kitchen", "source_requirement_id": "cooking-feature"}]
     graph = content_design_graph.compile_content_graph(
         prompt, SimpleNamespace(generate_text=lambda *a, **kw: None),
         request_catalog={
             "requirements": [{"requirement_id": "cooking-feature",
                               "statement": prompt}],
-            "host_constraints": {"data_resources": [{
-                "kind": "registry", "purpose": "Collection of cooking recipes",
-                "owner": "kitchen", "source_requirement_id": "cooking-feature",
-            }]},
+            "host_constraints": {"data_resources": source_rows},
         }, mod_id="food",
     )
     recipes = [
         mod for mod in graph["modules"] if mod.kind == "recipe"
     ]
-    assert len(recipes) == 1
-    assert recipes[0].config["json"]["ingredient"] == "food:raw_apple"
-    assert recipes[0].config["json"]["result"] == {
+    assert len(recipes) == 2
+    cooked = next(recipe for recipe in recipes if "ingredient" in recipe.config["json"])
+    crafted = next(recipe for recipe in recipes if "ingredients" in recipe.config["json"])
+    assert crafted.config["json"]["ingredients"] == ["food:raw_apple", "food:raw_apple"]
+    assert cooked.config["json"]["ingredient"] == "food:raw_apple"
+    assert cooked.config["json"]["result"] == {
         "id": "food:baked_apple", "count": 1,
     }
-    validate_extended_module_contract(recipes[0])
+    validate_extended_module_contract(cooked)
     from minecraft_mod_ai.extended_content_generator import _data_only_resource
-    rendered = _data_only_resource("food", recipes[0].module_id,
-                                   "recipe", recipes[0].config)
+    rendered = _data_only_resource("food", cooked.module_id, "recipe", cooked.config)
     assert len(rendered) == 1
     assert next(iter(rendered)).startswith("src/main/resources/data/food/recipe/")
+    from minecraft_mod_ai.complete_planner import _serialize_content_design
+    from minecraft_mod_ai.authored_content_contract import materialized_data_resource_indices
+
+    design = _serialize_content_design(graph)
+    assert materialized_data_resource_indices(source_rows, design) == {0}
+    design["modules"] = [row for row in design["modules"] if row["module_id"] != cooked.module_id]
+    assert not materialized_data_resource_indices(source_rows, design)

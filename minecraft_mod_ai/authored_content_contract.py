@@ -322,12 +322,7 @@ def materialized_data_resource_indices(
     design: Mapping[str, Any],
 ) -> frozenset[int]:
     """Match source row indices to distinct resource facts and their producers."""
-    from .content_design_contract import (
-        CONTENT_FACT_TO_PRODUCTION_KIND,
-        resource_definition_kind_for_data_resource,
-    )
-    from .implementation_fact import ImplementationFact
-    from .resource_fact_inputs import resource_inputs
+    from .content_design_contract import resource_definition_kind_for_data_resource
 
     modules = {
         row.get("module_id"): row
@@ -358,17 +353,33 @@ def materialized_data_resource_indices(
         source_id = row.get("source_requirement_id")
         source_clause = data_resource_source_json(row)
         digest = hashlib.sha256(source_clause.encode("utf-8")).hexdigest()
+        nodes = candidates[index, digest]
+        collection = [node for node in nodes if "recipe_collection_size" in node]
+        if kind is None and collection:
+            # Match the whole source-owned recipe set. A partial set must
+            # still reach the source planner rather than losing its owner.
+            subjects = {node["entity_id"] for node in collection
+                        if isinstance(node.get("entity_id"), str)}
+            if (len(subjects) == len(collection)
+                    and not subjects.intersection(used_subjects)
+                    and all(node["recipe_collection_size"] == len(collection)
+                            and source_id and source_id in node.get("requirement_refs", ())
+                            and node.get("kind") in {"crafting_recipe", "smelting_recipe"}
+                            and _materialized_resource_fact(
+                                node, source_id, source_clause, modules, facts, design,
+                            ) for node in collection)):
+                used_subjects.update(subjects)
+                proven.add(index)
+            continue
         if kind is None and isinstance(source_id, str) and source_id:
             # The original model's 'registry' descriptor did not identify
-            # a specific producer. Accept a later *source-bound typed*
-            # selection only if the exact unchanged source row has ONE
-            # consistent kind and it still carries its original owner ID.
-            # A generic lookup catalog itself is not a recipe or a tag.
+            # a specific producer. A legacy inferred tag cannot own a
+            # generic lookup/conversion record. Keep the source row active.
             typed = {
                 node.get("typed_resource_selection_v1")
-                for node in candidates[index, digest]
+                for node in nodes
                 if node.get("typed_resource_selection_v1") in {
-                    "crafting_recipe", "smelting_recipe", "registry_tag",
+                    "crafting_recipe", "smelting_recipe",
                 }
                 and node.get("typed_resource_selection_v1") == node.get("kind")
                 and source_id in node.get("requirement_refs", ())
@@ -377,9 +388,8 @@ def materialized_data_resource_indices(
                 kind = next(iter(typed))
         if kind is None:
             continue
-        fact_type = CONTENT_KIND_TO_FACT_TYPE[kind]
         matches = []
-        for node in candidates[index, digest]:
+        for node in nodes:
             entity_id = node.get("entity_id")
             if (
                 not isinstance(entity_id, str)
@@ -388,30 +398,38 @@ def materialized_data_resource_indices(
                 or node.get("role") != purpose
             ):
                 continue
-            module = modules.get(entity_id, {})
-            fact = facts.get((entity_id, fact_type.value), {})
-            config = module.get("config")
-            parent = fact.get("parent_requirement")
-            if (
-                module.get("kind") == CONTENT_FACT_TO_PRODUCTION_KIND[fact_type]
-                and isinstance(config, Mapping)
-                and parent
-                and (not source_id or parent == source_id)
-                and (not source_id or fact.get("source_clause") == source_clause)
-                and parent in node.get("requirement_refs", ())
-                and parent in config.get("requirement_refs", ())
-            ):
-                try:
-                    resource_inputs(
-                        ImplementationFact.from_dict(dict(fact)), str(design.get("_mod_id") or ""),
-                    )
-                except (KeyError, TypeError, ValueError):
-                    continue
+            if _materialized_resource_fact(node, source_id, source_clause, modules, facts, design):
                 matches.append(entity_id)
         if len(matches) == 1:
             used_subjects.add(matches[0])
             proven.add(index)
     return frozenset(proven)
+
+
+def _materialized_resource_fact(node, source_id, source_clause, modules, facts, design):
+    from .content_design_contract import CONTENT_FACT_TO_PRODUCTION_KIND
+    from .implementation_fact import ImplementationFact
+    from .resource_fact_inputs import resource_inputs
+
+    entity_id = node.get("entity_id")
+    if not isinstance(entity_id, str):
+        return False
+    fact_type = CONTENT_KIND_TO_FACT_TYPE[node["kind"]]
+    module = modules.get(entity_id, {})
+    fact = facts.get((entity_id, fact_type.value), {})
+    config = module.get("config")
+    parent = fact.get("parent_requirement")
+    if (module.get("kind") != CONTENT_FACT_TO_PRODUCTION_KIND[fact_type]
+            or not isinstance(config, Mapping)
+            or not parent or parent not in node.get("requirement_refs", ())
+            or parent not in config.get("requirement_refs", ())
+            or (source_id and (parent != source_id or fact.get("source_clause") != source_clause))):
+        return False
+    try:
+        resource_inputs(ImplementationFact.from_dict(dict(fact)), str(design.get("_mod_id") or ""))
+    except (KeyError, TypeError, ValueError):
+        return False
+    return True
 
 
 def content_owned_refs(

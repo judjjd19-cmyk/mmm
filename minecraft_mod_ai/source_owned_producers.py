@@ -253,7 +253,18 @@ def source_owner_auxiliary_sources(raw, nested):
                 "produceSourcePart", "readSourcePart", "syncSourcePart", "__mmmSyncSeen"))]
 
 
-def _owner_effect_resolver(raw, nested):
+def source_owner_fields(raw, nested):
+    from .java_region_parser import _modifiers, _name
+
+    return {
+        _name(field, raw)
+        for member in nested.child_by_field_name("body").named_children
+        if member.type == "field_declaration" and "static" in _modifiers(member, raw)
+        for field in member.named_children if field.type == "variable_declarator"
+    }
+
+
+def _owner_effect_resolver(raw, nested, fields=()):
     from .java_region_parser import _name, _text, _modifiers
     from .host_java_statement_author import _executable_effect
 
@@ -284,8 +295,11 @@ def _owner_effect_resolver(raw, nested):
         member_body = method.child_by_field_name("body")
         if member_body is None:
             return False
+        parameter_names = {_name(p, raw) for p in method.child_by_field_name("parameters").named_children
+                           if p.type == "formal_parameter"}
         return _executable_effect(
             _text(raw, member_body), source_connection=True,
+            owned_fields=set(fields) - parameter_names,
             owned_method_effect=lambda r, n, a: resolve(r, n, a, active | {method.start_byte}))
 
     return resolve
@@ -305,7 +319,7 @@ def frame_source_owner_effect(frame):
     if helpers is None:
         return None
     raw, root = _parse("class " + owner + " {\n" + "\n".join(helpers) + "\n}")
-    return _owner_effect_resolver(raw, root.named_children[0])
+    return _owner_effect_resolver(raw, root.named_children[0], frame.get("host_source_owner_fields", ()))
 
 
 def verify_source_owner_effect(raw, nested, producer):
@@ -313,6 +327,7 @@ def verify_source_owner_effect(raw, nested, producer):
     from .java_region_parser import _text
     from .host_java_statement_author import _executable_effect
     body = producer.child_by_field_name("body")
+    fields = source_owner_fields(raw, nested)
     return body is not None and _executable_effect(
         _text(raw, body), source_connection=True,
-        owned_method_effect=_owner_effect_resolver(raw, nested))
+        owned_fields=fields, owned_method_effect=_owner_effect_resolver(raw, nested, fields))

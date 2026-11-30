@@ -54,6 +54,7 @@ _CONTENT_OWNER_FILES = (
     "authored_content_contract.py",
     "content_design_graph.py",
     "content_design_contract.py",
+    "source_recipe_collection.py",
     "design_record_runtime.py",
     "bounded_record_template.py",
     "single_record_template.py",

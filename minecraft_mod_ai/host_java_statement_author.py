@@ -138,7 +138,8 @@ def _top_level_terminates_method(fragment: str) -> bool:
 
 
 def _executable_effect(source: str, *, source_connection: bool = False,
-                       owned_method_effect=None, transfer_only: bool = False) -> bool:
+                       owned_method_effect=None, transfer_only: bool = False,
+                       owned_fields=()) -> bool:
     """Require an external mutation on a syntactically reachable path.
 
     Traversal is in statement order: a direct return/throw makes subsequent
@@ -150,6 +151,15 @@ def _executable_effect(source: str, *, source_connection: bool = False,
 
     raw, root = _parse("class MmmEffectFrame { void f() {\n" + source + "\n} }")
     method = root.named_children[0].child_by_field_name("body").named_children[0]
+    fields = set(owned_fields)
+    if fields:
+        from .java_region_parser import _walk_named
+        for node in _walk_named(method):
+            if node.type in {"variable_declarator", "enhanced_for_statement",
+                             "catch_formal_parameter", "resource", "type_pattern"}:
+                name = node.child_by_field_name("name")
+                if name is not None:
+                    fields.discard(_text(raw, name))
 
     def local_receiver(node, locally_allocated):
         base = receiver_base(node)
@@ -268,6 +278,8 @@ def _executable_effect(source: str, *, source_connection: bool = False,
                     return False, True
             if expression.type == "assignment_expression":
                 target = expression.child_by_field_name("left")
+                if target is not None and target.type == "identifier" and _text(raw, target) in fields:
+                    return True, True
                 if target is not None and local_receiver(target, locally_allocated):
                     return False, True
             operation = {"method_invocation": "call",
