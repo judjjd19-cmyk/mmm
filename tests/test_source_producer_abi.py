@@ -1534,3 +1534,78 @@ def test_storage_manifest_checks_declared_reader_and_duplicate_owner():
         storage_manifest([("Producer", {"methods": [{**method, "static": False}]})])
     with pytest.raises(ValueError, match="SOURCE_STORAGE_MANIFEST_DUPLICATE_ATOM"):
         storage_manifest([("Producer", parts), ("Other", parts)])
+
+
+def test_live_role_resolution_uses_classified_peer_before_choosing_output_shape():
+    from minecraft_mod_ai.source_producer_abi import plan_source_dependency_graph
+    rows = [{"atomic_ref": ref, "record_ref": "r", "source_text": purpose,
+             "record": {"source_requirement_id": "r"}}
+            for ref, purpose in (("data", "Build required lookup data"),
+                                 ("use", "Consume the lookup data"))]
+    symbols = {"example.Host": {"kind": "CLASS", "owner": "example.Host", "access": 1}}
+    calls = []
+
+    class Router:
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            payload = json.loads(messages[-1]["content"])
+            ref = payload["source_atom"]["atomic_ref"]
+            props = parameters["properties"]
+            calls.append((ref, list(props)))
+            if "mode" in props:
+                return {"mode": "unresolved" if ref == "data" else "authored_operation"}
+            if "role" in props:
+                assert payload["classified_same_requirement_obligations"][0]["selected_mode"] == "authored_operation"
+                assert "shape" not in props
+                return {"role": "produce_output"}
+            assert props["consumer_index"]["enum"] == [-1, 1]
+            return {"consumer_index": 1}
+
+    assert plan_source_dependency_graph(Router(), rows, [], symbols=symbols) == {
+        "data": {"mode": "source_required", "consumer_atomic_ref": "use"},
+        "use": {"mode": "authored_operation"},
+    }
+    assert calls == [("data", ["mode"]), ("use", ["mode"]),
+                     ("data", ["role"]), ("data", ["consumer_index"])]
+
+
+@pytest.mark.parametrize("role", ["author_operation", "unresolved"])
+def test_live_role_resolution_never_invents_a_consumer(role):
+    from minecraft_mod_ai.source_producer_abi import plan_source_dependency_graph
+    rows = [{"atomic_ref": "a", "record_ref": "r", "source_text": "Owned work",
+             "record": {"source_requirement_id": "r"}}]
+    symbols = {"example.Host": {"kind": "CLASS", "owner": "example.Host", "access": 1}}
+
+    class Router:
+        def generate_structured_data(self, role_name, messages, *, data_name, parameters):
+            props = parameters["properties"]
+            if "mode" in props:
+                return {"mode": "unresolved"}
+            assert props["role"]["enum"] == ["author_operation", "unresolved"]
+            return {"role": role}
+
+    if role == "unresolved":
+        with pytest.raises(ValueError, match="SOURCE_PRODUCER_ROUTE_UNRESOLVED"):
+            plan_source_dependency_graph(Router(), rows, [], symbols=symbols)
+    else:
+        assert plan_source_dependency_graph(Router(), rows, [], symbols=symbols) == {
+            "a": {"mode": "authored_operation"}}
+
+
+def test_live_resolved_output_still_requires_an_accepted_consumer():
+    from minecraft_mod_ai.source_producer_abi import plan_source_dependency_graph
+    rows = [{"atomic_ref": ref, "record_ref": "r", "source_text": ref,
+             "record": {"source_requirement_id": "r"}} for ref in ("data", "effect")]
+    symbols = {"example.Host": {"kind": "CLASS", "owner": "example.Host", "access": 1}}
+
+    class Router:
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            props = parameters["properties"]
+            ref = json.loads(messages[-1]["content"])["source_atom"]["atomic_ref"]
+            if "mode" in props:
+                return {"mode": "unresolved" if ref == "data" else "authored_operation"}
+            if "role" in props:
+                return {"role": "produce_output"}
+            return {"consumer_index": -1}
+
+    with pytest.raises(ValueError, match="SOURCE_PRODUCER_ROUTE_UNRESOLVED"):
+        plan_source_dependency_graph(Router(), rows, [], symbols=symbols)

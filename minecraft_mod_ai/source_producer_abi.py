@@ -548,12 +548,15 @@ def plan_source_dependency_graph(router, atoms, prerequisites, *, symbols=None, 
             ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()[:20]
         row = router.generate_structured_data("coder", [
             {"role": "system", "content": (
-                "Choose the actual work once. An authored operation implements "
-                "an effect using inspected APIs and declared helpers. A typed "
-                "output must supply data to another real obligation. "
-                "source_required means an output whose representation is not "
-                "yet known, not an effect or an unresolved refusal. "
-                "Select unresolved when no route fits. Use only offered IDs.")},
+                "Select the responsibility of this source work, not a pre-existing implementation. "
+                "An authored_operation is a work order to create checked code, including new "
+                "owner-local fields and helpers; it does not require an existing API implementing "
+                "the whole feature. A data output must supply data to a real other obligation. "
+                "source_required defers the representation of that output to the typed ABI stage. "
+                "A shortlist of inspected methods is not the limit of the live compiler. "
+                "Do not reject a role merely because its implementation has not been written. "
+                "Select unresolved only when no offered work order can represent the duty. "
+                "Use only offered IDs.")},
             {"role": "user", "content": json.dumps(payload, ensure_ascii=False,
                                                  separators=(",", ":"))},
         ], data_name="source_dependency_" + action + "_" + digest, parameters=schema)
@@ -570,6 +573,7 @@ def plan_source_dependency_graph(router, atoms, prerequisites, *, symbols=None, 
 
     # Make all role decisions before resolving any producer/consumer edge.
     # A consumer can occur BEFORE its producer in the original worksheet.
+    deferred_roles = []
     for pos, atom in enumerate(atoms):
         if atom.get("presentation_recipients"):
             # The transport has already allocated an exact client consumer.
@@ -612,13 +616,52 @@ def plan_source_dependency_graph(router, atoms, prerequisites, *, symbols=None, 
         context = _compact_registered_context({
             "same_requirement_obligations": candidates,
             "available_types": list(enumerate(storage_types(fields))),
+            "live_typed_authoring_available": can_author,
+            "route_contracts": {
+                "authored_operation": "Create checked fields/helpers and executable code for this owned operation; no existing whole-feature method is needed.",
+                "source_required": "Create a real typed output used by another obligation; decide its representation and population later.",
+                "storage_shapes": {**{k: v[0] for k, v in _STORAGE.items()},
+                    **{k: "java.util.Map<K," + _STORAGE[v][0] + "<V>>" for k, v in _NESTED.items()},
+                    "scalar": "one immutable value"},
+                "unresolved": "No offered work order represents the obligation, not just a missing implementation or undecided type.",
+            },
             **catalogue,
         })
         mode = ask(atom, "mode", {"mode": {"type": "string", "enum": modes}}, context)["mode"]
         if mode == "unresolved":
-            raise SourceDependencyFailure("SOURCE_PRODUCER_ROUTE_UNRESOLVED",
-                atomic_ref=atom["atomic_ref"], detail="No executable source role selected")
+            if not can_author:
+                raise SourceDependencyFailure("SOURCE_PRODUCER_ROUTE_UNRESOLVED",
+                    atomic_ref=atom["atomic_ref"], detail="No executable source role selected")
+            # The first decision combines the semantic role and representation.
+            # In a real typed compiler, postpone that ambiguity until other
+            # obligations have been classified. No storage or effect is admitted.
+            deferred_roles.append(pos)
         planned[atom["atomic_ref"]] = {"mode": mode}
+    for pos in deferred_roles:
+        atom = atoms[pos]
+        peers = [{**row, "selected_mode": planned[row["atomic_ref"]]["mode"]}
+                 for row in same_owner_candidates(pos)]
+        roles = ["author_operation", "unresolved"]
+        if peers:
+            roles.insert(1, "produce_output")
+        role = ask(atom, "resolve_work_role", {"role": {"type": "string", "enum": roles}}, {
+            "previous_mode": "unresolved",
+            "decision_scope": "semantic work role only; do not decide Java types, collection shape, API symbol or population yet",
+            "role_contracts": {
+                "author_operation": "Create the actual owned behavior with checked local declarations and typed operations; no existing whole-feature API is required.",
+                "produce_output": "Create a real data producer for an independently owned consumer below; bind the exact consumer and type in later stages.",
+                "unresolved": "Neither checked operation nor a real output/consumer relationship represents the original obligation.",
+            },
+            "classified_same_requirement_obligations": peers,
+            "live_typed_authoring_available": True,
+        })["role"]
+        if role == "unresolved":
+            raise SourceDependencyFailure("SOURCE_PRODUCER_ROUTE_UNRESOLVED",
+                atomic_ref=atom["atomic_ref"],
+                detail="No executable role after separating implementation from output representation")
+        planned[atom["atomic_ref"]] = {"mode": {
+            "author_operation": "authored_operation", "produce_output": "source_required",
+        }[role]}
     # An output may feed another checked producer, not only the final
     # effect. Every admitted edge is same-requirement and cannot introduce
     # a cycle. The final DAG still has to reach an actual effect.
