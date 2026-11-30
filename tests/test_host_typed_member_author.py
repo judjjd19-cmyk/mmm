@@ -17,6 +17,28 @@ def cls(name, **kw):
             "interfaces": [], **kw}
 
 
+def test_callback_scope_exposes_source_values_without_lifecycle_commands():
+    link = "linkSourceRecord" + "1" * 20
+    read = "linkSourceRecord" + "2" * 20
+    producer = "produceSourcePart" + "3" * 20
+    declarations, headers = parsed_member_inventory(
+        "package example; public class Host {"
+        "private void " + link + "() { Source." + producer + "(); }"
+        "private int " + read + "(int input) { return input; }"
+        "private static class Source { private static void " + producer + "() {} }"
+        "}")
+    compiler = HostTypedMemberCompiler({"java.lang.Object": cls("java.lang.Object")},
+        outer_owner="example.Host", target_path="src/main/java/example/Host.java")
+    frame = {"kind": "method", "prefix": "private boolean matches() {", "suffix": "}",
+             "host_behavior_contract": {"behavior_id": "callback"}}
+
+    symbols, _, _ = compiler.scope([], frame, owner="Host", declarations=declarations,
+                                  class_headers=headers)
+    names = {row["name"] for row in symbols.values()}
+    assert read in names
+    assert not {link, producer} & names
+
+
 def node(key, op, type_, refs=(), **attrs):
     return {"node_id": key, "op": op, "typed_result": type_, "input_refs": list(refs),
             "attributes": attrs}

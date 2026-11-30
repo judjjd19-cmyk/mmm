@@ -97,9 +97,11 @@ def author_checked_metadata(router, messages, *, kind, member_name, owner,
 class DeclarationTypeInventory:
     """Resolve types from installed bytecode and real materialized source ABI."""
 
-    def __init__(self, symbols, *, target_path, owner, prerequisites=(), local_types=()):
+    def __init__(self, symbols, *, target_path, owner, prerequisites=(), local_types=(),
+                 state_owners=()):
         from .construction_file_api_evidence import FileAPIEvidence
         from .construction_type_contracts import canonical_type_name
+        from .construction_java_context import _source_producer_prerequisites
         self.api = FileAPIEvidence(symbols, target_path=target_path, owner=owner)
         self.owner = owner
         self.prerequisites = []
@@ -122,9 +124,13 @@ class DeclarationTypeInventory:
                     if package != owner.rpartition(".")[0]:
                         continue
                 self.source_types.add(canonical_type_name(type_["owner"]))
-                types.append({key: type_[key] for key in ("owner", "declaration", "members") if key in type_})
+                types.append({key: type_[key] for key in (
+                    "owner", "declaration", "members", "empty_void_methods",
+                    "registered_fields", "identifier_fields", "verified_dispatch_ids",
+                ) if key in type_})
             if types:
                 self.prerequisites.append({"path": row.get("path", ""), "types": types})
+        self.prerequisites = _source_producer_prerequisites(self.prerequisites, set(state_owners))
         self.simple_sources = {}
         for name in self.source_types:
             self.simple_sources.setdefault(name.rsplit(".", 1)[-1], set()).add(name)
@@ -249,7 +255,7 @@ def author_source_owner_declarations(router, unit, base, *, authored_atoms,
                                      atom_api_catalogue, inventory, data_name,
                                      state_plans=(), source_inputs=None,
                                      original_requirement="", recovery=None):
-    """Author checked owner-local fields/methods, one complete ABI per call."""
+    """Plan an owner's fields and helpers together before authoring its bodies."""
     from .source_owned_producers import merge_source_owner_auxiliaries
     from .java_authoring_api import target_interfaces
 
@@ -257,8 +263,6 @@ def author_source_owner_declarations(router, unit, base, *, authored_atoms,
     field_schema, method_schema = (_aux_schema(k) for k in ("field", "method"))
     schema = _object({"fields": {"type": "array", "maxItems": 8, "items": field_schema},
                       "methods": {"type": "array", "maxItems": 8, "items": method_schema}})
-    counts = _object({key: {"type": "integer", "enum": list(range(9))}
-                      for key in ("field_count", "method_count")})
     from .generation_source_recovery import source_recovery_for_atom
     work = []
     storage = {method["host_storage_write"]["atomic_ref"]: method["host_storage_write"]
@@ -292,15 +296,16 @@ def author_source_owner_declarations(router, unit, base, *, authored_atoms,
             "fixed_members": _signature_view(base),
             "materialized_prerequisite_api": inventory.prerequisites}
     prompt = [{"role": "system", "content": (
-        "Plan only additional private static Java fields and helper methods for the given source-owned work. "
+        "Choose the additional private static Java fields and helper methods together as one owner layout. "
         "Host-fixed members already exist; do not repeat them. Use real inspected or materialized Java types, "
         "prefer qualified names, and keep each method return type and parameter list coherent. "
         "Use an empty type_parameters string for a non-generic method. The host owns modifiers, annotations, "
         "imports, registration and body generation. Plan persistent fields or typed readers when the owned "
         "work must keep data available after its initializer returns and no materialized owner supplies it. "
         "Do not mistake temporary local allocations or unrelated native registries for an owned data store. "
-        "Choose zero fields/helpers only when the fixed members and materialized prerequisites already "
-        "provide all required storage, data access and behavior interfaces. "
+        "The fixed void producer signatures are entry points to your implementation, not storage or readers. "
+        "For each value which must outlive a producer call, use existing owned storage where declared or "
+        "declare the field that will store it. Include helpers only when the work needs their callable ABI. "
         "Return only the requested closed JSON declaration metadata.")},
         {"role": "user", "content": json.dumps(task, ensure_ascii=False, default=str)}]
     reserved = {row["name"] for key in ("fields", "methods") for row in base[key]}
@@ -325,25 +330,7 @@ def author_source_owner_declarations(router, unit, base, *, authored_atoms,
         return merge_source_owner_auxiliaries(unit, base, extra)
 
     def infer(raw_router):
-        cardinality = _call(raw_router, prompt, data_name + "_counts", counts)
-        result = {"fields": [], "methods": []}
-        occupied = set(reserved)
-        accepted = []
-        for kind, key, member_schema in (("field", "fields", field_schema), ("method", "methods", method_schema)):
-            for index in range(cardinality[kind + "_count"]):
-                current = [*prompt, {"role": "user", "content": json.dumps({
-                    "current_member_kind": kind, "member_index": index,
-                    "member_count": cardinality[kind + "_count"],
-                    "accepted_member_signatures": accepted,
-                }, ensure_ascii=False)}]
-                raw, lowered = _checked_attempts(
-                    raw_router, current, data_name + "_" + kind + "_" + str(index),
-                    member_schema, lambda candidate: check_member(kind, candidate, occupied), _call)
-                result[key].append(raw)
-                occupied.add(lowered["name"])
-                accepted.append({"kind": kind, "name": lowered["name"],
-                                 "signature": declaration_header(kind, lowered["name"], lowered)})
-        return result, validate(result)
+        return _checked_attempts(raw_router, prompt, data_name, schema, validate, _call)
 
     try:
         return _transaction(router, prompt, data_name + "_validated_owner", schema, validate, infer)
