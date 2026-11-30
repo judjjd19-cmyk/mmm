@@ -7,6 +7,7 @@ from minecraft_mod_ai.construction_java_context import (
     _source_producer_prerequisites,
     scoped_java_member_messages,
 )
+from minecraft_mod_ai.host_prerequisite_api import java_api_declarations
 
 
 def _prerequisites():
@@ -85,12 +86,33 @@ def test_non_source_member_keeps_unmodified_prerequisites():
     assert len(scoped["materialized_prerequisite_api"]) == 3
 
 
-def test_mixed_source_types_are_not_dropped_as_only_runtime_infrastructure():
+def test_mixed_source_types_keep_the_real_producer():
     records = [{"types": [
         {"owner": "example.State", "members": ["void writeState_x();"]},
         {"owner": "example.RealProducer", "members": ["void register();"]},
     ]}]
-    assert _source_producer_prerequisites(records, {"example.State"}) == records
+    assert _source_producer_prerequisites(records, {"example.State"}) == [
+        {"types": [records[0]["types"][1]]}
+    ]
+
+
+def test_source_author_sees_materialized_values_and_usable_methods():
+    page = java_api_declarations(
+        "package example; public class Devices {"
+        "public static final String ID = \"station\";"
+        "public static void initialize() { /* class loading hook */ }"
+        "public static void publish(String value) { System.out.println(value); }"
+        "}", path="src/main/java/example/Devices.java")
+    frame, request = _request()
+    payload = json.loads(request[-1]["content"])
+    payload["materialized_prerequisite_api"] = [page]
+    request[-1]["content"] = json.dumps(payload)
+
+    messages = scoped_java_member_messages(request, frame)
+    members = json.loads(messages[-1]["content"])["materialized_prerequisite_api"][0]["types"][0]["members"]
+
+    assert "public static void initialize();" in page["types"][0]["members"]
+    assert members == ["public static final String ID;", "public static void publish(String value);"]
 
 
 def test_empty_dispatch_id_list_is_still_a_marked_transport_owner():

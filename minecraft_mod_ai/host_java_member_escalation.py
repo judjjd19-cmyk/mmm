@@ -209,6 +209,14 @@ def author_scoped_source_body(router, messages, *, data_name, frame, require_eff
     from .construction_java_context import scoped_java_member_messages
 
     field = frame.get("kind") == "field"
+    producer_instruction = ""
+    if require_effect and frame.get("host_source_producer_owner"):
+        producer_instruction = (
+            "Use materialized prerequisite fields as inputs. Implement the current source "
+            "obligation by storing or publishing its result through the declared owner. "
+            "Qualify assignments to a static field as Owner.field, using the actual declared "
+            "owner and field names. Local preparation alone leaves no usable output. "
+        )
     instruction = {
         "role": "system",
         "content": (
@@ -220,6 +228,7 @@ def author_scoped_source_body(router, messages, *, data_name, frame, require_eff
             "a Minecraft native registry. Never register unrelated objects merely "
             "to create an apparent effect. Honor Java generic arguments, receiver "
             "types and lifecycle. Preserve other members and the original source duty. "
+            + producer_instruction +
             "For a compiler repair, replace the incorrect implementation rather than "
             "repeating the failing call or casting away its type. Return JSON with "
             "exactly one implementation string containing Java body statements."

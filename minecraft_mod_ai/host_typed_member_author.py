@@ -350,6 +350,12 @@ class HostTypedMemberCompiler:
                 # An unrelated incomplete sibling signature cannot become an
                 # API. The current frame itself must resolve or fail closed.
                 continue
+            if (frame.get("host_behavior_contract") and row.get("return_type") == "void"
+                    and re.fullmatch(r"(?:linkSourceRecord|produceSourcePart|registerBehavior)[a-f0-9]{20}",
+                                     row["name"])):
+                # These commands are called by the initializer. A callback
+                # can read a typed source alias but cannot redo its setup.
+                continue
             if row["kind"] == "FIELD" and entry.get("name") != parsed["symbol"]:
                 continue
             key = full + "#" + row["name"] + "(" + ",".join(parameter_types(row)) + ")"

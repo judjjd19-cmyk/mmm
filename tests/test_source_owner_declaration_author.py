@@ -31,16 +31,15 @@ def test_owner_declarations_are_whole_validated_members_and_corrected_without_dr
     class Router:
         def generate_structured_data(self, role, messages, *, data_name, parameters):
             calls.append((data_name, messages, parameters))
-            if data_name.endswith("_counts"):
-                return {"field_count": 0, "method_count": 1}
             if "_correction_" not in data_name:
-                return method(parameters=[{"type": "data_page", "name": "input"}])
+                return {"fields": [], "methods": [
+                    method(parameters=[{"type": "data_page", "name": "input"}])]}
             assert "JAVA_DECLARATION_TYPE_UNRESOLVED" in messages[-1]["content"]
-            return method()
+            return {"fields": [], "methods": [method()]}
     result = author_source_owner_declarations(
         Router(), unit, base, authored_atoms=[atom], atom_api_catalogue={},
         inventory=inventory(), data_name="test_owner")
-    assert len(calls) == 3
+    assert len(calls) == 2
     for _, messages, _ in calls:
         payload = json.loads(messages[1]["content"])
         assert payload["source_work"][0]["atom"] == atom
@@ -107,9 +106,8 @@ def test_context_overflow_splits_owner_work_at_atom_boundary_and_retains_signatu
                 raise LlamaCompletionBoundaryError("measured capacity", kind=CONTEXT_PRESSURE)
             if refs == ["r[1]"]:
                 assert "produceResult" in [row["name"] for row in task["fixed_members"]]
-            if data_name.endswith("_counts"):
-                return {"field_count": 0, "method_count": 1}
-            return method(name="produceResult" if refs == ["r[0]"] else "consumeResult")
+            name = "produceResult" if refs == ["r[0]"] else "consumeResult"
+            return {"fields": [], "methods": [method(name=name)]}
     result = author_source_owner_declarations(Router(), unit, base,
         authored_atoms=[atom, other], atom_api_catalogue={}, inventory=inventory(),
         data_name="split_owner")

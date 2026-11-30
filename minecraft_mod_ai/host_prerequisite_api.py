@@ -188,6 +188,7 @@ def java_api_declarations(source: str, *, path: str) -> dict:
         publicly_accessible = public_parent and (
             implicit_public or "public" in _modifier_flags(node))
         members = []
+        empty_void_methods = []
         registered_fields = []
         registration_keys, identifier_fields = {}, {}
         for member in _members(body):
@@ -204,7 +205,14 @@ def java_api_declarations(source: str, *, path: str) -> dict:
                 if member.type == "compact_constructor_declaration":
                     parameters = node.child_by_field_name("parameters")
                     header += _text(raw, parameters)
-                members.append(header + ";")
+                signature = header + ";"
+                members.append(signature)
+                return_type = member.child_by_field_name("type")
+                if (member.type == "method_declaration" and return_type is not None
+                        and return_type.type == "void_type" and implementation is not None
+                        and all(child.type in {"line_comment", "block_comment"}
+                                for child in implementation.named_children)):
+                    empty_void_methods.append(signature)
             elif member.type in {"field_declaration", "constant_declaration"}:
                 field_type = member.child_by_field_name("type")
                 if field_type is None:
@@ -248,6 +256,7 @@ def java_api_declarations(source: str, *, path: str) -> dict:
             "declaration": raw[node.start_byte:body.start_byte].decode("utf-8").strip(),
             "members": members,
             "publicly_accessible": publicly_accessible,
+            **({"empty_void_methods": empty_void_methods} if empty_void_methods else {}),
             **({"registered_fields": sorted(set(registered_fields))}
                if registered_fields else {}),
             **({"registration_keys": registration_keys} if registration_keys else {}),

@@ -242,21 +242,24 @@ def _source_producer_prerequisites(records: Any, state_owners: set[str]) -> Any:
         if not isinstance(declarations, list) or not declarations:
             kept.append(record)
             continue
-        def runtime_infrastructure(declaration):
+        types = []
+        for declaration in declarations:
             if not isinstance(declaration, Mapping):
-                return False
-            owner = str(declaration.get("owner") or "")
-            # A state accessor belongs to the canonical behavior transaction,
-            # not an unbound static content producer.
-            if owner in state_owners:
-                return True
-            # The host stamps dynamic dispatch owners with their actual
-            # registered action identities. Those actions are not a registry
-            # of the separate source record being authored here.
-            return isinstance(declaration.get("verified_dispatch_ids"), list)
-        if all(runtime_infrastructure(declaration) for declaration in declarations):
-            continue
-        kept.append(record)
+                types.append(declaration)
+                continue
+            if (declaration.get("owner") in state_owners
+                    or isinstance(declaration.get("verified_dispatch_ids"), list)):
+                continue
+            entry = dict(declaration)
+            empty_methods = set(entry.pop("empty_void_methods", ()))
+            if empty_methods:
+                # A materialized registry exposes its actual fields. Empty
+                # class-loading hooks cannot implement another source duty.
+                entry["members"] = [member for member in entry.get("members", ())
+                                    if member not in empty_methods]
+            types.append(entry)
+        if types:
+            kept.append({**record, "types": types})
     return kept
 
 

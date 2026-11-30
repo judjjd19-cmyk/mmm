@@ -1486,6 +1486,8 @@ def compose_first_pass_java(
                         owner=package_name + "." + class_name,
                         prerequisites=(construction_context or {}).get(
                             "host_verified_prerequisite_api") or (),
+                        state_owners=[row["owner"] for row in (state_access_contracts or ())
+                                      if row.get("owner")],
                         local_types=[class_name, *(entry["name"] for entry in units
                             if entry["kind"] in {"class", "record", "enum"})])
                 parts = author_source_owner_declarations(
@@ -1852,34 +1854,11 @@ def compose_first_pass_java(
                 **({"source_operation_work": atom_evidence["source_operation_work"]}
                    if "source_operation_work" in atom_evidence else {}),
             }
-            platform_record = {
-                "record_ref": producer_atom["record_ref"],
-                "record": producer_atom["record"],
-            }
-            focused = _scope_host_implementation_messages(
-                messages, behavior=None,
-                purpose=producer_atom["responsibility"],
-                for_body=True, platform_record=platform_record,
-            )
-            prompt = [
-                *focused,
-                {"role": "system", "content": (
-                    "Implement the current source-owned producer method using "
-                    "the already declared class members and verified external "
-                    "APIs. The source link and Java frame are host-owned. "
-                    "Local variables, computations and receiver preparation are allowed. "
-                    "The completed method must realize the exact owned effect or "
-                    "produce its approved output; local preparation alone is not completion."
-                )},
-                {"role": "user", "content": json.dumps(
-                    current, ensure_ascii=False, default=str)},
-            ]
-            # The producer has a fixed owner and complete method frame. Let
-            # Java's actual compiler check the body, including generic types,
-            # rather than synthesize unrelated calls via erased API operands.
             from .host_java_member_escalation import author_scoped_source_body
             parts["source"] = author_scoped_source_body(
-                router, prompt, data_name=action, frame=frame, require_effect=True,
+                router, [{"role": "user", "content": json.dumps(
+                    current, ensure_ascii=False, default=str)}],
+                data_name=action, frame=frame, require_effect=True,
             )
             return
         if host_mode and host_unit.get("host_source_runtime_binding"):
@@ -2242,7 +2221,11 @@ def compose_first_pass_java(
             parts["source"] = author_member(
                 java_body_messages(body_messages, frame), action=action,
                 frame=frame, owner=owner, purpose=purpose)
-    for index, (unit, parts) in enumerate(declarations, 1):
+    # Author source owners before behavior callbacks use their API.
+    # Keep the original action IDs and runtime initialization order.
+    implementation_order = sorted(enumerate(declarations, 1),
+                                  key=lambda entry: not entry[1][0].get("host_source_producer"))
+    for index, (unit, parts) in implementation_order:
         kind, member_name = unit["kind"], unit["name"]
         implement(kind, member_name, parts, owner=class_name,
                   action=f"submit_java_implementation_{index}", purpose=unit["purpose"])
