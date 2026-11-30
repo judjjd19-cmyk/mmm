@@ -1677,6 +1677,7 @@ def compose_first_pass_java(
                        "source_platform_record": record, "source_platform_record_ref": reference,
                        "host_signature": declaration_header(kind, name, parts),
                        "declared_member_api": signature_index,
+                       "materialized_prerequisite_api": frame["host_verified_prerequisite_api"],
                        "response_source_frame": frame,
                        "inspected_target_api": {
                            "target_api": [row for atom in support["host_source_producer"]["atoms"]
@@ -1737,11 +1738,11 @@ def compose_first_pass_java(
                     action=action, frame=frame, owner=owner,
                     purpose=sync_plan["atom"]["responsibility"], require_effect=True)
             else:
-                body_messages = scoped_java_member_messages(
-                    [*focused, {"role": "user", "content": json.dumps(current, ensure_ascii=False, default=str)}],
-                    frame)
-                result = author_member(body_messages, action=action, frame=frame,
-                                       owner=owner, purpose=purpose)
+                from .host_java_member_escalation import author_scoped_source_body
+                result = author_scoped_source_body(
+                    router, [*focused, {"role": "user", "content": json.dumps(
+                        current, ensure_ascii=False, default=str)}],
+                    data_name=action, frame=frame, require_effect=False)
             parts["source"] = validate_generated_java_source(
                 result, frame, frame["prefix"], frame["suffix"])
             return
@@ -1845,6 +1846,7 @@ def compose_first_pass_java(
                 "source_storage_contract": frame.get("host_source_storage"),
                 "host_signature": declaration_header(kind, name, parts),
                 "declared_member_api": signature_index,
+                "materialized_prerequisite_api": frame["host_verified_prerequisite_api"],
                 "response_source_frame": frame,
                 "inspected_target_api": atom_evidence,
                 **({"source_operation_work": atom_evidence["source_operation_work"]}

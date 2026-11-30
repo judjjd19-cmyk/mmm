@@ -206,8 +206,9 @@ def author_scoped_source_body(router, messages, *, data_name, frame, require_eff
     wiring is accepted. This is a candidate, not runtime or compile evidence.
     """
     from .construction_journal import JournaledConstructionRouter
-    from .java_authoring_prompt import java_body_messages
+    from .construction_java_context import scoped_java_member_messages
 
+    field = frame.get("kind") == "field"
     instruction = {
         "role": "system",
         "content": (
@@ -222,6 +223,13 @@ def author_scoped_source_body(router, messages, *, data_name, frame, require_eff
             "For a compiler repair, replace the incorrect implementation rather than "
             "repeating the failing call or casting away its type. Return JSON with "
             "exactly one implementation string containing Java body statements."
+            if not field else
+            "Return exactly one JSON field named implementation containing only the "
+            "Java initializer expression for this fixed field. Use its declared "
+            "generic type and actual prerequisite interfaces. Initialize persistent "
+            "collections as usable collections, not null placeholders. For fields "
+            "explicitly permitting deferred initialization, an empty expression "
+            "means the declaration has no initializer. Do not emit the field declaration."
         ),
     }
     from .source_consumer_inputs import verified_source_input_prelude
@@ -232,15 +240,25 @@ def author_scoped_source_body(router, messages, *, data_name, frame, require_eff
             "fixed_source_input_locals": frame["host_source_input_bindings"],
             "instruction": "Use these existing local variables. The host emits their declarations; do not declare them again.",
         }, ensure_ascii=False)})
-    scoped = [*java_body_messages([*messages, instruction], frame), *input_context]
+    # The previous typed path projected the current owner and actual callable
+    # prerequisites. Preserve that view instead of dumping every declaration
+    # and unrelated retrieval hit into a 9B decoder.
+    scoped = [*scoped_java_member_messages(messages, frame), instruction, *input_context]
     # Keep the model request bounded to one existing method. The same schema
     # is validated at the journal boundary and by the existing source checks.
     schema = {**_MEMBER_SCHEMA, "properties": {"implementation": {
-        **_MEMBER_SCHEMA["properties"]["implementation"], "maxLength": 8000}}}
+        **_MEMBER_SCHEMA["properties"]["implementation"], "maxLength": 8000,
+        "minLength": 0 if field and "empty_value" in frame else 1}}}
 
     def validate(raw):
         from .fixed_template_generation import _validate_native_arguments
         raw = _validate_native_arguments(raw, schema)
+        if field:
+            from .construction_source_repair import validate_generated_java_source
+            body = raw["implementation"]
+            source = (frame["empty_value"] if not body.strip() and "empty_value" in frame
+                      else frame["prefix"] + body + frame["suffix"])
+            return validate_generated_java_source(source, frame, frame["prefix"], frame["suffix"])
         # Materialize the exact upstream reader ABI in the host, rather than
         # asking the model to reproduce mandatory source declarations.
         if prelude:

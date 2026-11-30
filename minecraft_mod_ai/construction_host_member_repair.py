@@ -391,9 +391,15 @@ def repair_compiler_member(router, source: str, diagnostic: str, *,
             "javac_diagnostic": focused_diagnostic, "previous_implementation": original,
             "inspected_target_api": inspected, "materialized_prerequisite_api": list(prerequisite_api),
         }, ensure_ascii=False, default=str)}], frame)
-        revised = reauthor(scoped, data_name=f"repair_source_auxiliary_{attempt}_{member_name}",
-            frame=frame, purpose=json.dumps(record, ensure_ascii=False, default=str),
-            require_effect=bool(sync_atoms))
+        if sync_atoms:
+            revised = reauthor(scoped, data_name=f"repair_source_auxiliary_{attempt}_{member_name}",
+                frame=frame, purpose=json.dumps(record, ensure_ascii=False, default=str),
+                require_effect=True)
+        else:
+            from .host_java_member_escalation import author_scoped_source_body
+            revised = author_scoped_source_body(
+                router, scoped, data_name=f"repair_source_auxiliary_{attempt}_{member_name}",
+                frame=frame, require_effect=False)
         revised = validate_generated_java_source(revised, frame, frame["prefix"], frame["suffix"])
         from .source_sync_callback import sync_callback_name, validate_sync_callback_body
         if any(sync_callback_name(atom) == member_name for atom in scoped_atoms):
