@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import re
 from copy import deepcopy
 from collections import Counter
 
@@ -64,8 +63,8 @@ def _independent_state_reads(bindings, callback):
     # original interaction. It does not inherit a world handler's write grant.
     shared = json.loads(bindings.get("shared_state_contract_json") or "{}")
     variables = shared.get("specification", {}).get("variables", ())
-    trigger_tokens = set(re.findall(r"[A-Za-z_$][A-Za-z0-9_$]*", callback["trigger"]))
-    return sorted({row["name"] for row in variables if row.get("name") in trigger_tokens})
+    from .source_ui_state_planning import declared_trigger_reads
+    return declared_trigger_reads(callback["trigger"], (row["name"] for row in variables))
 
 
 def _ui_behavior(original, callback, bindings, *, independent):

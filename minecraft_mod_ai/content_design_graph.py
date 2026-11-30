@@ -189,11 +189,9 @@ def _typed_resource_definition_kind(
 ) -> str | None:
     """Classify an ambiguous data row using its original, exact owner.
 
-    One registry/catalog row is NOT automatically a recipe, a recipe collection
-    or an item tag. Only an expressly described *individual* artifact may
-    receive a typed recipe/tag producer, and the host still has to author and
-    validate its concrete item relationships. The model cannot invent targets
-    or promote a prose registry into produced resources on kind/name heuristics.
+    Native tags require a tag resource declaration. A generic lookup can
+    describe executable conversions, which need concrete ingredient/result
+    relationships before they can be emitted as recipes.
     """
     kind = resource_definition_kind_for_data_resource(
         str(row.get("kind") or ""),
@@ -214,9 +212,7 @@ def _typed_resource_definition_kind(
     ]
     choices = ["none"]
     if any(node["kind"] == "item" for node in target_rows):
-        choices.extend(("crafting_recipe", "smelting_recipe", "recipe_collection"))
-    if target_rows:
-        choices.append("registry_tag")
+        choices.extend(("crafting_recipe", "smelting_recipe", "recipe_collection", "recipe_components"))
     if len(choices) == 1:
         return None
     source = {
@@ -225,7 +221,7 @@ def _typed_resource_definition_kind(
         "canonical_data_record": dict(row),
         "existing_concrete_targets": target_rows,
     }
-    binding = "resource-kind-typed-v1:" + sha256(
+    binding = "resource-kind-typed-v2:" + sha256(
         json.dumps(
             {"source": source, "choices": choices},
             sort_keys=True, ensure_ascii=False, default=str,
@@ -255,15 +251,14 @@ def _typed_resource_definition_kind(
                     "content": (
                         "Classify one existing data-resource worksheet record "
                         "against the original user-authored requirement. Choose "
-                        "one crafting/smelting recipe or registry tag ONLY "
+                        "one crafting/smelting recipe ONLY "
                         "when the source specifies exactly one such artifact. "
                         "Select recipe_collection ONLY when the original "
-                        "resource describes MULTIPLE executable recipes "
-                        "with actual item targets. Generic catalogs, UIs or "
-                        "feature families are none. Never collapse a recipe "
-                        "collection into one recipe; never invent item IDs "
-
-                        "or a new requirement."
+                        "resource is wholly implemented by multiple recipe files. "
+                        "Select recipe_components when independent recipe files accompany "
+                        "live rules. Conversions that require a live guard, generic catalogs, "
+                        "UIs and feature families are none. Preserve separate recipes "
+                        "and use existing item identities."
                     ),
                 },
                 {"role": "user", "content": json.dumps(
@@ -325,7 +320,7 @@ def _materialize_authored_resource_definitions(
             row, requirements, entities,
             router=router, progress=progress, checkpoint=checkpoint,
         )
-        if kind == "recipe_collection":
+        if kind in {"recipe_collection", "recipe_components"}:
             source_id = row.get("source_requirement_id")
             if (not isinstance(source_id, str)
                     or source_id not in requirements or router is None):
@@ -335,6 +330,7 @@ def _materialize_authored_resource_definitions(
             for recipe in materialize_recipe_collection(
                     row, requirements[source_id], entities,
                     source_record_index=index, router=router,
+                    owns_record=kind == "recipe_collection",
                     progress=progress, checkpoint=checkpoint):
                 entity_id = recipe["entity_id"]
                 if entity_id in entities:
@@ -1717,7 +1713,10 @@ def compile_content_graph(
                             for edge in edges
                         ):
                             raise ValueError("unsupported recipe relation")
-                        value["ingredients"] = inputs
+                        ingredients = node.get("recipe_collection_ingredients", inputs)
+                        if set(ingredients) != set(inputs):
+                            raise ValueError("recipe collection ingredient relation drift")
+                        value["ingredients"] = list(ingredients)
                     elif mode == "shaped":
                         if any(
                             edge["relation_type"] != "produces"

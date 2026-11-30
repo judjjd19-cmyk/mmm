@@ -119,6 +119,32 @@ def rebind_projected_state_fields(partitions, previous_sections, sections, alias
     return updated
 
 
+def bound_snapshot_delivery(unit, deliveries):
+    """Resolve the common half of a read-only atom to its existing transport."""
+    partition = unit.get("source_platform_partition") or {}
+    atom = unit["source_platform_atomic"]
+    if partition.get("side") != "COMMON" or atom.get("route") != "COMMON_CLIENT":
+        return None
+    record = (partition.get("read_bindings") or {}).get("atoms", {}).get(str(atom["index"]))
+    if not record or record["mode"] != "snapshot":
+        return None
+    reference = unit["source_platform_record_ref"]
+    requested = {field["name"] for field in record["fields"]}
+    recipient_fields = {}
+    for route in deliveries.values():
+        # A route can publish a field shared by several atoms of the same
+        # presentation. The exact recipient and field own the emitted getter.
+        fields = {name for name, field in route["fields"].items() if not field.get("runtime_provider")}
+        for recipient in route["recipients"]:
+            if (recipient["presentation_ref"] == reference
+                    and recipient["presentation_sha256"] == partition["record_sha256"]):
+                recipient_fields.setdefault(recipient["recipient"], set()).update(
+                    fields.intersection(recipient["getters"]))
+    if recipient_fields and all(requested <= fields for fields in recipient_fields.values()):
+        return sorted(requested)
+    return None
+
+
 def author_cross_side_read_bindings(router, plan, partitions, *, budget=None):
     from .registry_collection_state import collection_writes
     from .source_platform_member_units import _atomic_source_spans

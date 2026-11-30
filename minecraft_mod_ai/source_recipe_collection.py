@@ -20,7 +20,7 @@ from .spec_identity import canonical_spec_id
 def materialize_recipe_collection(
     row: Mapping, original_requirement: str,
     entities: Mapping[str, Mapping], *,
-    source_record_index: int, router, progress=None, checkpoint=None,
+    source_record_index: int, router, owns_record=True, progress=None, checkpoint=None,
 ) -> list[dict]:
     if not callable(getattr(router, "generate_text", None)):
         return []
@@ -36,15 +36,18 @@ def materialize_recipe_collection(
         "exact_source_record": dict(row),
         "materialized_item_targets": item_rows,
     }
-    identity = "recipe-collection-v1:" + sha256(
+    digest = sha256(
         json.dumps(source, ensure_ascii=False, sort_keys=True,
                    separators=(",", ":"), default=str).encode("utf-8")
     ).hexdigest()
+    identity = "recipe-collection-v2:" + digest
     saved = (progress or {}).get(identity)
+    if saved is None and owns_record:
+        saved = (progress or {}).get("recipe-collection-v1:" + digest)
     if saved is None:
         from .fixed_template_generation import generate_fixed_template_value
 
-        allowed = [row["id"] for row in item_rows]
+        item_refs = {"type": "integer", "enum": list(range(len(item_rows)))}
         schema = {
             "type": "object",
             "properties": {
@@ -54,10 +57,6 @@ def materialize_recipe_collection(
                     "items": {
                         "type": "object",
                         "properties": {
-                            "recipe_id": {
-                                "type": "string", "minLength": 2, "maxLength": 64,
-                                "pattern": r"^[a-z][a-z0-9_]*$",
-                            },
                             "kind": {
                                 "type": "string", "enum": [
                                     "crafting_recipe", "smelting_recipe",
@@ -65,12 +64,12 @@ def materialize_recipe_collection(
                             },
                             "ingredients": {
                                 "type": "array", "minItems": 1, "maxItems": 9,
-                                "items": {"type": "string", "enum": allowed},
+                                "items": item_refs,
                             },
-                            "result": {"type": "string", "enum": allowed},
+                            "result": item_refs,
                         },
                         "required": [
-                            "recipe_id", "kind", "ingredients", "result",
+                            "kind", "ingredients", "result",
                         ],
                         "additionalProperties": False,
                     },
@@ -78,24 +77,33 @@ def materialize_recipe_collection(
             },
             "required": ["role", "recipes"], "additionalProperties": False,
         }
-        saved = generate_fixed_template_value(
+        authored = generate_fixed_template_value(
             router, "planner", (
                 {"role": "system", "content": (
-                    "Classify the ORIGINAL resource: is this one source-owned "
-                    "collection of independent executable Minecraft recipes? "
-                    "A generic registry, table, UI model, or individual recipe "
-                    "is NOT a recipe collection. If not, select not_recipes "
-                    "and empty recipes. Otherwise supply concrete original "
-                    "ingredient/output relations using ONLY the actual "
-                    "registered item identities in the source data. Do not "
-                    "invent IDs, API members, or another feature."
+                    "Author the executable item conversions in the exact source record. "
+                    "Use the listed item indices for each ingredient and result, "
+                    "including repeated ingredients. Preserve every requested conversion "
+                    "as a separate recipe. Live conditions belong to the runtime owner. "
+                    "If the source has no concrete recipe, return not_recipes and an empty list."
                 )},
                 {"role": "user", "content": json.dumps(
-                    source, sort_keys=True, ensure_ascii=False)},
+                    {**source, "materialized_item_targets": [
+                        {"index": index, **item} for index, item in enumerate(item_rows)
+                    ]}, sort_keys=True, ensure_ascii=False)},
             ),
             response_schema=schema, enable_tools=False,
             description="Author item-bound recipes from a source-owned collection",
         )
+        allowed = [item["id"] for item in item_rows]
+        recipes = []
+        for recipe in authored["recipes"]:
+            ingredients = [allowed[index] for index in recipe["ingredients"]]
+            output = allowed[recipe["result"]]
+            kind = recipe["kind"]
+            suffix = sha256(json.dumps([kind, ingredients, output]).encode()).hexdigest()[:10]
+            recipes.append({"recipe_id": canonical_spec_id(output[:40] + "_" + suffix),
+                            "ingredients": ingredients, "result": output, "kind": kind})
+        saved = {"role": authored["role"], "recipes": recipes}
     if not isinstance(saved, Mapping) or set(saved) != {"role", "recipes"}:
         raise ValueError("SOURCE_RECIPE_COLLECTION_RESPONSE_INVALID")
     role, recipes = saved["role"], saved["recipes"]
@@ -149,6 +157,8 @@ def materialize_recipe_collection(
             "host_derived_resource_definition": True,
             "source_resource_record_index": source_record_index,
             "source_resource_record_sha256": source_digest,
+            **({"recipe_collection_size": len(recipes)} if owns_record else {}),
+            "recipe_collection_ingredients": list(ingredients),
             "recipe_collection_links": [
                 *[{"relation_type": "consumes",
                    "source_id": entity_id, "target_id": target}

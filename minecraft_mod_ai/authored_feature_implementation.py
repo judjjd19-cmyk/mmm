@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 from collections import defaultdict
 from collections.abc import Sequence
+from graphlib import TopologicalSorter
 from pathlib import PurePosixPath
 from typing import Any
 
@@ -215,18 +216,21 @@ def compile_request_feature_jobs(
     if execution_features and not construction_tasks:
         raise ValueError("CONSTRUCTION_TASK_GRAPH_EMPTY")
 
-    # The original source order is a conservative source-authoring barrier.
-    # Separate integration classes are not independent just because their
-    # generated items share a content owner: a later cooking/UI/season rule
-    # can require a reader produced by an earlier integration. Previously
-    # all such nodes were scheduled as siblings, so a consumer attempted to
-    # invent a missing Minecraft getter before its producer Java even existed.
-    # Use only actual prior feature modules + their canonical Java paths.
-    # This does not certify a getter or make generated fields "verified".
-    preceding_feature_modules = []
-    preceding_feature_source_paths = []
-    for feature in execution_features:
-        rid = feature["requirement_id"]
+    # Shared state has its own materialized runtime owner. Java feature jobs
+    # depend on one another only when a worksheet record names the other
+    # requirement as its producer, regardless of their order in the request.
+    by_requirement = {feature["requirement_id"]: feature for feature in execution_features}
+    bindings_by_owner = {
+        rid: tuple(dict.fromkeys(
+            target for row in platform_by_owner[rid, "COMMON"]
+            if isinstance(target := row.record.get("binding_requirement"), str)
+            and target != rid and target in by_requirement))
+        for rid in by_requirement
+    }
+    linked_producers = {target for owners in bindings_by_owner.values() for target in owners}
+    common_job_by_requirement = {}
+    for rid in TopologicalSorter(bindings_by_owner).static_order():
+        feature = by_requirement[rid]
         # Runtime behavior may be implemented by a GUI, item, entity or other
         # content owner whose catalog provenance was not mapped to this exact
         # request requirement ID. The content graph is produced *before* these
@@ -239,12 +243,8 @@ def compile_request_feature_jobs(
             item for item in content_modules
             if item.module_id != feature_module_id(rid)
         ]
-        # Each prior source implementation must finish successfully before
-        # this one can inspect its exact Java declaration ABI. Preserve the
-        # upstream module identity in the production graph; the parser and
-        # javac still reject any missing/incorrect producer method.
-        prior_feature_ids = [item.module_id for item in preceding_feature_modules]
-        prior_feature_paths = list(preceding_feature_source_paths)
+        feature_producers = tuple(common_job_by_requirement[key] for key in bindings_by_owner[rid])
+        producer_paths = _materialized_producer_paths(feature_producers)
         leaf = COMMON_LEAF
         binding = require_registered_leaf_binding(adapter.version_context, leaf)
         implementation = binding["implementation"]
@@ -256,7 +256,7 @@ def compile_request_feature_jobs(
             "implementation_obligations": [feature["statement"]],
         }, depends_on=tuple(dict.fromkeys(
             [*(m.module_id for m in (*prerequisite_modules, *runtime_modules)),
-             *prior_feature_ids]
+             *(job.owner_module for job in feature_producers)]
         )))
         module.validate()
         inputs = _canonical_candidate_inputs(
@@ -314,7 +314,7 @@ def compile_request_feature_jobs(
         declarations = []
         source_paths = []
         java_producer_paths = []
-        producer_ports = []
+        producer_ports = [port for job in feature_producers for port in job.produces]
         source_paths.extend(common_runtime_paths)
         for job in content_jobs:
             if job.owner_module not in module.depends_on:
@@ -345,13 +345,13 @@ def compile_request_feature_jobs(
         # Concrete producer paths include generator canonical inputs, whose
         # ArtifactJob.target_path is often intentionally empty.
         bindings["required_content_source_paths_json"] = json.dumps(
-            list(dict.fromkeys([*common_runtime_paths, *java_producer_paths, *prior_feature_paths])),
+            list(dict.fromkeys([*common_runtime_paths, *java_producer_paths, *producer_paths])),
             separators=(",", ":"),
         )
         # The same actual files must be visible to read_prerequisite_apis.
         # Paths are derived from previously generated canonical targets, not
         # inferred from user-language labels or model-proposed Java symbols.
-        source_paths.extend(prior_feature_paths)
+        source_paths.extend(producer_paths)
         artifact_owners = {job.owner_module for job in content_jobs}
         for owner in prerequisite_modules:
             if owner.module_id in artifact_owners:
@@ -415,7 +415,7 @@ def compile_request_feature_jobs(
             "Implement net.fabricmc.api.ModInitializer and public void onInitialize(); "
             + implementation_requirements
         )
-        jobs.append(ArtifactJob(
+        job = ArtifactJob(
             job_id=subject + ".implementation", template_id="", owner_module=subject,
             executor_type=ExecutorType.PYTHON_GENERATOR, operation="generate",
             # Module depends_on alone is NOT an executable artifact-graph
@@ -424,18 +424,17 @@ def compile_request_feature_jobs(
             # item or entity code that exposes its occurrence method.
             requires=tuple(dict.fromkeys(producer_ports)),
             produces=tuple(f"{subject}.{port['name']}" for port in load_template(leaf)["outputs"])
-            if needs_presentation else (),
+            if needs_presentation or rid in linked_producers else (),
             deterministic_inputs={"_canonical_inputs": inputs},
             context_id=adapter.version_context.context_id, canonical_leaf=leaf,
             implementation_id=implementation["implementation_id"],
-        ))
+        )
+        jobs.append(job)
         modules.append(module)
-        preceding_feature_modules.append(module)
-        preceding_feature_source_paths.append(spec["target_path"])
+        common_job_by_requirement[rid] = job
 
     # Presentation is a separate client compilation unit. Its dependency edges
     # point to the real common sources it can read, never the reverse.
-    common_jobs = tuple(jobs)
     presentation_groups = defaultdict(list)
     for feature in plan.request_scope.get("requirements", ()):
         span = feature.get("source_span") or {}
@@ -452,14 +451,24 @@ def compile_request_feature_jobs(
             module.module_id for module in content_modules
             if feature_ids.intersection(module.config.get("requirement_refs", ()))
         }
-        # A display feature may be a separate original requirement from the
-        # gameplay feature that writes its state. Offer already scoped common
-        # implementations as inspected dependencies, including their exact ports.
-        producers = (*common_jobs, *(job for job in content_jobs if job.owner_module in owned_content))
+        from .source_ui_delivery import plan_ui_delivery_contracts
+        deliveries = plan_ui_delivery_contracts(plan, minecraft_version=adapter.minecraft_version)
+        presentation_refs = {row.record_ref for row in records}
+        # Static snapshots come from the materialized host state. An explicit
+        # runtime UI provider still needs the feature that registers it.
+        feature_ids.update(
+            route["requirement_id"] for route in deliveries.values()
+            if any(recipient["presentation_ref"] in presentation_refs for recipient in route["recipients"])
+            and any(field.get("runtime_provider") for field in route["fields"].values())
+        )
+        producers = (
+            *(job for rid, job in common_job_by_requirement.items() if rid in feature_ids),
+            *(job for job in content_jobs if job.owner_module in owned_content),
+        )
         module, job = _compile_presentation_job(
             plan, features, records, producers, runtime_modules, adapter=adapter,
             mod_id=mod_id, package_name=package_name,
-            runtime_java_paths=runtime_java_paths,
+            runtime_java_paths=runtime_java_paths, deliveries=deliveries,
         )
         modules.append(module)
         jobs.append(job)
@@ -469,7 +478,7 @@ def compile_request_feature_jobs(
 
 
 def _compile_presentation_job(plan, features, records, producers, runtime_modules, *, adapter,
-                              mod_id, package_name, runtime_java_paths=()):
+                              mod_id, package_name, runtime_java_paths=(), deliveries=None):
     ids = tuple(dict.fromkeys(row.requirement_id for row in records))
     feature = next(feature for feature in features if feature["requirement_id"] == ids[0])
     rid = feature["requirement_id"]
@@ -497,7 +506,8 @@ def _compile_presentation_job(plan, features, records, producers, runtime_module
     bindings["source_presentation_requirements_json"] = json.dumps(list(ids), separators=(",", ":"))
     bind_source_platform_records(bindings, records)
     from .source_ui_delivery import plan_ui_delivery_contracts, presentation_endpoints
-    deliveries = plan_ui_delivery_contracts(plan, minecraft_version=adapter.minecraft_version)
+    if deliveries is None:
+        deliveries = plan_ui_delivery_contracts(plan, minecraft_version=adapter.minecraft_version)
     endpoints = presentation_endpoints(deliveries, (row.record_ref for row in records),
                                        package_name=package_name)
     if endpoints:

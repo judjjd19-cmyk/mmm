@@ -44,6 +44,20 @@ def _variables(sections):
     return result
 
 
+def declared_trigger_reads(trigger, variables):
+    """Keep canonical values explicitly named in the source action trigger."""
+    from .construction_behavior_state import _identifier_parts
+
+    words = _identifier_parts(trigger)
+    names = []
+    for name in variables:
+        parts = _identifier_parts(name)
+        if parts and any(words[start:start + len(parts)] == parts
+                         for start in range(len(words) - len(parts) + 1)):
+            names.append(name)
+    return sorted(names)
+
+
 def _state_catalogue(plan, behavior_rows, record):
     from .construction_behavior_state import _identifier_parts
     variables = _variables(plan.structured_sections)
@@ -484,9 +498,7 @@ def bind_source_ui_behavior_scope(router, plan, *, package, prepared=False):
         plan = recover_source_ui_behavior_scope(router, plan, package=package)
     records = _records(plan)
     existing = plan.request_scope.get(PLAN_KEY, {})
-    if set(existing) == set(records):
-        if PLAN_KEY in plan.request_scope:
-            _validate_plan_identity(plan.request_scope, records, package=package)
+    if not records and not existing:
         return plan
     scope = deepcopy(plan.request_scope)
     rows = scope["behavior_requirements"]
@@ -496,8 +508,21 @@ def bind_source_ui_behavior_scope(router, plan, *, package, prepared=False):
     if plans:
         _validate_plan_identity(scope, {key: records[key] for key in plans}, package=package)
     claimed = {receipt["behavior_id"] for receipt in plans.values()}
+    by_id = {row["behavior_id"]: row for row in rows}
+    variables = _variables(plan.structured_sections)
+    changed = False
     for key, record in records.items():
+        trigger_reads = declared_trigger_reads(record["trigger"], variables)
         if key in plans:
+            # Old action pages could choose done before selecting these
+            # reads. Restore them from the existing trigger and state ABI.
+            receipt = plans[key]
+            row = by_id[receipt["behavior_id"]]
+            reads = list(dict.fromkeys([*row.get("state_reads", ()), *trigger_reads]))
+            if reads != list(row.get("state_reads", ())):
+                row["state_reads"] = reads
+                receipt.pop("resolved", None)
+                changed = True
             continue
         event = source_ui_callback(record, package=package)
         candidates = [row for row in rows if row["behavior_id"] not in claimed
@@ -519,6 +544,7 @@ def bind_source_ui_behavior_scope(router, plan, *, package, prepared=False):
         # Only the exact action occurrence owns this selection. The native
         # occurrence picker must not replace it with an unrelated Fabric hook.
         row.pop("event_binding", None)
+        row["state_reads"] = list(dict.fromkeys([*row.get("state_reads", ()), *trigger_reads]))
         decisions = _plan_action(router, plan, record, original, row)
         plans[key] = {"record_sha256": _digest(record), "event": event,
                       "dependency_schema": "mmm/ui-state-atomic-v2",
@@ -527,6 +553,9 @@ def bind_source_ui_behavior_scope(router, plan, *, package, prepared=False):
         if baseline is not None:
             plans[key]["baseline_behavior"] = baseline
             plans[key]["baseline_sha256"] = _digest(baseline)
+        changed = True
+    if not changed:
+        return plan
     scope[PLAN_KEY] = plans
     _validate_plan_identity(scope, records, package=package)
     return replace(plan, request_scope=scope)

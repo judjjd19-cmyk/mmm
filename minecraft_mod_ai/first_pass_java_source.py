@@ -1218,6 +1218,12 @@ def compose_first_pass_java(
     # Source work is mandatory in both direct-source and host-member modes;
     # neither an LLM-chosen plan nor a repaired Java AST can drop these units.
     source_units = required_source_platform_units(spec, host_mode=host_mode)
+    if source_units and bindings.get("source_cross_side_delivery_json"):
+        from .source_cross_side_reads import bound_snapshot_delivery
+        deliveries = json.loads(bindings["source_cross_side_delivery_json"])
+        # The typed host already publishes these exact state snapshots. The
+        # other atoms still own their real producer and presentation bodies.
+        source_units = [unit for unit in source_units if not bound_snapshot_delivery(unit, deliveries)]
     from .source_runtime_reuse import (
         select_source_runtime_bindings, planned_runtime_binding_manifest,
     )
@@ -1768,6 +1774,8 @@ def compose_first_pass_java(
             frame["host_source_producer_owner"] = owner
             frame["host_presentation_recipient_units"] = producer_atom.get("presentation_recipients", [])
             owner_parts = next(parts for unit, parts in declarations if unit["name"] == owner)
+            frame["host_source_owner_fields"] = [
+                child["name"] for child in owner_parts["fields"] if child.get("static")]
             frame["host_completed_owner_auxiliaries"] = [
                 child["source"] for child in owner_parts["methods"]
                 if child.get("host_source_auxiliary") and not child.get("host_source_sync_callback")

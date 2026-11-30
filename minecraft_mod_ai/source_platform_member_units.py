@@ -356,10 +356,9 @@ def verify_source_platform_source(source, spec, *, runtime_bindings=None, runtim
     """Verify exact assigned source-unit ownership against generated Java AST.
 
     This is source-level structural proof, NOT evidence of Minecraft runtime
-    behavior. Each bound source record must be a live helper that is invoked
-    by the host lifecycle. A syntactically valid unconnected method, log, or
-    empty helper cannot discharge a record. No free-text kind classification
-    participates in this proof.
+    behavior. A record must reach its lifecycle helper, a checked runtime
+    value, or the typed host's bound snapshot transport. An unconnected
+    method, log, or empty helper cannot discharge a record.
     """
     from collections import defaultdict
 
@@ -443,9 +442,26 @@ def verify_source_platform_source(source, spec, *, runtime_bindings=None, runtim
         raise ValueError("SOURCE_STORAGE_MANIFEST_INVALID")
     observed_storage = set()
     observed_sync = set()
+    from .source_cross_side_reads import bound_snapshot_delivery
+    deliveries = json.loads(bindings.get("source_cross_side_delivery_json") or "{}")
     for unit in required:
         name = unit["name"]
         member = declarations.get(name, ())
+        snapshot = bound_snapshot_delivery(unit, deliveries)
+        if snapshot and not member and not invoked[name]:
+            atom = unit["source_platform_atomic"]
+            proof.append({
+                "record_ref": atom["record_ref"],
+                "atomic_ref": atom["atomic_ref"],
+                "source_start": atom["start"],
+                "source_end": atom["end"],
+                "source_sha256": hashlib.sha256(atom["source_text"].encode("utf-8")).hexdigest(),
+                "source_present": True,
+                "lifecycle_called": False,
+                "effect_structurally_present": False,
+                "typed_snapshot_fields": snapshot,
+            })
+            continue
         if len(member) != 1:
             raise ValueError("SOURCE_PLATFORM_REQUIRED_MEMBER_MISSING: " + name)
         if name in reused:

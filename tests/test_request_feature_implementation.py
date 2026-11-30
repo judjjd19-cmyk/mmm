@@ -292,8 +292,8 @@ def test_canonical_python_generator_java_path_is_required_before_callback_author
     assert set(produced[0].requires) == set(entity.produces)
 
 
-def test_multiple_integration_source_owners_are_materialized_in_order():
-    """A later feature must inspect earlier generated Java, never invent its ABI."""
+def test_multiple_integration_source_owners_wait_for_exact_producers():
+    """Keep a real source dependency even with the consumer listed first."""
     import json
 
     from minecraft_mod_ai.authored_feature_implementation import (
@@ -301,9 +301,10 @@ def test_multiple_integration_source_owners_are_materialized_in_order():
     )
     from minecraft_mod_ai.host_version_catalog import host_target
     from minecraft_mod_ai.request_runtime_records import feature_module_id
+    from minecraft_mod_ai.source_platform_work import SourcePlatformRecord
     from minecraft_mod_ai.task_template_catalog import canonical_specification_input
 
-    owners = ("season_calendar", "cooking_system", "seasonal_farming")
+    owners = ("consumer", "independent", "producer")
     features = [
         {"requirement_id": owner, "statement": owner.replace("_", " "),
          "implementation_role": "gameplay"}
@@ -328,24 +329,29 @@ def test_multiple_integration_source_owners_are_materialized_in_order():
     modules, jobs = compile_request_feature_jobs(
         plan, adapter=host_target("26.1.2"),
         mod_id="sample", package_name="test.sample",
-        content_modules=(), content_jobs=(),
+        content_modules=(), content_jobs=(), platform_work=(
+            SourcePlatformRecord("resources_and_ui.registries[0]", "consumer", "COMMON", {
+                "identifier": "shared_devices", "binding_requirement": "producer",
+                "source_requirement_id": "consumer", "purpose": "Read shared device identities",
+            }),
+        ),
     )
     assert len(modules) == len(jobs) == 3
-    prior_paths = []
-    for index, (module, job) in enumerate(zip(modules, jobs)):
-        assert set(module.depends_on) == {
-            feature_module_id(owner) for owner in owners[:index]
-        }
+    producer = next(job for job in jobs if job.owner_module == feature_module_id("producer"))
+    producer_path = canonical_specification_input(
+        producer.canonical_leaf, producer.deterministic_inputs["_canonical_inputs"],
+    )["target_path"]
+    assert producer.produces
+    assert jobs[-1].owner_module == feature_module_id("consumer")
+    for module, job in zip(modules, jobs):
+        consumer = module.module_id == feature_module_id("consumer")
+        assert module.depends_on == ((producer.owner_module,) if consumer else ())
+        assert job.requires == (producer.produces if consumer else ())
         inputs = job.deterministic_inputs["_canonical_inputs"]
         current = canonical_specification_input(
             job.canonical_leaf, inputs,
         )
         bindings = current["bindings"]
-        assert json.loads(bindings["required_content_source_paths_json"]) == prior_paths
-        assert set(prior_paths) <= set(
-            json.loads(bindings["content_dependency_paths_json"])
-        )
-        assert current["target_path"] not in prior_paths
-        # This is dependency materialization only. No getter or runtime
-        # success may be inferred solely from the target path.
-        prior_paths.append(current["target_path"])
+        paths = [producer_path] if consumer else []
+        assert json.loads(bindings["required_content_source_paths_json"]) == paths
+        assert json.loads(bindings["content_dependency_paths_json"]) == paths
