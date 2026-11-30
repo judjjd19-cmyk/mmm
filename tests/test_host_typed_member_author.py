@@ -646,7 +646,7 @@ def test_source_member_input_contract_preserves_original_reader_meaning():
 def test_source_owner_can_repeat_zero_argument_effect_when_required():
     from minecraft_mod_ai.host_prerequisite_api import java_api_declarations
     delivery = java_api_declarations(
-        "package example; public class Delivery { public static void advance() {} }",
+        "package example; public class Delivery { private static int delivered; public static void publish() { delivered++; } }",
         path="src/main/java/example/Delivery.java")
     class Router:
         effects = 0
@@ -654,16 +654,17 @@ def test_source_owner_can_repeat_zero_argument_effect_when_required():
             prompt = json.loads(messages[-1]["content"])
             if data_name == "construction_operation_next":
                 self.effects += 1
+                assert self.effects <= 3, "valid repeated effect did not complete"
                 if self.effects == 3:
-                    return {"action": "complete", "purpose": "Advance twice"}
+                    return {"action": "complete", "purpose": "Publish twice"}
                 return {"action": "call", "node_id": prompt["slot_context"]["node_id"],
-                        "purpose": "Advance step " + str(self.effects)}
+                        "purpose": "Publish step " + str(self.effects)}
             assert data_name == "construction_operation_bind"
             symbol = next(branch["properties"]["symbol_ref"]["const"]
                           for branch in parameters["oneOf"]
-                          if "#advance(" in branch["properties"].get("symbol_ref", {}).get("const", ""))
+                          if "#publish(" in branch["properties"].get("symbol_ref", {}).get("const", ""))
             return {"action": "api", "symbol_ref": symbol, "input_purposes": [],
-                    "intended_contribution": "Advance step " + str(self.effects)}
+                    "intended_contribution": "Publish step " + str(self.effects)}
     compiler = HostTypedMemberCompiler({"java.lang.Object": cls("java.lang.Object")},
         outer_owner="example.Host", target_path="src/main/java/example/Host.java",
         prerequisites=[delivery])
@@ -674,5 +675,50 @@ def test_source_owner_can_repeat_zero_argument_effect_when_required():
     frame["prefix"] = frame["prefix"].replace("\\n", "\n")
     frame["suffix"] = frame["suffix"].replace("\\n", "\n")
     result = compiler.author(Router(), [], data_name="repeat", owner="Publisher",
-                             frame=frame, purpose="Advance twice", require_effect=True)
-    assert result.count("example.Delivery.advance();") == 2
+                             frame=frame, purpose="Publish twice", require_effect=True)
+    assert result.count("example.Delivery.publish();") == 2
+
+
+def test_source_owner_repairs_repeated_call_after_failed_effect_proof():
+    from minecraft_mod_ai.host_prerequisite_api import java_api_declarations
+    delivery = java_api_declarations(
+        "package example; public class Delivery { private static int delivered; "
+        "public static void advance() {} "
+        "public static void publish() { delivered++; } }",
+        path="src/main/java/example/Delivery.java")
+
+    class Router:
+        selections = 0
+
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            prompt = json.loads(messages[-1]["content"])
+            if data_name == "construction_operation_next":
+                self.selections += 1
+                assert self.selections <= 5, "failed effect caused unbounded graph growth"
+                if self.selections in {2, 5}:
+                    return {"action": "complete", "purpose": "Publish the source effect"}
+                slot = prompt["slot_context"]["node_id"]
+                if self.selections == 4:
+                    assert slot == "operation_0", "repair must target the original root"
+                return {"action": "call", "node_id": slot,
+                        "purpose": "Publish the source effect" if self.selections == 4 else "Advance"}
+            assert data_name == "construction_operation_bind"
+            method = "publish" if self.selections == 4 else "advance"
+            symbol = next(branch["properties"]["symbol_ref"]["const"]
+                          for branch in parameters["oneOf"]
+                          if "#" + method + "(" in branch["properties"].get("symbol_ref", {}).get("const", ""))
+            return {"action": "api", "symbol_ref": symbol, "input_purposes": [],
+                    "intended_contribution": method}
+
+    compiler = HostTypedMemberCompiler({"java.lang.Object": cls("java.lang.Object")},
+        outer_owner="example.Host", target_path="src/main/java/example/Host.java",
+        prerequisites=[delivery])
+    frame = {"kind": "method", "prefix": "private static void produce() {\n", "suffix": "\n}",
+             "host_single_source_record": "source[0]", "host_source_producer_owner": "Publisher",
+             "host_verified_prerequisite_api": [delivery]}
+    router = Router()
+    result = compiler.author(router, [], data_name="repair_repeat", owner="Publisher",
+                             frame=frame, purpose="Publish the source effect", require_effect=True)
+    assert router.selections == 5
+    assert result.count("example.Delivery.publish();") == 1
+    assert "example.Delivery.advance();" not in result

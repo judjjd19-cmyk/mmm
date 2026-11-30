@@ -586,6 +586,30 @@ def author_task_operations(router, task, context):
             continue
         row['op'] = action
         bound_inputs = row.pop('bound_inputs', ())
+        # A completed source graph can be type-correct yet lack any reachable
+        # observable effect. Appending the identical independent void call
+        # cannot satisfy that structural diagnostic. Repair the real prior
+        # root instead of accepting a new ID and erasing the failed proof.
+        # Do not deduplicate calls in a graph that has not failed this proof:
+        # repeated effects can be explicitly required.
+        if (operation_scope == 'source_effect' and not repair_id and not pending
+                and observation.get('status') == 'rejected'
+                and observation.get('phase') == 'complete'
+                and observation.get('diagnostic') ==
+                    'CONSTRUCTION_TYPED_MEMBER_CONTRACT: JAVA_MEMBER_RECOVERY_EFFECT_REQUIRED'
+                and row['op'] == 'call' and row['typed_result'] == 'void'
+                and not row['input_refs'] and not bound_inputs):
+            prior = next((node for node in reversed(nodes)
+                          if node['node_id'] in roots and node['op'] == 'call'
+                          and node['typed_result'] == 'void' and not node['input_refs']
+                          and node['attributes'] == row['attributes']), None)
+            if prior is not None:
+                reason = ('The completed graph lacks a reachable source effect; '
+                          'repeating this same independent call cannot repair that proof.')
+                state.reject_api(prior['node_id'], prior['attributes']['symbol_ref'], reason)
+                reconsider_node({'action': 'revise_node', 'node_ref': prior['node_id'],
+                                 'reason': reason})
+                continue
         if row['node_id'] in by_id and row['node_id'] != repair_id:
             raise ValueError('CONSTRUCTION_NODE_DUPLICATE')
         try:
