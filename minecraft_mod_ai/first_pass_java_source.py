@@ -1872,9 +1872,12 @@ def compose_first_pass_java(
                 {"role": "user", "content": json.dumps(
                     current, ensure_ascii=False, default=str)},
             ]
-            parts["source"] = author_member(
-                prompt, action=action, frame=frame, owner=owner,
-                purpose=producer_atom["responsibility"], require_effect=True,
+            # The producer has a fixed owner and complete method frame. Let
+            # Java's actual compiler check the body, including generic types,
+            # rather than synthesize unrelated calls via erased API operands.
+            from .host_java_member_escalation import author_scoped_source_body
+            parts["source"] = author_scoped_source_body(
+                router, prompt, data_name=action, frame=frame, require_effect=True,
             )
             return
         if host_mode and host_unit.get("host_source_runtime_binding"):

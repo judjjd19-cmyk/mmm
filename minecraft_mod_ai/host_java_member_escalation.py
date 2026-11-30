@@ -197,6 +197,72 @@ def validate_complete_source_member(raw: Any, frame: Mapping[str, Any],
     return response
 
 
+def author_scoped_source_body(router, messages, *, data_name, frame, require_effect=True):
+    """Author one real Java body inside an immutable host-owned source member.
+
+    The source-body path uses the existing member validator and project javac
+    instead of reconstructing Java from a potentially hundreds-step graph of
+    erased JVM descriptors. No model-owned file, declaration or initializer
+    wiring is accepted. This is a candidate, not runtime or compile evidence.
+    """
+    from .construction_journal import JournaledConstructionRouter
+    from .java_authoring_prompt import java_body_messages
+
+    instruction = {
+        "role": "system",
+        "content": (
+            "Implement the single Java member body, not its signature or class. "
+            "Use actual materialized prerequisite members and declared state accessors "
+            "for the feature's data and use ordinary Java collections and local code "
+            "where appropriate. An API shortlist is optional evidence, not a list "
+            "of operations you must call. A domain-owned lookup is not necessarily "
+            "a Minecraft native registry. Never register unrelated objects merely "
+            "to create an apparent effect. Honor Java generic arguments, receiver "
+            "types and lifecycle. Preserve other members and the original source duty. "
+            "For a compiler repair, replace the incorrect implementation rather than "
+            "repeating the failing call or casting away its type. Return JSON with "
+            "exactly one implementation string containing Java body statements."
+        ),
+    }
+    scoped = java_body_messages([*messages, instruction], frame)
+    # Keep the model request bounded to one existing method. The same schema
+    # is validated at the journal boundary and by the existing source checks.
+    schema = {**_MEMBER_SCHEMA, "properties": {"implementation": {
+        **_MEMBER_SCHEMA["properties"]["implementation"], "maxLength": 8000}}}
+
+    def validate(raw):
+        from .fixed_template_generation import _validate_native_arguments
+        raw = _validate_native_arguments(raw, schema)
+        response = validate_complete_source_member(raw, frame, require_effect)
+        return frame["prefix"] + response["implementation"] + frame["suffix"]
+
+    def infer(backend):
+        # One focused parser/contract correction is enough. Actual Java type
+        # diagnostics come from the existing whole-project compiler, not
+        # repeated graph selections or a new validation phase.
+        raw = backend.generate_structured_data(
+            "coder", scoped, data_name=data_name + "_body", parameters=schema)
+        try:
+            return raw, validate(raw)
+        except ValueError as exc:
+            correction = {"role": "user", "content": json.dumps({
+                "diagnostic": str(exc),
+                "previous_implementation": raw,
+                "immutable_signature": frame["prefix"],
+                "instruction": "Correct the actual invalid body; preserve the original behavior.",
+            }, ensure_ascii=False, default=str)}
+            raw = backend.generate_structured_data(
+                "coder", [*scoped, correction],
+                data_name=data_name + "_body_correction", parameters=schema)
+            return raw, validate(raw)
+
+    if isinstance(router, JournaledConstructionRouter):
+        return router.generate_validated_structured_data(
+            "coder", scoped, data_name=data_name + "_scoped_body",
+            parameters=schema, validate=validate, infer=infer)
+    return infer(router)[1]
+
+
 def journaled_source_member_transaction(journal, messages, *, data_name, frame,
                                         require_effect=True, typed_compiler=None,
                                         owner=None, purpose=None, declarations=(), class_headers=None):

@@ -296,7 +296,11 @@ def author_source_owner_declarations(router, unit, base, *, authored_atoms,
         "Host-fixed members already exist; do not repeat them. Use real inspected or materialized Java types, "
         "prefer qualified names, and keep each method return type and parameter list coherent. "
         "Use an empty type_parameters string for a non-generic method. The host owns modifiers, annotations, "
-        "imports, registration and body generation. Choose zero helpers only when no helper is required. "
+        "imports, registration and body generation. Plan persistent fields or typed readers when the owned "
+        "work must keep data available after its initializer returns and no materialized owner supplies it. "
+        "Do not mistake temporary local allocations or unrelated native registries for an owned data store. "
+        "Choose zero fields/helpers only when the fixed members and materialized prerequisites already "
+        "provide all required storage, data access and behavior interfaces. "
         "Return only the requested closed JSON declaration metadata.")},
         {"role": "user", "content": json.dumps(task, ensure_ascii=False, default=str)}]
     reserved = {row["name"] for key in ("fields", "methods") for row in base[key]}

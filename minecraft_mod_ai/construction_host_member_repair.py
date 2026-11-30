@@ -295,8 +295,12 @@ def repair_compiler_member(router, source: str, diagnostic: str, *,
             "inspected_target_api": atom_evidence,
             "materialized_prerequisite_api": list(prerequisite_api),
         }, ensure_ascii=False, default=str)}]
-        revised = reauthor(scoped, data_name=f"repair_source_producer_{attempt}_{member_name}",
-            frame=frame, purpose=atom["responsibility"], require_effect=True)
+        # Re-author this one body from the actual javac diagnostic, not the
+        # same erased-descriptor operation graph that produced the error.
+        from .host_java_member_escalation import author_scoped_source_body
+        revised = author_scoped_source_body(
+            router, scoped, data_name=f"repair_source_producer_{attempt}_{member_name}",
+            frame=frame, require_effect=True)
         from .java_region_parser import class_body_token_identity
         if class_body_token_identity(revised) == class_body_token_identity(original):
             raise SourceDependencyFailure("SOURCE_MEMBER_RECOVERY_NO_PROGRESS",
