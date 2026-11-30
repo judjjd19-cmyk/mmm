@@ -224,7 +224,15 @@ def author_scoped_source_body(router, messages, *, data_name, frame, require_eff
             "exactly one implementation string containing Java body statements."
         ),
     }
-    scoped = java_body_messages([*messages, instruction], frame)
+    from .source_consumer_inputs import verified_source_input_prelude
+    prelude = verified_source_input_prelude(frame)
+    input_context = []
+    if prelude:
+        input_context.append({"role": "user", "content": json.dumps({
+            "fixed_source_input_locals": frame["host_source_input_bindings"],
+            "instruction": "Use these existing local variables. The host emits their declarations; do not declare them again.",
+        }, ensure_ascii=False)})
+    scoped = [*java_body_messages([*messages, instruction], frame), *input_context]
     # Keep the model request bounded to one existing method. The same schema
     # is validated at the journal boundary and by the existing source checks.
     schema = {**_MEMBER_SCHEMA, "properties": {"implementation": {
@@ -233,6 +241,12 @@ def author_scoped_source_body(router, messages, *, data_name, frame, require_eff
     def validate(raw):
         from .fixed_template_generation import _validate_native_arguments
         raw = _validate_native_arguments(raw, schema)
+        # Materialize the exact upstream reader ABI in the host, rather than
+        # asking the model to reproduce mandatory source declarations.
+        if prelude:
+            raw = _unwrap_exact_source_member(raw, frame)
+            body = raw["implementation"]
+            raw = {**raw, "implementation": body if body.startswith(prelude) else prelude + body}
         response = validate_complete_source_member(raw, frame, require_effect)
         return frame["prefix"] + response["implementation"] + frame["suffix"]
 

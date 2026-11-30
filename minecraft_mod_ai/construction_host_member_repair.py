@@ -281,6 +281,9 @@ def repair_compiler_member(router, source: str, diagnostic: str, *,
         members.extend(required)
         frame["host_source_readers"] = required
         frame["host_required_source_readers"] = required
+        if required:
+            from .source_consumer_inputs import source_input_bindings
+            frame["host_source_input_bindings"] = source_input_bindings(required)
         scoped = [{"role": "user", "content": json.dumps({
             "target_path": target_path, "response_source_frame": frame,
             "requirement": atom["responsibility"],

@@ -204,6 +204,11 @@ def test_first_pass_emits_checked_producer_owner_before_lifecycle_links(tmp_path
                     "constructors": [],
                 }
                 return {field: values[field] for field in properties}
+            if data_name.startswith("submit_java_implementation_") and data_name.endswith("_body"):
+                part = re.search(r"_method_(\d+)_body$", data_name)
+                assert part is not None
+                assert list(parameters["properties"]) == ["implementation"]
+                return {"implementation": 'ExternalSource.put("bound", ' + part.group(1) + ');'}
             raise AssertionError("unexpected data action: " + data_name)
 
         def generate_java_source(self, *args, **kwargs):
@@ -244,7 +249,8 @@ def test_first_pass_emits_checked_producer_owner_before_lifecycle_links(tmp_path
     receipt = verify_source_platform_source(source, spec)
     assert all(row["producer_owner"] == owner for row in receipt["records"])
     assert all(row["producer_body_checked"] for row in receipt["records"])
-    assert any(action.endswith("_typed_graph") for action in router.actions)
+    assert len([action for action in router.actions
+                if action.startswith("submit_java_implementation_") and action.endswith("_body")]) == 3
     # Other legitimate Java owners may still request helper methods.
     # The source producer's zero-cardinality ABI is tested independently below.
 
