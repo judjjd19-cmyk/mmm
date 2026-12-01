@@ -104,7 +104,8 @@ def author_ui_recipient_bindings(router, plan, *, prior=None, budget=None):
         getattr(router, "generate_tool_decision", None))
     for index, row in enumerate(rows):
         rid = row.get("source_requirement_id")
-        if rid not in eligible or not candidates or _typed_sync_recipient_scope(row, states) is not None:
+        if rid not in eligible or not candidates or _typed_sync_recipient_scope(
+                row, states, state_bindings=plan.request_scope.get("behavior_state_bindings", {})) is not None:
             continue
         ref = f"authority_and_network.synchronization[{index}]"
         work = structured_source_sync(row, ref)
@@ -191,7 +192,7 @@ def ui_delivery_contracts(sections, *, minecraft_version, recipient_bindings=Non
         return {}
     from .authored_structured_design import active_concern_records
     from .source_platform_member_units import structured_source_sync
-    from .source_sync_change import bind_work, section_with_state_references
+    from .source_sync_change import bind_work, section_with_state_references, canonical_sync_state_key
     from .typed_plan_production import _typed_sync_recipient_scope
     candidates = _ui_candidates(sections, asset_partitions or {})
     recipient_bindings = recipient_bindings or {}
@@ -201,11 +202,11 @@ def ui_delivery_contracts(sections, *, minecraft_version, recipient_bindings=Non
     sync_rows = active_concern_records(sections, "authority_and_network").get("synchronization", ())
     if set(recipient_bindings) - {f"authority_and_network.synchronization[{i}]" for i in range(len(sync_rows))}:
         raise ValueError("SOURCE_UI_RECIPIENT_BINDING_RECORD_MISSING")
-    global_public = {str(row["state"]).strip() for row in sync_rows
-                     if _typed_sync_recipient_scope(row, states) == "all"}
+    global_public = {canonical_sync_state_key(row, states, state_bindings) for row in sync_rows
+                     if _typed_sync_recipient_scope(row, states, state_bindings=state_bindings) == "all"}
     result = {}
     for i, row in enumerate(sync_rows):
-        if _typed_sync_recipient_scope(row, states) is not None:
+        if _typed_sync_recipient_scope(row, states, state_bindings=state_bindings) is not None:
             continue
         ref = f"authority_and_network.synchronization[{i}]"
         original = structured_source_sync(row, ref)
@@ -301,7 +302,7 @@ def ui_delivery_contracts(sections, *, minecraft_version, recipient_bindings=Non
                             if name not in {r["recipient"] for r in recipients}]}
     from .source_cross_side_reads import cross_side_ui_routes
     result.update(cross_side_ui_routes(
-        sections, asset_partitions or {}, recipient_bindings, result))
+        sections, asset_partitions or {}, recipient_bindings, result, state_bindings=state_bindings))
     return result
 
 

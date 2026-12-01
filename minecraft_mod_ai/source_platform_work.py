@@ -178,7 +178,8 @@ def source_platform_work(plan, adapter, *, deterministic_kinds=None) -> tuple[So
             # Host transport owns the complete synchronization row. The
             # existing client presentation jobs own each named endpoint.
             continue
-        if _typed_sync_recipient_scope(row, declared) is not None:
+        if _typed_sync_recipient_scope(
+                row, declared, state_bindings=plan.request_scope.get("behavior_state_bindings", {})) is not None:
             continue
         owner = row.get("source_requirement_id")
         if owner not in eligible:

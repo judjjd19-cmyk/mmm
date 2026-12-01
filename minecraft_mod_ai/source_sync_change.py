@@ -60,6 +60,24 @@ def resolve_state_names(names, section):
     return result
 
 
+def canonical_sync_state_key(row, declared, state_bindings=None):
+    """Use identical state identity for routing and packet field selection.
+
+    This does not grant transport permissions: the original recipient and
+    the resolved variable's actual owner remain authoritative.
+    """
+    name = row.get("state")
+    if not isinstance(name, str) or not name.strip():
+        return name
+    name = name.strip()
+    if name in declared:
+        return name
+    section = section_with_state_references(
+        {"specification": {"variables": [{**value, "name": key}
+                                         for key, value in declared.items()]}}, state_bindings)
+    return resolve_state_names([name], section)[0]
+
+
 def transition_state(work, section):
     """Resolve only a change of a named, declared state, with mutation evidence."""
     from .host_rule_provenance import _canonical_words

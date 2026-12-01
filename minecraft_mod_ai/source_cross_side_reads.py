@@ -45,9 +45,10 @@ def validate_read_bindings(record, partition):
     return value
 
 
-def _catalogue(sections):
+def _catalogue(sections, *, state_bindings=None):
     from .authored_structured_design import active_concern_records
     from .typed_plan_production import _typed_sync_recipient_scope
+    from .source_sync_change import canonical_sync_state_key
     from .source_ui_delivery import _GLOBAL, _MEMBERSHIP, _TYPES, _IDENTIFIER
     from .structured_state_runtime import validate_custom_team_membership
     states = {}
@@ -59,9 +60,9 @@ def _catalogue(sections):
             raise ValueError("SOURCE_CROSS_SIDE_STATE_OWNER_AMBIGUOUS: " + name)
         states[name] = row
     validate_custom_team_membership(states.values())
-    public = {str(row["state"]).strip() for row in active_concern_records(
+    public = {canonical_sync_state_key(row, states, state_bindings) for row in active_concern_records(
         sections, "authority_and_network").get("synchronization", ())
-        if _typed_sync_recipient_scope(row, states) == "all"}
+        if _typed_sync_recipient_scope(row, states, state_bindings=state_bindings) == "all"}
     return {name: row for name, row in sorted(states.items())
             if row.get("type") in _TYPES and
             (row.get("owner") == "player" or row.get("owner") in _MEMBERSHIP
@@ -152,7 +153,8 @@ def author_cross_side_read_bindings(router, plan, partitions, *, budget=None):
     from .fixed_template_generation import generate_fixed_template_value
     if not any("COMMON_CLIENT" in p["routes"] for p in partitions.values()):
         return partitions
-    catalogue = _catalogue(plan.structured_sections)
+    catalogue = _catalogue(plan.structured_sections,
+                           state_bindings=plan.request_scope.get("behavior_state_bindings", {}))
     projections = collection_writes(plan.request_scope, plan.structured_sections)
     can_author = callable(getattr(router, "generate_text", None)) or callable(
         getattr(router, "generate_tool_decision", None))
@@ -236,7 +238,7 @@ def author_cross_side_read_bindings(router, plan, partitions, *, budget=None):
     return result
 
 
-def cross_side_ui_routes(sections, partitions, recipient_bindings, existing):
+def cross_side_ui_routes(sections, partitions, recipient_bindings, existing, *, state_bindings=None):
     """Compile real state accessors to existing per-recipient snapshot transport."""
     if not any("read_bindings" in p for p in partitions.values()):
         return {}
@@ -244,7 +246,7 @@ def cross_side_ui_routes(sections, partitions, recipient_bindings, existing):
     from .source_platform_partitions import validate_partition
     from .source_ui_delivery import _ui_candidates, _validated_bindings
     from .source_platform_member_units import structured_source_sync
-    catalogue = _catalogue(sections)
+    catalogue = _catalogue(sections, state_bindings=state_bindings)
     catalogue_hash = _digest(catalogue)
     assets = active_concern_records(sections, "resources_and_ui").get("assets", ())
     candidates = _ui_candidates(sections, partitions)

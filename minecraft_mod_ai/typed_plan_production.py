@@ -678,6 +678,7 @@ def _structured_rows(
 def _typed_sync_recipient_scope(
     row: Mapping[str, Any],
     declared: Mapping[str, Mapping[str, Any]],
+    *, state_bindings=None,
 ) -> str | None:
     """Distinguish authorized state packets from source-owned sync work.
 
@@ -693,7 +694,8 @@ def _typed_sync_recipient_scope(
     state_key = row.get("state")
     if not isinstance(state_key, str) or not state_key.strip():
         raise ValueError("TYPED_NETWORK_SYNC_STATE_REQUIRED")
-    state_key = state_key.strip()
+    from .source_sync_change import canonical_sync_state_key
+    state_key = canonical_sync_state_key(row, declared, state_bindings)
     raw = row.get("recipients")
     recipients = (
         (raw.strip(),)
@@ -836,6 +838,7 @@ def _network_policy_files(
     minecraft_version: str = "",
     synchronization_records: Sequence[Mapping[str, Any]] | None = None,
     ui_deliveries: Mapping[str, Any] | None = None,
+    state_bindings=None,
 ) -> dict[str, str]:
     ui_deliveries = ui_deliveries or {}
     stateful = network_sync_requires_state(
@@ -898,10 +901,11 @@ def _network_policy_files(
                 raise ValueError(
                     f"TYPED_NETWORK_SYNC_RECORD_INVALID: synchronization[{index}]"
                 )
-            state_key = str(row.get("state") or "").strip()
+            from .source_sync_change import canonical_sync_state_key
+            state_key = canonical_sync_state_key(row, declared, state_bindings)
             # Classify worksheet descriptions against actual typed ownership.
             # A non-packet row must be implemented by a separate source job.
-            scope = _typed_sync_recipient_scope(row, declared)
+            scope = _typed_sync_recipient_scope(row, declared, state_bindings=state_bindings)
             if scope is None:
                 continue
             requested.add(state_key)
@@ -1392,6 +1396,7 @@ def validate_typed_plan_generation_contract(
                     structured, "authority_and_network", "synchronization"
                 ),
                 ui_deliveries=named_ui,
+                state_bindings=config.get("typed_sync_state_bindings", {}),
             )
         )
 
@@ -1606,6 +1611,7 @@ def generate_typed_plan_module(
                     structured, "authority_and_network", "synchronization"
                 ),
                 ui_deliveries=named_ui,
+                state_bindings=config.get("typed_sync_state_bindings", {}),
             )
         )
 
