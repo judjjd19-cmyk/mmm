@@ -19,6 +19,11 @@ def test_bind_domain_event_to_existing_mutated_state():
     assert WORK["state_names"] == ["phase_changed"]
     assert bind_work(WORK, {"specification": {"variables": SECTION["specification"]["variables"]}})[1] is None
 
+    trigger = "phase_changed emitted by phase_clock when the configured timer ends"
+    work, change = bind_work({**WORK, "trigger": trigger}, SECTION)
+    assert work["state_names"] == ["current_phase"]
+    assert change == {"state_name": "current_phase", "scope": "player", "original_trigger": trigger}
+
 
 def test_player_scoped_change_uses_checked_iteration_and_guard():
     class API:
