@@ -33,9 +33,13 @@ def transition_state(work, section):
     subject = words[:-1]
     specification = (section or {}).get("specification", {})
     declared = {row["name"]: row for row in specification.get("variables", ())}
+    # A change observer samples an existing declared value. It does not
+    # require the abstract change notification to exist as a native event.
+    named = {name for name in declared
+             if _canonical_words(name) in {subject, ("current", *subject)}}
     candidates = set()
     for transition in specification.get("transitions", ()):
-        if _signal_id(transition.get("trigger")) != signal:
+        if _canonical_words(_signal_id(transition.get("trigger"))) != words:
             continue
         for mutation in transition.get("mutation", ()):
             target = mutation.get("target")
@@ -44,15 +48,13 @@ def transition_state(work, section):
             name = _canonical_words(target)
             if name == subject or name == ("current", *subject):
                 candidates.add(target)
-    if len(candidates) > 1:
-        raise ValueError("SOURCE_SYNC_TRANSITION_STATE_AMBIGUOUS")
-    if not candidates:
+    # Prefer the exact transition target. When there is no declared
+    # transition, a uniquely named stored value is still observable.
+    # The observed value and the transmitted payload are separate duties.
+    candidates = candidates or named
+    if len(candidates) != 1:
         return None
     name, = candidates
-    if name not in work["state_names"] and _signal_id(work["state"]) != signal:
-        # A trigger can observe a distinct value from the data it publishes.
-        # This adapter only handles a change state included in the delivery.
-        return None
     return {"state_name": name, "scope": declared[name]["owner"],
             "original_trigger": work["trigger"]}
 
@@ -129,7 +131,7 @@ def change_registration(owner, plan):
     from .first_pass_java_declarations import callback_parameter_metadata
     event = plan["event"]
     change = plan["change_observation"]
-    member = plan["bound_state_reads"][change["state_name"]]
+    member = plan.get("observation_read") or plan["bound_state_reads"][change["state_name"]]
     if member["java_type"] not in {
             "boolean", "byte", "short", "int", "long", "float", "double", "char",
             "java.lang.String", "String", "java.lang.Boolean", "java.lang.Byte",

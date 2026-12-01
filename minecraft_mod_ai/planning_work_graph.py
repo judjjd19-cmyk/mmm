@@ -49,10 +49,9 @@ _WORK_SURFACE_CONCERNS: dict[str, tuple[str, ...]] = {
         "persistence.stored_state", "persistence.save_triggers",
         "persistence.load_behavior",
     ),
-    "network": (
-        "authority_and_network.decisions",
-        "authority_and_network.synchronization",
-    ),
+    # Server authority does not imply a separate replicated value.
+    "network": ("authority_and_network.decisions",),
+    "state_delivery": ("authority_and_network.synchronization",),
     "branching": (
         "algorithm.branches",
     ),
@@ -72,7 +71,7 @@ _WORK_SURFACE_CONCERNS: dict[str, tuple[str, ...]] = {
         "verification.failure_cases",
     ),
 }
-_GRAPH_REVISION = "source_scoped_capability_work_graph_v2"
+_GRAPH_REVISION = "source_scoped_capability_work_graph_v3"
 
 
 def mandatory_concerns(role: str) -> frozenset[str]:
@@ -192,7 +191,7 @@ def author_feature_work_graph(
             for surface, refs in _WORK_SURFACE_CONCERNS.items()
         },
     }
-    stage = "planning::source-scoped-work-graph-v2"
+    stage = "planning::source-scoped-work-graph-v3"
     cached = (
         checkpoint.load_request_design_stage(
             feature, shared_state_variables, stage, evidence,
@@ -219,7 +218,12 @@ def author_feature_work_graph(
                     "state_transitions for temporal/conditional state transitions; " 
                     "content for registries and data; interaction "
                     "for player UI/actions; persistence for saved data; network "
-                    "for explicit multiplayer synchronization; branching for "
+                    "for explicit authority or multiplayer transport policy; state_delivery "
+                    "only for a concrete new value that must reach a distinct state owner "
+                    "or presentation and is not already delivered by native game behavior. "
+                    "An ordinary server-side mutation or registry operation is not a "
+                    "separate delivery requirement. Select state_delivery for genuine "
+                    "custom synchronization even if network policy is otherwise unnecessary; branching for "
                     "conditional logic; randomness for random rules; timing for "
                     "specified timing; failure for explicit failure policy; "
                     "assets for requested visual/audio resources; verification_detail "

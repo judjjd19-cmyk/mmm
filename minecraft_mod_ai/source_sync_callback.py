@@ -77,16 +77,20 @@ def plan_sync_callback(router, atom, candidates, *, state_contracts=(), symbols=
     if not offered:
         raise SourceDependencyFailure("SOURCE_SYNC_CALLBACK_ABI_UNAVAILABLE",
                                       atomic_ref=atom["atomic_ref"])
+    payload_names = list(record["state_names"])
+    read_names = list(payload_names)
+    if change is not None and change["state_name"] not in read_names:
+        read_names.append(change["state_name"])
     behavior = {
         "behavior_id": atom["atomic_ref"],
         "intent": "Synchronize " + record["state"] + " to " + json.dumps(record["recipients"]),
         "trigger": record["trigger"],
         "effects": [atom["responsibility"]],
-        "state_reads": record["state_names"],
+        "state_reads": read_names,
         "state_writes": [],
     }
     reads = source_sync_read_contracts(atom["record"], atom["record_ref"], state_contracts,
-                                       state_names=record["state_names"]) or []
+                                       state_names=read_names) or []
     from .host_typed_state_access import verified_state_accessor_symbols
     from .host_callback_state_context import callback_state_owner_conflicts, _identity
     from .construction_file_api_evidence import FileAPIEvidence
@@ -94,7 +98,7 @@ def plan_sync_callback(router, atom, candidates, *, state_contracts=(), symbols=
     owners = {}
     for contract in reads:
         for name, scope in contract.get("state_owners", {}).items():
-            if name not in record["state_names"]:
+            if name not in read_names:
                 continue
             if name in owners and owners[name] != scope:
                 raise SourceDependencyFailure("SOURCE_SYNC_STATE_OWNER_AMBIGUOUS",
@@ -130,7 +134,7 @@ def plan_sync_callback(router, atom, candidates, *, state_contracts=(), symbols=
     guard_membership = None
     if "custom_team" in owners.values():
         reads = source_sync_read_contracts(atom["record"], atom["record_ref"], state_contracts,
-            state_names=[*record["state_names"], "custom_team_id"]) or []
+            state_names=[*read_names, "custom_team_id"]) or []
         membership_owners = {row["owner"] for row in reads
                              if row.get("state_owners", {}).get("custom_team_id") == "player"}
         candidates = [row for row in verified_state_accessor_symbols(reads).values()
@@ -143,7 +147,7 @@ def plan_sync_callback(router, atom, candidates, *, state_contracts=(), symbols=
                                           atomic_ref=atom["atomic_ref"])
         guard_membership = candidates[0]
     available = verified_state_accessor_symbols(reads)
-    for name in record["state_names"]:
+    for name in read_names:
         candidates = [row for row in available.values() if row.get("kind") == "METHOD"
                       and row.get("name") == "readState_" + name]
         scope = owners.get(name)
@@ -171,8 +175,15 @@ def plan_sync_callback(router, atom, candidates, *, state_contracts=(), symbols=
     if change is not None and change["state_name"] not in bound_reads:
         raise SourceDependencyFailure("SOURCE_SYNC_CHANGE_READER_REQUIRED",
                                       atomic_ref=atom["atomic_ref"])
+    observation_read = bound_reads.get(change["state_name"]) if change is not None else None
+    # Observation-only data belongs to the host registration, not to the
+    # transmitted payload or the model's delivery body.
+    bound_reads = {name: value for name, value in bound_reads.items() if name in payload_names}
+    reads = source_sync_read_contracts(atom["record"], atom["record_ref"], state_contracts,
+                                       state_names=payload_names) or []
     return {"atom": atom, "event": event, "callback_event": callback_event,
             "change_observation": change, "observation_adapter": adapter,
+            **({"observation_read": observation_read} if observation_read is not None else {}),
             **({"ui_delivery": ui_delivery} if ui_delivery is not None else {}),
             "method": sync_callback_name(atom),
             "work": record, "state_reads": reads, "bound_state_reads": bound_reads,
@@ -469,9 +480,11 @@ def verify_sync_binding(raw, nested, producer, atom, *, state_contracts=(), expe
         from .host_typed_state_access import verified_state_accessor_symbols
         name = expected_plan["change_observation"]["state_name"]
         scope = expected_plan["change_observation"]["scope"]
-        if not any(row.get("state_owners", {}).get(name) == scope for row in reads or ()):
+        observer_reads = source_sync_read_contracts(atom.get("record"), atom.get("record_ref"),
+                                                    state_contracts, state_names=[name]) or []
+        if not any(row.get("state_owners", {}).get(name) == scope for row in observer_reads):
             raise ValueError("SOURCE_SYNC_CHANGE_STATE_OWNER_DRIFT")
-        if not any(row.get("name") == "readState_" + name for row in verified_state_accessor_symbols(reads or ()).values()):
+        if not any(row.get("name") == "readState_" + name for row in verified_state_accessor_symbols(observer_reads).values()):
             raise ValueError("SOURCE_SYNC_CHANGE_READER_DRIFT")
     validate_sync_callback_body(_text(raw, callback), {
         "host_state_access": reads or (), "host_source_producer_owner": owner,
