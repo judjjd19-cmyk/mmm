@@ -528,7 +528,9 @@ def test_source_recipe_collection_fails_closed_on_unowned_item():
 
 def test_source_recipe_collection_enters_actual_resource_lowering(monkeypatch):
     from types import SimpleNamespace
-    from minecraft_mod_ai import content_design_graph, fixed_template_generation
+    from minecraft_mod_ai import (
+        content_design_graph, design_record_runtime, fixed_template_generation,
+    )
 
     def choose(_router, role, messages, **kwargs):
         if "kind" in kwargs["response_schema"]["properties"]:
@@ -540,6 +542,25 @@ def test_source_recipe_collection_enters_actual_resource_lowering(monkeypatch):
         }]}
     monkeypatch.setattr(fixed_template_generation, "generate_fixed_template_value", choose)
 
+    relation_template = content_design_graph.run_record_template
+    extra_recipe_selections = []
+
+    def select_relation(_router, _role, _messages, *, response_schema, **_kwargs):
+        fields = response_schema["properties"]
+        if "output_id" in fields:
+            extra_recipe_selections.append("output_id")
+            if "mode" in fields:
+                return {"mode": "shapeless", "output_id": "raw_apple"}
+            return {"ingredient_id": "baked_apple", "output_id": "raw_apple"}
+        if "count" in fields:
+            return {"count": 1}
+        if "id" in fields:
+            return {"id": "baked_apple"}
+        assert all(field["type"] == "boolean" for field in fields.values())
+        return dict.fromkeys(fields, False)
+
+    monkeypatch.setattr(design_record_runtime, "generate_fixed_template_value", select_relation)
+
     def records(_router, identifier, *, context, **kwargs):
         if identifier == "design/content_entity":
             return {"records": [
@@ -547,7 +568,7 @@ def test_source_recipe_collection_enters_actual_resource_lowering(monkeypatch):
                 {"entity_id": "baked_apple", "kind": "item", "role": "baked apple"},
             ]}
         if identifier == "design/content_relation":
-            return {"records": []}
+            return relation_template(_router, identifier, context=context, **kwargs)
         if identifier == "design/decision":
             return {"records": []}
         if identifier == "design/content_property":
@@ -581,6 +602,7 @@ def test_source_recipe_collection_enters_actual_resource_lowering(monkeypatch):
             "host_constraints": {"data_resources": source_rows},
         }, mod_id="food",
     )
+    assert not extra_recipe_selections
     recipes = [
         mod for mod in graph["modules"] if mod.kind == "recipe"
     ]

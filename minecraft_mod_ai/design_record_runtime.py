@@ -472,7 +472,9 @@ def _resource_source_relations(
         for entity_id, kind in entity_kind_by_id.items()
         if kind in resource_kinds
     }
-    records: list[dict[str, Any]] = []
+    # Collection authoring already bound these recipes to concrete items.
+    records = list(normalized.get("source_owned_recipe_relations", ()))
+    bound_recipe_ids = {edge["source_id"] for edge in records}
 
     base_context = {
         "requirements": normalized.get("requirements", []),
@@ -480,9 +482,9 @@ def _resource_source_relations(
     }
 
     for source_id in normalized.get("entity_ids", []):
-        source_kind = entity_kind_by_id[source_id]
-        if source_kind not in resource_kinds:
+        if source_id not in resource_sources or source_id in bound_recipe_ids:
             continue
+        source_kind = entity_kind_by_id[source_id]
         source_entity = entity_by_id[source_id]
         selector_base = {
             **base_context,
