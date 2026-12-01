@@ -223,6 +223,119 @@ def _aux_schema(kind):
     return _object(props)
 
 
+def _aux_type_catalogue(inventory, work, base):
+    """Build a small vocabulary of real types from this owner's actual APIs.
+
+    Type names are chosen as opaque IDs. The decoder cannot put a Java
+    declaration, an invented nested class, or a repeated generic in a type
+    slot. The host composes ordinary collection/array types from those IDs.
+    """
+    standard = (
+        "boolean", "byte", "short", "int", "long", "char", "float", "double",
+        "java.lang.String", "java.lang.Object", "java.lang.Boolean",
+        "java.lang.Byte", "java.lang.Short", "java.lang.Integer", "java.lang.Long",
+        "java.lang.Character", "java.lang.Float", "java.lang.Double",
+        "java.util.UUID", "java.util.List", "java.util.Set", "java.util.Map",
+        "java.util.Collection", "java.util.ArrayList", "java.util.HashMap",
+        "java.util.HashSet", "java.util.LinkedHashMap", "java.util.LinkedHashSet",
+        "java.util.Optional", "java.util.function.Supplier", "java.lang.Exception",
+        "java.lang.RuntimeException", "java.io.IOException",
+    )
+    found = set()
+    def add(value):
+        try:
+            name = inventory.resolve(value)
+        except ValueError:
+            return
+        if name != "void" and name not in {"extends", "super"}:
+            found.add(name)
+    for name in (*standard, *sorted(inventory.source_types), *sorted(inventory.local_types)):
+        add(name)
+    # Use only selected signatures, not all 872K indexed symbols. The tokens
+    # are resolved against the actual class/source inventory before admission.
+    def visit(value):
+        if isinstance(value, Mapping):
+            for key, item in value.items():
+                if key in {"owner", "type", "return_type", "parameters", "throws",
+                           "generic_return_type", "generic_parameters", "java_type",
+                           "types", "signature", "target_api", "typed_input_producers",
+                           "required_source_output", "required_source_inputs",
+                           "host_runtime_contract", "callback_event", "bound_state_reads",
+                           "state_reads", "methods", "fields"}:
+                    visit(item)
+        elif isinstance(value, (list, tuple)):
+            for item in value:
+                visit(item)
+        elif isinstance(value, str):
+            for token in _TOKEN.findall(value):
+                add(token)
+    visit(work)
+    visit(base)
+    # work entries are mappings with a selected target API; visit their
+    # actual signatures, including each already materialized prerequisite.
+    for item in work:
+        visit(item.get("target_api", ()))
+        visit(item.get("typed_input_producers", ()))
+    return {f"t{i}": name for i, name in enumerate(sorted(found))}
+
+
+def _typed_aux_transport(kind, schema, catalogue):
+    """Transport a structural type selection, render the original metadata ABI."""
+    result = deepcopy(schema)
+    ids = list(catalogue)
+    reference_ids = [key for key in ids if catalogue[key] not in _PRIMITIVES]
+    wrappers = {"direct": "", "array": "[]"}
+    for name in ("List", "Set", "Collection", "ArrayList", "HashSet", "LinkedHashSet",
+                 "Optional", "Map", "HashMap", "LinkedHashMap"):
+        qualified = "java.util." + name
+        if qualified in catalogue.values():
+            wrappers[name] = qualified
+    def shape(allow_void=False):
+        return _object({
+            "container": {"type": "string", "enum": list(wrappers)},
+            "value": {"type": "string", "enum": ids + (["void"] if allow_void else [])},
+            "key": {"type": "string", "enum": ["none", *reference_ids]},
+        })
+    props = result["properties"]
+    if kind == "field":
+        props["type"] = shape()
+    else:
+        props["return_type"] = shape(True)
+        props["parameters"]["items"]["properties"]["type"] = shape()
+        # Private implementation helpers use concrete, already known types.
+        # Generic collection shapes are composed by the host instead.
+        props["type_parameters"] = {"const": ""}
+        props["throws"]["items"] = {"type": "string", "enum": reference_ids}
+    def render(choice):
+        name = "void" if choice["value"] == "void" else catalogue[choice["value"]]
+        container = choice["container"]
+        if container == "direct":
+            return name
+        if container == "array":
+            return name + "[]"
+        # Java generic arguments cannot be primitives. Box them mechanically.
+        boxed = dict(zip(("boolean","byte","short","int","long","char","float","double"),
+                         ("Boolean","Byte","Short","Integer","Long","Character","Float","Double")))
+        def box(typ):
+            return "java.lang." + boxed[typ] if typ in boxed else typ
+        value = box(name)
+        if container.endswith("Map"):
+            key = catalogue[choice["key"]] if choice["key"] != "none" else "java.lang.String"
+            return wrappers[container] + "<" + box(key) + ", " + value + ">"
+        return wrappers[container] + "<" + value + ">"
+    def decode(raw):
+        raw = deepcopy(raw)
+        if kind == "field":
+            raw["type"] = render(raw["type"])
+        else:
+            raw["return_type"] = render(raw["return_type"])
+            for row in raw["parameters"]:
+                row["type"] = render(row["type"])
+            raw["throws"] = [catalogue[key] for key in raw["throws"]]
+        return raw
+    return result, decode
+
+
 def _fixed(kind, raw):
     return {**raw, "visibility": "private", "static": True,
             **({"annotations": []} if kind == "method" else {})}
@@ -340,7 +453,9 @@ def author_source_owner_declarations(router, unit, base, *, authored_atoms,
         for key in ("fields", "methods")
     })
     actual_types = sorted(inventory.source_types | inventory.local_types)
+    catalogue = _aux_type_catalogue(inventory, work, base)
     task["available_project_types"] = actual_types
+    task["type_choices"] = catalogue
     prompt[-1] = {"role": "user", "content": json.dumps(task, ensure_ascii=False, default=str)}
 
     def infer(raw_router):
@@ -361,6 +476,7 @@ def author_source_owner_declarations(router, unit, base, *, authored_atoms,
             for index, planned in enumerate(layout[key]):
                 member_schema = deepcopy(field_schema if kind == "field" else method_schema)
                 member_schema["properties"]["name"] = {"const": planned["name"]}
+                member_schema, decode_type_metadata = _typed_aux_transport(kind, member_schema, catalogue)
                 member_task = {
                     **task, "owner_layout": layout, "selected_member": planned,
                     "member_kind": kind, "completed_auxiliary_signatures": _signature_view(extra),
@@ -373,26 +489,31 @@ def author_source_owner_declarations(router, unit, base, *, authored_atoms,
                         "unless it is declared in that evidence. Prefer existing concrete value types "
                         "and standard Java collections when the work needs owned storage. "
                         "A generic type must be complete; use no type_parameters for a non-generic "
-                        "method and no throws unless needed. Return metadata only, not implementation.")},
+                        "method and no throws unless needed. Select type IDs from type_choices. "
+                        "Use direct for a single type, array for an array, or a collection container "
+                        "with its value type and a map key when needed; key is none otherwise. "
+                        "A named domain concept without a declared Java class should be represented "
+                        "by suitable existing data types, not a class declaration. "
+                        "Return metadata only, not implementation.")},
                     {"role": "user", "content": json.dumps(
                         member_task, ensure_ascii=False, default=str)},
                 ]
 
                 def accept(candidate):
-                    return check_member(kind, candidate, occupied)
+                    return check_member(kind, decode_type_metadata(candidate), occupied)
 
                 candidate, row = _checked_attempts(
                     raw_router, member_prompt, data_name + "_" + kind + "_" + str(index),
                     member_schema, accept, _call)
                 occupied.add(row["name"])
-                raw[key].append(candidate)
+                raw[key].append(decode_type_metadata(candidate))
                 extra[key].append(row)
         # The existing journal still commits the entire owner atomically.
         # Individual rejected candidates never enter the source or journal.
         return raw, merge_source_owner_auxiliaries(unit, base, extra)
 
     try:
-        return _transaction(router, prompt, data_name + "_member_layout_owner", schema, validate, infer)
+        return _transaction(router, prompt, data_name + "_typed_member_layout_owner", schema, validate, infer)
     except Exception as exc:
         from .llama_finish_reason_contract import CONTEXT_PRESSURE, completion_boundary_error
         boundary = completion_boundary_error(exc)
