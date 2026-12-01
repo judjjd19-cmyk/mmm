@@ -74,10 +74,11 @@ def compose(router, spec, *, source_context=(), construction_context=None,
         if not isinstance(behaviors, list) or not behaviors:
             raise ValueError('CONSTRUCTION_BEHAVIOR_COVERAGE_MISSING')
         expected = str(bindings.get('parent_requirement_id') or bindings.get('requirement_id') or '')
+        group = json.loads(bindings.get('source_group_requirements_json') or '[]') or [expected]
         ids = [row.get('behavior_id') for row in behaviors]
         if len(ids) != len(set(ids)) or any(
             not isinstance(row, dict) or not row.get('intent') or not row.get('effects')
-            or not row.get('source_quote') or (expected and row.get('requirement_id') != expected)
+            or not row.get('source_quote') or (expected and row.get('requirement_id') not in group)
             for row in behaviors
         ):
             raise ValueError('CONSTRUCTION_BEHAVIOR_SCOPE_INVALID')
@@ -93,7 +94,7 @@ def compose(router, spec, *, source_context=(), construction_context=None,
             requirement_id=requirement_id,
             target=context['target'],
             target_path=spec['target_path'],
-            behaviors=behaviors,
+            behaviors=behaviors, requirement_ids=group,
         )
         # Every representation receives the same immutable requirement/target
         # contract, so internal routing cannot erase effects.

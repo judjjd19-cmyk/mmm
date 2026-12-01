@@ -85,8 +85,8 @@ def required_storage_readers(units, storage_plans, consumer_ref):
             raise ValueError("SOURCE_STORAGE_REPAIR_RECORD_MISSING")
         record = producer["source_platform_record"]
         requirement = record.get("source_requirement_id")
-        if (not requirement
-                or consumer["source_platform_record"].get("source_requirement_id") != requirement
+        from .source_producer_abi import source_record_can_supply
+        if (not source_record_can_supply(record, consumer["source_platform_record"])
                 or plan["atomic_ref"] != ref
                 or entry["owner"] != source_producer_owner(producer["source_platform_record_ref"], record)
                 or plan["method"] != source_producer_method(producer["source_platform_atomic"])):

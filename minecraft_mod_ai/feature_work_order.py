@@ -88,6 +88,7 @@ class FeatureWorkOrder:
     @classmethod
     def for_feature(cls, *, requirement_id: str, target: Mapping,
                     target_path: str, behaviors: Sequence[Mapping],
+                    requirement_ids=None,
                     ) -> "FeatureWorkOrder":
         if not isinstance(target, Mapping) or not isinstance(behaviors, (list, tuple)):
             raise ValueError("FEATURE_WORK_ORDER_INPUT_INVALID")
@@ -97,7 +98,8 @@ class FeatureWorkOrder:
         if type(java) is not int:
             raise ValueError("FEATURE_WORK_ORDER_JAVA_VERSION_INVALID")
         selected = tuple(dict(item) for item in behaviors)
-        if any(str(row.get("requirement_id") or "") != requirement_id for row in selected):
+        allowed = set(requirement_ids or (requirement_id,))
+        if any(str(row.get("requirement_id") or "") not in allowed for row in selected):
             raise ValueError("FEATURE_WORK_ORDER_SCOPE_MISMATCH")
         ids = tuple(_nonempty(row.get("behavior_id"), "BEHAVIOR_ID") for row in selected)
         if len(ids) != len(set(ids)):

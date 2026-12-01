@@ -285,7 +285,9 @@ def validate_source_platform_jobs(records, jobs) -> None:
         spec = canonical_specification_input(job.canonical_leaf, job.deterministic_inputs["_canonical_inputs"])
         bindings = spec["bindings"]
         owners = (json.loads(bindings.get("source_presentation_requirements_json", "[]"))
-                  if spec["side"] == "CLIENT" else (bindings.get("parent_requirement_id"),))
+                  if spec["side"] == "CLIENT" else
+                  (json.loads(bindings.get("source_group_requirements_json") or "[]")
+                   or [bindings.get("parent_requirement_id")]))
         for item in json.loads(bindings.get(RECORD_BINDING, "[]")):
             row = remaining.pop((item["record_ref"], spec["side"]), None)
             if (

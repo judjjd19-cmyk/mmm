@@ -74,6 +74,32 @@ def record_constructed_requirement(project_root, spec, source, *, materialized_s
     parent = str(bindings.get("parent_requirement_id") or "")
     if not parent or not behaviors:
         raise ValueError("CONSTRUCTION_COVERAGE_REQUIREMENT_MISSING")
+    group = json.loads(bindings.get("source_group_requirements_json") or "[]")
+    if len(group) > 1:
+        # Keep the existing per-requirement receipt format. Each original
+        # requirement refers to the same compiled source and its own children.
+        receipts = []
+        all_tasks = json.loads(bindings.get("construction_tasks_json") or "[]")
+        by_task = {row["task_id"]: row for row in all_tasks}
+        for requirement in group:
+            children = [row for row in behaviors if row["requirement_id"] == requirement]
+            child_ids = {row["behavior_id"] for row in children}
+            task_ids = {row["task_id"] for row in all_tasks if row.get("behavior_id") in child_ids}
+            pending = list(task_ids)
+            while pending:
+                for dependency in by_task[pending.pop()]["depends_on"]:
+                    if dependency not in task_ids:
+                        task_ids.add(dependency)
+                        pending.append(dependency)
+            scoped = {**bindings, "parent_requirement_id": requirement,
+                      "construction_behaviors_json": json.dumps(children),
+                      "construction_tasks_json": json.dumps(
+                          [row for row in all_tasks if row["task_id"] in task_ids])}
+            scoped.pop("source_group_requirements_json", None)
+            receipts.append(record_constructed_requirement(
+                project_root, {**spec, "bindings": scoped}, source,
+                materialized_sha256=materialized_sha256))
+        return receipts[0]
     source_sha = _digest(source.encode("utf-8"))
     if materialized_sha256 != source_sha:
         raise ValueError("CONSTRUCTION_COVERAGE_OUTPUT_HASH_MISMATCH")

@@ -56,14 +56,18 @@ def _feature_needs_source(plan, feature, context_only):
     return bool(_source_ui_records(plan, feature["requirement_id"])) or not context_only(feature)
 
 
-def _feature_runtime_bindings(plan, bindings, rid, package_name):
+def _feature_runtime_bindings(plan, bindings, rid, package_name, *, requirement_ids=None):
     from copy import deepcopy
     from .registry_collection_state import collection_writes
     from .source_ui_actions import source_ui_callback
     owners = plan.content_design.get("_request_runtime_owners", ())
+    requirement_ids = tuple(requirement_ids or (rid,))
     callbacks = [{**source_ui_callback(row, package=package_name), "source_ui_record": deepcopy(row)}
-                 for row in _source_ui_records(plan, rid)]
-    bindings["owned_runtime_records_json"] = json.dumps(owner_records(plan.structured_sections, owners, rid),
+                 for requirement_id in requirement_ids
+                 for row in _source_ui_records(plan, requirement_id)]
+    bindings["owned_runtime_records_json"] = json.dumps(
+        [row for requirement_id in requirement_ids
+         for row in owner_records(plan.structured_sections, owners, requirement_id)],
         ensure_ascii=False, separators=(",", ":"))
     from .source_sync_change import section_with_state_references
     bindings["shared_state_contract_json"] = json.dumps(section_with_state_references(
@@ -74,7 +78,7 @@ def _feature_runtime_bindings(plan, bindings, rid, package_name):
         plan.request_scope.get("behavior_state_bindings", {}).items() if value.get("binding") == "world_state"},
         ensure_ascii=False, separators=(",", ":"))
     projections = {name: row for name, row in collection_writes(
-        plan.request_scope, plan.structured_sections).items() if row["requirement_id"] == rid}
+        plan.request_scope, plan.structured_sections).items() if row["requirement_id"] in requirement_ids}
     if projections:
         bindings["registry_collection_writes_json"] = json.dumps(projections, sort_keys=True, separators=(",", ":"))
     bindings["retained_typed_behavior_json"] = json.dumps({
@@ -322,10 +326,15 @@ def compile_request_feature_jobs(
     remaining_exports = {behavior["behavior_id"] for behavior in completion_imports.values()}
     for rid, exports in completion_exports.items():
         completion_exports[rid] = {key: value for key, value in exports.items() if key in remaining_exports}
-    linked_producers = {target for owners in bindings_by_owner.values() for target in owners}
+    from .source_behavior_completion import group_cyclic_feature_jobs
+    groups, representatives, group_dependencies = group_cyclic_feature_jobs(bindings_by_owner)
+    linked_producers = {target for owners in group_dependencies.values() for target in owners}
     common_job_by_requirement = {}
-    for rid in TopologicalSorter(bindings_by_owner).static_order():
+    for rid in TopologicalSorter(group_dependencies).static_order():
+        member_ids = groups[rid]
         feature = by_requirement[rid]
+        statements = [by_requirement[member]["statement"] for member in member_ids]
+        feature_statement = "\n".join(statements)
         # Runtime behavior may be implemented by a GUI, item, entity or other
         # content owner whose catalog provenance was not mapped to this exact
         # request requirement ID. The content graph is produced *before* these
@@ -336,9 +345,9 @@ def compile_request_feature_jobs(
         # are still inspected before a custom event producer can be created.
         prerequisite_modules = [
             item for item in content_modules
-            if item.module_id != feature_module_id(rid)
+            if item.module_id not in {feature_module_id(member) for member in member_ids}
         ]
-        feature_producers = tuple(common_job_by_requirement[key] for key in bindings_by_owner[rid])
+        feature_producers = tuple(common_job_by_requirement[key] for key in group_dependencies[rid])
         producer_paths = _materialized_producer_paths(feature_producers)
         leaf = COMMON_LEAF
         binding = require_registered_leaf_binding(adapter.version_context, leaf)
@@ -347,8 +356,8 @@ def compile_request_feature_jobs(
             raise ValueError("REQUEST_FEATURE_GENERATOR_REQUIRED")
         subject = feature_module_id(rid)
         module = ProductionModule(subject, "integration", {
-            "integration_type": "artifact_graph_owned", "requirement_refs": [rid],
-            "implementation_obligations": [feature["statement"]],
+            "integration_type": "artifact_graph_owned", "requirement_refs": list(member_ids),
+            "implementation_obligations": statements,
         }, depends_on=tuple(dict.fromkeys(
             [*(m.module_id for m in (*prerequisite_modules, *runtime_modules)),
              *(job.owner_module for job in feature_producers)]
@@ -358,14 +367,17 @@ def compile_request_feature_jobs(
             None, canonical_leaf=leaf, mod_id=mod_id, package_name=package_name,
             package_path=package_name.replace(".", "/"), subject=subject,
             minecraft_version=adapter.minecraft_version, context_id=adapter.version_context.context_id,
-            source_requirement=feature["statement"], parent_requirement=rid,
+            source_requirement=feature_statement, parent_requirement=rid,
         )
         spec = canonical_specification_input(leaf, inputs)
         bindings = spec["bindings"]
         fqcn = bindings["package_name"] + "." + bindings["class_name"]
         bindings["request_feature_entrypoint"] = fqcn
         bindings["parent_requirement_id"] = rid
-        common_records = platform_by_owner.get((rid, "COMMON"), ())
+        if len(member_ids) > 1:
+            bindings["source_group_requirements_json"] = json.dumps(list(member_ids), separators=(",", ":"))
+        common_records = [row for member in member_ids
+                          for row in platform_by_owner.get((member, "COMMON"), ())]
         bind_source_platform_records(bindings, common_records)
         from .source_ui_delivery import plan_ui_delivery_contracts
         routes = plan_ui_delivery_contracts(plan, minecraft_version=adapter.minecraft_version)
@@ -384,14 +396,15 @@ def compile_request_feature_jobs(
         behavior_rows = [
             admitted_behaviors[row["behavior_id"]]
             for row in plan.request_scope.get("behavior_requirements", ())
-            if row.get("requirement_id") == rid
+            if row.get("requirement_id") in member_ids
         ]
         if not behavior_rows:
             raise ValueError("CONSTRUCTION_BEHAVIOR_COVERAGE_MISSING: " + rid)
         bindings["construction_behaviors_json"] = json.dumps(
             behavior_rows, ensure_ascii=False, separators=(",", ":"))
         required_task_ids = {row["behavior_id"] + ".logic" for row in behavior_rows}
-        current_tasks = [task for task in construction_tasks if rid in task.requirement_ids]
+        current_tasks = [task for task in construction_tasks
+                         if set(member_ids).intersection(task.requirement_ids)]
         if not required_task_ids <= {task.task_id for task in current_tasks}:
             raise ValueError("CONSTRUCTION_TASK_GRAPH_MISSING_BEHAVIORS: " + rid)
         bindings["construction_tasks_json"] = json.dumps([
@@ -470,7 +483,7 @@ def compile_request_feature_jobs(
                 source_paths.append(f"src/main/java/{package_name.replace('.', '/')}/entity/{name}.java")
         bindings["content_owner_classes_json"] = json.dumps(declarations, separators=(",", ":"))
         bindings["content_dependency_paths_json"] = json.dumps(list(dict.fromkeys(source_paths)), separators=(",", ":"))
-        _feature_runtime_bindings(plan, bindings, rid, package_name)
+        _feature_runtime_bindings(plan, bindings, rid, package_name, requirement_ids=member_ids)
         # An explicitly linked requirement can own the actual UI effect.
         # Expose its already-materialized public success event without asking
         # this feature to register a second competing action handler.
@@ -479,18 +492,24 @@ def compile_request_feature_jobs(
                           for row in common_records if row.record_ref in sync_producer_links}
         external_occurrences = [
             source_ui_callback(record, package=package_name)
-            for producer_id in dict.fromkeys((*bindings_by_owner[rid], *selected_links.values()))
+            for producer_id in dict.fromkeys((
+                *(target for member in member_ids for target in bindings_by_owner[member]),
+                *selected_links.values()))
+            if producer_id not in member_ids
             for record in deferred_actions[producer_id]
         ]
         if selected_links:
             bindings["source_sync_producer_links_json"] = json.dumps(
                 selected_links, ensure_ascii=False, separators=(",", ":"))
-        if completion_exports.get(rid):
-            bindings["source_behavior_completion_exports_json"] = json.dumps(
-                sorted(completion_exports[rid]), separators=(",", ":"))
-        if bridge_exports.get(rid):
+        exported = sorted({identity for member in member_ids
+                           for identity in completion_exports.get(member, {})})
+        if exported:
+            bindings["source_behavior_completion_exports_json"] = json.dumps(exported, separators=(",", ":"))
+        exported_bridges = [bridge for member in member_ids
+                            for bridge in bridge_exports.get(member, {}).values()]
+        if exported_bridges:
             bindings["source_completion_bridge_exports_json"] = json.dumps(
-                list(bridge_exports[rid].values()), ensure_ascii=False, separators=(",", ":"))
+                exported_bridges, ensure_ascii=False, separators=(",", ":"))
         imported_bridges = [bridge_imports[row.record_ref] for row in common_records
                             if row.record_ref in bridge_imports]
         if imported_bridges:
@@ -502,6 +521,8 @@ def compile_request_feature_jobs(
             if behavior is None:
                 continue
             producer = sync_producer_links[record.record_ref]
+            if producer in member_ids:
+                continue
             paths = _materialized_producer_paths((common_job_by_requirement[producer],))
             for path in paths:
                 imported_completions.append({"path": path, "behavior": behavior})
@@ -516,7 +537,8 @@ def compile_request_feature_jobs(
                 bindings[key] = json.dumps(list(dict.fromkeys([
                     *json.loads(bindings[key]), dispatch_path])), separators=(",", ":"))
         bindings["request_features_json"] = json.dumps(
-            [{"requirement_id": rid, "statement": feature["statement"]}],
+            [{"requirement_id": member, "statement": by_requirement[member]["statement"]}
+             for member in member_ids],
             ensure_ascii=False, separators=(",", ":"))
         source_pattern = spec["output_schema"]["pattern"] + (
             r".*\bimplements\s+(?:net\.fabricmc\.api\.)?ModInitializer\b.*\bonInitialize\s*\("
@@ -570,7 +592,8 @@ def compile_request_feature_jobs(
         )
         jobs.append(job)
         modules.append(module)
-        common_job_by_requirement[rid] = job
+        for member in member_ids:
+            common_job_by_requirement[member] = job
 
     # Presentation is a separate client compilation unit. Its dependency edges
     # point to the real common sources it can read, never the reverse.
@@ -601,7 +624,8 @@ def compile_request_feature_jobs(
             and any(field.get("runtime_provider") for field in route["fields"].values())
         )
         producers = (
-            *(job for rid, job in common_job_by_requirement.items() if rid in feature_ids),
+            *{job.job_id: job for rid, job in common_job_by_requirement.items()
+              if rid in feature_ids}.values(),
             *(job for job in content_jobs if job.owner_module in owned_content),
         )
         module, job = _compile_presentation_job(

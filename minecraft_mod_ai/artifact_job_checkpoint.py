@@ -277,8 +277,9 @@ def _sidecar_publications(root, spec):
     paths = []
     if bindings.get("construction_behaviors_json"):
         requirement = str(bindings.get("parent_requirement_id") or "")
-        if requirement:
-            paths.append(_coverage_path(root, requirement))
+        for owner in json.loads(bindings.get("source_group_requirements_json") or "[]") or [requirement]:
+            if owner:
+                paths.append(_coverage_path(root, owner))
     if spec.get("language") == "java":
         path = str(spec.get("target_path") or "").replace("\\", "/")
         paths.append(_authored_source_path(root, path))

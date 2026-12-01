@@ -16,10 +16,11 @@ def _validated_callback(callback, *, package, parent):
         raise ValueError("SOURCE_UI_CALLBACK_RECORD_REQUIRED")
     record = callback["source_ui_record"]
     expected = {**source_ui_callback(record, package=package), "source_ui_record": record}
-    if not parent or expected["source_requirement_id"] != parent:
+    parents = {parent} if isinstance(parent, str) else set(parent or ())
+    if expected["source_requirement_id"] not in parents:
         raise ValueError("SOURCE_UI_CALLBACK_SOURCE_MISMATCH")
     if "parent_requirement_id" in callback:
-        expected["parent_requirement_id"] = parent
+        expected["parent_requirement_id"] = expected["source_requirement_id"]
     if callback != expected:
         raise ValueError("SOURCE_UI_CALLBACK_ABI_MISMATCH")
     return deepcopy(callback)
@@ -34,7 +35,8 @@ def validated_source_ui_callbacks(bindings, *, default_package):
         if not isinstance(rows, list):
             raise ValueError("expected a callback list")
         callbacks = [_validated_callback(row, package=bindings.get("source_ui_package_name", default_package),
-                                        parent=bindings.get("parent_requirement_id")) for row in rows]
+                                        parent=(json.loads(bindings.get("source_group_requirements_json") or "[]")
+                                                or bindings.get("parent_requirement_id"))) for row in rows]
     except (KeyError, TypeError, ValueError) as exc:
         raise ValueError("SOURCE_UI_CALLBACK_INVALID: " + str(exc)) from exc
     if len({row["action_id"] for row in callbacks}) != len(callbacks):

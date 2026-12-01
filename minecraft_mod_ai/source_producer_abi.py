@@ -503,6 +503,12 @@ def _compact_registered_context(context):
     return projected
 
 
+def source_record_can_supply(producer, consumer):
+    owner = producer.get("source_requirement_id")
+    target = consumer.get("source_requirement_id")
+    return bool(owner and target and (owner == target or consumer.get("binding_requirement") == owner))
+
+
 def plan_source_dependency_graph(router, atoms, prerequisites, *, symbols=None, recovery=None,
                                  atom_api_catalogue=None):
     """Choose the real effect endpoints before allocating any collection.
@@ -564,12 +570,11 @@ def plan_source_dependency_graph(router, atoms, prerequisites, *, symbols=None, 
 
     def same_owner_candidates(pos):
         atom = atoms[pos]
-        req = atom["record"].get("source_requirement_id")
         return [{"index": i, "atomic_ref": row["atomic_ref"],
                  "source_text": row["source_text"],
                  "responsibility": row.get("responsibility", row["source_text"])}
-                for i, row in enumerate(atoms) if i != pos and req
-                and row["record"].get("source_requirement_id") == req]
+                for i, row in enumerate(atoms) if i != pos
+                and source_record_can_supply(atom["record"], row["record"])]
 
     # Make all role decisions before resolving any producer/consumer edge.
     # A consumer can occur BEFORE its producer in the original worksheet.
@@ -740,7 +745,7 @@ def source_dependency_order(atoms, graph):
         requirement = by_ref[ref]["record"].get("source_requirement_id")
         if (mode not in _STORAGE and mode not in _NESTED and mode not in {"source_required", "scalar"}
                 or target not in by_ref or target == ref or not requirement
-                or by_ref[target]["record"].get("source_requirement_id") != requirement
+                or not source_record_can_supply(by_ref[ref]["record"], by_ref[target]["record"])
                 or graph[target].get("mode") not in _MODES):
             raise ValueError("SOURCE_PRODUCER_CONSUMER_ROUTE_INVALID")
         dependencies[target].add(ref)
@@ -800,8 +805,7 @@ def plan_source_producer(router, unit, prerequisites, *, symbols=None, recovery=
     atom_by_ref = {row["atomic_ref"]: row for row in obligation_rows}
 
     def same_requirement(left, right):
-        owner = left["record"].get("source_requirement_id")
-        return bool(owner and owner == right["record"].get("source_requirement_id"))
+        return source_record_can_supply(left["record"], right["record"])
 
     def output_summary(plan, owner):
         original = atom_by_ref[plan["atomic_ref"]]
@@ -814,7 +818,7 @@ def plan_source_producer(router, unit, prerequisites, *, symbols=None, recovery=
         return [output_summary(plan, owner) for owner, plan in
                 [*prior_outputs, *((unit["name"], plan) for plan in plans)]
                 if plan["atomic_ref"] in by_ref and by_ref[plan["atomic_ref"]] < current
-                and same_requirement(atom, atom_by_ref[plan["atomic_ref"]])
+                and same_requirement(atom_by_ref[plan["atomic_ref"]], atom)
                 and (dependency_graph is None
                      or plan.get("consumer_atomic_ref") == atom["atomic_ref"])]
 

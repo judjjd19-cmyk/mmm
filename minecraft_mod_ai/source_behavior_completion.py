@@ -218,3 +218,29 @@ def bridge_completion_statement(bridge, callback, *, api, package):
     return ("{ final var mmmCompletionContext = " + expression + "; "
             "if (mmmCompletionContext != null) " + event["event_owner"]
             + ".EVENT.invoker().afterEffect(mmmCompletionContext); }")
+
+
+def group_cyclic_feature_jobs(graph):
+    """Return stable component owners and the acyclic graph of real job units."""
+    cyclic = cyclic_completion_edges(graph)
+    groups = {}
+    representatives = {}
+    for owner in graph:
+        if owner in representatives:
+            continue
+        members = {owner}
+        pending = [owner]
+        while pending:
+            current = pending.pop()
+            for candidate in graph[current]:
+                if (current, candidate) in cyclic and candidate not in members:
+                    members.add(candidate)
+                    pending.append(candidate)
+        ordered = tuple(key for key in graph if key in members)
+        groups[owner] = ordered
+        representatives.update({key: owner for key in ordered})
+    dependencies = {owner: tuple(dict.fromkeys(
+        representatives[target] for member in members for target in graph[member]
+        if representatives[target] != owner))
+        for owner, members in groups.items()}
+    return groups, representatives, dependencies
