@@ -311,6 +311,7 @@ def _compile_new_authored_modules(
             "typed_plan_structured_sections": deepcopy(plan.structured_sections),
             "typed_ui_recipient_bindings": deepcopy(plan.content_design.get(RECIPIENT_BINDING_KEY, {})),
             "typed_ui_asset_partitions": deepcopy(plan.content_design.get(PARTITION_KEY, {})),
+            "typed_sync_state_bindings": deepcopy(plan.request_scope.get("behavior_state_bindings", {})),
             "typed_state_store": state_store_config,
             "typed_network_sync": network_sync_config,
             "typed_resource_policy": resource_policy_config,

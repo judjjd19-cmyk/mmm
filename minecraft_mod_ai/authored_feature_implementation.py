@@ -65,7 +65,10 @@ def _feature_runtime_bindings(plan, bindings, rid, package_name):
                  for row in _source_ui_records(plan, rid)]
     bindings["owned_runtime_records_json"] = json.dumps(owner_records(plan.structured_sections, owners, rid),
         ensure_ascii=False, separators=(",", ":"))
-    bindings["shared_state_contract_json"] = json.dumps(plan.structured_sections.get("state_model", {}),
+    from .source_sync_change import section_with_state_references
+    bindings["shared_state_contract_json"] = json.dumps(section_with_state_references(
+        plan.structured_sections.get("state_model", {}),
+        plan.request_scope.get("behavior_state_bindings", {})),
         ensure_ascii=False, separators=(",", ":"))
     bindings["runtime_state_bindings_json"] = json.dumps({key: value for key, value in
         plan.request_scope.get("behavior_state_bindings", {}).items() if value.get("binding") == "world_state"},

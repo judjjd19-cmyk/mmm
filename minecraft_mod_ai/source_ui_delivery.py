@@ -175,10 +175,12 @@ def plan_ui_delivery_contracts(plan, *, minecraft_version):
     from .source_platform_partitions import PARTITION_KEY
     return ui_delivery_contracts(plan.structured_sections, minecraft_version=minecraft_version,
         recipient_bindings=plan.content_design.get(RECIPIENT_BINDING_KEY, {}),
-        asset_partitions=plan.content_design.get(PARTITION_KEY, {}))
+        asset_partitions=plan.content_design.get(PARTITION_KEY, {}),
+        state_bindings=plan.request_scope.get("behavior_state_bindings", {}))
 
 
-def ui_delivery_contracts(sections, *, minecraft_version, recipient_bindings=None, asset_partitions=None):
+def ui_delivery_contracts(sections, *, minecraft_version, recipient_bindings=None, asset_partitions=None,
+                          state_bindings=None):
     """Derive only fully grounded, owner-safe, change-triggered UI routes.
 
     A recipient is matched to the *exact* production_owner of a declared
@@ -189,11 +191,11 @@ def ui_delivery_contracts(sections, *, minecraft_version, recipient_bindings=Non
         return {}
     from .authored_structured_design import active_concern_records
     from .source_platform_member_units import structured_source_sync
-    from .source_sync_change import bind_work
+    from .source_sync_change import bind_work, section_with_state_references
     from .typed_plan_production import _typed_sync_recipient_scope
     candidates = _ui_candidates(sections, asset_partitions or {})
     recipient_bindings = recipient_bindings or {}
-    state_section = sections.get("state_model", {})
+    state_section = section_with_state_references(sections.get("state_model", {}), state_bindings)
     states = {row["name"]: row for row in active_concern_records(
         sections, "state_model").get("variables", ())}
     sync_rows = active_concern_records(sections, "authority_and_network").get("synchronization", ())

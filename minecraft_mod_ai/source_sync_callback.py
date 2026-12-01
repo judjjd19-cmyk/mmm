@@ -200,8 +200,10 @@ def plan_sync_callback(router, atom, candidates, *, state_contracts=(), symbols=
     # Observation-only data belongs to the host registration, not to the
     # transmitted payload or the model's delivery body.
     bound_reads = {name: value for name, value in bound_reads.items() if name in payload_names}
+    guard_names = ["custom_team_id"] if any(
+        value.get("scope") == "custom_team" for value in bound_reads.values()) else []
     reads = source_sync_read_contracts(atom["record"], atom["record_ref"], state_contracts,
-                                       state_names=payload_names) or []
+                                       state_names=[*payload_names, *guard_names]) or []
     return {"atom": atom, "event": event, "callback_event": callback_event,
             "change_observation": change, "observation_adapter": adapter,
             **({"observation_read": observation_read} if observation_read is not None else {}),
@@ -499,6 +501,9 @@ def verify_sync_binding(raw, nested, producer, atom, *, state_contracts=(), expe
                         verify_runtime_source_execution_receipt(producer, behavior_id=atom["atomic_ref"], source_name=name)
     from .source_platform_member_units import source_sync_read_contracts
     names = expected_plan["work"]["state_names"] if expected_plan else None
+    if expected_plan and any(value.get("scope") == "custom_team"
+                             for value in expected_plan["bound_state_reads"].values()):
+        names = list(dict.fromkeys([*names, "custom_team_id"]))
     reads = source_sync_read_contracts(atom.get("record"), atom.get("record_ref"), state_contracts,
                                        state_names=names)
     if expected_plan is not None and expected_plan.get("change_observation") is not None:

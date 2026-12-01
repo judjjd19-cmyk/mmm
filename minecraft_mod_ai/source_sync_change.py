@@ -23,6 +23,43 @@ def _signal_id(trigger):
     return description[1] if description else text
 
 
+def state_reference_bindings(section, bindings):
+    """Carry admitted state identities into every synchronization compiler."""
+    declared = {row["name"] for row in (section or {}).get("specification", {}).get("variables", ())}
+    return {reference: row["state_name"] for reference, row in (bindings or {}).items()
+            if isinstance(row, Mapping) and row.get("original_name") == reference
+            and row.get("binding") in {"canonical_state", "new_scalar_state", "registry_collection"}
+            and row.get("state_name") in declared}
+
+
+def section_with_state_references(section, bindings):
+    section = dict(section or {})
+    aliases = state_reference_bindings(section, bindings)
+    if aliases:
+        section["resolved_state_references"] = aliases
+    return section
+
+
+def resolve_state_names(names, section):
+    """Only reuse an existing binding or an unambiguous canonical identifier."""
+    from .construction_behavior_state import _canonical_targets
+    variables = (section or {}).get("specification", {}).get("variables", ())
+    declared = {row["name"] for row in variables}
+    aliases = (section or {}).get("resolved_state_references", {})
+    result = []
+    for name in names:
+        if name in declared:
+            target = name
+        elif aliases.get(name) in declared:
+            target = aliases[name]
+        else:
+            matches = _canonical_targets(name, variables)
+            target = matches[0] if len(matches) == 1 else name
+        if target not in result:
+            result.append(target)
+    return result
+
+
 def transition_state(work, section):
     """Resolve only a change of a named, declared state, with mutation evidence."""
     from .host_rule_provenance import _canonical_words
@@ -37,6 +74,9 @@ def transition_state(work, section):
     # require the abstract change notification to exist as a native event.
     named = {name for name in declared
              if _canonical_words(name) in {subject, ("current", *subject)}}
+    aliases = (section or {}).get("resolved_state_references", {})
+    named.update(target for alias, target in aliases.items() if target in declared
+                 and _canonical_words(alias) in {subject, ("current", *subject)})
     candidates = set()
     for transition in specification.get("transitions", ()):
         if _canonical_words(_signal_id(transition.get("trigger"))) != words:
@@ -60,11 +100,10 @@ def transition_state(work, section):
 
 
 def bind_work(work, section):
-    change = transition_state(work, section)
-    if change is None:
-        return work, None
     resolved = dict(work)
-    if _signal_id(work["state"]) == _signal_id(work["trigger"]):
+    resolved["state_names"] = resolve_state_names(work["state_names"], section)
+    change = transition_state(resolved, section)
+    if change is not None and _signal_id(work["state"]) == _signal_id(work["trigger"]):
         resolved["state_names"] = [change["state_name"]]
     return resolved, change
 
