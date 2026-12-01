@@ -1399,12 +1399,17 @@ def compose_first_pass_java(
             for completed in local_completions.values():
                 occurrence_rows[completed["event_id"]] = completed
             from .source_behavior_completion import read_completion_callback, bridge_callback
+            linked_events = {}
             for bridge in json.loads(bindings.get("source_completion_bridge_imports_json") or "[]"):
                 completed = bridge_callback(bridge, package_name)
                 occurrence_rows[completed["event_id"]] = completed
+                if bridge.get("record_ref"):
+                    linked_events[bridge["record_ref"]] = completed["event_id"]
             for entry in json.loads(bindings.get("source_behavior_completion_imports_json") or "[]"):
                 completed = read_completion_callback(construction_context["project_root"], entry)
                 occurrence_rows[completed["event_id"]] = completed
+                if entry.get("record_ref"):
+                    linked_events[entry["record_ref"]] = completed["event_id"]
             for support in source_support_units:
                 for atom in support["host_source_producer"]["atoms"]:
                     if atom not in sync_atoms:
@@ -1418,7 +1423,8 @@ def compose_first_pass_java(
                         ui_delivery=json.loads(bindings.get("source_ui_delivery_routes_json") or "{}").get(atom["record_ref"]),
                         source_occurrences=tuple(occurrence_rows.values()),
                         linked_requirement=json.loads(
-                            bindings.get("source_sync_producer_links_json") or "{}").get(atom["record_ref"]))
+                            bindings.get("source_sync_producer_links_json") or "{}").get(atom["record_ref"]),
+                        linked_event_id=linked_events.get(atom["record_ref"]))
                     sync_callbacks[atom["atomic_ref"]] = plan
                     selected = plan["event"]
                     if (selected.get("provenance") == "host_behavior_success"

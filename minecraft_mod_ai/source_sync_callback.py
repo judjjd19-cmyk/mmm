@@ -53,7 +53,8 @@ def _scoped_sync_read(name, member, scope, identity, *, membership=None):
 
 def plan_sync_callback(router, atom, candidates, *, state_contracts=(), symbols=None,
                        target_path="src/main/java/", owner="", state_section=None,
-                       ui_delivery=None, source_occurrences=(), linked_requirement=None):
+                       ui_delivery=None, source_occurrences=(), linked_requirement=None,
+                       linked_event_id=None):
 
     from .source_platform_member_units import structured_source_sync, source_sync_read_contracts
     from .host_behavior_event_binding import select_behavior_callback
@@ -155,16 +156,18 @@ def plan_sync_callback(router, atom, candidates, *, state_contracts=(), symbols=
         # A known completion is the original producer, not a competing
         # native observation point. If multiple actual completions match,
         # select between those actual producers using their full effect ABI.
-        bridges = [row for row in matches if row.get("completion_bridge")]
-        if bridges:
-            # The selected cyclic route has a stable shared ABI. A local or
-            # private completion cannot substitute for this actual producer.
-            matches = bridges
-        # Unrelated completion events cannot substitute for this trigger.
-        native = [row for row in offered if row.get("provenance") not in {
-            "host_source_ui_success", "host_behavior_success"}]
-        event = (matches[0] if len(matches) == 1 else
-                 select_behavior_callback(router, behavior, matches or native))
+        # Every imported completion has an exact consumer record. Other
+        # bridges for the same behavior may expose different scoped inputs.
+        # Reuse that exact materialized ABI instead of selecting again.
+        if linked_event_id:
+            event = select_behavior_callback(router,
+                {**behavior, "event_binding": linked_event_id}, offered)
+        else:
+            # Unrelated completion events cannot substitute for this trigger.
+            native = [row for row in offered if row.get("provenance") not in {
+                "host_source_ui_success", "host_behavior_success"}]
+            event = (matches[0] if len(matches) == 1 else
+                     select_behavior_callback(router, behavior, matches or native))
         callback_event = event
     inputs = [(row["type"], row["name"]) for row in callback_parameter_metadata(callback_event)]
     bound_reads = {}

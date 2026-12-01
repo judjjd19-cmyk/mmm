@@ -510,8 +510,8 @@ def compile_request_feature_jobs(
         if exported_bridges:
             bindings["source_completion_bridge_exports_json"] = json.dumps(
                 exported_bridges, ensure_ascii=False, separators=(",", ":"))
-        imported_bridges = [bridge_imports[row.record_ref] for row in common_records
-                            if row.record_ref in bridge_imports]
+        imported_bridges = [{**bridge_imports[row.record_ref], "record_ref": row.record_ref}
+                            for row in common_records if row.record_ref in bridge_imports]
         if imported_bridges:
             bindings["source_completion_bridge_imports_json"] = json.dumps(
                 imported_bridges, ensure_ascii=False, separators=(",", ":"))
@@ -525,7 +525,8 @@ def compile_request_feature_jobs(
                 continue
             paths = _materialized_producer_paths((common_job_by_requirement[producer],))
             for path in paths:
-                imported_completions.append({"path": path, "behavior": behavior})
+                imported_completions.append({"path": path, "behavior": behavior,
+                                             "record_ref": record.record_ref})
         if imported_completions:
             bindings["source_behavior_completion_imports_json"] = json.dumps(
                 imported_completions, ensure_ascii=False, separators=(",", ":"))
