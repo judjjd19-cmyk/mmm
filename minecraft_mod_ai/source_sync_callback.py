@@ -77,14 +77,16 @@ def plan_sync_callback(router, atom, candidates, *, state_contracts=(), symbols=
     from .source_ui_actions import source_ui_success_callback
     from .request_record_ownership import source_trigger_identity
     requirement_id = atom["record"].get("source_requirement_id")
+    linked_requirement = atom["record"].get("binding_requirement")
+    action_owner = linked_requirement or requirement_id
     owned = [source_ui_success_callback(row) for row in source_occurrences
              if (row.get("provenance") == "host_source_ui_action"
                  or (row.get("provenance") == "host_typed_ui_action"
                      and row.get("post_success_event") is True))
-             and requirement_id and row.get("source_requirement_id") == requirement_id]
+             and action_owner and row.get("source_requirement_id") == action_owner]
     owned.extend(row for row in source_occurrences
                  if row.get("provenance") == "host_behavior_success"
-                 and requirement_id and row.get("source_requirement_id") == requirement_id)
+                 and action_owner and row.get("source_requirement_id") == action_owner)
     owned = list({row["event_id"]: row for row in owned}.values())
     offered = [row for row in [*candidates, *owned] if row.get("return_type") == "void"
                and not row.get("type_parameters")]

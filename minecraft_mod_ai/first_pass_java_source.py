@@ -1343,6 +1343,10 @@ def compose_first_pass_java(
             occurrence_rows = {row["event_id"]: {**row, "provenance": "host_source_ui_action"}
                                for row in validated_source_ui_callbacks(bindings, default_package=package_name)}
             by_behavior = {str(row["behavior_id"]): row for row in behaviors}
+            for callback in json.loads(bindings.get("source_linked_ui_occurrences_json") or "[]"):
+                occurrence_rows[callback["event_id"]] = {
+                    **callback, "provenance": "host_source_ui_action",
+                }
             for behavior_id, event in bound_events.items():
                 if event.get("provenance") not in {"host_source_ui_action", "host_typed_ui_action"}:
                     continue

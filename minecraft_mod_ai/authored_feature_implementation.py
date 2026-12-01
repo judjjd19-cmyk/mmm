@@ -379,6 +379,22 @@ def compile_request_feature_jobs(
         bindings["content_owner_classes_json"] = json.dumps(declarations, separators=(",", ":"))
         bindings["content_dependency_paths_json"] = json.dumps(list(dict.fromkeys(source_paths)), separators=(",", ":"))
         _feature_runtime_bindings(plan, bindings, rid, package_name)
+        # An explicitly linked requirement can own the actual UI effect.
+        # Expose its already-materialized public success event without asking
+        # this feature to register a second competing action handler.
+        from .source_ui_actions import source_ui_callback
+        external_occurrences = [
+            source_ui_callback(record, package=package_name)
+            for producer_id in bindings_by_owner[rid]
+            for record in _source_ui_records(plan, producer_id)
+        ]
+        if external_occurrences:
+            bindings["source_linked_ui_occurrences_json"] = json.dumps(
+                external_occurrences, ensure_ascii=False, separators=(",", ":"))
+            dispatch_path = "src/main/java/" + package_name.replace(".", "/") + "/AuthoredSourceActions.java"
+            for key in ("content_dependency_paths_json", "required_content_source_paths_json"):
+                bindings[key] = json.dumps(list(dict.fromkeys([
+                    *json.loads(bindings[key]), dispatch_path])), separators=(",", ":"))
         bindings["request_features_json"] = json.dumps(
             [{"requirement_id": rid, "statement": feature["statement"]}],
             ensure_ascii=False, separators=(",", ":"))

@@ -30,9 +30,9 @@ _SOURCE_NATIVE_API_FAMILIES = {
 def structured_source_sync(record, record_ref):
     """Canonical synchronization work is an operation, not a static value.
 
-    Keep the original trigger and recipients. Only exact identifier-shaped
-    state names can bind materialized typed read accessors. Never infer a
-    recipient permission, packet scope, or missing Java method from prose.
+    Keep the original trigger, values and recipients. State identity is
+    resolved later against actual canonical bindings and live producers.
+    Never infer a recipient permission or packet scope from prose.
     """
     import re
 
@@ -48,10 +48,10 @@ def structured_source_sync(record, record_ref):
     if (not isinstance(recipients, (list, tuple)) or not recipients
             or any(not isinstance(row, str) or not row.strip() for row in recipients)):
         raise ValueError("SOURCE_SYNC_RECORD_INVALID: " + record_ref)
-    names = [part.strip() for part in state.split(",")]
-    exact = (names if all(re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$]*", part)
-                          for part in names) else [])
-    return {"record_ref": record_ref, "state": state, "state_names": list(dict.fromkeys(exact)),
+    names = [part.strip() for part in state.split(",") if part.strip()]
+    # A descriptive source name is still a real producer obligation. Dropping
+    # it here lets an empty payload pass downstream or loses a known alias.
+    return {"record_ref": record_ref, "state": state, "state_names": list(dict.fromkeys(names)),
             "recipients": list(recipients), "trigger": trigger,
             "packet_authorized": False}
 

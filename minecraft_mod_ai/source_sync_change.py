@@ -119,7 +119,13 @@ def transition_state(work, section):
 
 def bind_work(work, section):
     resolved = dict(work)
-    resolved["state_names"] = resolve_state_names(work["state_names"], section)
+    # Prefer an exact whole-value binding before treating commas as separate
+    # names; a canonical alias may itself be a descriptive phrase.
+    whole = work["state"].strip()
+    canonical = resolve_state_names([whole], section)[0]
+    declared = {row["name"] for row in (section or {}).get("specification", {}).get("variables", ())}
+    resolved["state_names"] = ([canonical] if canonical in declared else
+                               resolve_state_names(work["state_names"] or [whole], section))
     change = transition_state(resolved, section)
     if change is not None and _signal_id(work["state"]) == _signal_id(work["trigger"]):
         resolved["state_names"] = [change["state_name"]]
