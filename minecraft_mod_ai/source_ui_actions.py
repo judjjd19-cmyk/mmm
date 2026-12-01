@@ -289,6 +289,7 @@ def source_ui_success_callback(callback):
         suffix = field.removeprefix("EVENT_")
         after, listener = "AFTER_" + suffix, "AfterListener_" + suffix
     elif (callback.get("provenance") == "host_typed_ui_action"
+          and callback.get("post_success_event") is True
           and owner.endswith(".Occurrence") and field == "EVENT"):
         after, listener = "AFTER", "AfterListener"
     else:

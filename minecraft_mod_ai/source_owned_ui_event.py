@@ -21,7 +21,8 @@ _ACTIVE = re.compile(
     re.IGNORECASE,
 )
 _ACTOR = "net.minecraft.commands.CommandSourceStack"
-_SCHEMA = "mmm/typed-ui-occurrence-v1"
+_LEGACY_SCHEMA = "mmm/typed-ui-occurrence-v1"
+_SCHEMA = "mmm/typed-ui-occurrence-v2"
 _PLAYER = re.compile(r"\b(?:player|user)\b|플레이어|사용자", re.IGNORECASE)
 
 
@@ -148,8 +149,8 @@ def _require_activation(behavior, activation_evidence):
         validate_player_action_evidence(behavior, activation_evidence)
 
 
-def _occurrence_recipe(behavior, metadata, package, mod_id, minecraft_version, activation_evidence):
-    recipe = {"schema": _SCHEMA, "behavior": deepcopy(dict(behavior)),
+def _occurrence_recipe(behavior, metadata, package, mod_id, minecraft_version, activation_evidence, schema):
+    recipe = {"schema": schema, "behavior": deepcopy(dict(behavior)),
               "action_metadata": metadata, "package": package,
               "mod_id": mod_id, "minecraft_version": str(minecraft_version)}
     if activation_evidence is not None:
@@ -173,7 +174,8 @@ def author_typed_ui_occurrence(router, behavior, *, symbols, package, mod_id,
 
 
 def plan_typed_ui_occurrence(*, behavior, action_metadata, package, mod_id,
-                             minecraft_version, symbols, activation_evidence=None):
+                             minecraft_version, symbols, activation_evidence=None,
+                             schema=_SCHEMA):
     """Pure renderer for a concrete form -> validated server input -> event ABI."""
     _require_target(behavior, symbols, minecraft_version)
     _require_activation(behavior, activation_evidence)
@@ -189,7 +191,9 @@ def plan_typed_ui_occurrence(*, behavior, action_metadata, package, mod_id,
             or not re.fullmatch(r"[a-z][a-z0-9_-]{1,63}", mod_id)):
         raise ValueError("UI_OCCURRENCE_IDENTITY_INVALID")
     metadata = validate_action_metadata(action_metadata)
-    recipe = _occurrence_recipe(behavior, metadata, package, mod_id, minecraft_version, activation_evidence)
+    if schema not in {_LEGACY_SCHEMA, _SCHEMA}:
+        raise ValueError("UI_OCCURRENCE_RECEIPT_SCHEMA_INVALID")
+    recipe = _occurrence_recipe(behavior, metadata, package, mod_id, minecraft_version, activation_evidence, schema)
     digest = hashlib.sha256(_canonical(recipe).encode()).hexdigest()[:20]
     namespace = package + ".occurrence" + digest
     from .source_ui_actions import action_display_label
@@ -222,25 +226,30 @@ def plan_typed_ui_occurrence(*, behavior, action_metadata, package, mod_id,
         cast = {"string": "String", "boolean": "Boolean", "int": "Integer",
                 "long": "Long", "double": "Double"}[row["type"]]
         values.append(f'({cast}) values.get({json.dumps(row["name"])})')
-    event = f'''package {namespace};
-
-public final class Occurrence {{
-    private Occurrence() {{}}
-    @FunctionalInterface public interface Listener {{ boolean onAction({declarations}); }}
-    @FunctionalInterface public interface AfterListener {{ void afterAction({declarations}); }}
+    after_declaration = ""
+    success = f"if (listener.onAction({arguments})) return true;"
+    if schema == _SCHEMA:
+        after_declaration = f'''    @FunctionalInterface public interface AfterListener {{ void afterAction({declarations}); }}
     public static final net.fabricmc.fabric.api.event.Event<AfterListener> AFTER =
         net.fabricmc.fabric.api.event.EventFactory.createArrayBacked(
             AfterListener.class, listeners -> ({arguments}) -> {{
                 for (AfterListener listener : listeners) listener.afterAction({arguments});
             }});
-    public static final net.fabricmc.fabric.api.event.Event<Listener> EVENT =
+'''
+        success = f'''if (listener.onAction({arguments})) {{
+                        AFTER.invoker().afterAction({arguments});
+                        return true;
+                    }}'''
+    event = f'''package {namespace};
+
+public final class Occurrence {{
+    private Occurrence() {{}}
+    @FunctionalInterface public interface Listener {{ boolean onAction({declarations}); }}
+{after_declaration}    public static final net.fabricmc.fabric.api.event.Event<Listener> EVENT =
         net.fabricmc.fabric.api.event.EventFactory.createArrayBacked(
             Listener.class, listeners -> ({arguments}) -> {{
                 for (Listener listener : listeners) {{
-                    if (listener.onAction({arguments})) {{
-                        AFTER.invoker().afterAction({arguments});
-                        return true;
-                    }}
+                    {success}
                 }}
                 return false;
             }});
@@ -274,7 +283,7 @@ public final class OccurrenceInitializer implements net.fabricmc.api.ModInitiali
              "src/client/java/" + namespace.replace(".", "/") + "/AuthoredActionsClient.java":
                  render_action_client_java(plan, package=namespace,
                      mod_id=mod_id + "_" + digest, minecraft_version=str(minecraft_version))}
-    return {"schema": _SCHEMA, "behavior_id": behavior["behavior_id"], "recipe": recipe,
+    return {"schema": schema, "behavior_id": behavior["behavior_id"], "recipe": recipe,
             "digest": digest, "action": action, "files": files,
             "entrypoints": {"main": namespace + ".OccurrenceInitializer",
                             "client": namespace + ".AuthoredActionsClient"},
@@ -285,7 +294,8 @@ public final class OccurrenceInitializer implements net.fabricmc.api.ModInitiali
                 "parameters": types, "parameter_names": names, "return_type": "boolean",
                 "type_parameters": [], "throws": [], "provenance": "host_typed_ui_action",
                 "producer_source_paths": sorted(path for path in files if path.startswith("src/main/java/")),
-                "action": action},
+                "action": action,
+                **({"post_success_event": True} if schema == _SCHEMA else {})},
             "runtime_verified": False}
 
 
@@ -320,7 +330,7 @@ def _render_recipe(recipe, symbols):
         behavior=recipe["behavior"], action_metadata=recipe["action_metadata"],
         symbols=symbols, package=recipe["package"], mod_id=recipe["mod_id"],
         minecraft_version=recipe["minecraft_version"],
-        activation_evidence=recipe.get("activation_evidence"))
+        activation_evidence=recipe.get("activation_evidence"), schema=recipe["schema"])
 
 
 def _obsolete_producers(root, planned, symbols):
@@ -331,7 +341,7 @@ def _obsolete_producers(root, planned, symbols):
     obsolete = []
     for receipt in sorted(folder.glob("*.json")):
         recipe = json.loads(_path(root, str(receipt.relative_to(root))).read_text(encoding="utf-8"))
-        if recipe.get("schema") != _SCHEMA:
+        if recipe.get("schema") not in {_LEGACY_SCHEMA, _SCHEMA}:
             raise ValueError("UI_OCCURRENCE_RECEIPT_SCHEMA_INVALID")
         if (recipe["package"] != planned["recipe"]["package"]
                 or recipe["behavior"]["behavior_id"] != planned["behavior_id"]):
@@ -491,7 +501,7 @@ def read_verified_typed_ui_events(*, project_root, symbols, behaviors, package, 
     checked = {}
     for receipt in sorted(folder.glob("*.json")):
         recipe = json.loads(_path(root, str(receipt.relative_to(root))).read_text(encoding="utf-8"))
-        if recipe.get("schema") != _SCHEMA:
+        if recipe.get("schema") not in {_LEGACY_SCHEMA, _SCHEMA}:
             raise ValueError("UI_OCCURRENCE_RECEIPT_SCHEMA_INVALID")
         behavior = recipe["behavior"]
         identity = behavior["behavior_id"]
