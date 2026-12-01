@@ -101,6 +101,44 @@ def test_independent_action_gets_state_before_reconciliation_and_exact_downstrea
         validated_ui_plan_rows(altered, [callback], plan.request_scope["behavior_requirements"])
 
 
+@pytest.mark.parametrize("resume", [False, True])
+def test_paraphrased_action_reuses_planned_ui_inputs_and_original_behavior_id(resume):
+    original, record = fixture()
+    record["trigger"] = "When the player opens the delivery station with an order"
+    behavior = original.request_scope["behavior_requirements"][0]
+    behavior.update(behavior_id="open_delivery", trigger="Player opens a delivery interface with an order",
+                    intent="Open the delivery station for the order",
+                    effects=record["server_action"]["intent"],
+                    state_reads=["Delivery interface contents"], state_writes=[])
+
+    class Match(Router):
+        selected = "open_delivery"
+
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            if data_name == "source_ui_occurrence_owner":
+                assert set(parameters["properties"]["choice"]["enum"]) == {
+                    "separate_action", "open_delivery",
+                }
+                return {"choice": self.selected}
+            return super().generate_structured_data(role, messages, data_name=data_name, parameters=parameters)
+
+    key = action_record_identity(record)
+    router = Match()
+    prior = original
+    if resume:
+        router.selected = "separate_action"
+        prior = bind_source_ui_behavior_scope(router, original, package="demo")
+        prior.request_scope[PLAN_KEY][key].pop("distinct_occurrences_sha256", None)
+        router.selected = "open_delivery"
+    plan = bind_source_ui_behavior_scope(router, prior, package="demo")
+    rows = plan.request_scope["behavior_requirements"]
+    assert [row["behavior_id"] for row in rows] == ["open_delivery", "other"]
+    assert rows[0]["trigger"] == record["trigger"]
+    assert rows[0]["state_reads"] == ["quota", "current position"]
+    assert plan.request_scope[PLAN_KEY][key]["baseline_behavior"] == behavior
+    assert plan.request_scope[PLAN_KEY][key]["behavior_id"] == "open_delivery"
+
+
 def test_missing_logical_state_cannot_invent_a_source_span():
     from minecraft_mod_ai.structured_output import StructuredOutputValidationError
 

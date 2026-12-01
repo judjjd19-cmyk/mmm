@@ -491,6 +491,79 @@ def recover_source_ui_behavior_scope(router, plan, *, package):
     return replace(plan, request_scope=scope)
 
 
+def _reuse_planned_ui_occurrences(router, scope, records, plans, variables):
+    """Give an equivalent action one dispatcher and its planned input contract."""
+    from .host_action_occurrence import select_original_player_action
+    from .player_action_modality import _forms
+    from .source_runtime_values import required_live_runtime_reads
+
+    def activation_verbs(behavior):
+        action = select_original_player_action(behavior)
+        if action is None or action["request_field"] != "trigger":
+            return set()
+        return _forms(action["activation_scope"]["action_anchor"])
+
+    rows = scope["behavior_requirements"]
+    by_id = {row["behavior_id"]: row for row in rows}
+    claimed = {receipt["behavior_id"] for receipt in plans.values()}
+    bindings = scope.get("behavior_state_bindings", {})
+    changed = False
+    for key, record in records.items():
+        receipt = plans[key]
+        ui_id = receipt["behavior_id"]
+        if ui_id != "source_ui." + key:
+            continue
+        verbs = activation_verbs({"trigger": record["trigger"]})
+        candidates = {
+            owner: row for owner, row in by_id.items()
+            if verbs and owner not in claimed
+            and row["requirement_id"] == record["source_requirement_id"]
+            and not row.get("event_binding")
+            and row.get("source_status") != "source_preserved_unresolved"
+            and verbs & activation_verbs(row)
+        }
+        if not candidates:
+            continue
+        fingerprint = _digest(candidates)
+        if receipt.get("distinct_occurrences_sha256") == fingerprint:
+            continue
+        owner = _select(router, {"ui_action": record, "original_behaviors": candidates},
+            ["separate_action", *candidates], name="source_ui_occurrence_owner",
+            instruction=("Select the original behavior already implemented by this exact UI action, "
+                         "or separate_action. Match the actual occurrence, target, preconditions "
+                         "and effects, even if the descriptions use different words. An action "
+                         "that adds or omits a distinct operation cannot replace the original. "
+                         "Choose only a supplied behavior ID."))
+        changed = True
+        if owner == "separate_action":
+            receipt["distinct_occurrences_sha256"] = fingerprint
+            continue
+
+        baseline = by_id[owner]
+        action = by_id.pop(ui_id)
+        merged = {**action, "behavior_id": owner, "source_quote": baseline["source_quote"]}
+        # Keep actual declared state and native effects from the original action.
+        # Read-only descriptions without a producer are planned from the UI action.
+        original_reads = [name for name in baseline.get("state_reads", ()) if name in variables]
+        native_reads = required_live_runtime_reads(baseline, bindings)
+        for field, inherited in (
+            ("state_reads", original_reads),
+            ("state_writes", baseline.get("state_writes", ())),
+            ("runtime_state_reads", native_reads),
+            ("runtime_state_writes", baseline.get("runtime_state_writes", ())),
+        ):
+            merged[field] = list(dict.fromkeys([*action.get(field, ()), *inherited]))
+        by_id[owner] = merged
+        claimed.add(owner)
+        receipt.update(behavior_id=owner, baseline_behavior=baseline,
+                       baseline_sha256=_digest(baseline))
+        receipt.pop("resolved", None)
+        receipt.pop("distinct_occurrences_sha256", None)
+    if changed:
+        rows[:] = [by_id[row["behavior_id"]] for row in rows if row["behavior_id"] in by_id]
+    return changed
+
+
 def bind_source_ui_behavior_scope(router, plan, *, package, prepared=False):
     """Insert missing UI behaviors BEFORE canonical reconciliation and jobs."""
     from .source_ui_callback_authoring import _independent_occurrence
@@ -554,6 +627,7 @@ def bind_source_ui_behavior_scope(router, plan, *, package, prepared=False):
             plans[key]["baseline_behavior"] = baseline
             plans[key]["baseline_sha256"] = _digest(baseline)
         changed = True
+    changed = _reuse_planned_ui_occurrences(router, scope, records, plans, variables) or changed
     if not changed:
         return plan
     scope[PLAN_KEY] = plans
