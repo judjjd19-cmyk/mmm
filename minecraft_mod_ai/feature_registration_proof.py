@@ -56,6 +56,7 @@ def _listener_invokes_handler(compact_body: str, marker: str,
                     (node for node in owner.child_by_field_name("body").named_children
                      if node.type == "method_declaration"), None) if owner else None
                 if method is None:
+                    start = position + len(marker)
                     continue
                 for statement in _reachable_handler_nodes(
                         raw, method.child_by_field_name("body")):

@@ -8,6 +8,7 @@ No command may be created from a world condition or an implicit player wish.
 from __future__ import annotations
 
 import re
+from pathlib import Path
 from collections.abc import Mapping
 
 from .player_action_modality import assess_player_action_modality
@@ -114,12 +115,12 @@ def author_host_owned_player_occurrence(router, behavior, *, symbols,
 def author_project_player_occurrence(router, behavior, *, project_root,
                                      symbols, package, minecraft_version, side):
     """Plan a typed original action before asking MiMo to search Fabric hooks."""
-    if str(side).upper() == "CLIENT" or select_original_player_action(behavior) is None:
+    if str(side).upper() == "CLIENT":
         return None
-    if not project_root:
+    if not project_root or (select_original_player_action(behavior) is None
+                            and not (Path(project_root) / ".mmm/typed-ui-producers").is_dir()):
         return None
     import json
-    from pathlib import Path
 
     manifest = Path(project_root) / "src/main/resources/fabric.mod.json"
     if not manifest.is_file():
@@ -133,6 +134,8 @@ def author_project_player_occurrence(router, behavior, *, project_root,
         package=package, mod_id=metadata["id"], minecraft_version=minecraft_version)
     if existing is not None:
         return existing
+    if select_original_player_action(behavior) is None:
+        return None
     return author_host_owned_player_occurrence(
         router, behavior, symbols=symbols, package=package,
         mod_id=metadata["id"], minecraft_version=minecraft_version,

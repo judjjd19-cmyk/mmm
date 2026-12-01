@@ -226,7 +226,8 @@ def compile_request_feature_jobs(
     bindings_by_owner = {
         rid: tuple(dict.fromkeys(
             target for row in platform_by_owner[rid, "COMMON"]
-            if isinstance(target := row.record.get("binding_requirement"), str)
+            if row.concern_ref != "authority_and_network.synchronization"
+            and isinstance(target := row.record.get("binding_requirement"), str)
             and target != rid and target in by_requirement))
         for rid in by_requirement
     }
@@ -236,12 +237,23 @@ def compile_request_feature_jobs(
     completion_exports = defaultdict(dict)
     completion_imports = {}
     native_behaviors = defaultdict(list)
+    from .source_sync_change import bind_work, section_with_state_references
+    from .source_platform_member_units import structured_source_sync
+    state_section = section_with_state_references(
+        plan.structured_sections.get("state_model", {}),
+        plan.request_scope.get("behavior_state_bindings", {}))
     for row in admitted_behaviors.values():
         if row.get("requirement_id") in by_requirement and row.get("trigger"):
             native_behaviors[row["requirement_id"]].append(row)
     for rid in by_requirement:
         for row in platform_by_owner[rid, "COMMON"]:
             if row.concern_ref != "authority_and_network.synchronization":
+                continue
+            work = structured_source_sync(row.record, row.record_ref)
+            _, change = bind_work(work, state_section)
+            if change is not None:
+                # Actual canonical state is in the shared state owner. Its
+                # change observer needs no dependency on a gameplay class.
                 continue
             explicit = row.record.get("binding_requirement")
             trigger = _canonical_words(row.record.get("trigger") or "")
@@ -273,7 +285,11 @@ def compile_request_feature_jobs(
                 elif explicit not in by_requirement:
                     continue
             sync_producer_links[row.record_ref] = producer
-            bindings_by_owner[rid] = tuple(dict.fromkeys((*bindings_by_owner[rid], producer)))
+            if producer not in candidates:
+                bindings_by_owner[rid] = tuple(dict.fromkeys((*bindings_by_owner[rid], producer)))
+            # A worksheet UI action's public event is already declared by the
+            # shared runtime module; its subscriber and effect may initialize
+            # in either order. Do not create an artificial job cycle.
     linked_producers = {target for owners in bindings_by_owner.values() for target in owners}
     common_job_by_requirement = {}
     for rid in TopologicalSorter(bindings_by_owner).static_order():
@@ -427,13 +443,13 @@ def compile_request_feature_jobs(
         # Expose its already-materialized public success event without asking
         # this feature to register a second competing action handler.
         from .source_ui_actions import source_ui_callback
-        external_occurrences = [
-            source_ui_callback(record, package=package_name)
-            for producer_id in bindings_by_owner[rid]
-            for record in _source_ui_records(plan, producer_id)
-        ]
         selected_links = {row.record_ref: sync_producer_links[row.record_ref]
                           for row in common_records if row.record_ref in sync_producer_links}
+        external_occurrences = [
+            source_ui_callback(record, package=package_name)
+            for producer_id in dict.fromkeys((*bindings_by_owner[rid], *selected_links.values()))
+            for record in deferred_actions[producer_id]
+        ]
         if selected_links:
             bindings["source_sync_producer_links_json"] = json.dumps(
                 selected_links, ensure_ascii=False, separators=(",", ":"))

@@ -151,8 +151,11 @@ def plan_sync_callback(router, atom, candidates, *, state_contracts=(), symbols=
                    if row.get("provenance") in {"host_source_ui_success", "host_behavior_success"}
                    and (source_trigger_identity(row) == source_trigger_identity(atom["record"])
                         or (trigger and _canonical_words(row.get("trigger") or "") == trigger))]
-        # Exact source identity wins over a second semantic event decision.
-        event = matches[0] if len(matches) == 1 else select_behavior_callback(router, behavior, offered)
+        # A known completion is the original producer, not a competing
+        # native observation point. If multiple actual completions match,
+        # select between those actual producers using their full effect ABI.
+        event = (matches[0] if len(matches) == 1 else
+                 select_behavior_callback(router, behavior, matches or offered))
         callback_event = event
     inputs = [(row["type"], row["name"]) for row in callback_parameter_metadata(callback_event)]
     bound_reads = {}
