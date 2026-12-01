@@ -133,7 +133,8 @@ def plan_sync_callback(router, atom, candidates, *, state_contracts=(), symbols=
         observation = change
         if (change["scope"] in {"server", "global", "system"}
                 and set(owners.values()) & {"player", "world", "dimension", "team", "custom_team"}
-                and set(record["recipients"]) <= {"player", "owner"}):
+                and set(record["recipients"]) <= {"player", "owner", "server"}
+                and set(record["recipients"]) & {"player", "owner"}):
             observation = {**change, "scope": "player"}
         event, callback_event, adapter = select_change_event(observation, offered, api)
         if callback_state_owner_conflicts(callback_event, behavior, owners, api):
@@ -159,8 +160,11 @@ def plan_sync_callback(router, atom, candidates, *, state_contracts=(), symbols=
             # The selected cyclic route has a stable shared ABI. A local or
             # private completion cannot substitute for this actual producer.
             matches = bridges
+        # Unrelated completion events cannot substitute for this trigger.
+        native = [row for row in offered if row.get("provenance") not in {
+            "host_source_ui_success", "host_behavior_success"}]
         event = (matches[0] if len(matches) == 1 else
-                 select_behavior_callback(router, behavior, matches or offered))
+                 select_behavior_callback(router, behavior, matches or native))
         callback_event = event
     inputs = [(row["type"], row["name"]) for row in callback_parameter_metadata(callback_event)]
     bound_reads = {}

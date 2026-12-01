@@ -633,7 +633,8 @@ def compose_first_pass_java(
                     continue
                 if not source_owned:
                     bound_events[behavior_id] = select_behavior_callback(
-                        router, behavior, event_candidates)
+                        router, behavior, [event for event in event_candidates
+                                           if callback_contract_check(event, behavior)])
                     continue
                 from .source_owned_hook import choose_source_hook, SourceHookUnavailable
                 # A verified Fabric callback alone cannot provide a missing

@@ -679,14 +679,26 @@ def plan_source_dependency_graph(router, atoms, prerequisites, *, symbols=None, 
             target = planned[target].get("consumer_atomic_ref")
         return False
 
-    for pos, atom in enumerate(atoms):
+    # Attach downstream outputs first. An unbound producer is not yet a
+    # valid consumer: choosing it can strand a chain with no effect endpoint.
+    reachable = {ref for ref, route in planned.items() if route["mode"] in _EFFECT_MODES}
+    pending = [pos for pos, atom in enumerate(atoms) if atom["atomic_ref"] not in reachable]
+    while pending:
+        pos = next((index for index in pending if any(
+            row["atomic_ref"] in reachable for row in same_owner_candidates(index))), None)
+        if pos is None:
+            atom = atoms[pending[0]]
+            raise SourceDependencyFailure("SOURCE_PRODUCER_ROUTE_UNRESOLVED",
+                atomic_ref=atom["atomic_ref"], detail="No reachable authored effect for remaining output chain")
+        pending.remove(pos)
+        atom = atoms[pos]
         route = planned[atom["atomic_ref"]]
-        if route["mode"] in _EFFECT_MODES:
-            continue
+        # Preserve choices among downstream operations that are already
+        # connected to a real terminal. No retry or speculative cycle.
         candidates = [row for row in same_owner_candidates(pos)
-                      if (planned[row["atomic_ref"]]["mode"] in _EFFECT_MODES
-                          or (can_author and planned[row["atomic_ref"]]["mode"] in _MODES
-                              and not would_cycle(atom["atomic_ref"], row["atomic_ref"]))) ]
+                      if row["atomic_ref"] in reachable and
+                      (planned[row["atomic_ref"]]["mode"] in _EFFECT_MODES
+                       or (can_author and not would_cycle(atom["atomic_ref"], row["atomic_ref"])))]
         if not candidates:
             raise SourceDependencyFailure("SOURCE_PRODUCER_ROUTE_UNRESOLVED",
                 atomic_ref=atom["atomic_ref"], detail="No independently planned consumer accepts the output")
@@ -713,6 +725,7 @@ def plan_source_dependency_graph(router, atoms, prerequisites, *, symbols=None, 
                 atomic_ref=atom["atomic_ref"],
                 detail="Rejected output edges: " + ", ".join(row["atomic_ref"] for row in candidates))
         route["consumer_atomic_ref"] = atoms[chosen]["atomic_ref"]
+        reachable.add(atom["atomic_ref"])
     source_dependency_order(atoms, planned)
     return planned
 

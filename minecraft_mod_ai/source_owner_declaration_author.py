@@ -256,7 +256,9 @@ def _aux_type_catalogue(inventory, work, base):
     def visit(value):
         if isinstance(value, Mapping):
             for key, item in value.items():
-                if key in {"owner", "type", "return_type", "parameters", "throws",
+                if key == "bound_state_reads" and isinstance(item, Mapping):
+                    visit(list(item.values()))
+                elif key in {"owner", "type", "return_type", "parameters", "throws",
                            "generic_return_type", "generic_parameters", "java_type",
                            "types", "signature", "target_api", "typed_input_producers",
                            "required_source_output", "required_source_inputs",
