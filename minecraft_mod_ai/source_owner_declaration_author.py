@@ -329,11 +329,70 @@ def author_source_owner_declarations(router, unit, base, *, authored_atoms,
                 extra[key].append(row)
         return merge_source_owner_auxiliaries(unit, base, extra)
 
+    # Generate a semantic layout once, then complete each indivisible Java ABI.
+    # An owner-sized schema multiplies the parameter and exception arrays by
+    # the number of helpers, encouraging a small decoder to repeat long type
+    # strings and regenerate unrelated declarations after one mistake.
+    layout_item = _object({"name": deepcopy(IDENTIFIER),
+                           "purpose": {"type": "string", "minLength": 1, "maxLength": 240}})
+    layout_schema = _object({
+        key: {"type": "array", "maxItems": 8, "items": layout_item}
+        for key in ("fields", "methods")
+    })
+    actual_types = sorted(inventory.source_types | inventory.local_types)
+    task["available_project_types"] = actual_types
+    prompt[-1] = {"role": "user", "content": json.dumps(task, ensure_ascii=False, default=str)}
+
     def infer(raw_router):
-        return _checked_attempts(raw_router, prompt, data_name, schema, validate, _call)
+        layout_prompt = [
+            {"role": "system", "content": (
+                "Design the private owner layout for the supplied work. Choose names and concrete "
+                "responsibilities of necessary persistent fields and helper methods; no Java type "
+                "strings or signatures yet. Use existing fixed storage and readers where available. "
+                "A conceptual name in the requirement is not a declared Java class. Do not duplicate "
+                "fixed members. Return empty lists only when no additional member is needed.")},
+            prompt[-1],
+        ]
+        layout = _call(raw_router, layout_prompt, data_name + "_layout", layout_schema)
+        occupied = set(reserved)
+        raw = {"fields": [], "methods": []}
+        extra = {"fields": [], "methods": []}
+        for kind, key in (("field", "fields"), ("method", "methods")):
+            for index, planned in enumerate(layout[key]):
+                member_schema = deepcopy(field_schema if kind == "field" else method_schema)
+                member_schema["properties"]["name"] = {"const": planned["name"]}
+                member_task = {
+                    **task, "owner_layout": layout, "selected_member": planned,
+                    "member_kind": kind, "completed_auxiliary_signatures": _signature_view(extra),
+                }
+                member_prompt = [
+                    {"role": "system", "content": (
+                        "Complete exactly one Java member signature for the selected responsibility. "
+                        "Use the fixed signatures, selected target API and actual project types. "
+                        "Do not spell a conceptual manager, registry or domain type as a Java class "
+                        "unless it is declared in that evidence. Prefer existing concrete value types "
+                        "and standard Java collections when the work needs owned storage. "
+                        "A generic type must be complete; use no type_parameters for a non-generic "
+                        "method and no throws unless needed. Return metadata only, not implementation.")},
+                    {"role": "user", "content": json.dumps(
+                        member_task, ensure_ascii=False, default=str)},
+                ]
+
+                def accept(candidate):
+                    return check_member(kind, candidate, occupied)
+
+                candidate, row = _checked_attempts(
+                    raw_router, member_prompt, data_name + "_" + kind + "_" + str(index),
+                    member_schema, accept, _call)
+                occupied.add(row["name"])
+                raw[key].append(candidate)
+                extra[key].append(row)
+        # The existing journal still commits the entire owner atomically.
+        # Individual rejected candidates never enter the source or journal.
+        return raw, merge_source_owner_auxiliaries(unit, base, extra)
 
     try:
-        return _transaction(router, prompt, data_name + "_validated_owner", schema, validate, infer)
+        return _transaction(router, prompt, data_name + "_member_layout_owner", schema, validate, infer)
     except Exception as exc:
         from .llama_finish_reason_contract import CONTEXT_PRESSURE, completion_boundary_error
         boundary = completion_boundary_error(exc)
