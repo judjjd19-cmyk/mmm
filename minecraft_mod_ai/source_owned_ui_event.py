@@ -227,11 +227,20 @@ def plan_typed_ui_occurrence(*, behavior, action_metadata, package, mod_id,
 public final class Occurrence {{
     private Occurrence() {{}}
     @FunctionalInterface public interface Listener {{ boolean onAction({declarations}); }}
+    @FunctionalInterface public interface AfterListener {{ void afterAction({declarations}); }}
+    public static final net.fabricmc.fabric.api.event.Event<AfterListener> AFTER =
+        net.fabricmc.fabric.api.event.EventFactory.createArrayBacked(
+            AfterListener.class, listeners -> ({arguments}) -> {{
+                for (AfterListener listener : listeners) listener.afterAction({arguments});
+            }});
     public static final net.fabricmc.fabric.api.event.Event<Listener> EVENT =
         net.fabricmc.fabric.api.event.EventFactory.createArrayBacked(
             Listener.class, listeners -> ({arguments}) -> {{
                 for (Listener listener : listeners) {{
-                    if (listener.onAction({arguments})) return true;
+                    if (listener.onAction({arguments})) {{
+                        AFTER.invoker().afterAction({arguments});
+                        return true;
+                    }}
                 }}
                 return false;
             }});

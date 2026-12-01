@@ -78,8 +78,9 @@ def plan_sync_callback(router, atom, candidates, *, state_contracts=(), symbols=
     from .request_record_ownership import source_trigger_identity
     requirement_id = atom["record"].get("source_requirement_id")
     owned = [source_ui_success_callback(row) for row in source_occurrences
-             if row.get("provenance") == "host_source_ui_action"
-             and row.get("source_requirement_id") == requirement_id]
+             if row.get("provenance") in {"host_source_ui_action", "host_typed_ui_action"}
+             and requirement_id and row.get("source_requirement_id") == requirement_id]
+    owned = list({row["event_id"]: row for row in owned}.values())
     offered = [row for row in [*candidates, *owned] if row.get("return_type") == "void"
                and not row.get("type_parameters")]
     if not offered:
@@ -133,9 +134,12 @@ def plan_sync_callback(router, atom, candidates, *, state_contracts=(), symbols=
         if not offered:
             raise SourceDependencyFailure("SOURCE_SYNC_CALLBACK_STATE_OWNER_UNREACHABLE",
                                           atomic_ref=atom["atomic_ref"])
+        from .host_rule_provenance import _canonical_words
+        trigger = _canonical_words(record["trigger"])
         matches = [row for row in offered
                    if row.get("provenance") == "host_source_ui_success"
-                   and source_trigger_identity(row) == source_trigger_identity(atom["record"])]
+                   and (source_trigger_identity(row) == source_trigger_identity(atom["record"])
+                        or (trigger and _canonical_words(row.get("trigger") or "") == trigger))]
         # Exact source identity wins over a second semantic event decision.
         event = matches[0] if len(matches) == 1 else select_behavior_callback(router, behavior, offered)
         callback_event = event

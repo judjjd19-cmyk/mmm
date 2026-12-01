@@ -1338,6 +1338,20 @@ def compose_first_pass_java(
         if sync_atoms:
             candidates = callback_interfaces(
                 (construction_context or {}).get("symbols") or {}, side=task["side"])
+            from .source_ui_callback_authoring import validated_source_ui_callbacks
+            occurrence_rows = {row["event_id"]: {**row, "provenance": "host_source_ui_action"}
+                               for row in validated_source_ui_callbacks(bindings, default_package=package_name)}
+            by_behavior = {str(row["behavior_id"]): row for row in behaviors}
+            for behavior_id, event in bound_events.items():
+                if event.get("provenance") not in {"host_source_ui_action", "host_typed_ui_action"}:
+                    continue
+                behavior = by_behavior.get(str(behavior_id), {})
+                occurrence_rows[event["event_id"]] = {
+                    **event,
+                    "source_requirement_id": (event.get("source_requirement_id")
+                        or behavior.get("source_requirement_id") or behavior.get("requirement_id")),
+                    "trigger": event.get("trigger") or behavior.get("trigger"),
+                }
             for support in source_support_units:
                 for atom in support["host_source_producer"]["atoms"]:
                     if atom not in sync_atoms:
@@ -1349,7 +1363,7 @@ def compose_first_pass_java(
                         target_path=task["target_path"], owner=package_name + "." + class_name,
                         state_section=json.loads(bindings.get("shared_state_contract_json") or "{}"),
                         ui_delivery=json.loads(bindings.get("source_ui_delivery_routes_json") or "{}").get(atom["record_ref"]),
-                        source_occurrences=tuple(bound_events.values()))
+                        source_occurrences=tuple(occurrence_rows.values()))
                     sync_callbacks[atom["atomic_ref"]] = plan
                     source_declarations[support["name"]]["methods"].append(sync_callback_parts(plan))
                     if plan.get("change_observation") is not None:

@@ -285,11 +285,16 @@ def source_ui_success_callback(callback):
     """
     owner = callback["event_owner"]
     field = callback["event_field"]
-    if not owner.endswith(".AuthoredSourceActions") or not field.startswith("EVENT_"):
+    if owner.endswith(".AuthoredSourceActions") and field.startswith("EVENT_"):
+        suffix = field.removeprefix("EVENT_")
+        after, listener = "AFTER_" + suffix, "AfterListener_" + suffix
+    elif (callback.get("provenance") == "host_typed_ui_action"
+          and owner.endswith(".Occurrence") and field == "EVENT"):
+        after, listener = "AFTER", "AfterListener"
+    else:
         raise ValueError("SOURCE_UI_SUCCESS_ACTION_ABI_REQUIRED")
-    suffix = field.removeprefix("EVENT_")
-    return {**callback, "event_id": owner + "#AFTER_" + suffix,
-            "event_field": "AFTER_" + suffix,
-            "event_interface": owner + ".AfterListener_" + suffix,
+    return {**callback, "event_id": owner + "#" + after,
+            "event_field": after,
+            "event_interface": owner + "." + listener,
             "method": "afterAction", "return_type": "void",
             "provenance": "host_source_ui_success"}

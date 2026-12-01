@@ -261,7 +261,9 @@ def _aux_type_catalogue(inventory, work, base):
                            "types", "signature", "target_api", "typed_input_producers",
                            "required_source_output", "required_source_inputs",
                            "host_runtime_contract", "callback_event", "bound_state_reads",
-                           "state_reads", "methods", "fields"}:
+                           "state_reads", "methods", "fields", "members", "declaration",
+                           "verified_class", "class_members", "host_storage_plan", "host_storage_reader",
+                           "host_storage_write", "host_source_sync_callback", "observation_read"}:
                     visit(item)
         elif isinstance(value, (list, tuple)):
             for item in value:
@@ -269,8 +271,26 @@ def _aux_type_catalogue(inventory, work, base):
         elif isinstance(value, str):
             for token in _TOKEN.findall(value):
                 add(token)
+            # A full concrete signature can contain nested generic arguments
+            # (including wildcards) that are not expressible as one wrapper.
+            # Retain complete actual parameter/value types from source/API
+            # evidence, not arbitrary model-authored Java fragments.
+            candidate = value.strip().replace("$", ".")
+            if ("<" in candidate or candidate.endswith("[]")) and not any(
+                    ch in candidate for ch in ("(", ")", ";", "{", "}", "=", "\n", "\r")):
+                try:
+                    inventory._type(candidate)
+                except ValueError:
+                    pass
+                else:
+                    from .java_region_parser import _parse
+                    _, tree = _parse("class MmmType { " + candidate + " value; }")
+                    if not tree.has_error:
+                        found.add(candidate)
     visit(work)
     visit(base)
+    for prerequisite in inventory.prerequisites:
+        visit(prerequisite.get("types", ()))
     # work entries are mappings with a selected target API; visit their
     # actual signatures, including each already materialized prerequisite.
     for item in work:
@@ -279,11 +299,16 @@ def _aux_type_catalogue(inventory, work, base):
     return {f"t{i}": name for i, name in enumerate(sorted(found))}
 
 
-def _typed_aux_transport(kind, schema, catalogue):
+def _typed_aux_transport(kind, schema, catalogue, inventory):
     """Transport a structural type selection, render the original metadata ABI."""
     result = deepcopy(schema)
     ids = list(catalogue)
     reference_ids = [key for key in ids if catalogue[key] not in _PRIMITIVES]
+    from .construction_type_contracts import inspected_subtype
+    exception_ids = [
+        key for key in reference_ids if catalogue[key] in inventory.api.classes
+        and inspected_subtype(inventory.api.type_symbols, catalogue[key], "java.lang.Throwable")
+    ]
     wrappers = {"direct": "", "array": "[]"}
     for name in ("List", "Set", "Collection", "ArrayList", "HashSet", "LinkedHashSet",
                  "Optional", "Map", "HashMap", "LinkedHashMap"):
@@ -291,11 +316,17 @@ def _typed_aux_transport(kind, schema, catalogue):
         if qualified in catalogue.values():
             wrappers[name] = qualified
     def shape(allow_void=False):
-        return _object({
+        nonvoid = _object({
             "container": {"type": "string", "enum": list(wrappers)},
-            "value": {"type": "string", "enum": ids + (["void"] if allow_void else [])},
+            "value": {"type": "string", "enum": ids},
             "key": {"type": "string", "enum": ["none", *reference_ids]},
         })
+        if not allow_void:
+            return nonvoid
+        return {"anyOf": [nonvoid, _object({
+            "container": {"const": "direct"}, "value": {"const": "void"},
+            "key": {"const": "none"},
+        })]}
     props = result["properties"]
     if kind == "field":
         props["type"] = shape()
@@ -305,7 +336,9 @@ def _typed_aux_transport(kind, schema, catalogue):
         # Private implementation helpers use concrete, already known types.
         # Generic collection shapes are composed by the host instead.
         props["type_parameters"] = {"const": ""}
-        props["throws"]["items"] = {"type": "string", "enum": reference_ids}
+        props["throws"] = ({"type": "array", "maxItems": 8,
+                            "items": {"type": "string", "enum": exception_ids}}
+                           if exception_ids else {"const": []})
     def render(choice):
         name = "void" if choice["value"] == "void" else catalogue[choice["value"]]
         container = choice["container"]
@@ -387,6 +420,8 @@ def author_source_owner_declarations(router, unit, base, *, authored_atoms,
         # class member catalogue. The real index remains authoritative below.
         item = {"atom": atom, "target_api": checked["target_api"],
                 "typed_input_producers": checked["typed_input_producers"],
+                "class_members": [{"verified_class": row.get("verified_class")}
+                                  for row in checked["class_members"]],
                 "required_source_inputs": list((source_inputs or {}).get(atom["atomic_ref"], ()))}
         output = storage.get(atom["atomic_ref"])
         if output is not None:
@@ -476,7 +511,7 @@ def author_source_owner_declarations(router, unit, base, *, authored_atoms,
             for index, planned in enumerate(layout[key]):
                 member_schema = deepcopy(field_schema if kind == "field" else method_schema)
                 member_schema["properties"]["name"] = {"const": planned["name"]}
-                member_schema, decode_type_metadata = _typed_aux_transport(kind, member_schema, catalogue)
+                member_schema, decode_type_metadata = _typed_aux_transport(kind, member_schema, catalogue, inventory)
                 member_task = {
                     **task, "owner_layout": layout, "selected_member": planned,
                     "member_kind": kind, "completed_auxiliary_signatures": _signature_view(extra),
@@ -513,7 +548,7 @@ def author_source_owner_declarations(router, unit, base, *, authored_atoms,
         return raw, merge_source_owner_auxiliaries(unit, base, extra)
 
     try:
-        return _transaction(router, prompt, data_name + "_typed_member_layout_owner", schema, validate, infer)
+        return _transaction(router, prompt, data_name + "_typed_member_layout_owner_v2", schema, validate, infer)
     except Exception as exc:
         from .llama_finish_reason_contract import CONTEXT_PRESSURE, completion_boundary_error
         boundary = completion_boundary_error(exc)
