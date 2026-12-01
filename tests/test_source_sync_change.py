@@ -23,6 +23,7 @@ def test_bind_domain_event_to_existing_mutated_state():
     work, change = bind_work({**WORK, "trigger": trigger}, SECTION)
     assert work["state_names"] == ["current_phase"]
     assert change == {"state_name": "current_phase", "scope": "player", "original_trigger": trigger}
+    assert bind_work({**WORK, "trigger": "phase.changed"}, SECTION)[1] is None
 
 
 def test_player_scoped_change_uses_checked_iteration_and_guard():

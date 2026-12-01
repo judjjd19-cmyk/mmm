@@ -17,18 +17,17 @@ _EMITTED_SIGNAL = re.compile(
 )
 
 
-def _signal_words(trigger):
-    from .host_rule_provenance import _canonical_words
-
+def _signal_id(trigger):
     text = str(trigger or "").strip()
     description = _EMITTED_SIGNAL.match(text)
-    return _canonical_words(description[1] if description else text)
+    return description[1] if description else text
 
 
 def transition_state(work, section):
     """Resolve only a change of a named, declared state, with mutation evidence."""
     from .host_rule_provenance import _canonical_words
-    words = _signal_words(work["trigger"])
+    signal = _signal_id(work["trigger"])
+    words = _canonical_words(signal)
     if len(words) < 2 or words[-1] not in {"change", "changed", "changes"}:
         return None
     subject = words[:-1]
@@ -36,7 +35,7 @@ def transition_state(work, section):
     declared = {row["name"]: row for row in specification.get("variables", ())}
     candidates = set()
     for transition in specification.get("transitions", ()):
-        if _signal_words(transition.get("trigger")) != words:
+        if _signal_id(transition.get("trigger")) != signal:
             continue
         for mutation in transition.get("mutation", ()):
             target = mutation.get("target")
@@ -50,7 +49,7 @@ def transition_state(work, section):
     if not candidates:
         return None
     name, = candidates
-    if name not in work["state_names"] and _signal_words(work["state"]) != words:
+    if name not in work["state_names"] and _signal_id(work["state"]) != signal:
         # A trigger can observe a distinct value from the data it publishes.
         # This adapter only handles a change state included in the delivery.
         return None
@@ -63,7 +62,7 @@ def bind_work(work, section):
     if change is None:
         return work, None
     resolved = dict(work)
-    if _signal_words(work["state"]) == _signal_words(work["trigger"]):
+    if _signal_id(work["state"]) == _signal_id(work["trigger"]):
         resolved["state_names"] = [change["state_name"]]
     return resolved, change
 
