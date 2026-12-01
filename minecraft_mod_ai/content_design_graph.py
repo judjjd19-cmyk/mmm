@@ -973,12 +973,12 @@ def compile_content_graph(
         shared = context.get("design_context")
         if shared is not None and shared not in shared_contexts:
             shared_contexts.append(shared)
-    prescribed_recipe_edges = {
-        (edge["relation_type"], edge["source_id"], edge["target_id"]): edge
+    source_owned_recipe_relations = [
+        edge
         for node in entities.values()
         for edge in node.get("recipe_collection_links", ())
-    }
-    modeled_relations = records("design/content_relation", {
+    ]
+    relation_records = records("design/content_relation", {
         "requirement": prompt,
         "requirements": [
             {
@@ -1010,15 +1010,9 @@ def compile_content_graph(
             }
             for node in entities.values()
         ],
-        "source_owned_recipe_relations": list(prescribed_recipe_edges.values()),
+        "source_owned_recipe_relations": source_owned_recipe_relations,
     })
-    for edge in [*modeled_relations, *prescribed_recipe_edges.values()]:
-        relation_key = (
-            edge["relation_type"], edge["source_id"], edge["target_id"])
-        if relation_key in relation_keys and relation_key in prescribed_recipe_edges:
-            # The model may repeat a mandatory source edge, but cannot
-            # replace it or add a different output to a single recipe.
-            continue
+    for edge in relation_records:
         if edge["source_id"] not in entities or edge["target_id"] not in entities:
             raise SlotFillError(f"CONTENT_RELATION_DANGLING: {edge}")
         key = (edge["relation_type"], edge["source_id"], edge["target_id"])
