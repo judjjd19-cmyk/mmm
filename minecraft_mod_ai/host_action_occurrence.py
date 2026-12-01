@@ -127,6 +127,12 @@ def author_project_player_occurrence(router, behavior, *, project_root,
     metadata = json.loads(manifest.read_text(encoding="utf-8"))
     if not isinstance(metadata, dict) or not isinstance(metadata.get("id"), str):
         raise ValueError("SOURCE_SITE_FABRIC_MANIFEST_INVALID")
+    from .source_owned_ui_event import existing_occurrence_plan
+    existing = existing_occurrence_plan(
+        project_root=project_root, symbols=symbols, behavior=behavior,
+        package=package, mod_id=metadata["id"], minecraft_version=minecraft_version)
+    if existing is not None:
+        return existing
     return author_host_owned_player_occurrence(
         router, behavior, symbols=symbols, package=package,
         mod_id=metadata["id"], minecraft_version=minecraft_version,

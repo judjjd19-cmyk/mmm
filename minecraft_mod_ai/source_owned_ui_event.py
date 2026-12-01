@@ -23,6 +23,9 @@ _ACTIVE = re.compile(
 _ACTOR = "net.minecraft.commands.CommandSourceStack"
 _LEGACY_SCHEMA = "mmm/typed-ui-occurrence-v1"
 _SCHEMA = "mmm/typed-ui-occurrence-v2"
+# v1 ABI is retained in place, including action IDs, commands and class names.
+_UPGRADED_LEGACY_SCHEMA = "mmm/typed-ui-occurrence-v1-success"
+_SUPPORTED_SCHEMAS = {_LEGACY_SCHEMA, _SCHEMA, _UPGRADED_LEGACY_SCHEMA}
 _PLAYER = re.compile(r"\b(?:player|user)\b|플레이어|사용자", re.IGNORECASE)
 
 
@@ -191,10 +194,12 @@ def plan_typed_ui_occurrence(*, behavior, action_metadata, package, mod_id,
             or not re.fullmatch(r"[a-z][a-z0-9_-]{1,63}", mod_id)):
         raise ValueError("UI_OCCURRENCE_IDENTITY_INVALID")
     metadata = validate_action_metadata(action_metadata)
-    if schema not in {_LEGACY_SCHEMA, _SCHEMA}:
+    if schema not in _SUPPORTED_SCHEMAS:
         raise ValueError("UI_OCCURRENCE_RECEIPT_SCHEMA_INVALID")
     recipe = _occurrence_recipe(behavior, metadata, package, mod_id, minecraft_version, activation_evidence, schema)
-    digest = hashlib.sha256(_canonical(recipe).encode()).hexdigest()[:20]
+    identity_recipe = ({**recipe, "schema": _LEGACY_SCHEMA}
+                       if schema == _UPGRADED_LEGACY_SCHEMA else recipe)
+    digest = hashlib.sha256(_canonical(identity_recipe).encode()).hexdigest()[:20]
     namespace = package + ".occurrence" + digest
     from .source_ui_actions import action_display_label
     action = {"id": "occurrence_" + digest, "label": action_display_label(metadata),
@@ -228,7 +233,7 @@ def plan_typed_ui_occurrence(*, behavior, action_metadata, package, mod_id,
         values.append(f'({cast}) values.get({json.dumps(row["name"])})')
     after_declaration = ""
     success = f"if (listener.onAction({arguments})) return true;"
-    if schema == _SCHEMA:
+    if schema != _LEGACY_SCHEMA:
         after_declaration = f'''    @FunctionalInterface public interface AfterListener {{ void afterAction({declarations}); }}
     public static final net.fabricmc.fabric.api.event.Event<AfterListener> AFTER =
         net.fabricmc.fabric.api.event.EventFactory.createArrayBacked(
@@ -295,7 +300,7 @@ public final class OccurrenceInitializer implements net.fabricmc.api.ModInitiali
                 "type_parameters": [], "throws": [], "provenance": "host_typed_ui_action",
                 "producer_source_paths": sorted(path for path in files if path.startswith("src/main/java/")),
                 "action": action,
-                **({"post_success_event": True} if schema == _SCHEMA else {})},
+                **({"post_success_event": True} if schema != _LEGACY_SCHEMA else {})},
             "runtime_verified": False}
 
 
@@ -333,6 +338,34 @@ def _render_recipe(recipe, symbols):
         activation_evidence=recipe.get("activation_evidence"), schema=recipe["schema"])
 
 
+def existing_occurrence_plan(*, project_root, symbols, behavior, package, mod_id, minecraft_version):
+    """Reuse the exact existing action metadata; upgrade v1 without changing ABI."""
+    root = Path(project_root).resolve()
+    folder = _path(root, ".mmm/typed-ui-producers")
+    if not folder.is_dir():
+        return None
+    matches = []
+    for receipt in sorted(folder.glob("*.json")):
+        recipe = json.loads(receipt.read_text(encoding="utf-8"))
+        if (recipe.get("package") != package or recipe.get("mod_id") != mod_id
+                or recipe.get("minecraft_version") != str(minecraft_version)
+                or _canonical(recipe.get("behavior")) != _canonical(behavior)):
+            continue
+        previous = _render_recipe(recipe, symbols)
+        if receipt.stem != previous["digest"]:
+            raise ValueError("UI_OCCURRENCE_RECEIPT_ID_MISMATCH")
+        if any(not _path(root, relative).is_file()
+               or _path(root, relative).read_text(encoding="utf-8") != contents
+               for relative, contents in previous["files"].items()):
+            raise ValueError("UI_OCCURRENCE_MATERIALIZED_FILE_MISMATCH")
+        if recipe["schema"] == _LEGACY_SCHEMA:
+            recipe = {**recipe, "schema": _UPGRADED_LEGACY_SCHEMA}
+        matches.append(_render_recipe(recipe, symbols))
+    if len(matches) > 1:
+        raise ValueError("UI_OCCURRENCE_RECEIPT_DUPLICATE_BEHAVIOR")
+    return matches[0] if matches else None
+
+
 def _obsolete_producers(root, planned, symbols):
     """Replace only unchanged host-owned output for this exact behavior owner."""
     folder = _path(root, ".mmm/typed-ui-producers")
@@ -341,7 +374,7 @@ def _obsolete_producers(root, planned, symbols):
     obsolete = []
     for receipt in sorted(folder.glob("*.json")):
         recipe = json.loads(_path(root, str(receipt.relative_to(root))).read_text(encoding="utf-8"))
-        if recipe.get("schema") not in {_LEGACY_SCHEMA, _SCHEMA}:
+        if recipe.get("schema") not in _SUPPORTED_SCHEMAS:
             raise ValueError("UI_OCCURRENCE_RECEIPT_SCHEMA_INVALID")
         if (recipe["package"] != planned["recipe"]["package"]
                 or recipe["behavior"]["behavior_id"] != planned["behavior_id"]):
@@ -382,14 +415,24 @@ def materialize_typed_ui_occurrence(planned, *, project_root, symbols):
         obsolete = _obsolete_producers(root, planned, symbols)
         receipt = _path(root, ".mmm/typed-ui-producers/" + planned["digest"] + ".json")
         expected_receipt = _canonical(planned["recipe"]) + "\n"
-        if (receipt.exists() and
-                receipt.read_text(encoding="utf-8") != expected_receipt):
-            # An existing same-ID receipt is immutable evidence. Replacing it
-            # after publishing Java/entrypoints silently erases prior drift.
-            raise ValueError("UI_OCCURRENCE_RECEIPT_CONFLICT")
+        old_receipt_text = receipt.read_text(encoding="utf-8") if receipt.exists() else None
+        replaced_files = []
+        legacy_files = {}
+        upgrading = old_receipt_text is not None and old_receipt_text != expected_receipt
+        if upgrading:
+            legacy_recipe = {**planned["recipe"], "schema": _LEGACY_SCHEMA}
+            if (planned["schema"] != _UPGRADED_LEGACY_SCHEMA
+                    or json.loads(old_receipt_text) != legacy_recipe):
+                raise ValueError("UI_OCCURRENCE_RECEIPT_CONFLICT")
+            legacy_files = _render_recipe(legacy_recipe, symbols)["files"]
         for relative, contents in planned["files"].items():
             path = _path(root, relative)
-            if path.exists() and path.read_text(encoding="utf-8") != contents:
+            if upgrading:
+                if not path.is_file() or path.read_text(encoding="utf-8") != legacy_files[relative]:
+                    raise ValueError("UI_OCCURRENCE_PREVIOUS_SOURCE_CONFLICT: " + relative)
+                if legacy_files[relative] != contents:
+                    replaced_files.append((path, legacy_files[relative], contents))
+            elif path.exists() and path.read_text(encoding="utf-8") != contents:
                 raise ValueError("UI_OCCURRENCE_EXISTING_FILE_CONFLICT: " + relative)
         original_manifest = manifest.read_text(encoding="utf-8")
         new_files = [
@@ -420,8 +463,10 @@ def materialize_typed_ui_occurrence(planned, *, project_root, symbols):
         try:
             for path, contents in new_files:
                 _atomic_write(path, contents)
+            for path, _old, contents in replaced_files:
+                _atomic_write(path, contents)
             _atomic_write(manifest, updated_manifest)
-            if not receipt_preexisting:
+            if not receipt_preexisting or upgrading:
                 _atomic_write(receipt, expected_receipt)
             for old_path, _original in obsolete_files:
                 old_path.unlink()
@@ -430,6 +475,24 @@ def materialize_typed_ui_occurrence(planned, *, project_root, symbols):
             # raising. Rollback must inspect EVERY planned path, not only
             # successful calls appended to an in-memory journal.
             rollback_errors = []
+            for path, original, replacement in reversed(replaced_files):
+                try:
+                    current = path.read_text(encoding="utf-8")
+                    if current == replacement:
+                        _atomic_write(path, original)
+                    elif current != original:
+                        raise ValueError("upgraded source changed")
+                except BaseException as rollback_error:
+                    rollback_errors.append((str(path), str(rollback_error)))
+            if upgrading:
+                try:
+                    current = receipt.read_text(encoding="utf-8")
+                    if current == expected_receipt:
+                        _atomic_write(receipt, old_receipt_text)
+                    elif current != old_receipt_text:
+                        raise ValueError("upgraded receipt changed")
+                except BaseException as rollback_error:
+                    rollback_errors.append((str(receipt), str(rollback_error)))
             for path, original in reversed(obsolete_files):
                 try:
                     if not path.exists():
@@ -467,8 +530,9 @@ def materialize_typed_ui_occurrence(planned, *, project_root, symbols):
             # Verify the whole owner transaction, including an unlink that
             # succeeded just before the original exception.
             expected_after = [(manifest, original_manifest), *obsolete_files]
+            expected_after.extend((path, original) for path, original, _ in replaced_files)
             if receipt_preexisting:
-                expected_after.append((receipt, expected_receipt))
+                expected_after.append((receipt, old_receipt_text))
             for path, original in expected_after:
                 try:
                     if path.is_symlink() or path.read_text(encoding="utf-8") != original:
@@ -501,7 +565,7 @@ def read_verified_typed_ui_events(*, project_root, symbols, behaviors, package, 
     checked = {}
     for receipt in sorted(folder.glob("*.json")):
         recipe = json.loads(_path(root, str(receipt.relative_to(root))).read_text(encoding="utf-8"))
-        if recipe.get("schema") not in {_LEGACY_SCHEMA, _SCHEMA}:
+        if recipe.get("schema") not in _SUPPORTED_SCHEMAS:
             raise ValueError("UI_OCCURRENCE_RECEIPT_SCHEMA_INVALID")
         behavior = recipe["behavior"]
         identity = behavior["behavior_id"]

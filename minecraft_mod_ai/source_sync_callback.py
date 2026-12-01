@@ -53,7 +53,7 @@ def _scoped_sync_read(name, member, scope, identity, *, membership=None):
 
 def plan_sync_callback(router, atom, candidates, *, state_contracts=(), symbols=None,
                        target_path="src/main/java/", owner="", state_section=None,
-                       ui_delivery=None, source_occurrences=()):
+                       ui_delivery=None, source_occurrences=(), linked_requirement=None):
 
     from .source_platform_member_units import structured_source_sync, source_sync_read_contracts
     from .host_behavior_event_binding import select_behavior_callback
@@ -77,8 +77,7 @@ def plan_sync_callback(router, atom, candidates, *, state_contracts=(), symbols=
     from .source_ui_actions import source_ui_success_callback
     from .request_record_ownership import source_trigger_identity
     requirement_id = atom["record"].get("source_requirement_id")
-    linked_requirement = atom["record"].get("binding_requirement")
-    action_owner = linked_requirement or requirement_id
+    action_owner = linked_requirement or atom["record"].get("binding_requirement") or requirement_id
     owned = [source_ui_success_callback(row) for row in source_occurrences
              if (row.get("provenance") == "host_source_ui_action"
                  or (row.get("provenance") == "host_typed_ui_action"

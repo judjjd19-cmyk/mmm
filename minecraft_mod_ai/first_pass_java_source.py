@@ -1383,7 +1383,9 @@ def compose_first_pass_java(
                         target_path=task["target_path"], owner=package_name + "." + class_name,
                         state_section=json.loads(bindings.get("shared_state_contract_json") or "{}"),
                         ui_delivery=json.loads(bindings.get("source_ui_delivery_routes_json") or "{}").get(atom["record_ref"]),
-                        source_occurrences=tuple(occurrence_rows.values()))
+                        source_occurrences=tuple(occurrence_rows.values()),
+                        linked_requirement=json.loads(
+                            bindings.get("source_sync_producer_links_json") or "{}").get(atom["record_ref"]))
                     sync_callbacks[atom["atomic_ref"]] = plan
                     selected = plan["event"]
                     if selected.get("provenance") == "host_behavior_success":

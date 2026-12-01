@@ -230,6 +230,27 @@ def compile_request_feature_jobs(
             and target != rid and target in by_requirement))
         for rid in by_requirement
     }
+    from .host_rule_provenance import _canonical_words
+    deferred_actions = {rid: _source_ui_records(plan, rid) for rid in by_requirement}
+    sync_producer_links = {}
+    for rid in by_requirement:
+        for row in platform_by_owner[rid, "COMMON"]:
+            if row.concern_ref != "authority_and_network.synchronization":
+                continue
+            explicit = row.record.get("binding_requirement")
+            trigger = _canonical_words(row.record.get("trigger") or "")
+            candidates = {producer for producer, records in deferred_actions.items()
+                          if trigger and any(_canonical_words(action.get("trigger") or "") == trigger
+                                             for action in records)}
+            if explicit in by_requirement:
+                producer = explicit
+            elif rid not in candidates and len(candidates) == 1:
+                producer, = candidates
+            else:
+                continue
+            if producer != rid:
+                sync_producer_links[row.record_ref] = producer
+                bindings_by_owner[rid] = tuple(dict.fromkeys((*bindings_by_owner[rid], producer)))
     linked_producers = {target for owners in bindings_by_owner.values() for target in owners}
     common_job_by_requirement = {}
     for rid in TopologicalSorter(bindings_by_owner).static_order():
@@ -388,6 +409,11 @@ def compile_request_feature_jobs(
             for producer_id in bindings_by_owner[rid]
             for record in _source_ui_records(plan, producer_id)
         ]
+        selected_links = {row.record_ref: sync_producer_links[row.record_ref]
+                          for row in common_records if row.record_ref in sync_producer_links}
+        if selected_links:
+            bindings["source_sync_producer_links_json"] = json.dumps(
+                selected_links, ensure_ascii=False, separators=(",", ":"))
         if external_occurrences:
             bindings["source_linked_ui_occurrences_json"] = json.dumps(
                 external_occurrences, ensure_ascii=False, separators=(",", ":"))
