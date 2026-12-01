@@ -653,28 +653,6 @@ def compose_first_pass_java(
                 source_ref = (behavior.get("source_site_ref")
                               or site_bindings.get(behavior_id))
                 from .source_occurrence_integrity import occurrence_family
-                if (not source_ref and not behavior.get("event_binding")
-                        and occurrence_family(behavior) is None):
-                    from .host_action_occurrence import author_project_player_occurrence
-                    target = (construction_context or {}).get("target") or {}
-                    produced = author_project_player_occurrence(
-                        router, behavior,
-                        project_root=(construction_context or {}).get("project_root"),
-                        symbols=symbol_index, package=package_name,
-                        minecraft_version=target.get("minecraft_version")
-                                          or bindings.get("minecraft_version"),
-                        side=str(spec.get("side") or "COMMON"),
-                    )
-                    if produced is not None:
-                        from .source_occurrence_integrity import reject_ui_occurrence_substitution
-                        reject_ui_occurrence_substitution(behavior, produced.get("callback"))
-                        pending_ui_source_plans.append(produced)
-                        bound_events[behavior_id] = produced["callback"]
-                        if source_work_graph is not None:
-                            from .feature_source_work_graph import bind_planned_ui_occurrence
-                            source_work_graph = bind_planned_ui_occurrence(
-                                source_work_graph, behavior_id, produced)
-                        continue
                 if event_candidates and not requires_original_producer and not source_ref:
                     try:
                         from .source_owned_hook import _event_candidates_for_occurrence
@@ -769,10 +747,38 @@ def compose_first_pass_java(
                     # A passive/missing source needs an actual inspected
                     # occurrence owner. No second AI activation decision can
                     # reclassify it into an invented player command.
-                    source_ref = choose_verified_source_site(
-                        router, behavior, symbol_index,
-                        side=str(spec.get("side") or "COMMON").upper(),
-                    )
+                    try:
+                        source_ref = choose_verified_source_site(
+                            router, behavior, symbol_index,
+                            side=str(spec.get("side") or "COMMON").upper(),
+                        )
+                    except SourceHookUnavailable:
+                        # Only a genuinely new manual action may use this
+                        # transport. Prefer a real Fabric or inspected method
+                        # occurrence to synthesizing another interaction.
+                        if (not source_ref and not behavior.get("event_binding")
+                                and occurrence_family(behavior) is None):
+                            from .host_action_occurrence import author_project_player_occurrence
+                            target = (construction_context or {}).get("target") or {}
+                            produced = author_project_player_occurrence(
+                                router, behavior,
+                                project_root=(construction_context or {}).get("project_root"),
+                                symbols=symbol_index, package=package_name,
+                                minecraft_version=target.get("minecraft_version")
+                                                  or bindings.get("minecraft_version"),
+                                side=str(spec.get("side") or "COMMON"),
+                            )
+                            if produced is not None:
+                                from .source_occurrence_integrity import reject_ui_occurrence_substitution
+                                reject_ui_occurrence_substitution(behavior, produced.get("callback"))
+                                pending_ui_source_plans.append(produced)
+                                bound_events[behavior_id] = produced["callback"]
+                                if source_work_graph is not None:
+                                    from .feature_source_work_graph import bind_planned_ui_occurrence
+                                    source_work_graph = bind_planned_ui_occurrence(
+                                        source_work_graph, behavior_id, produced)
+                                continue
+                        raise
                 root = (construction_context or {}).get("project_root")
                 if not root:
                     raise ValueError("JAVA_CUSTOM_SOURCE_PROJECT_ROOT_REQUIRED")

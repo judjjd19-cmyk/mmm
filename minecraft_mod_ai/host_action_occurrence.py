@@ -114,7 +114,7 @@ def author_host_owned_player_occurrence(router, behavior, *, symbols,
 
 def author_project_player_occurrence(router, behavior, *, project_root,
                                      symbols, package, minecraft_version, side):
-    """Plan a typed original action before asking MiMo to search Fabric hooks."""
+    """Reuse or create an original manual action when native sources are unavailable."""
     if str(side).upper() == "CLIENT":
         return None
     if not project_root or (select_original_player_action(behavior) is None

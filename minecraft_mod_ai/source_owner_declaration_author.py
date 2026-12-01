@@ -318,17 +318,24 @@ def _typed_aux_transport(kind, schema, catalogue, inventory):
         if qualified in catalogue.values():
             wrappers[name] = qualified
     def shape(allow_void=False):
-        nonvoid = _object({
-            "container": {"type": "string", "enum": list(wrappers)},
+        variants = [_object({
+            "container": {"type": "string", "enum": [name for name in wrappers if not name.endswith("Map")]},
             "value": {"type": "string", "enum": ids},
-            "key": {"type": "string", "enum": ["none", *reference_ids]},
-        })
-        if not allow_void:
-            return nonvoid
-        return {"anyOf": [nonvoid, _object({
-            "container": {"const": "direct"}, "value": {"const": "void"},
             "key": {"const": "none"},
-        })]}
+        })]
+        maps = [name for name in wrappers if name.endswith("Map")]
+        if maps:
+            variants.append(_object({
+                "container": {"type": "string", "enum": maps},
+                "value": {"type": "string", "enum": ids},
+                "key": {"type": "string", "enum": ids},
+            }))
+        if allow_void:
+            variants.append(_object({
+                "container": {"const": "direct"}, "value": {"const": "void"},
+                "key": {"const": "none"},
+            }))
+        return {"anyOf": variants} if len(variants) > 1 else variants[0]
     props = result["properties"]
     if kind == "field":
         props["type"] = shape()
@@ -356,7 +363,7 @@ def _typed_aux_transport(kind, schema, catalogue, inventory):
             return "java.lang." + boxed[typ] if typ in boxed else typ
         value = box(name)
         if container.endswith("Map"):
-            key = catalogue[choice["key"]] if choice["key"] != "none" else "java.lang.String"
+            key = catalogue[choice["key"]]
             return wrappers[container] + "<" + box(key) + ", " + value + ">"
         return wrappers[container] + "<" + value + ">"
     def decode(raw):

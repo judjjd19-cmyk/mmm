@@ -684,8 +684,11 @@ def plan_source_dependency_graph(router, atoms, prerequisites, *, symbols=None, 
     reachable = {ref for ref, route in planned.items() if route["mode"] in _EFFECT_MODES}
     pending = [pos for pos, atom in enumerate(atoms) if atom["atomic_ref"] not in reachable]
     while pending:
+        def available_consumer(row):
+            ref = row["atomic_ref"]
+            return ref in reachable and (can_author or planned[ref]["mode"] in _EFFECT_MODES)
         pos = next((index for index in pending if any(
-            row["atomic_ref"] in reachable for row in same_owner_candidates(index))), None)
+            available_consumer(row) for row in same_owner_candidates(index))), None)
         if pos is None:
             atom = atoms[pending[0]]
             raise SourceDependencyFailure("SOURCE_PRODUCER_ROUTE_UNRESOLVED",
@@ -696,9 +699,8 @@ def plan_source_dependency_graph(router, atoms, prerequisites, *, symbols=None, 
         # Preserve choices among downstream operations that are already
         # connected to a real terminal. No retry or speculative cycle.
         candidates = [row for row in same_owner_candidates(pos)
-                      if row["atomic_ref"] in reachable and
-                      (planned[row["atomic_ref"]]["mode"] in _EFFECT_MODES
-                       or (can_author and not would_cycle(atom["atomic_ref"], row["atomic_ref"])))]
+                      if available_consumer(row)
+                      and not would_cycle(atom["atomic_ref"], row["atomic_ref"])]
         if not candidates:
             raise SourceDependencyFailure("SOURCE_PRODUCER_ROUTE_UNRESOLVED",
                 atomic_ref=atom["atomic_ref"], detail="No independently planned consumer accepts the output")
