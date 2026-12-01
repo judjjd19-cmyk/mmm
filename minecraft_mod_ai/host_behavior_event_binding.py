@@ -53,6 +53,9 @@ def select_behavior_callback(router, behavior, candidates):
     # With exactly one inspected hook, there is no search or ranking problem.
     # Keep the established single-hook ABI (and one model decision) rather than
     # issuing a new global-index request that existing callers cannot fulfill.
+    if not by_event:
+        raise HostEventBindingError(behavior, {"event_binding": "UNBOUND",
+            "inspected_callback_count": 0, "source_occurrence_required": True})
     if len(by_event) == 1:
         only = next(iter(by_event))
         decision = _select(router, {**context, "verified_listeners": candidates},
@@ -84,25 +87,6 @@ def select_behavior_callback(router, behavior, candidates):
     if selected != "UNBOUND":
         raise HostEventBindingError(behavior, direct)
 
-    # Reuse the alternative generation opportunity with the whole catalogue.
-    # Do not narrow to unrelated lifecycle groups after an initial refusal.
-    decision = _select(
-        router, {**context, "verified_hook_index": catalogue,
-                 "selection_task": (
-                     "Identify the actual callable arguments needed by the original "
-                     "occurrence and choose a callback that exposes them. A native "
-                     "callback can report an interaction with a result, even when "
-                     "its name differs from the domain action. If the action is "
-                     "emitted by custom source, select its offered completed_source_action "
-                     "only when that action is the original occurrence. If no offered "
-                     "callback can observe it, return UNBOUND rather than a different occurrence."
-                 )},
-        "event_binding", [row["event_id"] for row in ordered],
-        "select_verified_fabric_event_by_signature",
-    )
-    selected = decision.get("event_binding")
-    if selected in by_event:
-        return by_event[selected]
     raise HostEventBindingError(behavior, {
         "event_binding": selected,
         "inspected_callback_count": len(ordered),

@@ -163,16 +163,6 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
     runtime_value_behaviors = _runtime_value_verification_behaviors(
         spec, behaviors, package=package,
     )
-    bridge_bindings = spec.get("bindings", {})
-    bridges = [*json.loads(bridge_bindings.get("source_completion_bridge_exports_json") or "[]"),
-               *json.loads(bridge_bindings.get("source_completion_bridge_imports_json") or "[]")]
-    if bridges:
-        from .source_behavior_completion import materialize_completion_bridges
-        bridge_paths = materialize_completion_bridges(bridges, project_root=root, package=package)
-        known_paths = {row.get("path") for row in source_context}
-        source_context = [*source_context, *({"path": path} for path in bridge_paths
-                                             if path not in known_paths)]
-
     # A requested feature is new implementation work. Do not ask a capability
     # picker to prove that its state, event or original source method already
     # exists before allowing the source writer to create it.

@@ -201,6 +201,18 @@ def _generator_source_context(job, *, spec, context, port_registry, base_dir):
     required_paths = verified_graph_java_source_paths(
         job, context=context, port_registry=port_registry, project_root=base_dir,
     )
+    # Shared completion declarations must exist before the original source
+    # inventory is built. Publishing them later leaves repair/checkpoint
+    # prerequisites without the hash and inspected API of the real producer.
+    from .source_behavior_completion import materialize_completion_bridges
+    import json
+    bindings = spec.get("bindings", {})
+    bridges = [*json.loads(bindings.get("source_completion_bridge_exports_json") or "[]"),
+               *json.loads(bindings.get("source_completion_bridge_imports_json") or "[]")]
+    if bridges:
+        paths = materialize_completion_bridges(
+            bridges, project_root=base_dir, package=bindings["package_name"])
+        required_paths = tuple(dict.fromkeys((*required_paths, *paths)))
     return generated_owner_source_context(base_dir, spec, required_paths=required_paths)
 
 

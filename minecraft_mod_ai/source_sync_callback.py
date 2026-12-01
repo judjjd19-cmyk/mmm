@@ -163,11 +163,12 @@ def plan_sync_callback(router, atom, candidates, *, state_contracts=(), symbols=
             event = select_behavior_callback(router,
                 {**behavior, "event_binding": linked_event_id}, offered)
         else:
-            # Unrelated completion events cannot substitute for this trigger.
-            native = [row for row in offered if row.get("provenance") not in {
-                "host_source_ui_success", "host_behavior_success"}]
+            # Exact trigger identity needs no inference. When a worksheet
+            # paraphrases the trigger, keep the real completion callbacks of
+            # its admitted owner visible to the existing semantic selector.
+            # Do not force a native event merely because the strings differ.
             event = (matches[0] if len(matches) == 1 else
-                     select_behavior_callback(router, behavior, matches or native))
+                     select_behavior_callback(router, behavior, matches or offered))
         callback_event = event
     inputs = [(row["type"], row["name"]) for row in callback_parameter_metadata(callback_event)]
     bound_reads = {}
