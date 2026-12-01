@@ -274,3 +274,22 @@ def source_ui_callback(record, *, package) -> dict:
         "action_id": action_id, SOURCE_REQUIREMENT: source,
         "trigger": record.get("trigger", ""), "inputs": metadata["inputs"],
     }
+
+
+def source_ui_success_callback(callback):
+    """The dispatcher emits this void event only after a successful action.
+
+    The original action Event retains its one-listener and return ABI. A
+    synchronization listener is an independent consumer of the completed
+    action, never a second competing gameplay listener.
+    """
+    owner = callback["event_owner"]
+    field = callback["event_field"]
+    if not owner.endswith(".AuthoredSourceActions") or not field.startswith("EVENT_"):
+        raise ValueError("SOURCE_UI_SUCCESS_ACTION_ABI_REQUIRED")
+    suffix = field.removeprefix("EVENT_")
+    return {**callback, "event_id": owner + "#AFTER_" + suffix,
+            "event_field": "AFTER_" + suffix,
+            "event_interface": owner + ".AfterListener_" + suffix,
+            "method": "afterAction", "return_type": "void",
+            "provenance": "host_source_ui_success"}

@@ -19,7 +19,7 @@ class HostEventBindingError(ValueError):
 
 
 _INSTRUCTION = (
-    "Bind the original gameplay trigger to a verified Fabric execution hook. "
+    "Bind the original gameplay trigger to a verified Fabric execution hook or an actual host-owned successful-action event. "
     "The hook is an OBSERVATION POINT supplying typed inputs, not the complete "
     "gameplay condition. Do not require a Fabric event named after the gameplay "
     "concept: an alien encounter, spacecraft placement or a transaction is a "
@@ -66,7 +66,10 @@ def select_behavior_callback(router, behavior, candidates):
     catalogue = [
         {"event_id": row["event_id"], "callback": row.get("method"),
          "inputs": row.get("parameters", ()), "result": row.get("return_type"),
-         "listener": str(row.get("event_interface", "")).rsplit(".", 1)[-1]}
+         "listener": str(row.get("event_interface", "")).rsplit(".", 1)[-1],
+         **({"completed_source_action": row.get("trigger"),
+             "source_requirement_id": row.get("source_requirement_id")}
+            if row.get("provenance") == "host_source_ui_success" else {})}
         for row in ordered
     ]
     direct = _select(
@@ -89,8 +92,9 @@ def select_behavior_callback(router, behavior, candidates):
                      "occurrence and choose a callback that exposes them. A native "
                      "callback can report an interaction with a result, even when "
                      "its name differs from the domain action. If the action is "
-                     "emitted only by custom source and no native callback can "
-                     "observe it, return UNBOUND rather than a different occurrence."
+                     "emitted by custom source, select its offered completed_source_action "
+                     "only when that action is the original occurrence. If no offered "
+                     "callback can observe it, return UNBOUND rather than a different occurrence."
                  )},
         "event_binding", [row["event_id"] for row in ordered],
         "select_verified_fabric_event_by_signature",

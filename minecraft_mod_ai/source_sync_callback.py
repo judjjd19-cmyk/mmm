@@ -53,7 +53,7 @@ def _scoped_sync_read(name, member, scope, identity, *, membership=None):
 
 def plan_sync_callback(router, atom, candidates, *, state_contracts=(), symbols=None,
                        target_path="src/main/java/", owner="", state_section=None,
-                       ui_delivery=None):
+                       ui_delivery=None, source_occurrences=()):
 
     from .source_platform_member_units import structured_source_sync, source_sync_read_contracts
     from .host_behavior_event_binding import select_behavior_callback
@@ -72,7 +72,15 @@ def plan_sync_callback(router, atom, candidates, *, state_contracts=(), symbols=
     record = remaining_sync_work(record, ui_delivery)
     # A synchronization observer must not change a cancellable callback's
     # return contract. Keep the actual indexed receiver and signature.
-    offered = [row for row in candidates if row.get("return_type") == "void"
+    # Include the real post-success events emitted by owned actions, not
+    # invented native events named after the domain action.
+    from .source_ui_actions import source_ui_success_callback
+    from .request_record_ownership import source_trigger_identity
+    requirement_id = atom["record"].get("source_requirement_id")
+    owned = [source_ui_success_callback(row) for row in source_occurrences
+             if row.get("provenance") == "host_source_ui_action"
+             and row.get("source_requirement_id") == requirement_id]
+    offered = [row for row in [*candidates, *owned] if row.get("return_type") == "void"
                and not row.get("type_parameters")]
     if not offered:
         raise SourceDependencyFailure("SOURCE_SYNC_CALLBACK_ABI_UNAVAILABLE",
@@ -125,7 +133,11 @@ def plan_sync_callback(router, atom, candidates, *, state_contracts=(), symbols=
         if not offered:
             raise SourceDependencyFailure("SOURCE_SYNC_CALLBACK_STATE_OWNER_UNREACHABLE",
                                           atomic_ref=atom["atomic_ref"])
-        event = select_behavior_callback(router, behavior, offered)
+        matches = [row for row in offered
+                   if row.get("provenance") == "host_source_ui_success"
+                   and source_trigger_identity(row) == source_trigger_identity(atom["record"])]
+        # Exact source identity wins over a second semantic event decision.
+        event = matches[0] if len(matches) == 1 else select_behavior_callback(router, behavior, offered)
         callback_event = event
     inputs = [(row["type"], row["name"]) for row in callback_parameter_metadata(callback_event)]
     bound_reads = {}
@@ -389,8 +401,12 @@ def verify_sync_binding(raw, nested, producer, atom, *, state_contracts=(), expe
     call = calls[0]
     receiver = call.child_by_field_name("object")
     args = call.child_by_field_name("arguments")
+    selected = (expected_plan or {}).get("event", {})
+    actual_receiver = _text(raw, receiver) if receiver is not None else ""
+    source_success = (selected.get("provenance") == "host_source_ui_success"
+                      and actual_receiver == selected.get("event_owner", "") + "." + selected.get("event_field", ""))
     if (_name(call, raw) != "register" or receiver is None
-            or not _text(raw, receiver).startswith("net.fabricmc.fabric.api.")
+            or (not actual_receiver.startswith("net.fabricmc.fabric.api.") and not source_success)
             or args is None or len(args.named_children) != 1):
         raise ValueError("SOURCE_SYNC_REGISTRATION_INVALID")
     if expected_plan is not None and expected_plan.get("change_observation") is not None:

@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import json
 
-from .source_ui_actions import _source_ui_delegate_body, _source_ui_event_abi
+from .source_ui_actions import (
+    _source_ui_delegate_body, _source_ui_event_abi, source_ui_success_callback,
+)
 from .typed_action_contract import action_bindings
 
 SOURCE_UI_OWNER_MARKER = "// MMM:SOURCE_UI_ACTIONS_OWNER"
@@ -40,6 +42,25 @@ def _event_declaration(abi):
 '''
 
 
+def _success_declaration(abi):
+    after = source_ui_success_callback(abi)
+    listener = after["event_interface"].rsplit(".", 1)[-1]
+    parameters = ", ".join(
+        typ + " " + name for typ, name in zip(abi["parameters"], abi["parameter_names"], strict=True))
+    arguments = ", ".join(abi["parameter_names"])
+    return f'''    @FunctionalInterface
+    public interface {listener} {{
+        void afterAction({parameters});
+    }}
+
+    public static final net.fabricmc.fabric.api.event.Event<{listener}> {after["event_field"]} =
+            net.fabricmc.fabric.api.event.EventFactory.createArrayBacked(
+                    {listener}.class, listeners -> ({arguments}) -> {{
+                        for (var listener : listeners) listener.afterAction({arguments});
+                    }});
+'''
+
+
 def _input_value(row):
     boxed = {"boolean": "Boolean", "int": "Integer", "long": "Long",
              "double": "Double", "string": "String"}[row["type"]]
@@ -48,8 +69,12 @@ def _input_value(row):
 
 def _invocation_case(action, abi):
     arguments = ", ".join(["source", *(_input_value(row) for row in action["inputs"])])
-    return f'''            case {json.dumps(action["id"])}:
-                return {abi["event_field"]}.invoker().onAction({arguments});'''
+    after = source_ui_success_callback(abi)
+    return f'''            case {json.dumps(action["id"])}: {{
+                int result = {abi["event_field"]}.invoker().onAction({arguments});
+                if (result > 0) {after["event_field"]}.invoker().afterAction({arguments});
+                return result;
+            }}'''
 
 
 def render_source_ui_action_files(plan, *, package, minecraft_version) -> dict[str, str]:
@@ -61,6 +86,7 @@ def render_source_ui_action_files(plan, *, package, minecraft_version) -> dict[s
     for action in actions:
         abi = _source_ui_event_abi(action["id"], action["inputs"], package)
         declarations.append(_event_declaration(abi))
+        declarations.append(_success_declaration(abi))
         invocations.append(_invocation_case(action, abi))
     source = f'''package {package};
 
