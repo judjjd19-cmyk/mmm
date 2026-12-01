@@ -19,23 +19,28 @@ _TYPES = {"boolean", "byte", "short", "int", "long", "float", "double",
 def plan_ui_runtime_provider(atom, work, delivery, candidates, *, symbols, target_path,
                              owner, state_contracts):
     from .construction_file_api_evidence import FileAPIEvidence
-    from .source_sync_change import select_change_event
+    from .source_ui_delivery_java import ui_provider_abi
     from .source_sync_callback import sync_callback_name
     if delivery["common_recipients"] or delivery["record_ref"] != work["record_ref"]:
         raise ValueError("SOURCE_UI_RUNTIME_PROVIDER_OWNER_DRIFT")
     api = FileAPIEvidence(symbols, target_path=target_path, owner=owner)
-    event, callback, adapter = select_change_event({"scope": "player"}, candidates, api)
-    if callback.get("parameters") != [_PLAYER]:
+    # The real consumer is the generated network Function<ServerPlayer,Map>,
+    # not a second Fabric tick listener. Its parameter is fixed by the same
+    # renderer that calls provider.apply(player).
+    if not api._accessible(_PLAYER):
         raise ValueError("SOURCE_UI_RUNTIME_PLAYER_ABI_REQUIRED")
+    network_owner = owner.rsplit(".", 1)[0] + ".AuthoredNetworkSync"
+    event = ui_provider_abi(delivery, network_owner=network_owner)
+    callback = event
     dynamic = [name for name, field in delivery["fields"].items() if field.get("runtime_provider")]
     if not dynamic or not set(dynamic) <= set(work["state_names"]):
         raise ValueError("SOURCE_UI_RUNTIME_FIELD_COVERAGE_DRIFT")
     return {"atom": atom, "event": event, "callback_event": callback,
-            "change_observation": None, "observation_adapter": adapter,
+            "change_observation": None, "observation_adapter": None,
             "method": sync_callback_name(atom), "work": {**work, "state_names": dynamic},
             "state_reads": [], "bound_state_reads": {}, "unbound_state_names": dynamic,
             "ui_runtime_provider": True, "ui_delivery": delivery,
-            "network_owner": owner.rsplit(".", 1)[0] + ".AuthoredNetworkSync"}
+            "network_owner": network_owner}
 
 
 def _prove_receiver(plan, producer, name, params, symbols):
@@ -137,8 +142,10 @@ def materialize_ui_runtime_provider(router, plan, *, symbols, source_records=(),
 
 
 def provider_registration(owner, plan):
-    return (plan["network_owner"] + ".registerUiProvider_" +
-            plan["ui_delivery"]["route_id"][:24] + "(" + owner + "::" + plan["method"] + ");")
+    from .source_ui_delivery_java import ui_provider_abi
+    abi = ui_provider_abi(plan["ui_delivery"], network_owner=plan["network_owner"])
+    return (abi["event_owner"] + "." + abi["event_field"]
+            + "(" + owner + "::" + plan["method"] + ");")
 
 
 def provider_body(plan):

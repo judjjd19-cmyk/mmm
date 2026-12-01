@@ -10,6 +10,16 @@ def _scope_fields(fields):
             if value["scope"] not in {"server", "global", "system"}}
 
 
+def ui_provider_abi(route, *, network_owner):
+    method = "registerUiProvider_" + route["route_id"][:24]
+    return {"event_id": network_owner + "#" + method,
+            "event_owner": network_owner, "event_field": method,
+            "event_interface": "java.util.function.Function",
+            "method": "apply", "parameters": ["net.minecraft.server.level.ServerPlayer"],
+            "return_type": "java.util.Map<String,Object>",
+            "type_parameters": [], "throws": [], "provenance": "host_ui_snapshot_provider"}
+
+
 def render_ui_delivery_members(routes):
     if not routes:
         return {"server_members": "", "client_members": "", "join": "", "tick": "",
@@ -33,7 +43,7 @@ def render_ui_delivery_members(routes):
                 '        context.put("team", team.getName());'])
         dynamic = [name for name, field in fields.items() if field.get("runtime_provider")]
         if dynamic:
-            method = "registerUiProvider_" + route["route_id"][:24]
+            method = ui_provider_abi(route, network_owner="AuthoredNetworkSync")["event_field"]
             variable = "uiProvider_" + route["route_id"][:24]
             providers.append(f"""    private static java.util.function.Function<ServerPlayer, Map<String,Object>> {variable};
     public static synchronized void {method}(java.util.function.Function<ServerPlayer, Map<String,Object>> provider) {{

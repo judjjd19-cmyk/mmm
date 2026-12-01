@@ -189,7 +189,9 @@ def change_registration(owner, plan):
     event = plan["event"]
     change = plan["change_observation"]
     member = plan.get("observation_read") or plan["bound_state_reads"][change["state_name"]]
-    if member["java_type"] not in {
+    value_type = member["java_type"].split("<", 1)[0]
+    collection = value_type in {"java.util.List", "java.util.Map", "List", "Map"}
+    if not collection and member["java_type"] not in {
             "boolean", "byte", "short", "int", "long", "float", "double", "char",
             "java.lang.String", "String", "java.lang.Boolean", "java.lang.Byte",
             "java.lang.Short", "java.lang.Integer", "java.lang.Long", "java.lang.Float",
@@ -202,6 +204,10 @@ def change_registration(owner, plan):
             + event_arg + "." + adapter["collection"] + ") { " if adapter else "")
     field = observer_field(plan)["name"]
     expr = member["expression"]
+    if collection:
+        # Snapshot nested JSON-safe typed state by value; retaining a mutable
+        # collection reference can miss in-place changes between ticks.
+        expr = "new com.google.gson.Gson().toJsonTree(" + expr + ")"
     # All readers and callback arguments come from the same actual owner.
     guards = " ".join(member.get("guard", ()))
     team_scoped = change["scope"] in {"team", "custom_team"}

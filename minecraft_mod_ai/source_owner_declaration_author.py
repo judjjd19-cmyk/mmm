@@ -338,7 +338,8 @@ def _typed_aux_transport(kind, schema, catalogue, inventory):
         props["type_parameters"] = {"const": ""}
         props["throws"] = ({"type": "array", "maxItems": 8,
                             "items": {"type": "string", "enum": exception_ids}}
-                           if exception_ids else {"const": []})
+                           if exception_ids else {"type": "array", "maxItems": 0,
+                                                  "items": {"type": "string"}})
     def render(choice):
         name = "void" if choice["value"] == "void" else catalogue[choice["value"]]
         container = choice["container"]
@@ -386,8 +387,13 @@ def source_atoms_needing_authoring(atoms, base, dependency_graph):
     storage = {method["host_storage_write"]["atomic_ref"]: method["host_storage_write"]
                for method in base.get("methods", ()) if method.get("host_storage_write")}
     result = []
+    compiled_providers = {method["host_source_sync_callback"]["atom"]["atomic_ref"]
+                          for method in base.get("methods", ())
+                          if (method.get("host_source_sync_callback") or {}).get("ui_runtime_provider")}
     for atom in atoms:
         ref = atom["atomic_ref"]
+        if ref in compiled_providers:
+            continue  # Host compiles registration AND provider body.
         output = storage.get(ref)
         if output is not None:
             if not any(output.get(key) for key in ("mixed_writes", "registered_writes")):
@@ -420,7 +426,12 @@ def author_source_owner_declarations(router, unit, base, *, authored_atoms,
         # class member catalogue. The real index remains authoritative below.
         item = {"atom": atom, "target_api": checked["target_api"],
                 "typed_input_producers": checked["typed_input_producers"],
-                "class_members": [{"verified_class": row.get("verified_class")}
+                "class_members": [{"verified_class": row.get("verified_class"),
+                                   "declaration": row.get("declaration", {}),
+                                   "members": [{key: member[key] for key in (
+                                       "return_type", "generic_return_type", "parameters",
+                                       "generic_parameters", "throws") if key in member}
+                                               for member in row.get("members", ())]}
                                   for row in checked["class_members"]],
                 "required_source_inputs": list((source_inputs or {}).get(atom["atomic_ref"], ()))}
         output = storage.get(atom["atomic_ref"])
@@ -489,6 +500,9 @@ def author_source_owner_declarations(router, unit, base, *, authored_atoms,
     })
     actual_types = sorted(inventory.source_types | inventory.local_types)
     catalogue = _aux_type_catalogue(inventory, work, base)
+    for item in work:
+        item["class_members"] = [{"verified_class": row["verified_class"]}
+                                 for row in item["class_members"]]
     task["available_project_types"] = actual_types
     task["type_choices"] = catalogue
     prompt[-1] = {"role": "user", "content": json.dumps(task, ensure_ascii=False, default=str)}
@@ -548,7 +562,7 @@ def author_source_owner_declarations(router, unit, base, *, authored_atoms,
         return raw, merge_source_owner_auxiliaries(unit, base, extra)
 
     try:
-        return _transaction(router, prompt, data_name + "_typed_member_layout_owner_v2", schema, validate, infer)
+        return _transaction(router, prompt, data_name + "_typed_member_layout_owner_v3", schema, validate, infer)
     except Exception as exc:
         from .llama_finish_reason_contract import CONTEXT_PRESSURE, completion_boundary_error
         boundary = completion_boundary_error(exc)

@@ -129,7 +129,12 @@ def plan_sync_callback(router, atom, candidates, *, state_contracts=(), symbols=
             # without duplicating deliveries. Preserve that distinct duty.
             raise SourceDependencyFailure("SOURCE_SYNC_TEAM_CHANGE_RECIPIENT_ABI_REQUIRED",
                                           atomic_ref=atom["atomic_ref"])
-        event, callback_event, adapter = select_change_event(change, offered, api)
+        observation = change
+        if (change["scope"] in {"server", "global", "system"}
+                and set(owners.values()) & {"player", "world", "dimension", "team", "custom_team"}
+                and set(record["recipients"]) <= {"player", "owner"}):
+            observation = {**change, "scope": "player"}
+        event, callback_event, adapter = select_change_event(observation, offered, api)
         if callback_state_owner_conflicts(callback_event, behavior, owners, api):
             raise SourceDependencyFailure("SOURCE_SYNC_CALLBACK_STATE_OWNER_UNREACHABLE",
                                           atomic_ref=atom["atomic_ref"])
