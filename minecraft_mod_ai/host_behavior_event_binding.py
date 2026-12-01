@@ -6,7 +6,6 @@ retains the original trigger and never substitutes an arbitrary fallback event.
 """
 from __future__ import annotations
 
-from collections import defaultdict
 import json
 
 
@@ -62,17 +61,17 @@ def select_behavior_callback(router, behavior, candidates):
             raise HostEventBindingError(behavior, decision)
         return by_event[only]
 
-    # Choose from a compact, *global* index before grouping. The group-first
-    # search loses the correct event when an earlier owner is misclassified.
-    # Supplying just verified IDs and callback input types is much smaller than
-    # repeating the full 26.2 functional-interface catalogue (>55 KB).
-    compact = [
-        {"event_id": row["event_id"], "inputs": row.get("parameters", ())}
-        for row in sorted(candidates, key=lambda item: item["event_id"])
+    # Select over the complete callable ABI, not an arbitrary holder group.
+    ordered = sorted(by_event.values(), key=lambda row: row["event_id"])
+    catalogue = [
+        {"event_id": row["event_id"], "callback": row.get("method"),
+         "inputs": row.get("parameters", ()), "result": row.get("return_type"),
+         "listener": str(row.get("event_interface", "")).rsplit(".", 1)[-1]}
+        for row in ordered
     ]
     direct = _select(
-        router, {**context, "verified_hook_index": compact},
-        "event_binding", [row["event_id"] for row in compact],
+        router, {**context, "verified_hook_index": catalogue},
+        "event_binding", [row["event_id"] for row in ordered],
         "select_verified_fabric_event_index",
     )
     selected = direct.get("event_binding")
@@ -80,79 +79,29 @@ def select_behavior_callback(router, behavior, candidates):
         return by_event[selected]
     if selected != "UNBOUND":
         raise HostEventBindingError(behavior, direct)
-    # A model's UNBOUND assessment is not proof that the global index contains
-    # no usable hook. Re-examine bounded event-owner groups with independent
-    # names and preserve all rejection evidence rather than inventing an event.
-    groups = defaultdict(list)
-    for row in candidates:
-        groups[row["event_owner"]].append(row)
-    # A hierarchy of event owners is a search index, not proof that the first
-    # owner contains an adequate hook. Earlier behavior stopped after choosing
-    # ServerLifecycleEvents and then UNBOUND, although ServerTickEvents was in
-    # the original inspected catalogue. Keep the complete candidate index and
-    # search *other* owners when the inspected owner cannot observe the trigger.
-    # Every selected hook must still come from the verified original inventory.
-    rejected = []
-    checked = set()
-    attempts = min(5, len(groups))
-    for attempt in range(attempts):
-        remaining = {owner: rows for owner, rows in groups.items()
-                     if owner not in checked}
-        if not remaining:
-            break
-        if len(remaining) == 1:
-            owner = next(iter(remaining))
-        else:
-            payload = {**context, "verified_event_groups": [
-                {"event_owner": owner, "fields": [row["event_field"] for row in rows]}
-                for owner, rows in sorted(remaining.items())],
-                "rejected_event_owners": rejected}
-            selection = _select(
-                router, payload, "event_owner", sorted(remaining),
-                "select_verified_fabric_event_owner" if attempt == 0
-                else f"select_verified_fabric_event_owner_alternative_{attempt}")
-            owner = selection.get("event_owner")
-            if owner == "UNBOUND":
-                # Declining a *search group* cannot prove there is no valid
-                # callback inside the indexed signatures. Inspect a bounded
-                # real owner deterministically; accept only a subsequently
-                # selected exact event_id. This avoids falsely treating a
-                # planner's first UNBOUND owner choice as a platform absence.
-                def owner_rank(name):
-                    rows = remaining[name]
-                    general_context = (
-                        "MinecraftServer", "ServerLevel", "ServerWorld",
-                        "ServerPlayer", "PlayerEntity", "ServerPlayerEntity",
-                    )
-                    return (-sum(
-                        any(str(kind).endswith(tag) for tag in general_context)
-                        for row in rows for kind in row.get("parameters", ())
-                    ), name)
-                owner = min(remaining, key=owner_rank)
-            elif owner not in remaining:
-                raise HostEventBindingError(behavior, {
-                    "owner_selection": selection, "rejected": rejected,
-                })
-        available = remaining[owner]
-        checked.add(owner)
-        selection = _select(
-            router, {**context, "verified_listeners": available,
-                     "rejected_event_owners": rejected},
-            "event_binding", [row["event_id"] for row in available],
-            "select_verified_fabric_event" if attempt == 0
-            else f"select_verified_fabric_event_alternative_{attempt}")
-        selected = selection.get("event_binding")
-        if selected in {row["event_id"] for row in available}:
-            return by_event[selected]
-        if selected != "UNBOUND":
-            raise HostEventBindingError(behavior, {
-                "event_selection": selection, "rejected": rejected,
-            })
-        rejected.append({"event_owner": owner,
-                         "reason": "No event within the selected owner can observe this trigger."})
+
+    # Reuse the alternative generation opportunity with the whole catalogue.
+    # Do not narrow to unrelated lifecycle groups after an initial refusal.
+    decision = _select(
+        router, {**context, "verified_hook_index": catalogue,
+                 "selection_task": (
+                     "Identify the actual callable arguments needed by the original "
+                     "occurrence and choose a callback that exposes them. A native "
+                     "callback can report an interaction with a result, even when "
+                     "its name differs from the domain action. If the action is "
+                     "emitted only by custom source and no native callback can "
+                     "observe it, return UNBOUND rather than a different occurrence."
+                 )},
+        "event_binding", [row["event_id"] for row in ordered],
+        "select_verified_fabric_event_by_signature",
+    )
+    selected = decision.get("event_binding")
+    if selected in by_event:
+        return by_event[selected]
     raise HostEventBindingError(behavior, {
-        "event_binding": "UNBOUND", "checked_event_owners": rejected,
-        "remaining_owner_count": len(groups) - len(checked),
+        "event_binding": selected,
+        "inspected_callback_count": len(ordered),
+        "source_occurrence_required": selected == "UNBOUND",
     })
 
 

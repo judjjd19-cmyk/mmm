@@ -1,6 +1,5 @@
 id: feature/authority_and_network/synchronization
-task: Resolve exactly one synchronization record for the supplied feature and acceptance
-  criterion.
+task: Resolve one additional state delivery obligation not already owned by the base game or an existing planned transport.
 input_fields:
 - requirement
 - criterion
@@ -30,3 +29,7 @@ rules:
 - Return not_applicable with a concrete reason only when this concern does not apply.
 - Return blocked with the missing information when it cannot be resolved.
 - Do not turn missing information into an inapplicability claim.
+- Count only state delivery that the feature actually needs between distinct authority or presentation owners.
+- Do not create a separate synchronization record merely because a server-side gameplay action changes native game state; preserve the original gameplay implementation and use its existing replication path when that is sufficient.
+- Do not treat a domain action, predicate, or temporary observation as an independent replicated state. State identifies the actual produced value and trigger identifies the actual producer or observable change.
+- When custom client presentation or a distinct authority genuinely needs new state delivery, preserve that obligation, its producer, and its recipients; do not mark it inapplicable simply because a native event name is absent.

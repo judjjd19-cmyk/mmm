@@ -685,8 +685,15 @@ def _generate_section_record_counts(
     # Source-neutral planning has only requirement/design records, not
     # externally verified platform symbols. Derive evidence-only concerns
     # from the canonical record catalog rather than a hard-coded mod feature.
-    from .task_template_catalog import evidence_bound_worksheet_concerns
+    from .task_template_catalog import evidence_bound_worksheet_concerns, load_record_template
     evidence_bound = evidence_bound_worksheet_concerns(section, concerns)
+    concern_contracts = {
+        name: {"fields": fields,
+               "task": template.get("task", ""),
+               "rules": template.get("rules", ())}
+        for name, fields in concerns.items()
+        for template in (load_record_template(f"feature/{section}/{name}"),)
+    }
     schema = {
         "type": "object",
         "properties": {name: {"type": "string", "enum": (
@@ -713,7 +720,7 @@ def _generate_section_record_counts(
             "Honor the schema's nonzero core fields."
         )},
         {"role": "user", "content": prompt + f"\n\nSection: {section}\nConcern fields:\n"
-         + json.dumps(concerns, ensure_ascii=False)
+         + json.dumps(concern_contracts, ensure_ascii=False)
          + "\nCanonical prerequisite design:\n"
          + json.dumps(prerequisites, ensure_ascii=False, separators=(",", ":"))},
     ), response_schema=schema, enable_tools=False,
@@ -2148,6 +2155,8 @@ def _batched_concern_additional_record_totals(
                 "fields": DETAIL_RECORDS[request.section][name].split(),
                 "task": load_record_template(
                     f"feature/{request.section}/{name}").get("task", ""),
+                "rules": load_record_template(
+                    f"feature/{request.section}/{name}").get("rules", ()),
                 "first_page_records": deepcopy(initial[name][0]),
             } for name in names],
         }
