@@ -376,6 +376,12 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                 source_platform_records=json.loads(
                     bindings.get("source_platform_records_json") or "[]"),
             )
+            if source_route is None and bindings.get("source_behavior_completion_exports_json"):
+                from .incremental_java_work_order import build_host_member_source_graph
+                source_route = build_host_member_source_graph(
+                    behavior_rows, prompt["runtime_state_bindings"],
+                    context.get("symbols") or {}, prompt["available_fabric_callbacks"],
+                    source_ui_events=planned_ui_events)
             timeout_recovery = context.get("artifact_timeout_recovery")
             if timeout_recovery is not None:
                 if (not isinstance(timeout_recovery, dict)

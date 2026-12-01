@@ -1331,6 +1331,24 @@ def compose_first_pass_java(
     # model-authored registration text. Its exact SAM exists before any body.
     sync_callbacks = {}
     behavior_completions = {}
+    completion_exports = set(json.loads(bindings.get("source_behavior_completion_exports_json") or "[]"))
+    from .source_behavior_completion import behavior_completion_callback
+    by_behavior = {str(row["behavior_id"]): row for row in behaviors}
+    handled = {unit.get("host_handler_behavior") for unit in units
+               if unit.get("host_condition_method") and unit.get("host_effect_method")}
+    local_completions = {}
+    for behavior_id, event in bound_events.items():
+        if behavior_id not in handled:
+            continue
+        if (behavior_id not in completion_exports and event.get("provenance") in
+                {"host_source_ui_action", "host_typed_ui_action"}):
+            continue
+        completed = behavior_completion_callback(
+            by_behavior[str(behavior_id)], event, owner=package_name + "." + class_name)
+        if completed is not None:
+            local_completions[behavior_id] = completed
+            if behavior_id in completion_exports:
+                behavior_completions[behavior_id] = completed
     if dependency_graph is not None:
         from .source_sync_callback import plan_sync_callback, sync_callback_parts
         from .host_fabric_callback_abi import callback_interfaces
@@ -1342,7 +1360,6 @@ def compose_first_pass_java(
             from .source_ui_callback_authoring import validated_source_ui_callbacks
             occurrence_rows = {row["event_id"]: {**row, "provenance": "host_source_ui_action"}
                                for row in validated_source_ui_callbacks(bindings, default_package=package_name)}
-            by_behavior = {str(row["behavior_id"]): row for row in behaviors}
             for callback in json.loads(bindings.get("source_linked_ui_occurrences_json") or "[]"):
                 occurrence_rows[callback["event_id"]] = {
                     **callback, "provenance": "host_source_ui_action",
@@ -1360,18 +1377,12 @@ def compose_first_pass_java(
             # A native/custom behavior already has a real predicate/effect handler.
             # Reuse its successful completion rather than selecting the same
             # abstract occurrence independently in a synchronization job.
-            from .source_behavior_completion import behavior_completion_callback
-            handled = {unit.get("host_handler_behavior") for unit in units
-                       if unit.get("host_condition_method") and unit.get("host_effect_method")}
-            for behavior_id, event in bound_events.items():
-                if behavior_id not in handled or event.get("provenance") in {
-                    "host_source_ui_action", "host_typed_ui_action"
-                }:
-                    continue
-                completed = behavior_completion_callback(
-                    by_behavior[str(behavior_id)], event, owner=package_name + "." + class_name)
-                if completed is not None:
-                    occurrence_rows[completed["event_id"]] = completed
+            for completed in local_completions.values():
+                occurrence_rows[completed["event_id"]] = completed
+            from .source_behavior_completion import read_completion_callback
+            for entry in json.loads(bindings.get("source_behavior_completion_imports_json") or "[]"):
+                completed = read_completion_callback(construction_context["project_root"], entry)
+                occurrence_rows[completed["event_id"]] = completed
             for support in source_support_units:
                 for atom in support["host_source_producer"]["atoms"]:
                     if atom not in sync_atoms:
@@ -1388,7 +1399,9 @@ def compose_first_pass_java(
                             bindings.get("source_sync_producer_links_json") or "{}").get(atom["record_ref"]))
                     sync_callbacks[atom["atomic_ref"]] = plan
                     selected = plan["event"]
-                    if selected.get("provenance") == "host_behavior_success":
+                    if (selected.get("provenance") == "host_behavior_success"
+                            and selected["event_id"] in {
+                                event["event_id"] for event in local_completions.values()}):
                         behavior_completions[selected["behavior_id"]] = selected
                     source_declarations[support["name"]]["methods"].append(sync_callback_parts(plan))
                     if plan.get("change_observation") is not None:
@@ -2288,7 +2301,8 @@ def compose_first_pass_java(
         finished.append(render_declaration(kind, member_name, parts, owner=class_name))
     if behavior_completions:
         from .source_behavior_completion import completion_declaration
-        finished.extend(completion_declaration(event) for event in behavior_completions.values())
+        finished.extend(completion_declaration(event, exported=identity in completion_exports)
+                        for identity, event in behavior_completions.items())
     if source_data_receipts:
         finished.extend(source_data_support_members())
         if construction_context is not None:

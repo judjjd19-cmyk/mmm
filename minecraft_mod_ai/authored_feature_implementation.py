@@ -233,6 +233,12 @@ def compile_request_feature_jobs(
     from .host_rule_provenance import _canonical_words
     deferred_actions = {rid: _source_ui_records(plan, rid) for rid in by_requirement}
     sync_producer_links = {}
+    completion_exports = defaultdict(dict)
+    completion_imports = {}
+    native_behaviors = defaultdict(list)
+    for row in admitted_behaviors.values():
+        if row.get("requirement_id") in by_requirement and row.get("trigger"):
+            native_behaviors[row["requirement_id"]].append(row)
     for rid in by_requirement:
         for row in platform_by_owner[rid, "COMMON"]:
             if row.concern_ref != "authority_and_network.synchronization":
@@ -242,15 +248,32 @@ def compile_request_feature_jobs(
             candidates = {producer for producer, records in deferred_actions.items()
                           if trigger and any(_canonical_words(action.get("trigger") or "") == trigger
                                              for action in records)}
+            native_matches = [(producer, behavior)
+                              for producer, records in native_behaviors.items()
+                              for behavior in records
+                              if trigger and _canonical_words(behavior["trigger"]) == trigger]
+            native_owners = {producer for producer, _ in native_matches}
             if explicit in by_requirement:
                 producer = explicit
-            elif rid not in candidates and len(candidates) == 1:
-                producer, = candidates
+            elif rid not in candidates | native_owners and len(candidates | native_owners) == 1:
+                producer, = candidates | native_owners
             else:
                 continue
-            if producer != rid:
-                sync_producer_links[row.record_ref] = producer
-                bindings_by_owner[rid] = tuple(dict.fromkeys((*bindings_by_owner[rid], producer)))
+            if producer == rid:
+                continue
+            # A deferred UI action already has a public success ABI. For a
+            # normal behavior, the producer must export the actual handler's
+            # completion, not let the consumer bind a second world event.
+            if producer not in candidates:
+                matches = [behavior for owner, behavior in native_matches if owner == producer]
+                if len(matches) == 1:
+                    behavior = matches[0]
+                    completion_exports[producer][behavior["behavior_id"]] = behavior
+                    completion_imports[row.record_ref] = behavior
+                elif explicit not in by_requirement:
+                    continue
+            sync_producer_links[row.record_ref] = producer
+            bindings_by_owner[rid] = tuple(dict.fromkeys((*bindings_by_owner[rid], producer)))
     linked_producers = {target for owners in bindings_by_owner.values() for target in owners}
     common_job_by_requirement = {}
     for rid in TopologicalSorter(bindings_by_owner).static_order():
@@ -414,6 +437,21 @@ def compile_request_feature_jobs(
         if selected_links:
             bindings["source_sync_producer_links_json"] = json.dumps(
                 selected_links, ensure_ascii=False, separators=(",", ":"))
+        if completion_exports.get(rid):
+            bindings["source_behavior_completion_exports_json"] = json.dumps(
+                sorted(completion_exports[rid]), separators=(",", ":"))
+        imported_completions = []
+        for record in common_records:
+            behavior = completion_imports.get(record.record_ref)
+            if behavior is None:
+                continue
+            producer = sync_producer_links[record.record_ref]
+            paths = _materialized_producer_paths((common_job_by_requirement[producer],))
+            for path in paths:
+                imported_completions.append({"path": path, "behavior": behavior})
+        if imported_completions:
+            bindings["source_behavior_completion_imports_json"] = json.dumps(
+                imported_completions, ensure_ascii=False, separators=(",", ":"))
         if external_occurrences:
             bindings["source_linked_ui_occurrences_json"] = json.dumps(
                 external_occurrences, ensure_ascii=False, separators=(",", ":"))
