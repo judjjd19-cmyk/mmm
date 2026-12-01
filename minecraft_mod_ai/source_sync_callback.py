@@ -154,6 +154,11 @@ def plan_sync_callback(router, atom, candidates, *, state_contracts=(), symbols=
         # A known completion is the original producer, not a competing
         # native observation point. If multiple actual completions match,
         # select between those actual producers using their full effect ABI.
+        bridges = [row for row in matches if row.get("completion_bridge")]
+        if bridges:
+            # The selected cyclic route has a stable shared ABI. A local or
+            # private completion cannot substitute for this actual producer.
+            matches = bridges
         event = (matches[0] if len(matches) == 1 else
                  select_behavior_callback(router, behavior, matches or offered))
         callback_event = event

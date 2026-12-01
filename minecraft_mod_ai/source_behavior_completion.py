@@ -85,3 +85,136 @@ def completion_declaration(event, *, exported=False):
 def completion_statement(event, arguments):
     nested = event["event_owner"].rsplit(".", 1)[-1]
     return nested + ".EVENT.invoker().afterEffect(" + arguments + ");"
+
+
+def cyclic_completion_edges(graph):
+    """Find directed edges inside a strongly connected component."""
+    def reaches(start, goal):
+        pending, seen = [start], set()
+        while pending:
+            node = pending.pop()
+            if node == goal:
+                return True
+            if node not in seen:
+                seen.add(node)
+                pending.extend(graph.get(node, ()))
+        return False
+    return {(owner, producer) for owner, dependencies in graph.items()
+            for producer in dependencies if reaches(producer, owner)}
+
+
+_BRIDGE_TYPES = {
+    "player": "net.minecraft.server.level.ServerPlayer",
+    "world": "net.minecraft.server.level.ServerLevel",
+    "server": "net.minecraft.server.MinecraftServer",
+}
+
+
+def completion_bridge_scope(work, state_section):
+    """Choose a stable execution context from actual state ownership."""
+    owners = {row["name"]: row["owner"] for row in
+              state_section.get("specification", {}).get("variables", ())}
+    scopes = {owners.get(name) for name in work["state_names"]}
+    if scopes & {"player", "team", "custom_team"} or "player" in work["recipients"]:
+        return "player"
+    if scopes & {"world", "dimension"}:
+        return "world"
+    return "server"
+
+
+def bridge_callback(bridge, package):
+    """Independent typed event declaration, shared by both runtime owners."""
+    behavior, scope = bridge["behavior"], bridge["scope"]
+    name = completion_class_name(behavior["behavior_id"]) + scope.title() + "Bridge"
+    owner = package + "." + name
+    return {"event_id": owner + "#EVENT", "event_owner": owner, "event_field": "EVENT",
+            "event_interface": owner + ".Listener", "method": "afterEffect",
+            "parameters": [_BRIDGE_TYPES[scope]], "return_type": "void",
+            "throws": [], "type_parameters": [], "provenance": "host_behavior_success",
+            "behavior_id": str(behavior["behavior_id"]),
+            "source_requirement_id": behavior.get("source_requirement_id") or behavior["requirement_id"],
+            "trigger": behavior["trigger"], "completed_effects": behavior.get("effects") or behavior.get("intent"),
+            "completion_bridge": True}
+
+
+def bridge_source(bridge, package):
+    event = bridge_callback(bridge, package)
+    name = event["event_owner"].rsplit(".", 1)[-1]
+    kind = event["parameters"][0]
+    relative = "src/main/java/" + event["event_owner"].replace(".", "/") + ".java"
+    source = f"""package {package};
+
+// MMM:SOURCE_COMPLETION_BRIDGE
+public final class {name} {{
+    private {name}() {{}}
+    @FunctionalInterface
+    public interface Listener {{ void afterEffect({kind} context); }}
+    public static final net.fabricmc.fabric.api.event.Event<Listener> EVENT =
+        net.fabricmc.fabric.api.event.EventFactory.createArrayBacked(
+            Listener.class, listeners -> context -> {{
+                for (Listener listener : listeners) listener.afterEffect(context);
+            }});
+}}
+"""
+    return relative, source
+
+
+def materialize_completion_bridges(bridges, *, project_root, package):
+    """Publish the independent declaration, not a placeholder feature class."""
+    from pathlib import Path
+    from .project_write_lock import project_write_lock
+    from .source_owned_custom_event import _atomic_write
+    root = Path(project_root).resolve()
+    paths = []
+    with project_write_lock(root):
+        for bridge in bridges:
+            relative, source = bridge_source(bridge, package)
+            path = root / relative
+            if not path.exists():
+                _atomic_write(path, source)
+            elif path.read_text(encoding="utf-8") != source:
+                raise ValueError("SOURCE_COMPLETION_BRIDGE_OWNER_CONFLICT: " + relative)
+            paths.append(relative)
+    return list(dict.fromkeys(paths))
+
+
+def bridge_argument(bridge, callback, api):
+    """Project the actual callback receiver, never manufacture a player or world."""
+    from .first_pass_java_declarations import callback_parameter_metadata
+    from .host_callback_state_context import _identity, _getter, _receivers, _PLAYERS, _LEVELS, _SOURCES
+    inputs = [(row["type"], row["name"]) for row in callback_parameter_metadata(callback)]
+    scope = bridge["scope"]
+    if scope in {"player", "world"}:
+        resolved = _identity(api, inputs, scope)
+        return resolved[0] if resolved else None
+    server = _BRIDGE_TYPES["server"]
+    direct = [name for kind, name in inputs if kind == server]
+    if len(direct) == 1:
+        return direct[0]
+    if direct:
+        return None
+    candidates = []
+    for kind, name in inputs:
+        if kind in (*_PLAYERS, *_LEVELS, *_SOURCES):
+            getter = _getter(api, kind, ("getServer", "server"), (server,))
+            if getter:
+                candidates.append(f"({name} == null ? null : {name}.{getter[0]}())")
+    if len(candidates) == 1:
+        return candidates[0]
+    if not candidates:
+        level = _identity(api, inputs, "world")
+        getter = _getter(api, _BRIDGE_TYPES["world"], ("getServer", "server"), (server,))
+        if level and getter:
+            receiver = level[0]
+            return f"({receiver} == null ? null : {receiver}.{getter[0]}())"
+    return None
+
+
+def bridge_completion_statement(bridge, callback, *, api, package):
+    expression = bridge_argument(bridge, callback, api)
+    if expression is None:
+        raise ValueError("SOURCE_COMPLETION_CONTEXT_UNAVAILABLE: " + bridge["behavior"]["behavior_id"])
+    event = bridge_callback(bridge, package)
+    return ("{ final var mmmCompletionContext = " + expression + "; "
+            "if (mmmCompletionContext != null) " + event["event_owner"]
+            + ".EVENT.invoker().afterEffect(mmmCompletionContext); }")

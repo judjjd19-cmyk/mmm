@@ -525,6 +525,9 @@ def compose_first_pass_java(
     pending_ui_source_plans = []
     runtime_source_planner = None
     runtime_bindings = json.loads(bindings.get("runtime_state_bindings_json") or "{}")
+    bridge_exports = {}
+    for bridge in json.loads(bindings.get("source_completion_bridge_exports_json") or "[]"):
+        bridge_exports.setdefault(str(bridge["behavior"]["behavior_id"]), []).append(bridge)
     # State identity is part of the selected callback ABI, not a late
     # "writeState" repair. One contract is consumed by hook selection and by
     # the final effect compiler. Global state needs no callback identity.
@@ -550,6 +553,15 @@ def compose_first_pass_java(
         )
 
     def callback_contract_check(event, behavior):
+        bridges = bridge_exports.get(str(behavior["behavior_id"]), ())
+        if bridges:
+            from .source_behavior_completion import bridge_argument
+            from .construction_file_api_evidence import FileAPIEvidence
+            bridge_api = state_identity_api or FileAPIEvidence(
+                (construction_context or {}).get("symbols") or {},
+                target_path=str(spec["target_path"]), owner=package_name + "." + class_name)
+            if any(bridge_argument(bridge, event, bridge_api) is None for bridge in bridges):
+                return False
         # A checked owner identity and a checked changing-value producer are
         # independent obligations, and both must hold on ONE callback.
         if (state_identity_api is not None and callback_state_owner_conflicts(
@@ -1379,7 +1391,10 @@ def compose_first_pass_java(
             # abstract occurrence independently in a synchronization job.
             for completed in local_completions.values():
                 occurrence_rows[completed["event_id"]] = completed
-            from .source_behavior_completion import read_completion_callback
+            from .source_behavior_completion import read_completion_callback, bridge_callback
+            for bridge in json.loads(bindings.get("source_completion_bridge_imports_json") or "[]"):
+                completed = bridge_callback(bridge, package_name)
+                occurrence_rows[completed["event_id"]] = completed
             for entry in json.loads(bindings.get("source_behavior_completion_imports_json") or "[]"):
                 completed = read_completion_callback(construction_context["project_root"], entry)
                 occurrence_rows[completed["event_id"]] = completed
@@ -1984,6 +1999,15 @@ def compose_first_pass_java(
             if completed is not None:
                 from .source_behavior_completion import completion_statement
                 after_success = completion_statement(completed, callback_arguments)
+            if bridge_exports.get(host_unit["host_handler_behavior"]):
+                from .source_behavior_completion import bridge_completion_statement
+                from .construction_file_api_evidence import FileAPIEvidence
+                bridge_api = FileAPIEvidence(
+                    (construction_context or {}).get("symbols") or {},
+                    target_path=str(spec["target_path"]), owner=package_name + "." + class_name)
+                after_success += "\n" + "\n".join(bridge_completion_statement(
+                    bridge, unit_event, api=bridge_api, package=package_name)
+                    for bridge in bridge_exports[host_unit["host_handler_behavior"]])
             if transition is not None:
                 from .sampled_value_transition import render_value_dispatch
                 statement = render_value_dispatch(

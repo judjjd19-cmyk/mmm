@@ -163,6 +163,15 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
     runtime_value_behaviors = _runtime_value_verification_behaviors(
         spec, behaviors, package=package,
     )
+    bridge_bindings = spec.get("bindings", {})
+    bridges = [*json.loads(bridge_bindings.get("source_completion_bridge_exports_json") or "[]"),
+               *json.loads(bridge_bindings.get("source_completion_bridge_imports_json") or "[]")]
+    if bridges:
+        from .source_behavior_completion import materialize_completion_bridges
+        bridge_paths = materialize_completion_bridges(bridges, project_root=root, package=package)
+        known_paths = {row.get("path") for row in source_context}
+        source_context = [*source_context, *({"path": path} for path in bridge_paths
+                                             if path not in known_paths)]
 
     # A requested feature is new implementation work. Do not ask a capability
     # picker to prove that its state, event or original source method already
@@ -376,7 +385,8 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                 source_platform_records=json.loads(
                     bindings.get("source_platform_records_json") or "[]"),
             )
-            if source_route is None and bindings.get("source_behavior_completion_exports_json"):
+            if source_route is None and (bindings.get("source_behavior_completion_exports_json")
+                                         or bindings.get("source_completion_bridge_exports_json")):
                 from .incremental_java_work_order import build_host_member_source_graph
                 source_route = build_host_member_source_graph(
                     behavior_rows, prompt["runtime_state_bindings"],
@@ -475,7 +485,9 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                 # Those jobs require multi-member source construction and a
                 # separate exact-record receipt, even if a template compiles.
                 source = None
-                if not spec.get("bindings", {}).get("source_platform_records_json"):
+                if (not spec.get("bindings", {}).get("source_platform_records_json")
+                        and not bindings.get("source_behavior_completion_exports_json")
+                        and not bindings.get("source_completion_bridge_exports_json")):
                     source = verified_entity_type_source(
                         effective_spec, contract, prompt["inspected_target_api"],
                         package=package, name=name, behaviors=behavior_rows,

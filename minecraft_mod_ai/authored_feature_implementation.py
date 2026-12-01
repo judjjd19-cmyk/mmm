@@ -231,6 +231,7 @@ def compile_request_feature_jobs(
             and target != rid and target in by_requirement))
         for rid in by_requirement
     }
+    direct_dependencies = dict(bindings_by_owner)
     from .host_rule_provenance import _canonical_words
     deferred_actions = {rid: _source_ui_records(plan, rid) for rid in by_requirement}
     sync_producer_links = {}
@@ -290,6 +291,37 @@ def compile_request_feature_jobs(
             # A worksheet UI action's public event is already declared by the
             # shared runtime module; its subscriber and effect may initialize
             # in either order. Do not create an artificial job cycle.
+    # Completion subscriptions are runtime communication, not a reason for
+    # two Java generation jobs to wait on each other's completed sources.
+    # Lower cyclic completion edges through a separate host-owned event ABI.
+    from .source_behavior_completion import cyclic_completion_edges, completion_bridge_scope
+    bridge_imports = {}
+    bridge_exports = defaultdict(dict)
+    cyclic = cyclic_completion_edges(bindings_by_owner)
+    for rid in by_requirement:
+        for row in platform_by_owner[rid, "COMMON"]:
+            behavior = completion_imports.get(row.record_ref)
+            producer = sync_producer_links.get(row.record_ref)
+            if behavior is None or (rid, producer) not in cyclic:
+                continue
+            work, _ = bind_work(structured_source_sync(row.record, row.record_ref), state_section)
+            bridge = {"behavior": behavior, "scope": completion_bridge_scope(work, state_section)}
+            bridge_imports[row.record_ref] = bridge
+            key = (behavior["behavior_id"], bridge["scope"])
+            bridge_exports[producer][key] = bridge
+            del completion_imports[row.record_ref]
+    for rid, producer in cyclic:
+        if producer in direct_dependencies[rid]:
+            continue
+        # Keep other actual producer edges between the same owners.
+        if any(sync_producer_links.get(row.record_ref) == producer
+               and row.record_ref not in bridge_imports
+               for row in platform_by_owner[rid, "COMMON"]):
+            continue
+        bindings_by_owner[rid] = tuple(key for key in bindings_by_owner[rid] if key != producer)
+    remaining_exports = {behavior["behavior_id"] for behavior in completion_imports.values()}
+    for rid, exports in completion_exports.items():
+        completion_exports[rid] = {key: value for key, value in exports.items() if key in remaining_exports}
     linked_producers = {target for owners in bindings_by_owner.values() for target in owners}
     common_job_by_requirement = {}
     for rid in TopologicalSorter(bindings_by_owner).static_order():
@@ -456,6 +488,14 @@ def compile_request_feature_jobs(
         if completion_exports.get(rid):
             bindings["source_behavior_completion_exports_json"] = json.dumps(
                 sorted(completion_exports[rid]), separators=(",", ":"))
+        if bridge_exports.get(rid):
+            bindings["source_completion_bridge_exports_json"] = json.dumps(
+                list(bridge_exports[rid].values()), ensure_ascii=False, separators=(",", ":"))
+        imported_bridges = [bridge_imports[row.record_ref] for row in common_records
+                            if row.record_ref in bridge_imports]
+        if imported_bridges:
+            bindings["source_completion_bridge_imports_json"] = json.dumps(
+                imported_bridges, ensure_ascii=False, separators=(",", ":"))
         imported_completions = []
         for record in common_records:
             behavior = completion_imports.get(record.record_ref)
