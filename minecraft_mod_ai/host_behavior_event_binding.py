@@ -68,8 +68,9 @@ def select_behavior_callback(router, behavior, candidates):
          "inputs": row.get("parameters", ()), "result": row.get("return_type"),
          "listener": str(row.get("event_interface", "")).rsplit(".", 1)[-1],
          **({"completed_source_action": row.get("trigger"),
-             "source_requirement_id": row.get("source_requirement_id")}
-            if row.get("provenance") == "host_source_ui_success" else {})}
+             "source_requirement_id": row.get("source_requirement_id"),
+             "completed_effects": row.get("completed_effects")}
+            if row.get("provenance") in {"host_source_ui_success", "host_behavior_success"} else {})}
         for row in ordered
     ]
     direct = _select(

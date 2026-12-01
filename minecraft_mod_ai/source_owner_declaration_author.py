@@ -280,11 +280,11 @@ def _aux_type_catalogue(inventory, work, base):
                     ch in candidate for ch in ("(", ")", ";", "{", "}", "=", "\n", "\r")):
                 try:
                     inventory._type(candidate)
-                except ValueError:
-                    pass
-                else:
                     from .java_region_parser import _parse
                     _, tree = _parse("class MmmType { " + candidate + " value; }")
+                except ValueError:
+                    pass  # Not a standalone type; e.g. a complete member signature.
+                else:
                     if not tree.has_error:
                         found.add(candidate)
     visit(work)

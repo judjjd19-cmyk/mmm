@@ -82,6 +82,9 @@ def plan_sync_callback(router, atom, candidates, *, state_contracts=(), symbols=
                  or (row.get("provenance") == "host_typed_ui_action"
                      and row.get("post_success_event") is True))
              and requirement_id and row.get("source_requirement_id") == requirement_id]
+    owned.extend(row for row in source_occurrences
+                 if row.get("provenance") == "host_behavior_success"
+                 and requirement_id and row.get("source_requirement_id") == requirement_id)
     owned = list({row["event_id"]: row for row in owned}.values())
     offered = [row for row in [*candidates, *owned] if row.get("return_type") == "void"
                and not row.get("type_parameters")]
@@ -139,7 +142,7 @@ def plan_sync_callback(router, atom, candidates, *, state_contracts=(), symbols=
         from .host_rule_provenance import _canonical_words
         trigger = _canonical_words(record["trigger"])
         matches = [row for row in offered
-                   if row.get("provenance") == "host_source_ui_success"
+                   if row.get("provenance") in {"host_source_ui_success", "host_behavior_success"}
                    and (source_trigger_identity(row) == source_trigger_identity(atom["record"])
                         or (trigger and _canonical_words(row.get("trigger") or "") == trigger))]
         # Exact source identity wins over a second semantic event decision.
@@ -409,7 +412,7 @@ def verify_sync_binding(raw, nested, producer, atom, *, state_contracts=(), expe
     args = call.child_by_field_name("arguments")
     selected = (expected_plan or {}).get("event", {})
     actual_receiver = _text(raw, receiver) if receiver is not None else ""
-    source_success = (selected.get("provenance") == "host_source_ui_success"
+    source_success = (selected.get("provenance") in {"host_source_ui_success", "host_behavior_success"}
                       and actual_receiver == selected.get("event_owner", "") + "." + selected.get("event_field", ""))
     if (_name(call, raw) != "register" or receiver is None
             or (not actual_receiver.startswith("net.fabricmc.fabric.api.") and not source_success)

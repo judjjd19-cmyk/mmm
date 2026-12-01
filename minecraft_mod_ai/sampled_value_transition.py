@@ -122,7 +122,7 @@ def render_value_predicate(plan, *, field, owner):
     return "return " + _changed(field, owner, snapshot_expression(plan)) + ";"
 
 
-def render_value_dispatch(plan, *, field, owner, condition, effect, arguments):
+def render_value_dispatch(plan, *, field, owner, condition, effect, arguments, after_success=""):
     """Sample before effect. Commit history only after successful effects."""
     history = _history(field)
     owner, condition, effect = map(_identifier, (owner, condition, effect))
@@ -142,6 +142,7 @@ def render_value_dispatch(plan, *, field, owner, condition, effect, arguments):
     statements.extend([
         f"if (this.{effect}({arguments})) {{",
         f"    {history}.put({owner}, {_SNAPSHOT});",
+        *(["    " + after_success] if after_success else []),
         "}",
     ])
     return "\n".join(statements)

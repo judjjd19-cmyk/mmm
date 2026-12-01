@@ -107,7 +107,7 @@ def select_callback_results(router, event, symbols, *, target_path=None):
     return selected
 
 
-def render_callback_dispatch(condition, effect, arguments, results, *, observers=(), observer_arguments=None):
+def render_callback_dispatch(condition, effect, arguments, results, *, observers=(), observer_arguments=None, after_success=""):
     # Every missing world/UI source is now a concrete, separately compiled
     # predicate. No gameplay effect can run merely because the broad event
     # predicate matched; all required observers must also evaluate true.
@@ -125,6 +125,9 @@ def render_callback_dispatch(condition, effect, arguments, results, *, observers
     checks.extend(f"this.{name}({observer_args})" for name in observers)
     predicate = " && ".join(checks)
     if not results:
+        if after_success:
+            return (f"if ({predicate} && this.{effect}({arguments})) {{\n"
+                    f"    {after_success}\n}}")
         return (f"if ({predicate}) {{\n"
                 f"    this.{effect}({arguments});\n}}")
     negative = (f"!({predicate})" if observers
@@ -132,4 +135,6 @@ def render_callback_dispatch(condition, effect, arguments, results, *, observers
     return (f"if ({negative}) {{\n"
             f"    return {results['unhandled']};\n}}\n"
             f"if (!this.{effect}({arguments})) {{\n"
-            f"    return {results['unhandled']};\n}}\nreturn {results['handled']};")
+            f"    return {results['unhandled']};\n}}\n"
+            + (after_success + "\n" if after_success else "")
+            + f"return {results['handled']};")

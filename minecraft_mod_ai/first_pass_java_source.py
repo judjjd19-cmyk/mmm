@@ -1330,6 +1330,7 @@ def compose_first_pass_java(
     # Structured runtime synchronization is a real callback job, not
     # model-authored registration text. Its exact SAM exists before any body.
     sync_callbacks = {}
+    behavior_completions = {}
     if dependency_graph is not None:
         from .source_sync_callback import plan_sync_callback, sync_callback_parts
         from .host_fabric_callback_abi import callback_interfaces
@@ -1352,6 +1353,21 @@ def compose_first_pass_java(
                         or behavior.get("source_requirement_id") or behavior.get("requirement_id")),
                     "trigger": event.get("trigger") or behavior.get("trigger"),
                 }
+            # A native/custom behavior already has a real predicate/effect handler.
+            # Reuse its successful completion rather than selecting the same
+            # abstract occurrence independently in a synchronization job.
+            from .source_behavior_completion import behavior_completion_callback
+            handled = {unit.get("host_handler_behavior") for unit in units
+                       if unit.get("host_condition_method") and unit.get("host_effect_method")}
+            for behavior_id, event in bound_events.items():
+                if behavior_id not in handled or event.get("provenance") in {
+                    "host_source_ui_action", "host_typed_ui_action"
+                }:
+                    continue
+                completed = behavior_completion_callback(
+                    by_behavior[str(behavior_id)], event, owner=package_name + "." + class_name)
+                if completed is not None:
+                    occurrence_rows[completed["event_id"]] = completed
             for support in source_support_units:
                 for atom in support["host_source_producer"]["atoms"]:
                     if atom not in sync_atoms:
@@ -1365,6 +1381,9 @@ def compose_first_pass_java(
                         ui_delivery=json.loads(bindings.get("source_ui_delivery_routes_json") or "{}").get(atom["record_ref"]),
                         source_occurrences=tuple(occurrence_rows.values()))
                     sync_callbacks[atom["atomic_ref"]] = plan
+                    selected = plan["event"]
+                    if selected.get("provenance") == "host_behavior_success":
+                        behavior_completions[selected["behavior_id"]] = selected
                     source_declarations[support["name"]]["methods"].append(sync_callback_parts(plan))
                     if plan.get("change_observation") is not None:
                         from .source_sync_change import observer_field
@@ -1941,11 +1960,17 @@ def compose_first_pass_java(
             setup = setup + "\n".join(source_calls) + ("\n" if source_calls else "")
             transition = value_histories.get(host_unit["host_handler_behavior"])
             history = clock_histories.get(host_unit["host_handler_behavior"])
+            completed = behavior_completions.get(host_unit["host_handler_behavior"])
+            after_success = ""
+            if completed is not None:
+                from .source_behavior_completion import completion_statement
+                after_success = completion_statement(completed, callback_arguments)
             if transition is not None:
                 from .sampled_value_transition import render_value_dispatch
                 statement = render_value_dispatch(
                     transition, field=transition["field"], owner=inputs[0],
                     condition=condition, effect=effect, arguments=arguments,
+                    after_success=after_success,
                 )
             elif history:
                 field, _, sampling = history
@@ -1961,18 +1986,20 @@ def compose_first_pass_java(
                         f"if (this.{field}.containsKey({world}) "
                         f"&& this.{field}.get({world}).longValue() == {tick}) return;\n"
                         f"if (this.{effect}({arguments})) {{\n"
-                        f"    this.{field}.put({world}, java.lang.Long.valueOf({tick}));\n}}"
+                        f"    this.{field}.put({world}, java.lang.Long.valueOf({tick}));\n"
+                        + ("    " + after_success + "\n" if after_success else "") + "}"
                     )
                 else:
                     statement = (
                         f"if (!({active})) {{\n"
                         f"    this.{field}.remove({world});\n    return;\n}}\n"
                         f"if (!this.{field}.contains({world}) && this.{effect}({arguments})) {{\n"
-                        f"    this.{field}.add({world});\n}}"
+                        f"    this.{field}.add({world});\n"
+                        + ("    " + after_success + "\n" if after_success else "") + "}"
                     )
             else:
                 statement = render_callback_dispatch(
-                    condition, effect, arguments, results,
+                    condition, effect, arguments, results, after_success=after_success,
                 )
             parts["source"] = frame["prefix"] + setup + statement + frame["suffix"]
             return
@@ -2253,6 +2280,9 @@ def compose_first_pass_java(
         implement(kind, member_name, parts, owner=class_name,
                   action=f"submit_java_implementation_{index}", purpose=unit["purpose"])
         finished.append(render_declaration(kind, member_name, parts, owner=class_name))
+    if behavior_completions:
+        from .source_behavior_completion import completion_declaration
+        finished.extend(completion_declaration(event) for event in behavior_completions.values())
     if source_data_receipts:
         finished.extend(source_data_support_members())
         if construction_context is not None:
