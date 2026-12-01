@@ -1842,6 +1842,14 @@ def _consumes_source_output(raw, body, *, owner, plan, consumer_owner,
     return visit(body, {})[0]
 
 
+def storage_consumer_matches(output, consumer):
+    # Old receipts have only the requirement identity. New explicit
+    # cross-feature routes carry the original directed worksheet records.
+    if output.get("source_record") and consumer.get("source_record"):
+        return source_record_can_supply(output["source_record"], consumer["source_record"])
+    return consumer.get("requirement_id") == output.get("requirement_id")
+
+
 def verify_storage_access_graph(raw, root, storage_outputs, source_consumers):
     """Independently enforce single-writer storage and initialization ordering.
 
@@ -1909,7 +1917,7 @@ def verify_storage_access_graph(raw, root, storage_outputs, source_consumers):
                         raise ValueError("SOURCE_STORAGE_READ_BEFORE_PRODUCTION: " + name)
                     target = output.get("consumer_atomic_ref")
                     if target is not None and (consumer is None or consumer.get("atomic_ref") != target
-                            or consumer.get("requirement_id") != output.get("requirement_id")):
+                            or not storage_consumer_matches(output, consumer)):
                         raise ValueError("SOURCE_STORAGE_READER_CONSUMER_MISMATCH: " + name)
                 else:
                     raise ValueError("SOURCE_STORAGE_READ_BEFORE_PRODUCTION: " + name)
@@ -1940,7 +1948,7 @@ def verify_connected_storage_consumers(raw, root, storage_outputs, source_consum
         owner, plan, index = output["owner"], output["plan"], output["index"]
         if not any(
             consumer["index"] > index
-            and consumer.get("requirement_id") == output.get("requirement_id")
+            and storage_consumer_matches(output, consumer)
             and (not output.get("consumer_atomic_ref")
                  or consumer.get("atomic_ref") == output["consumer_atomic_ref"])
             and _consumes_source_output(

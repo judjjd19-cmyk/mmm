@@ -1739,8 +1739,16 @@ def compose_first_pass_java(
             record = support["host_source_producer"]["record"]
             reference = support["host_source_producer"]["record_ref"]
             from .source_platform_member_units import source_sync_read_contracts
+            scoped_names = list(dict.fromkeys(name
+                for atom in support["host_source_producer"]["atoms"]
+                for name in sync_callbacks.get(atom["atomic_ref"], {}).get("work", {}).get("state_names", ())))
+            if any(value.get("scope") == "custom_team"
+                   for atom in support["host_source_producer"]["atoms"]
+                   for value in sync_callbacks.get(atom["atomic_ref"], {}).get("bound_state_reads", {}).values()):
+                scoped_names.append("custom_team_id")
             scoped_reads = source_sync_read_contracts(
-                record, reference, frame.get("host_state_access") or ())
+                record, reference, frame.get("host_state_access") or (),
+                state_names=scoped_names or None)
             if scoped_reads is not None:
                 frame["host_state_access"] = scoped_reads
             frame["host_single_source_record"] = reference

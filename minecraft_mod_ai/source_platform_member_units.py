@@ -544,6 +544,7 @@ def verify_source_platform_source(source, spec, *, runtime_bindings=None, runtim
                 "index": invocation_order[name],
                 "atomic_ref": unit["source_platform_atomic"]["atomic_ref"],
                 "requirement_id": unit["source_platform_record"].get("source_requirement_id"),
+                "source_record": unit["source_platform_record"],
             })
             if storage is not None:
                 source_consumers[-1]["storage_plan"] = storage
@@ -562,6 +563,7 @@ def verify_source_platform_source(source, spec, *, runtime_bindings=None, runtim
                                             .get("consumer_atomic_ref")
                                             if storage_plans is not None else None),
                     "requirement_id": unit["source_platform_record"].get("source_requirement_id"),
+                    "source_record": unit["source_platform_record"],
                 })
         sync_proof = None
         if structured_source_sync(unit["source_platform_record"], unit["source_platform_record_ref"]) is not None:

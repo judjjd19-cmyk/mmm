@@ -247,6 +247,9 @@ def exact_sync_source_output(name, source_readers, source_atoms, *, consumer_ref
             continue
         record = by_ref.get(reader["atomic_ref"], {}).get("record", {})
         identifiers = [record.get("identifier"), record.get("name")]
+        declared = record.get("source_output")
+        if isinstance(declared, Mapping) and declared.get("kind") == "value_definition":
+            identifiers.append(declared.get("name"))
         if any(isinstance(value, str) and _canonical_words(value) == _canonical_words(name)
                for value in identifiers):
             matches.append(reader)
