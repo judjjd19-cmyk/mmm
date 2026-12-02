@@ -43,20 +43,17 @@ def fixture():
 class Router:
     def generate_structured_data(self, role, messages, *, data_name, parameters):
         payload = json.loads(messages[-1]["content"])
-        if data_name == "source_ui_atomic_dependency":
+        if data_name == "source_ui_clause_dependencies":
+            available = payload["existing_data"]
             assert all(row["name"] != "state_0123456789abcdef0123"
-                       for row in payload["existing_data"])
-            for key, row in payload["source_spans"].items():
-                if row["quote"] in {"delivery quota", "current position"}:
-                    return {"choice": key + ":read"}
-            return {"choice": "done"}
-        if data_name == "source_ui_atomic_binding":
-            if payload["atomic_source_quote"] == "delivery quota":
-                key = next(k for k, row in payload["existing_data"].items() if row["name"] == "quota")
-                return {"choice": key}
-            return {"choice": "no_match"}
-        if data_name == "source_ui_atomic_missing":
-            return {"choice": "new_data"}
+                       for row in available.values())
+            quota = next(k for k, row in available.items() if row["name"] == "quota")
+            spans = parameters["properties"]["dependencies"]["items"]["properties"]["source_quote"]["enum"]
+            return {"dependencies": [
+                {"source_quote": quote, "access": "read", "binding": binding}
+                for quote, binding in (("delivery quota", quota), ("current position", "new_data"))
+                if quote in spans
+            ]}
         raise AssertionError(data_name)
 
 
@@ -145,11 +142,37 @@ def test_missing_logical_state_cannot_invent_a_source_span():
     plan, _ = fixture()
     class Bad(Router):
         def generate_structured_data(self, role, messages, *, data_name, parameters):
-            if data_name == "source_ui_atomic_dependency":
-                return {"choice": "imaginary value:read"}
+            if data_name == "source_ui_clause_dependencies":
+                return {"dependencies": [
+                    {"source_quote": "imaginary value", "access": "read", "binding": "new_data"}
+                ]}
             return super().generate_structured_data(role, messages, data_name=data_name, parameters=parameters)
     with pytest.raises(StructuredOutputValidationError, match="imaginary value"):
         bind_source_ui_behavior_scope(Bad(), plan, package="demo")
+
+
+def test_action_result_is_not_an_external_dependency_for_exact_trigger_match():
+    plan, record = fixture()
+    record["server_action"]["intent"] = "Assemble the trip summary from the delivery quota"
+    base = plan.request_scope["behavior_requirements"][0]
+    base.update(trigger=record["trigger"], state_reads=["trip summary", "quota"])
+
+    class ActionRouter(Router):
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            answer = super().generate_structured_data(
+                role, messages, data_name=data_name, parameters=parameters)
+            if json.loads(messages[-1]["content"])["source_clause_index"] == 1:
+                answer["dependencies"].append({
+                    "source_quote": "trip summary", "access": "read", "binding": "action_local",
+                })
+            return answer
+
+    bound = bind_source_ui_behavior_scope(ActionRouter(), plan, package="demo")
+    key = action_record_identity(record)
+    receipt = bound.request_scope[PLAN_KEY][key]
+    assert receipt["behavior_id"] == base["behavior_id"]
+    assert bound.request_scope["behavior_requirements"][0]["state_reads"] == ["quota"]
+    assert receipt["baseline_behavior"] == base
 
 
 def test_saved_action_recovers_declared_trigger_read_without_model_call():
@@ -159,7 +182,7 @@ def test_saved_action_recovers_declared_trigger_read_without_model_call():
 
     class EmptyPlanner:
         def generate_structured_data(self, *args, **kwargs):
-            return {"choice": "done"}
+            return {"dependencies": []}
 
     planned = bind_source_ui_behavior_scope(EmptyPlanner(), plan, package="demo")
     key = action_record_identity(record)
@@ -199,13 +222,13 @@ def test_alias_access_merge_and_compound_plan_progress():
     class Multi(Router):
         def generate_structured_data(self, role, messages, *, data_name, parameters):
             payload = json.loads(messages[-1]["content"])
-            if data_name == "source_ui_atomic_dependency":
-                for key, span in payload["source_spans"].items():
-                    if span["quote"] in {"quota", "delivery quota", "current position"}:
-                        # Exact source occurrence, not a repeated free-form name.
-                        mode = "write" if span["start"] > 50 else "read"
-                        return {"choice": key + ":" + mode}
-                return {"choice": "done"}
+            if data_name == "source_ui_clause_dependencies" and payload["source_clause_index"] == 1:
+                quota = next(k for k, row in payload["existing_data"].items() if row["name"] == "quota")
+                return {"dependencies": [
+                    {"source_quote": "quota", "access": "read_write", "binding": quota},
+                    {"source_quote": "delivery quota", "access": "read", "binding": quota},
+                    {"source_quote": "current position", "access": "read", "binding": "new_data"},
+                ]}
             return super().generate_structured_data(role, messages, data_name=data_name, parameters=parameters)
     decisions = _plan_action(Multi(), plan, record, plan.request_scope["behavior_requirements"], row)
     assert row["state_reads"] == ["quota", "current position"]
@@ -235,7 +258,7 @@ def test_legacy_ui_receipt_rebuilds_only_stale_overlay():
     assert recovered.request_scope[PLAN_KEY] == {}
     assert recovered.request_scope["behavior_requirements"] == original.request_scope["behavior_requirements"]
     rebuilt = bind_source_ui_behavior_scope(Router(), recovered, package="demo", prepared=True)
-    assert rebuilt.request_scope[PLAN_KEY][key]["dependency_schema"] == "mmm/ui-state-atomic-v2"
+    assert rebuilt.request_scope[PLAN_KEY][key]["dependency_schema"] == "mmm/ui-state-atomic-v3"
     assert rebuilt.request_scope["behavior_requirements"] == bind_source_ui_behavior_scope(
         Router(), original, package="demo").request_scope["behavior_requirements"]
 

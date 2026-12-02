@@ -133,6 +133,40 @@ def test_runtime_scheduler_produces_live_registry_projection_and_replays():
             removed, behavior_id="feature-observer", source_name="available token list")
 
 
+def test_command_observer_reuses_policy_with_authoritative_level():
+    args = fixture()
+    router = Router()
+    level = "net.minecraft.server.level.ServerLevel"
+    actor = "net.minecraft.commands.CommandSourceStack"
+    args["symbols"].update({
+        level: {"kind": "CLASS", "superclass": "example.World"},
+        actor: {"kind": "CLASS"},
+        actor + "#getLevel": {"kind": "METHOD", "owner": actor, "name": "getLevel",
+                              "access": 1, "parameters": [], "return_type": level},
+        actor + "#getEntity": {"kind": "METHOD", "owner": actor, "name": "getEntity",
+                               "access": 1, "parameters": [], "return_type": "example.Entity"},
+        "example.Entity": {"kind": "CLASS"},
+        "example.Entity#getLevel": {"kind": "METHOD", "owner": "example.Entity", "name": "getLevel",
+                                     "access": 1, "parameters": [], "return_type": level},
+    })
+    original = plan_runtime_value(router, **args)
+    viewer = {**args["behavior"], "behavior_id": "viewer", "trigger": "Player opens the panel",
+              "source_quote": "Show the available tokens in the panel."}
+    shared = {**original, "policy_behavior": args["behavior"]}
+    consumer = {**args, "behavior": viewer, "callback_params": [{"name": "command", "type": actor}]}
+    rebound = plan_runtime_value(router, shared_plan=shared, **consumer)
+    assert len(router.calls) == 5
+    fact = rebound["clock_registry_projection"]
+    assert fact["masks"] == original["clock_registry_projection"]["masks"]
+    assert "command.getLevel().getGameTime()" in rebound["expression"]
+    assert "getEntity" not in rebound["expression"]
+    assert plan_runtime_value(router, prior_plan=rebound, **consumer) == rebound
+    entity_only = {key: value for key, value in args["symbols"].items()
+                   if key != actor + "#getLevel"}
+    with pytest.raises(RuntimeSourceWorkRequired, match="SHARED_REGISTRY_POLICY_CLOCK_UNAVAILABLE"):
+        plan_runtime_value(router, shared_plan=shared, **{**consumer, "symbols": entity_only})
+
+
 @pytest.mark.parametrize("masks", [[1, 1, 1], [7, 7, 7], [0, 0, 0]])
 def test_no_empty_phase_or_constant_list_is_admitted(masks):
     from minecraft_mod_ai.registry_membership_constraints import validate_complete_membership

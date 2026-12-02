@@ -37,7 +37,7 @@ def select_source_runtime_bindings(router, units, runtime_slots, events):
             fact = plan.get("clock_registry_projection")
             # Only checked live output contracts with a canonical source
             # record can currently discharge a worksheet value obligation.
-            if not isinstance(fact, Mapping):
+            if not isinstance(fact, Mapping) or "policy_behavior" in fact:
                 continue
             verify_runtime_source_execution_receipt(
                 plan, behavior_id=behavior_id, source_name=slot["source_name"])

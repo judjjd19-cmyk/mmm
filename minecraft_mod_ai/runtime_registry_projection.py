@@ -110,8 +110,8 @@ def _fields(declarations):
     return result
 
 
-def inspected_game_clock(callback_params, symbols, inspected_planner=None, *, source="game_time"):
-    """Resolve an unambiguous clock read on these inspected receivers."""
+def resolve_inspected_clock(callback_params, symbols, inspected_planner=None, *, source="game_time"):
+    """Resolve a clock on the authoritative level of the inspected callback."""
     from .runtime_source_graph import unique_inspected_runtime_read
     from .runtime_source_scheduler import _inspected_chain_candidates
     clock = unique_inspected_runtime_read(source, callback_params, symbols, "long")
@@ -119,8 +119,34 @@ def inspected_game_clock(callback_params, symbols, inspected_planner=None, *, so
         options = _inspected_chain_candidates(
             source, callback_params, symbols, "long",
             inspected_planner=inspected_planner)
+        # Commands carry the authoritative level directly. Traversing the
+        # nullable entity or a server-selected dimension changes that scope.
+        from .host_callback_state_context import _LEVELS, _SOURCES
+        commands = [param for param in callback_params
+                    if isinstance(param, Mapping) and param.get("type") in _SOURCES]
+        if len(commands) > 1:
+            return None
+        if commands:
+            receiver = commands[0].get("name")
+            options = [
+                option for option in options
+                if option["expression"].partition(".")[0] == receiver
+                and (first := symbols[option["source_symbol_refs"][0]]).get("name")
+                    in {"getLevel", "getWorld"}
+                and first.get("return_type") in _LEVELS
+            ]
+            if options:
+                shortest = min(len(row["source_symbol_refs"]) for row in options)
+                options = [row for row in options
+                           if len(row["source_symbol_refs"]) == shortest]
         if len(options) == 1:
             clock = options[0]
+    return clock
+
+
+def inspected_game_clock(callback_params, symbols, inspected_planner=None, *, source="game_time"):
+    """Return the checked clock in the registry projection's receipt format."""
+    clock = resolve_inspected_clock(callback_params, symbols, inspected_planner, source=source)
     if not isinstance(clock, Mapping) or clock.get("java_type") != "long":
         return None
     refs = list(clock.get("source_symbol_refs") or [clock.get("source_symbol_ref")])
@@ -277,7 +303,7 @@ def _int(low, high):
 
 def try_clock_registry_projection(
     router, *, graph, behavior, callback_params, symbols, source_records,
-    materialized_prerequisite_api, inspected_planner=None,
+    materialized_prerequisite_api, inspected_planner=None, shared_plan=None,
 ):
     """Return a live typed collection plan, or None when this route is inapplicable."""
     from .construction_behavior_state import _runtime_owned_state_reference
@@ -297,6 +323,30 @@ def try_clock_registry_projection(
                 or binding.get("semantic_status") != "host_classified_unbound_read"
                 or binding.get("original_name") != name
                 or binding.get("verified_symbol_ref")))):
+        return None
+    if shared_plan is not None:
+        fact = shared_plan["clock_registry_projection"]
+        if (fact.get("schema") == _CONTRACT
+                and fact["source_name"] == name
+                and fact["original_requirement_id"] == behavior.get("requirement_id")
+                and requested in (None, fact["result_type"])):
+            clock = _projection_clock(fact["recurrence_evidence"]["unit"],
+                                      callback_params, symbols, inspected_planner)
+            if clock is not None:
+                policy = fact.get("policy_behavior") or shared_plan.get("policy_behavior")
+                if not isinstance(policy, Mapping):
+                    raise ValueError("CLOCK_REGISTRY_SHARED_POLICY_REQUIRED")
+                rebound = {
+                    **fact, "clock": clock, "policy_behavior": dict(policy),
+                    "consumer_source_quote": str(behavior["source_quote"]).strip(),
+                }
+                plan = _lower(rebound)
+                verify_clock_registry_projection(
+                    plan, graph=graph, behavior=behavior, callback_params=callback_params,
+                    symbols=symbols, source_records=source_records,
+                    materialized_prerequisite_api=materialized_prerequisite_api,
+                    inspected_planner=inspected_planner)
+                return plan
         return None
     registries = _registry_records(behavior, name, source_records)
     # A single canonical source owner must be known before policy authoring.
@@ -470,20 +520,31 @@ def verify_clock_registry_projection(plan, *, graph, behavior=None,
     if (not isinstance(fact, Mapping)
             or fact.get("source_name") != graph.get("source_name")
             or fact.get("original_requirement_id") != graph.get("source_requirement_id")
-            or fact.get("source_quote") != graph.get("original_source_quote")
+            or fact.get("consumer_source_quote", fact.get("source_quote"))
+               != graph.get("original_source_quote")
             or fact.get("registry", {}).get("record_ref") not in graph.get("available_source_record_refs", ())):
         raise ValueError("CLOCK_REGISTRY_SOURCE_OWNER_DRIFT")
     expected = _lower(fact)
     if any(plan.get(key) != value for key, value in expected.items()):
         raise ValueError("CLOCK_REGISTRY_EXPRESSION_OR_POLICY_DRIFT")
+    policy = fact.get("policy_behavior")
+    if policy is not None and (
+            not isinstance(policy, Mapping)
+            or "consumer_source_quote" not in fact
+            or policy.get("requirement_id") != fact["original_requirement_id"]
+            or str(policy.get("source_quote") or "").strip() != fact["source_quote"]
+            or fact["recurrence_evidence"] != recurrence_evidence(policy, fact["registry"]["record"])):
+        raise ValueError("CLOCK_REGISTRY_SHARED_POLICY_DRIFT")
     if behavior is not None:
         if (fact["original_requirement_id"] != behavior.get("requirement_id")
-                or fact["source_quote"] != str(behavior.get("source_quote") or "").strip()):
+                or fact.get("consumer_source_quote", fact["source_quote"])
+                   != str(behavior.get("source_quote") or "").strip()):
             raise ValueError("CLOCK_REGISTRY_ORIGINAL_REQUIREMENT_DRIFT")
-        if fact["registry"] not in _registry_records(behavior, fact["source_name"], source_records or ()):
+        policy_owner = policy if policy is not None else behavior
+        if fact["registry"] not in _registry_records(policy_owner, fact["source_name"], source_records or ()):
             raise ValueError("CLOCK_REGISTRY_SOURCE_RECORD_DRIFT")
         if fact["recurrence_evidence"] != recurrence_evidence(
-                behavior, fact["registry"]["record"]):
+                policy_owner, fact["registry"]["record"]):
             raise ValueError("CLOCK_REGISTRY_RECURRENCE_DRIFT")
         current = [row for row in _fields(materialized_prerequisite_api or ())
                    if field_matches(fact["source_name"], row)]

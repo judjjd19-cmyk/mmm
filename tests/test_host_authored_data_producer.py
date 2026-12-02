@@ -78,6 +78,22 @@ class DesignRouter:
         raise AssertionError("unexpected model work: " + data_name)
 
 
+def test_shared_design_data_binds_the_original_value_to_another_reader():
+    router = DesignRouter()
+    args = dict(source_name="phase_table", source_records=_design_records(),
+                callback_params=_params(), symbols={}, strict_source=True,
+                allow_source_authoring=True, required_java_type="java.util.Map")
+    source = plan_runtime_value(router, behavior=_behavior(), **args)
+    reader = {**_behavior(), "behavior_id": "display", "source_quote": "Open the information panel."}
+    rebound = plan_runtime_value(router, behavior=reader, shared_plan=source, **args)
+    assert len(router.calls) == 1
+    assert rebound["name"] != source["name"]
+    assert rebound["expression"] == source["expression"]
+    assert rebound["design_source_receipt"]["behavior_id"] == "display"
+    verify_runtime_source_execution_receipt(rebound, behavior_id="display", source_name="phase_table")
+    assert plan_runtime_value(router, behavior=reader, prior_plan=rebound, **args) == rebound
+
+
 def test_original_source_owned_unbound_data_is_actually_authored_and_compiled():
     router = DesignRouter()
     behavior = _behavior()
