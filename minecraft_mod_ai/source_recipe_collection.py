@@ -21,6 +21,7 @@ def materialize_recipe_collection(
     row: Mapping, original_requirement: str,
     entities: Mapping[str, Mapping], *,
     source_record_index: int, router, owns_record=True, progress=None, checkpoint=None,
+    runtime_conversions=None,
 ) -> list[dict]:
     if not callable(getattr(router, "generate_text", None)):
         return []
@@ -153,6 +154,14 @@ def materialize_recipe_collection(
         used_signatures.add(signature)
         used_names.add(name)
         if recipe["execution_owner"] == "runtime_action":
+            if runtime_conversions is not None:
+                # Retain the actual item IDs for the runtime producer. Do not
+                # make a vanilla recipe, and do not discharge the action.
+                runtime_conversions.setdefault(str(source_record_index), []).append({
+                    "recipe_id": name, "ingredients": list(ingredients), "result": output,
+                    "source_requirement_id": row["source_requirement_id"],
+                    "source_record_sha256": sha256(data_resource_source_json(row).encode("utf-8")).hexdigest(),
+                })
             continue
         marker = sha256(json.dumps([
             source_record_index, dict(row), recipe,
@@ -189,3 +198,36 @@ def materialize_recipe_collection(
         elif isinstance(progress, dict):
             progress[identity] = payload
     return result
+
+
+def runtime_conversion_record(row, index, design):
+    """Transfer the already authored, original-row-bound conversion table.
+
+    This augments a production input, not the approved original worksheet.
+    The original record stays routed to the actual runtime action.
+    """
+    conversions = design.get("_runtime_item_conversions", {}).get(str(index))
+    if not conversions:
+        return row
+    source_hash = sha256(data_resource_source_json(row).encode("utf-8")).hexdigest()
+    allowed = {item.get("entity_id") for item in design.get("_content_entities", ())
+               if isinstance(item, Mapping) and item.get("kind") == "item"}
+    mod_id = design.get("_mod_id")
+    if mod_id is not None and (not isinstance(mod_id, str) or not re.fullmatch(r"[a-z0-9_.-]+", mod_id)):
+        raise ValueError("RUNTIME_CONVERSION_MOD_ID_INVALID")
+    def registry_id(item):
+        return f"{mod_id}:{item}" if mod_id else item
+    values = {}
+    for conversion in conversions:
+        if (conversion.get("source_record_sha256") != source_hash
+                or conversion.get("source_requirement_id") != row.get("source_requirement_id")
+                or not conversion.get("ingredients")
+                or not set(conversion["ingredients"]) <= allowed
+                or conversion.get("result") not in allowed
+                or conversion["recipe_id"] in values):
+            raise ValueError("RUNTIME_CONVERSION_SOURCE_OWNER_DRIFT")
+        values[conversion["recipe_id"]] = {
+            "ingredients": [registry_id(item) for item in conversion["ingredients"]],
+            "result": registry_id(conversion["result"]),
+        }
+    return {**row, "runtime_conversion_table": values}

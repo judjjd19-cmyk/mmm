@@ -216,7 +216,8 @@ def resolve_owned_design_data_resource(
             continue
         record = entry["record"]
         if (record.get("source_requirement_id") != owner
-                or record.get("kind") not in static_kinds
+                or (record.get("kind") not in static_kinds
+                    and not record.get("runtime_conversion_table"))
                 or record.get("source_value_owner") in {
                     "runtime", "world", "entity", "player", "inventory"}):
             continue

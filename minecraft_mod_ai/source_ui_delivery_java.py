@@ -81,7 +81,12 @@ def render_ui_delivery_members(routes):
 {chr(10).join(writes)}
             }}
             publishUi(player, {identity}, {trigger}, context, values, initial);
+            var failures = uiReadFailures.get(player);
+            if (failures != null) failures.remove({identity});
         }} catch (IllegalArgumentException | ArithmeticException | NullPointerException invalidValue) {{
+            if (uiReadFailures.computeIfAbsent(player, ignored -> new java.util.HashSet<>()).add({identity}))
+                java.util.logging.Logger.getLogger("MMM.UI").warning(
+                    "UI source failed for route " + {identity} + ": " + invalidValue.getClass().getSimpleName());
             clearUiRoute(player, {identity});
         }}
     }}""")
@@ -97,6 +102,8 @@ def render_ui_delivery_members(routes):
     calls = "\n".join(f"        publish_{route['route_id'][:24]}(player, initial);" for route in routes.values())
     server = f"""    private record UiPrevious(Map<String,Object> context, JsonObject values) {{}}
     private static final java.util.Map<ServerPlayer, java.util.Map<String, UiPrevious>> uiPrevious =
+            new java.util.WeakHashMap<>();
+    private static final java.util.Map<ServerPlayer, java.util.Set<String>> uiReadFailures =
             new java.util.WeakHashMap<>();
 
     private static void syncUi(ServerPlayer player, boolean initial) {{

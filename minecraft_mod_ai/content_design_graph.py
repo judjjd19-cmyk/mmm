@@ -288,6 +288,7 @@ def _materialize_authored_resource_definitions(
     router: object | None = None,
     progress: Mapping[str, object] | None = None,
     checkpoint=None,
+    runtime_conversions=None,
 ) -> tuple[str, ...]:
     """Derive resource-definition nodes only after primary content exists.
 
@@ -334,7 +335,8 @@ def _materialize_authored_resource_definitions(
                     row, requirements[source_id], entities,
                     source_record_index=index, router=router,
                     owns_record=kind != "recipe_components",
-                    progress=progress, checkpoint=checkpoint):
+                    progress=progress, checkpoint=checkpoint,
+                    runtime_conversions=runtime_conversions):
                 entity_id = recipe["entity_id"]
                 if entity_id in entities:
                     raise SlotFillError(
@@ -953,6 +955,7 @@ def compile_content_graph(
                 entities[eid]["source_clauses"].append(clause)
         owned.append(context)
 
+    runtime_conversions = {}
     _materialize_authored_resource_definitions(
         entities,
         host_constraints,
@@ -960,6 +963,7 @@ def compile_content_graph(
         router=router,
         progress=progress,
         checkpoint=save,
+        runtime_conversions=runtime_conversions,
     )
     data_resource_rows = host_constraints.get("data_resources", ())
     resource_sources = {
@@ -1811,6 +1815,7 @@ def compile_content_graph(
         "_implementation_facts": facts,
         "_content_domains": sorted({m.kind for m in modules}),
         "_content_entities": list(entities.values()),
+        "_runtime_item_conversions": runtime_conversions,
         **({"_request_requirements": request_requirements,
             "_residual_request_features": [req for req in request_requirements
                                            if req["requirement_id"] not in content_bound_refs]}

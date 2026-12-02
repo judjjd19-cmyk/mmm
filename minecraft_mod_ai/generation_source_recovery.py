@@ -328,6 +328,10 @@ def source_recovery_node_epochs(ledger):
     """A node's identity changes on every approved recovery invalidation."""
     with ledger._connect() as connection:
         attempts = _read_attempts(connection, ledger)
+    return _epochs_from_attempts(attempts)
+
+
+def _epochs_from_attempts(attempts):
     histories = {}
     for row in attempts:
         for node_id in row["impacted_node_ids"]:

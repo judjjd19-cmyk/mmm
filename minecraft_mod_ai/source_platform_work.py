@@ -134,6 +134,9 @@ def source_platform_work(plan, adapter, *, deterministic_kinds=None) -> tuple[So
             if owner not in eligible or side is None:
                 continue
             record_ref = f"{ref}[{index}]"
+            if concern == "data_resources":
+                from .source_recipe_collection import runtime_conversion_record
+                row = runtime_conversion_record(row, index, plan.content_design)
             partition = partitions.get(record_ref)
             sides = partition_sides(partition) if partition is not None else (side,)
             for assigned_side in sides:
