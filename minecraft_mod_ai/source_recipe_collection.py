@@ -40,7 +40,7 @@ def materialize_recipe_collection(
         json.dumps(source, ensure_ascii=False, sort_keys=True,
                    separators=(",", ":"), default=str).encode("utf-8")
     ).hexdigest()
-    identity = "recipe-collection-v3:" + digest
+    identity = "recipe-collection-v4:" + digest
     saved = (progress or {}).get(identity)
     if saved is None:
         from .fixed_template_generation import generate_fixed_template_value
@@ -62,7 +62,7 @@ def materialize_recipe_collection(
                             },
                             "execution_owner": {"type": "string", "enum": ["vanilla_recipe", "runtime_action"]},
                             "ingredients": {
-                                "type": "array", "minItems": 1, "maxItems": 9,
+                                "type": "array", "minItems": 1, "maxItems": 24,
                                 "items": item_refs,
                             },
                             "result": item_refs,
@@ -139,7 +139,8 @@ def materialize_recipe_collection(
                 or kind not in {"crafting_recipe", "smelting_recipe"}
                 or not isinstance(ingredients, list)
                 or not 1 <= len(ingredients) <= (
-                    1 if kind == "smelting_recipe" else 9
+                    24 if recipe["execution_owner"] == "runtime_action"
+                    else (1 if kind == "smelting_recipe" else 9)
                 )
                 or any(not isinstance(item, str) or item not in allowed
                        for item in ingredients)

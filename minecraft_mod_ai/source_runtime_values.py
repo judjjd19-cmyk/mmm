@@ -211,12 +211,12 @@ def _java_literal(value, *, depth=0, budget=None):
             raise ValueError("SOURCE_RUNTIME_DATA_STRING_TOO_LARGE")
         return java_literal(value, "java.lang.String")
     if isinstance(value, list):
-        if not value:
+        if not value and depth == 0:
             raise ValueError("SOURCE_RUNTIME_DATA_EMPTY_COLLECTION")
         elements = [_java_literal(v, depth=depth+1, budget=budget) for v in value]
         return "java.util.List.of(" + ", ".join(elements) + ")"
     if isinstance(value, dict):
-        if not value:
+        if not value and depth == 0:
             raise ValueError("SOURCE_RUNTIME_DATA_EMPTY_COLLECTION")
         if any(not isinstance(key, str) or not key.strip()
                for key in value):
@@ -880,7 +880,14 @@ def plan_runtime_value(
             }
     if binding is not None and not isinstance(binding, Mapping):
         raise ValueError("SOURCE_RUNTIME_VALUE_SEMANTIC_BINDING_INVALID")
-    if (prior_plan is None and not writable and not native
+    # When preflight has established a shared owner, a consumer must sample
+    # that owner instead of discovering another same-named native getter.
+    shared_owner = (strict_source and isinstance(shared_plan, Mapping)
+                    and not writable and not native and not source_changes
+                    and not (binding or {}).get("verified_symbol_ref")
+                    and ("clock_registry_projection" in shared_plan
+                         or (provisional_design and "design_source_receipt" in shared_plan)))
+    if (prior_plan is None and not shared_owner and not writable and not native
             and not runtime_owned and not source_changes
             and (provisional_design or canonical_source is not None or not strict_source)):
         # Preview authoring is non-authoritative; strict production reuses
@@ -902,9 +909,9 @@ def plan_runtime_value(
             RuntimeSourceWorkRequired, unique_inspected_runtime_read,
             pending_runtime_source_work,
         )
-        exact = unique_inspected_runtime_read(
+        exact = (None if shared_owner else unique_inspected_runtime_read(
             source_name, callback_params, symbols or {},
-            required_java_type, binding=binding)
+            required_java_type, binding=binding))
         if exact is not None:
             return {
                 **exact, "name": runtime_value_method(behavior_id, source_name),

@@ -184,7 +184,7 @@ def test_explicit_tag_is_derived_only_after_concrete_member_exists() -> None:
     assert node["requirement_refs"] == ["gameplay"]
 
 
-def test_recipe_definitions_are_derived_only_with_item_targets() -> None:
+def test_recipe_definitions_require_source_owned_conversion_not_just_item_targets() -> None:
     entities = {
         "raw_alloy": _primary("item", "raw_alloy"),
     }
@@ -207,10 +207,7 @@ def test_recipe_definitions_are_derived_only_with_item_targets() -> None:
         [_owned("gameplay")],
     )
 
-    assert {entities[eid]["kind"] for eid in created} == {
-        "crafting_recipe",
-        "smelting_recipe",
-    }
+    assert created == ()
 
 
 def test_resource_nodes_never_create_synthetic_requirement_ids() -> None:

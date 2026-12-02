@@ -278,9 +278,13 @@ def _plan_action(router, plan, record, behavior_rows, row):
                 _identifier_parts(alias) for alias in
                 selected.get("original_names", [selected["name"]])
             } if selected else set()
-            if access == "read" and (key in output_names or aliases & output_names):
-                # Worksheet outputs are provided by the action body. A model
-                # may echo one through a read slot even with output context.
+            # An output elsewhere in this requirement can be a real input
+            # to this action. Only suppress a result that the action produces,
+            # not one explicitly read in its triggering clause or supplied by
+            # an existing verified producer.
+            if (access == "read" and clause_index != 0
+                    and (key in output_names or aliases & output_names)
+                    and not (selected and selected.get("producer_verified"))):
                 continue
             exact = [item for item in by_id.values()
                      if key in {_identifier_parts(alias) for alias in

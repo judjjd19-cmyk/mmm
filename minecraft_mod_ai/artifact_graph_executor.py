@@ -667,8 +667,11 @@ def execute_artifact_graph(
             future.cancel()
         for future in validation_futures:
             future.cancel()
-        generation_pool.shutdown(wait=False, cancel_futures=True)
-        validation_pool.shutdown(wait=False, cancel_futures=True)
+        # Cancellation is cooperative. A running worker can still own a
+        # target transaction; do not release the graph to the orchestrator
+        # (or a replacement producer) until all its workers have exited.
+        generation_pool.shutdown(wait=True, cancel_futures=True)
+        validation_pool.shutdown(wait=True, cancel_futures=True)
 
     completed_jobs = [job.job_id for job in ordered_jobs]
     receipts = [results[job.job_id] for job in ordered_jobs]

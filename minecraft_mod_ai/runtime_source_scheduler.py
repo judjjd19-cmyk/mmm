@@ -987,8 +987,10 @@ def execute_missing_runtime_producer(
             options = [row for row in options if pinned_ref in row.get("source_symbol_refs", ())]
             if not options:
                 raise SourceWorkExecutionBlocked(task["id"], "VERIFIED_SOURCE_SYMBOL_REF_NOT_USED")
-        if (not options and allow_source_authoring and shared_plan is not None
-                and not rejected):
+        if (allow_source_authoring and shared_plan is not None
+                and pinned_ref is None and not rejected
+                and ("clock_registry_projection" in shared_plan
+                     or (allow_design_data and "design_source_receipt" in shared_plan))):
             from .host_authored_data_producer import rebind_requirement_design_data
             from .runtime_registry_projection import try_clock_registry_projection
             origin = (shared_plan.get("source_work_receipt") or {}).get("graph") or {}

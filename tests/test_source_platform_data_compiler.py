@@ -208,7 +208,7 @@ def test_array_continuation_indices_are_host_allocated_and_allow_repeated_values
     class Pages:
         def generate_structured_data(self, role, messages, *, data_name, parameters):
             context = json.loads(messages[-1]["content"])
-            count = len(context["accepted_siblings"])
+            count = context["accepted_sibling_count"]
             return _page("list", [_node("", "string", "same")], more=count == 0)
     wire = _collect_source_data_pages(Pages(), [], "array", fixed_root_kind="list")
     assert _source_data_from_nodes(wire) == ["same", "same"]
@@ -228,7 +228,8 @@ def test_duplicate_map_key_repairs_only_current_page():
             assert data_name == "data_repair_1_page_1"
             context = json.loads(messages[-1]["content"])
             assert context["rejected_page"]["error"] == "SOURCE_DATA_PAGE_CONFLICTING_KEY"
-            assert context["accepted_siblings"] == [_node("saved", "string", "original")]
+            assert context["recent_siblings"] == [_node("saved", "string", "original")]
+            assert context["accepted_map_keys"] == ["saved"]
             return _page("map", [_node("new", "integer", "7")])
     model = Pages()
     assert _source_data_from_nodes(_collect_source_data_pages(model, [], "data")) == {
@@ -301,3 +302,21 @@ def test_nested_direct_children_compile_into_real_java():
     assert '"A"' in plan["expression"]
     assert not _parse("class Data { java.util.Map get() { return " +
                       plan["expression"] + "; } }")[1].has_error
+
+
+def test_nested_empty_collections_are_valid_authored_data():
+    class Router:
+        def generate_structured_data(self, *args, **kwargs):
+            return next(self.pages)
+    router = Router()
+    router.pages = iter([
+        _page("map", [_node("enabled", "boolean", "true"),
+                      _node("empty_list", "list"), _node("empty_map", "map")]),
+        _page("list", []), _page("map", []),
+    ])
+    from minecraft_mod_ai.source_platform_data_compiler import _collect_source_data_pages
+    from minecraft_mod_ai.source_runtime_values import _java_literal
+    value = _source_data_from_nodes(_collect_source_data_pages(router, [], "nested"))
+    assert value == {"enabled": True, "empty_list": [], "empty_map": {}}
+    assert "java.util.List.of()" in _java_literal(value)
+    assert "java.util.Map.ofEntries()" in _java_literal(value)
