@@ -202,6 +202,12 @@ def _plan_action(router, plan, record, behavior_rows, row):
     clauses = [record["trigger"], record["server_action"]["intent"]]
     requirement = next(r for r in plan.request_scope["requirements"]
                        if r["requirement_id"] == record["source_requirement_id"])
+    contract = plan.structured_sections.get("behavior_contract", {}).get("specification", {})
+    io_records = {
+        direction: [entry for entry in contract.get(direction, ())
+                    if entry.get("source_requirement_id") == record["source_requirement_id"]]
+        for direction in ("inputs", "outputs")
+    }
     catalogue = _state_catalogue(plan, behavior_rows, record)
     # Existing producer identities are finite, including their aliases and
     # provenance. The host still owns all exact state names.
@@ -231,6 +237,7 @@ def _plan_action(router, plan, record, behavior_rows, row):
         context = {"action": record, "source_clause": clause,
                    "source_clause_index": clause_index,
                    "original_requirement": requirement, "assigned_behavior": row,
+                   "behavior_value_contract": io_records,
                    "existing_data": by_id, "selected_dependencies": decisions}
         answer = router.generate_structured_data(
             "planner", [{"role": "system", "content": (
