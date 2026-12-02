@@ -100,3 +100,75 @@ def target_interfaces(evidence):
          "members": [_abi(member) for member in row.get("members", ())]}
         for row in records if isinstance(row, Mapping)],
         "typed_input_producers": evidence.get("typed_input_producers", [])}
+
+def compact_auxiliary_interfaces(evidence, *, signature, purpose):
+    """One helper gets exact nominated calls and a bounded relevant API view.
+
+    Full class expansion is useful for discovery, not for every small helper.
+    Keep overload families together and retain all original evidence in the
+    host compiler. No model-proposed API or generated implementation is added.
+    """
+    import json
+
+    def words(value):
+        value = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", str(value))
+        return set(re.findall(r"[a-z0-9_]+", value.lower()))
+
+    def compact(row):
+        result = _abi(row)
+        if result.get("kind") in {"METHOD", "FIELD", "CONSTRUCTOR"}:
+            if "return_type" in result or "parameters" in result:
+                result.pop("signature", None)
+                result.pop("generic_signature", None)
+        return result
+
+    def unique(rows):
+        return list({json.dumps(row, sort_keys=True, default=str): row for row in rows}.values())
+
+    selected = [row for row in evidence.get("target_api", ()) if isinstance(row, Mapping)]
+    exact = {(row.get("owner"), row.get("kind"), row.get("name")) for row in selected}
+    signature_types = set(re.findall(r"[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*", signature))
+    vocabulary = words(purpose) | words(signature)
+    records = scoped_body_api_records(evidence) if selected else evidence.get("class_members", ())
+    candidates = []
+    for entry in records:
+        if not isinstance(entry, Mapping):
+            continue
+        owner = entry.get("verified_class", "")
+        direct = owner in signature_types or owner.rsplit(".", 1)[-1] in signature_types
+        families = {}
+        for member in entry.get("members", ()):
+            if not isinstance(member, Mapping):
+                continue
+            key = (member.get("owner"), member.get("kind"), member.get("name"))
+            if key in exact:
+                continue  # Already serialized in the selected-call view.
+            score = len(vocabulary & words(member.get("name", ""))) * 4
+            score += len(vocabulary & words(owner))
+            if direct:
+                score += 6
+            if member.get("kind") == "CONSTRUCTOR" and direct:
+                score += 4
+            families.setdefault(key, [score, []])[1].append(compact(member))
+        for key, (score, overloads) in families.items():
+            candidates.append((score, str(key), entry, unique(overloads)))
+    # Explicitly selected calls are not subject to the supplemental budget.
+    # The remaining ABI is ranked by this member, rather than serialized once
+    # for every atom and every helper. Never split an overload family.
+    by_owner = {}
+    remaining = 16000
+    for score, key, entry, overloads in sorted(candidates, key=lambda row: (-row[0], row[1])):
+        size = len(json.dumps(overloads, ensure_ascii=False, default=str))
+        if size > remaining:
+            continue
+        owner = entry["verified_class"]
+        dest = by_owner.setdefault(owner, {
+            "verified_class": owner,
+            "declaration": _abi(entry.get("declaration") or {}),
+            "members": [],
+        })
+        dest["members"].extend(overloads)
+        remaining -= size
+    return {"target_api": unique([compact(row) for row in selected]),
+            "class_members": list(by_owner.values()),
+            "typed_input_producers": evidence.get("typed_input_producers", [])}

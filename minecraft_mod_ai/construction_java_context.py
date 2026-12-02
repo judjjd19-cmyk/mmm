@@ -403,7 +403,13 @@ def scoped_java_member_messages(
                 })
             evidence["class_members"] = [{**entry, "members": list(entry["members"].values())}
                                          for entry in classes.values()]
-            task["inspected_target_api"] = target_interfaces(evidence)
+            if frame.get("host_source_auxiliary") and not frame.get("host_source_sync_callback"):
+                from .java_authoring_api import compact_auxiliary_interfaces
+                task["inspected_target_api"] = compact_auxiliary_interfaces(
+                    evidence, signature=str(frame.get("prefix", "")),
+                    purpose=str(current.get("requirement", "")))
+            else:
+                task["inspected_target_api"] = target_interfaces(evidence)
         else:
             task["inspected_target_api"] = _relevant_current_api(
                 inspected, verified_callback_types, current,

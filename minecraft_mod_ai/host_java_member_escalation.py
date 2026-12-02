@@ -107,7 +107,8 @@ def _unwrap_exact_source_member(raw: Any, frame: Mapping[str, Any]) -> Any:
             and isinstance(suffix, str)):
         return raw
 
-    from .java_region_parser import JavaRegionParseError, _parse, _text
+    from .java_region_parser import JavaRegionParseError, _parse, _parser, _text
+    from .first_pass_java_declarations import validate_source_frame
     import re
 
     def sole_member(source):
@@ -133,10 +134,47 @@ def _unwrap_exact_source_member(raw: Any, frame: Mapping[str, Any]) -> Any:
         return raw
     if expected is None:
         return raw
+    def fits(candidate):
+        try:
+            validate_source_frame(prefix + candidate + suffix, frame)
+        except ValueError:
+            return False
+        return True
+
+    if fits(body):
+        return raw
     value = body.strip()
     alternatives = [value]
-    if value.endswith("}"):
-        alternatives.append(value[:-1].rstrip())
+    # A body-only response may copy the host's final brace even when
+    # it never emitted the method declaration. Reclaim just that delimiter.
+    for delimiter in ('"}', '}'):
+        if value.endswith(delimiter):
+            trimmed = value[:-len(delimiter)].rstrip()
+            if fits(trimmed):
+                return {**raw, "implementation": trimmed}
+            alternatives.append(trimmed)
+
+    # Insert only a single parser-proven missing statement terminator
+    # inside the model-owned body. Never synthesize missing expressions,
+    # identifiers, control flow, or tokens in the immutable declaration.
+    wrapper = "class MmmMemberFrame {\n" + prefix
+    encoded_prefix = wrapper.encode("utf-8")
+    encoded_body = body.encode("utf-8")
+    encoded = encoded_prefix + encoded_body + (suffix + "\n}").encode("utf-8")
+    tree = _parser().parse(encoded)
+    errors, stack = [], [tree.root_node]
+    while stack:
+        node = stack.pop()
+        if node.type == "ERROR" or node.is_missing:
+            errors.append(node)
+        elif node.has_error:
+            stack.extend(node.children)
+    if len(errors) == 1 and errors[0].is_missing and errors[0].type == ";":
+        offset = errors[0].start_byte - len(encoded_prefix)
+        if 0 <= offset <= len(encoded_body):
+            candidate = (encoded_body[:offset] + b";" + encoded_body[offset:]).decode("utf-8")
+            if fits(candidate):
+                return {**raw, "implementation": candidate}
     for candidate in alternatives:
         try:
             member = sole_member(candidate)
@@ -148,9 +186,8 @@ def _unwrap_exact_source_member(raw: Any, frame: Mapping[str, Any]) -> Any:
 
 
 def field_initializer_expression(value, frame):
-    """Extract only an AST-identical repeated field declaration, not statements."""
+    """Extract the initializer from a single repeated declaration of the host field."""
     from .java_region_parser import JavaRegionParseError, _parse, _text
-    import re
     def single_field(source):
         raw, root = _parse("class MmmFieldFrame {\n" + source + "\n}")
         klass = root.named_children[0]
@@ -167,8 +204,7 @@ def field_initializer_expression(value, frame):
         name = variable.child_by_field_name("name")
         if initializer is None or name is None:
             return None
-        head = raw[field.start_byte:name.end_byte].decode("utf-8")
-        return re.sub(r"\s+", "", head), _text(raw, initializer)
+        return _text(raw, name), _text(raw, initializer)
     value = value.strip()
     if not value:
         return value
@@ -186,6 +222,8 @@ def field_initializer_expression(value, frame):
     except JavaRegionParseError:
         return candidate
     if expected is not None and actual is not None and expected[0] == actual[0]:
+        # The model cannot change the field type or modifiers: only the
+        # expression is returned and the existing host frame checks apply.
         return actual[1]
     return candidate
 

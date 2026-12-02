@@ -252,7 +252,7 @@ def _aux_type_catalogue(inventory, work, base):
             return
         if name != "void" and name not in {"extends", "super"}:
             found.add(name)
-    for name in (*standard, *sorted(inventory.source_types), *sorted(inventory.local_types)):
+    for name in (*standard, *sorted(inventory.local_types)):
         add(name)
     # Use only selected signatures, not all 872K indexed symbols. The tokens
     # are resolved against the actual class/source inventory before admission.
@@ -295,7 +295,12 @@ def _aux_type_catalogue(inventory, work, base):
     visit(work)
     visit(base)
     for prerequisite in inventory.prerequisites:
-        visit(prerequisite.get("types", ()))
+        for declaration in prerequisite.get("types", ()):
+            # A registry owner is a namespace for static fields, not the
+            # runtime type of those fields. Use its actual member signatures.
+            visit(declaration.get("members", ()))
+            if any(" static " not in (" " + member + " ") for member in declaration.get("members", ())):
+                add(declaration["owner"])
     # work entries are mappings with a selected target API; visit their
     # actual signatures, including each already materialized prerequisite.
     for item in work:
@@ -556,6 +561,12 @@ def author_source_owner_declarations(router, unit, base, *, authored_atoms,
         compact_work.append(compact)
     task["source_work"] = compact_work
     task["available_project_types"] = actual_types
+    value_members = [{"owner": declaration["owner"],
+                      "members": declaration.get("members", ())}
+                     for page in inventory.prerequisites
+                     for declaration in page.get("types", ())
+                     if declaration.get("members")]
+    task["materialized_value_members"] = value_members
     task["type_choices"] = catalogue
     prompt[-1] = {"role": "user", "content": json.dumps(task, ensure_ascii=False, default=str)}
 
@@ -585,6 +596,7 @@ def author_source_owner_declarations(router, unit, base, *, authored_atoms,
                 member_task = {
                     "owner": owner, "original_requirement": original_requirement,
                     "source_work": compact_work, "type_choices": catalogue,
+                    "materialized_value_members": value_members,
                     "fixed_members": task["fixed_members"], "selected_member": planned,
                     "member_kind": kind, "completed_auxiliary_signatures": _signature_view(extra),
                 }
@@ -595,6 +607,8 @@ def author_source_owner_declarations(router, unit, base, *, authored_atoms,
                         "Do not spell a conceptual manager, registry or domain type as a Java class "
                         "unless it is declared in that evidence. Prefer existing concrete value types "
                         "and standard Java collections when the work needs owned storage. "
+                        "A static registry field has the declared value type, not the class "
+                        "which owns that field; use the actual member signatures below. "
                         "A generic type must be complete; use no type_parameters for a non-generic "
                         "method and no throws unless needed. Select type IDs from type_choices. "
                         "Use direct for a single type, array for an array, or a collection container "
