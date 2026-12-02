@@ -20,7 +20,7 @@ def ui_provider_abi(route, *, network_owner):
             "type_parameters": [], "throws": [], "provenance": "host_ui_snapshot_provider"}
 
 
-def render_ui_delivery_members(routes):
+def render_ui_delivery_members(routes, *, minecraft_objects=False):
     if not routes:
         return {"server_members": "", "client_members": "", "join": "", "tick": "",
                 "receive": "update(parsed);", "disconnect": ""}
@@ -145,6 +145,12 @@ def render_ui_delivery_members(routes):
 {chr(10).join(providers)}
 {chr(10).join(groups)}
 """ + _SERVER_CODEC
+    if minecraft_objects:
+        server = server.replace("/* MMM_UI_NATIVE_VALUE */", _NATIVE_VALUE_CODEC)
+        server = server.replace("/* MMM_UI_NATIVE_KEY */", _NATIVE_KEY_CODEC)
+    else:
+        server = server.replace("/* MMM_UI_NATIVE_VALUE */", "")
+        server = server.replace("/* MMM_UI_NATIVE_KEY */", "")
     client = f"""    private static final java.util.Map<String, JsonObject> uiSnapshots = new java.util.HashMap<>();
 
     private static synchronized void receiveUi(JsonObject envelope) {{
@@ -205,6 +211,7 @@ _SERVER_CODEC = r"""
             java.util.IdentityHashMap<Object, Boolean> ancestors) {
         if (depth > 48 || ++count[0] > 8192 || value == null)
             throw new IllegalArgumentException("UI value budget or null");
+        /* MMM_UI_NATIVE_VALUE */
         if (value instanceof String text) return new com.google.gson.JsonPrimitive(text);
         if (value instanceof Boolean flag) return new com.google.gson.JsonPrimitive(flag);
         if (value instanceof Number number) {
@@ -225,13 +232,19 @@ _SERVER_CODEC = r"""
             }
             if (value instanceof java.util.Set<?> set) {
                 var result = new com.google.gson.JsonArray();
-                for (Object item : set) result.add(encodeUiValue(item, depth + 1, count, ancestors));
+                var sorted = new java.util.ArrayList<com.google.gson.JsonElement>();
+                for (Object item : set) sorted.add(encodeUiValue(item, depth + 1, count, ancestors));
+                sorted.sort(java.util.Comparator.comparing(com.google.gson.JsonElement::toString));
+                for (var item : sorted) result.add(item);
                 return result;
             }
             if (value instanceof java.util.Map<?, ?> map) {
                 var result = new JsonObject();
                 for (var entry : map.entrySet()) {
-                    if (!(entry.getKey() instanceof String key)) throw new IllegalArgumentException("UI map key");
+                    Object rawKey = entry.getKey();
+                    /* MMM_UI_NATIVE_KEY */
+                    if (!(rawKey instanceof String key)) throw new IllegalArgumentException("UI map key");
+                    if (result.has(key)) throw new IllegalArgumentException("Duplicate UI map key");
                     result.add(key, encodeUiValue(entry.getValue(), depth + 1, count, ancestors));
                 }
                 return result;
@@ -295,4 +308,33 @@ _CLIENT_CODEC = r"""
         }
         return value;
     }
+"""
+
+
+# Native registered objects are represented by stable registry identities,
+# not Java object strings, reflection or unrestricted game/NBT serialization.
+_NATIVE_VALUE_CODEC = r"""
+        if (value instanceof net.minecraft.resources.Identifier id)
+            return new com.google.gson.JsonPrimitive(id.toString());
+        if (value instanceof net.minecraft.world.item.Item item) {
+            var id = net.minecraft.core.registries.BuiltInRegistries.ITEM.getKey(item);
+            if (id == null) throw new IllegalArgumentException("Unregistered UI item");
+            return new com.google.gson.JsonPrimitive(id.toString());
+        }
+        if (value instanceof net.minecraft.world.level.block.Block block) {
+            var id = net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(block);
+            if (id == null) throw new IllegalArgumentException("Unregistered UI block");
+            return new com.google.gson.JsonPrimitive(id.toString());
+        }
+        if (value instanceof net.minecraft.world.item.ItemStack stack) {
+            var result = new JsonObject();
+            result.add("id", encodeUiValue(stack.getItem(), depth + 1, count, ancestors));
+            result.add("count", encodeUiValue(stack.getCount(), depth + 1, count, ancestors));
+            return result;
+        }
+"""
+_NATIVE_KEY_CODEC = r"""
+                    if (rawKey instanceof net.minecraft.resources.Identifier id) rawKey = id.toString();
+                    else if (rawKey instanceof net.minecraft.world.item.Item || rawKey instanceof net.minecraft.world.level.block.Block)
+                        rawKey = encodeUiValue(rawKey, depth + 1, count, ancestors).getAsString();
 """

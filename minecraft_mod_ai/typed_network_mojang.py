@@ -32,7 +32,7 @@ def render_mojang_network_policy_files(
     if set(field_types) & {"__mmm_ui_route", "__mmm_ui_values"}:
         raise ValueError("SOURCE_UI_DELIVERY_RESERVED_FIELD")
     from .source_ui_delivery_java import render_ui_delivery_members
-    ui = render_ui_delivery_members(ui_deliveries)
+    ui = render_ui_delivery_members(ui_deliveries, minecraft_objects=True)
     package_path = package_name.replace(".", "/")
     identifier = f"{mod_id}:typed_state_sync"
     write_lines = []

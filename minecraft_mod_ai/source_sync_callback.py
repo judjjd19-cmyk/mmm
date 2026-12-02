@@ -267,7 +267,8 @@ def exact_sync_source_output(name, source_readers, source_atoms, *, consumer_ref
 
 def materialize_sync_values(router, plan, *, source_readers=(), source_atoms=(),
                             symbols=None, source_records=(), prerequisite_api=(),
-                            original_requirement="", runtime_bindings=None):
+                            original_requirement="", runtime_bindings=None,
+                            runtime_plans=None, source_behaviors=()):
     """Resolve every named value through an actual producer, not a guessed default."""
     from .first_pass_java_declarations import callback_parameter_metadata
     from .source_runtime_values import plan_runtime_value
@@ -280,7 +281,8 @@ def materialize_sync_values(router, plan, *, source_readers=(), source_atoms=(),
         from .source_ui_runtime_provider import materialize_ui_runtime_provider
         return materialize_ui_runtime_provider(router, plan, symbols=symbols or {},
             source_records=source_records, prerequisite_api=prerequisite_api,
-            original_requirement=original_requirement, runtime_bindings=runtime_bindings)
+            original_requirement=original_requirement, runtime_bindings=runtime_bindings,
+            runtime_plans=runtime_plans, source_behaviors=source_behaviors)
     values = {name: {**row, "kind": "canonical_state"}
               for name, row in plan["bound_state_reads"].items()}
     params = callback_parameter_metadata(plan.get("callback_event", plan["event"]))

@@ -512,3 +512,51 @@ def test_ui_consumer_can_sample_original_registry_policy_without_own_clock_trigg
     assert len(router.calls) == 5
     assert plan_runtime_value(router, prior_plan=plan, **args) == plan
     assert len(router.calls) == 5
+
+
+def test_ui_snapshot_reuses_registered_item_policy_without_new_inference():
+    from minecraft_mod_ai.source_ui_runtime_provider import materialize_ui_runtime_provider
+    args = fixture()
+    native = "net.minecraft.world.item.Item"
+    level = "net.minecraft.server.level.ServerLevel"
+    player = "net.minecraft.server.level.ServerPlayer"
+    src = """package example;
+import net.minecraft.core.Registry;
+import net.minecraft.world.item.Item;
+public final class Tokens {
+    public static final Item A = Registry.register(new Item());
+    public static final Item B = Registry.register(new Item());
+    public static final Item C = Registry.register(new Item());
+}"""
+    args["materialized_prerequisite_api"] = [
+        java_api_declarations(src, path="src/main/java/example/Tokens.java")]
+    args["symbols"].update({
+        level: {"kind": "CLASS", "superclass": "example.World"},
+        player: {"kind": "CLASS"},
+        player+"#level": {"kind": "METHOD", "owner": player, "name": "level",
+                          "access": 1, "parameters": [], "return_type": level},
+    })
+    router = Router()
+    original = plan_runtime_value(router, **args)
+    assert original["item_types"] == [native]
+    source = args["source_name"]
+    req = args["behavior"]["requirement_id"]
+    provider = {
+        "atom": {"atomic_ref": "ui-read", "record": {"source_requirement_id": req},
+                 "responsibility": "Publish available tokens"},
+        "work": {"trigger": "change"},
+        "callback_event": {"parameters": [player]},
+        "unbound_state_names": [source],
+    }
+    result = materialize_ui_runtime_provider(router, provider, symbols=args["symbols"],
+        original_requirement="Display the currently available tokens.",
+        source_records=args["source_records"],
+        prerequisite_api=args["materialized_prerequisite_api"],
+        runtime_bindings={source: args["binding"]},
+        runtime_plans={args["behavior"]["behavior_id"]: {source: original}},
+        source_behaviors=[args["behavior"]])
+    assert len(router.calls) == 5
+    assert "serverPlayer.level().getGameTime()" in result[source]["expression"]
+    fact = result[source]["producer"]["clock_registry_projection"]
+    assert fact["masks"] == original["clock_registry_projection"]["masks"]
+    assert fact["fields"] == original["clock_registry_projection"]["fields"]

@@ -13,7 +13,9 @@ _PLAYER = "net.minecraft.server.level.ServerPlayer"
 _TYPES = {"boolean", "byte", "short", "int", "long", "float", "double",
           "java.lang.Boolean", "java.lang.Byte", "java.lang.Short", "java.lang.Integer",
           "java.lang.Long", "java.lang.Float", "java.lang.Double", "java.lang.String",
-          "java.util.List", "java.util.Map", "java.util.Set"}
+          "java.util.List", "java.util.Map", "java.util.Set",
+          "net.minecraft.world.item.Item", "net.minecraft.world.item.ItemStack",
+          "net.minecraft.world.level.block.Block", "net.minecraft.resources.Identifier"}
 
 
 def plan_ui_runtime_provider(atom, work, delivery, candidates, *, symbols, target_path,
@@ -50,6 +52,31 @@ def _prove_receiver(plan, producer, name, params, symbols):
     expression = producer.get("expression")
     if not isinstance(expression, str) or producer.get("java_type") not in _TYPES:
         raise ValueError("SOURCE_UI_RUNTIME_SERIALIZABLE_VALUE_REQUIRED: " + name)
+    from .ui_public_world_read import public_world_read
+    public = public_world_read(name, params, symbols)
+    if (public is not None and public["expression"] == expression
+            and public["java_type"] == producer["java_type"]):
+        return
+    fact = producer.get("clock_registry_projection")
+    if fact is not None:
+        # A host-compiled registry policy is a collection of registered
+        # public objects selected by the receiving player's actual clock,
+        # not an arbitrary world object or a model-authored static payload.
+        if not isinstance(fact, dict):
+            raise ValueError("SOURCE_UI_RUNTIME_REGISTRY_INVALID")
+        clock = fact.get("clock") or {}
+        safe_clocks = [public_world_read(source, params, symbols)
+                       for source in ("game_time", "day_time")]
+        if (not any(row and row["expression"] == clock.get("expression")
+                    for row in safe_clocks)
+                or not fact.get("fields")
+                or any(row.get("type") not in {"net.minecraft.world.item.Item",
+                        "net.minecraft.world.level.block.Block"}
+                       for row in fact["fields"])):
+            raise ValueError("SOURCE_UI_RUNTIME_REGISTRY_PUBLIC_READ_REQUIRED: " + name)
+        verify_runtime_source_execution_receipt(
+            producer, behavior_id=plan["atom"]["atomic_ref"], source_name=name)
+        return
     # Every runtime leaf must start at the receiving player. Permit composed
     # arithmetic and collection construction only with an authenticated
     # source-scheduler receipt; a direct checked getter needs no such receipt.
@@ -113,8 +140,31 @@ def _prove_receiver(plan, producer, name, params, symbols):
         verify_runtime_source_execution_receipt(producer, behavior_id=plan["atom"]["atomic_ref"], source_name=name)
 
 
+def _shared_ui_producer(name, requirement, runtime_plans, source_behaviors):
+    from .runtime_shared_level_source import is_shareable_level_source
+    by_id = {row.get("behavior_id"): row for row in source_behaviors}
+    candidates = []
+    for owner, rows in (runtime_plans or {}).items():
+        producer = rows.get(name)
+        if not isinstance(producer, dict):
+            continue
+        graph = (producer.get("source_work_receipt") or {}).get("graph") or {}
+        policy = by_id.get(owner)
+        if (graph.get("source_requirement_id") != requirement
+                or graph.get("source_name") != name
+                or not isinstance(policy, dict) or policy.get("requirement_id") != requirement):
+            continue
+        fact = producer.get("clock_registry_projection")
+        if fact is not None and not fact.get("policy_behavior"):
+            candidates.append({**producer, "policy_behavior": policy})
+        elif is_shareable_level_source(producer):
+            candidates.append(producer)
+    return candidates[0] if len(candidates) == 1 else None
+
+
 def materialize_ui_runtime_provider(router, plan, *, symbols, source_records=(),
-                                    prerequisite_api=(), original_requirement="", runtime_bindings=None):
+                                    prerequisite_api=(), original_requirement="", runtime_bindings=None,
+                                    runtime_plans=None, source_behaviors=()):
     from .source_runtime_values import plan_runtime_value
     from .first_pass_java_declarations import callback_parameter_metadata
     from .host_rule_source_plan import RuntimeSourcePlanner
@@ -127,13 +177,23 @@ def materialize_ui_runtime_provider(router, plan, *, symbols, source_records=(),
                     "source_quote": original_requirement, "intent": plan["atom"]["responsibility"],
                     "trigger": plan["work"]["trigger"], "effects": plan["atom"]["responsibility"],
                     "runtime_state_reads": [name], "runtime_state_writes": []}
-        binding = (runtime_bindings or {}).get(name) or {
-            "binding": "world_state", "original_name": name, "observation": name,
-            "semantic_status": "host_ui_runtime_value"}
-        producer = plan_runtime_value(router, behavior=behavior, source_name=name,
-            callback_params=params, binding=binding, source_records=source_records,
-            symbols=symbols, strict_source=True, inspected_planner=planner,
-            allow_source_authoring=True, materialized_prerequisite_api=prerequisite_api)
+        shared = _shared_ui_producer(name, behavior["requirement_id"],
+                                     runtime_plans, source_behaviors)
+        if name in (runtime_bindings or {}):
+            binding = runtime_bindings[name]
+        elif shared is not None:
+            binding = shared["source_work_receipt"]["graph"].get("binding")
+        else:
+            binding = {"binding": "world_state", "original_name": name, "observation": name,
+                       "semantic_status": "host_ui_runtime_value"}
+        from .ui_public_world_read import public_world_read
+        producer = public_world_read(name, params, symbols, binding=binding)
+        if producer is None:
+            producer = plan_runtime_value(router, behavior=behavior, source_name=name,
+                callback_params=params, binding=binding, source_records=source_records,
+                symbols=symbols, strict_source=True, inspected_planner=planner,
+                allow_source_authoring=True, materialized_prerequisite_api=prerequisite_api,
+                shared_plan=shared)
         _prove_receiver(plan, producer, name, params, symbols)
         values[name] = {"kind": "runtime_producer", "java_type": producer["java_type"],
                         "expression": producer["expression"], "producer": producer}

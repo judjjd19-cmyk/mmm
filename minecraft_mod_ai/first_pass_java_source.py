@@ -1837,7 +1837,9 @@ def compose_first_pass_java(
                     source_records=[*json.loads(bindings.get("source_platform_records_json") or "[]"),
                                     *json.loads(bindings.get("owned_runtime_records_json") or "[]")],
                     prerequisite_api=frame.get("host_verified_prerequisite_api") or (),
-                    original_requirement=task["requirement"], runtime_bindings=runtime_bindings)
+                    original_requirement=task["requirement"], runtime_bindings=runtime_bindings,
+                    runtime_plans=(runtime_producer_preflight or {}).get("plans"),
+                    source_behaviors=behaviors)
                 if sync_plan.get("ui_runtime_provider"):
                     from .source_ui_runtime_provider import provider_body
                     # This return value is itself the host transport's input.
