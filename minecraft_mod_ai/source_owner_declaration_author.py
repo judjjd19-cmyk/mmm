@@ -220,6 +220,8 @@ def _aux_schema(kind):
     props.pop("visibility")
     props.pop("static")
     props.pop("annotations", None)
+    if kind == "field":
+        props["initialization"] = {"type": "string", "enum": ["expression", "empty_mutable_collection"]}
     return _object(props)
 
 
@@ -387,6 +389,8 @@ def _fixed(kind, raw):
 
 def auxiliary_collection_initializer(parts):
     """Allocate mutable collection storage from the selected concrete ABI."""
+    if parts.get("initialization") != "empty_mutable_collection":
+        return None
     typ = parts.get("type", "").strip()
     base = typ.split("<", 1)[0].strip()
     implementation = {
@@ -575,6 +579,9 @@ def author_source_owner_declarations(router, unit, base, *, authored_atoms,
                         "A named domain concept without a declared Java class should be represented "
                         "by suitable existing data types, not a class declaration. "
                         "Select parameter types in argument order; the host supplies parameter names. "
+                        "For fields, select empty_mutable_collection only for a collection to be "
+                        "populated by a producer or later operation. Select expression for a "
+                        "prepopulated value, noncollection or other required initial value. "
                         "Return metadata only, not implementation.")},
                     {"role": "user", "content": json.dumps(
                         member_task, ensure_ascii=False, default=str)},
@@ -594,7 +601,7 @@ def author_source_owner_declarations(router, unit, base, *, authored_atoms,
         return raw, merge_source_owner_auxiliaries(unit, base, extra)
 
     try:
-        return _transaction(router, prompt, data_name + "_typed_member_layout_owner_v4", schema, validate, infer)
+        return _transaction(router, prompt, data_name + "_typed_member_layout_owner_v5", schema, validate, infer)
     except Exception as exc:
         from .llama_finish_reason_contract import CONTEXT_PRESSURE, completion_boundary_error
         boundary = completion_boundary_error(exc)
