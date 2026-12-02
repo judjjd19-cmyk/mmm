@@ -418,7 +418,8 @@ def auxiliary_collection_initializer(parts):
 
 def _signature_view(parts):
     return [{"kind": kind, "name": row["name"],
-             "signature": declaration_header(kind, row["name"], row)}
+             "signature": declaration_header(kind, row["name"], row),
+             **({"purpose": row["purpose"]} if row.get("purpose") else {})}
             for kind, key in (("field", "fields"), ("method", "methods"))
             for row in parts[key]]
 

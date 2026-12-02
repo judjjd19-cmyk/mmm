@@ -1616,6 +1616,7 @@ def compose_first_pass_java(
         header = declaration_header(kind, name, parts)
         signature_index.append({"owner": owner, "kind": kind, "name": name,
                                 "signature": header,
+                                **({"purpose": parts["purpose"]} if parts.get("purpose") else {}),
                                 **({"source_owner_auxiliary": True}
                                    if parts.get("host_source_auxiliary") else {})})
         if kind in {"class", "record", "enum"}:
@@ -1782,11 +1783,27 @@ def compose_first_pass_java(
             focused = _scope_host_implementation_messages(
                 messages, behavior=None, purpose=purpose, for_body=True,
                 platform_record={"record_ref": reference, "record": record})
+            member_api = signature_index
+            if kind == "field":
+                # Java initializes static fields in declaration order. The
+                # initializer can use prior fields, not later storage whose
+                # producer has not executed. The complete ABI still exists
+                # for subsequent method bodies and javac.
+                owner_fields = next(parts_["fields"] for unit_, parts_ in declarations
+                                    if unit_["name"] == owner)
+                initialized = set()
+                for child in owner_fields:
+                    initialized.add(child["name"])
+                    if child["name"] == name:
+                        break
+                member_api = [entry for entry in signature_index
+                              if entry["owner"] != owner or entry["kind"] != "field"
+                              or entry["name"] in initialized]
             current = {"target_path": task["target_path"], "side": task["side"],
                        "requirement": purpose, "member_role": "source_owned_auxiliary",
                        "source_platform_record": record, "source_platform_record_ref": reference,
                        "host_signature": declaration_header(kind, name, parts),
-                       "declared_member_api": signature_index,
+                       "declared_member_api": member_api,
                        "materialized_prerequisite_api": frame["host_verified_prerequisite_api"],
                        "response_source_frame": frame,
                        "inspected_target_api": {
