@@ -971,6 +971,12 @@ def execute_missing_runtime_producer(
                 name, materialized_prerequisite_api, requirement,
                 callback_params=callback_params, native_symbols=symbols),
         ])
+        if not options and isinstance(behavior, Mapping):
+            from .runtime_command_item import command_held_item
+            held = command_held_item(
+                behavior, name, callback_params, symbols, requirement, inspected_planner)
+            if held is not None:
+                options = fresh([held])
         pinned = graph.get("binding")
         pinned_ref = pinned.get("verified_symbol_ref") if isinstance(pinned, Mapping) else None
         if pinned_ref is not None:
