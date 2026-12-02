@@ -216,6 +216,11 @@ _SERVER_CODEC = r"""
                 for (Object item : list) result.add(encodeUiValue(item, depth + 1, count, ancestors));
                 return result;
             }
+            if (value instanceof java.util.Set<?> set) {
+                var result = new com.google.gson.JsonArray();
+                for (Object item : set) result.add(encodeUiValue(item, depth + 1, count, ancestors));
+                return result;
+            }
             if (value instanceof java.util.Map<?, ?> map) {
                 var result = new JsonObject();
                 for (var entry : map.entrySet()) {

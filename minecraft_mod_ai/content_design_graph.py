@@ -320,11 +320,10 @@ def _materialize_authored_resource_definitions(
             row, requirements, entities,
             router=router, progress=progress, checkpoint=checkpoint,
         )
-        inferred_recipe = (
-            kind in {"crafting_recipe", "smelting_recipe"}
-            and resource_definition_kind_for_data_resource(row.get("kind", "")) is None
-        )
-        if kind in {"recipe_collection", "recipe_components"} or inferred_recipe:
+        # A worksheet's resource label is not permission to publish a native
+        # conversion. Explicit and inferred recipes use the same source-owned
+        # ingredient/result and execution-owner producer.
+        if kind in {"recipe_collection", "recipe_components", "crafting_recipe", "smelting_recipe"}:
             source_id = row.get("source_requirement_id")
             if (not isinstance(source_id, str)
                     or source_id not in requirements or router is None):

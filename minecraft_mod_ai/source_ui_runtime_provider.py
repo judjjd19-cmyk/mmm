@@ -13,7 +13,7 @@ _PLAYER = "net.minecraft.server.level.ServerPlayer"
 _TYPES = {"boolean", "byte", "short", "int", "long", "float", "double",
           "java.lang.Boolean", "java.lang.Byte", "java.lang.Short", "java.lang.Integer",
           "java.lang.Long", "java.lang.Float", "java.lang.Double", "java.lang.String",
-          "java.util.List", "java.util.Map"}
+          "java.util.List", "java.util.Map", "java.util.Set"}
 
 
 def plan_ui_runtime_provider(atom, work, delivery, candidates, *, symbols, target_path,
@@ -92,7 +92,7 @@ def _prove_receiver(plan, producer, name, params, symbols):
             args = node.child_by_field_name("arguments")
             if receiver is not None and member is not None and args is not None and (
                     _text(raw, receiver), _text(raw, member)) in {
-                        ("java.util.Map", "of"), ("java.util.List", "of")}:
+                        ("java.util.Map", "of"), ("java.util.List", "of"), ("java.util.Set", "of")}:
                 return all(valid(child) for child in args.named_children)
             return chain(node)
         if node.type.endswith("_literal") or node.type in {"true", "false"}:

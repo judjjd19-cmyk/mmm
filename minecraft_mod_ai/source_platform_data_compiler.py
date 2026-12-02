@@ -97,7 +97,7 @@ def _child_page_schema(kind, depth):
         props["root_kind"] = {"type": "string", "const": kind}
         if kind in {"map", "list"}:
             props["root_text"] = {"type": "string", "const": ""}
-            children["minItems"] = 1
+            children["minItems"] = 0 if depth else 1
             fields["key"] = (
                 {"type": "string", "minLength": 1, "maxLength": 48}
                 if kind == "map" else {"type": "string", "const": ""}
@@ -151,7 +151,9 @@ def _collect_source_data_pages(
             context = {
                 "container_keys": list(parent),
                 "container_kind": kind,
-                "accepted_siblings": list(siblings.values()),
+                "accepted_sibling_count": len(siblings),
+                "accepted_map_keys": list(siblings) if kind == "map" else [],
+                "recent_siblings": list(siblings.values())[-12:],
                 "accepted_nodes_count": len(nodes),
                 "recent_tree_nodes": nodes[-16:],
                 "contract": (
@@ -222,7 +224,11 @@ def _collect_source_data_pages(
                                       "kind": row["kind"], "text": row["text"]})
                         if row["kind"] in {"map", "list"}:
                             children.append((parts, row["kind"]))
-                    if not fresh:
+                    # Empty nested containers and an explicit final empty
+                    # continuation are valid values, not failed inference.
+                    # The root still requires a concrete authored datum.
+                    if not fresh and (page["has_more"] or page["nodes"]
+                                      or (not parent and not siblings)):
                         raise ValueError("SOURCE_DATA_PAGE_NO_NEW_KEY")
                     if len(nodes) + len(fresh) > 512:
                         raise ValueError("SOURCE_DATA_REQUIRES_DECOMPOSITION")
@@ -411,12 +417,10 @@ def _source_data_from_nodes(response: Mapping):
         allocated[path] = value
     def check_complete(value):
         if isinstance(value, dict):
-            if not value:
-                raise ValueError("SOURCE_DATA_EMPTY_COLLECTION")
             for child in value.values():
                 check_complete(child)
         elif isinstance(value, list):
-            if not value or any(child is missing for child in value):
+            if any(child is missing for child in value):
                 raise ValueError("SOURCE_DATA_ARRAY_GAP_OR_EMPTY")
             for child in value:
                 check_complete(child)
