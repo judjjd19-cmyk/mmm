@@ -168,417 +168,136 @@ def test_transport_page_schema_remains_bounded_for_diagnostic_decode():
     assert 0 < bound <= 4_096
 
 
-def test_typed_page_collector_rejects_root_drift_and_duplicate_nodes():
-    for second in (
-        {"root_kind": "list", "root_text": "", "nodes": [
-            {"path": "/other", "kind": "string", "text": "beta"}],
-         "has_more": False},
-        {"root_kind": "map", "root_text": "", "nodes": [
-            {"path": "/one", "kind": "string", "text": "beta"}],
-         "has_more": False},
-    ):
-        class Pages:
-            def generate_structured_data(self, role, messages, *, data_name, parameters):
-                page = int(data_name.rsplit("_page_", 1)[1])
-                return (
-                    {"root_kind": "map", "root_text": "",
-                     "nodes": [{"path": "/one", "kind": "string", "text": "alpha"}],
-                     "has_more": True}
-                    if page == 0 else second
-                )
-        with pytest.raises(ValueError):
-            _collect_source_data_pages(Pages(), [], "diagnostic")
+def _page(kind, nodes, more=False, text=""):
+    return {"root_kind": kind, "root_text": text, "nodes": nodes, "has_more": more}
 
 
-def test_model_is_not_queried_on_source_selection_or_existing_data():
-    assert source_data_candidate(_unit({"a": [1, 2]}))
-    assert not source_data_candidate(_unit(with_value=False))
+def _node(key, kind, text=""):
+    return {"key": key, "kind": kind, "text": text}
 
 
-
-def test_fixed_scalar_decoder_rejects_child_nodes_before_model_completion():
-    """The model cannot provide nested nodes for an already-selected scalar ABI."""
-    from minecraft_mod_ai.fixed_template_generation import _validate_native_arguments
-    from minecraft_mod_ai.structured_output import StructuredOutputValidationError
-
-    class CheckedScalar:
-        def generate_structured_data(self, role, messages, *, data_name, parameters):
-            assert parameters["properties"]["root_kind"] == {
-                "type": "string", "const": "string",
-            }
-            assert parameters["properties"]["nodes"]["maxItems"] == 0
-            assert parameters["properties"]["has_more"] == {
-                "type": "boolean", "const": False,
-            }
-            with pytest.raises(StructuredOutputValidationError):
-                _validate_native_arguments({
-                    "root_kind": "string",
-                    "root_text": "some value",
-                    "nodes": [{"path": "/invented", "kind": "map", "text": ""}],
-                    "has_more": False,
-                }, parameters)
-            return {
-                "root_kind": "string", "root_text": "typed literal",
-                "nodes": [], "has_more": False,
-            }
-
-    assert _collect_source_data_pages(
-        CheckedScalar(), [], "scalar_source", fixed_root_kind="string",
-    ) == {
-        "root_kind": "string", "root_text": "typed literal",
-        "nodes": [],
-    }
-
-
-def test_logged_duplicate_page_is_repaired_without_restarting_accepted_data():
-    """Regression: the production model echoed all first-page paths on page 1."""
-    class EchoThenContinue:
+def test_host_visits_nested_containers_even_after_parent_closes():
+    class Pages:
         def __init__(self):
-            self.requests = []
-
-        def generate_structured_data(self, role, messages, *, data_name, parameters):
-            self.requests.append((data_name, json.loads(messages[-1]["content"])))
-            first = {"root_kind": "map", "root_text": "", "nodes": [
-                {"path": "/seasons", "kind": "list", "text": ""},
-                {"path": "/seasons/0", "kind": "map", "text": ""},
-                {"path": "/seasons/0/name", "kind": "string", "text": "spring"},
-            ], "has_more": True}
-            if data_name.endswith("_page_0"):
-                return first
-            if data_name == "new_data_page_1":
-                return {**first, "has_more": False}
-            if data_name.endswith("_repair_1_page_1"):
-                return {"root_kind": "map", "root_text": "", "nodes": [
-                    {"path": "/seasons/0/crops", "kind": "list", "text": ""},
-                    {"path": "/seasons/0/crops/0", "kind": "string", "text": "wheat"},
-                    {"path": "/seasons/1", "kind": "map", "text": ""},
-                ], "has_more": True}
-            if data_name.endswith("_page_2"):
-                return {"root_kind": "map", "root_text": "", "nodes": [
-                    {"path": "/seasons/1/name", "kind": "string", "text": "summer"},
-                    {"path": "/seasons/1/crops", "kind": "list", "text": ""},
-                    {"path": "/seasons/1/crops/0", "kind": "string", "text": "melon"},
-                ], "has_more": False}
-            raise AssertionError(data_name)
-
-    model = EchoThenContinue()
-    result = _collect_source_data_pages(model, [], "new_data")
-    assert _source_data_from_nodes(result) == {"seasons": [
-        {"name": "spring", "crops": ["wheat"]},
-        {"name": "summer", "crops": ["melon"]},
-    ]}
-    assert [name for name, _ in model.requests] == [
-        "new_data_page_0", "new_data_page_1",
-        "new_data_repair_1_page_1", "new_data_page_2",
-    ]
-    assert model.requests[2][1]["rejected_page"]["error"] == (
-        "SOURCE_DATA_PAGE_NO_NEW_PATH")
-    assert model.requests[2][1]["append_only"] is True
-    assert model.requests[2][1]["accepted_nodes_count"] == 3
-
-
-def test_page_collector_fails_closed_when_repair_never_progresses():
-    class Stuck:
-        calls = 0
-        def generate_structured_data(self, role, messages, *, data_name, parameters):
-            self.calls += 1
-            return {
-                "root_kind": "map", "root_text": "",
-                "nodes": [{"path": "/value", "kind": "string", "text": "first"}],
-                "has_more": True,
-            }
-    model = Stuck()
-    with pytest.raises(ValueError, match="SOURCE_DATA_PAGE_NO_SEMANTIC_PROGRESS"):
-        _collect_source_data_pages(model, [], "stuck")
-    assert model.calls == 4
-
-
-def test_page_collector_rejects_conflicting_rewrite_and_accepts_fresh_repair():
-    class Conflict:
-        def generate_structured_data(self, role, messages, *, data_name, parameters):
-            if data_name.endswith("_page_0"):
-                return {"root_kind": "map", "root_text": "",
-                        "nodes": [{"path": "/value", "kind": "string", "text": "original"}],
-                        "has_more": True}
-            if data_name == "immutable_page_1":
-                return {"root_kind": "map", "root_text": "",
-                        "nodes": [{"path": "/value", "kind": "string", "text": "forged"}],
-                        "has_more": False}
-            assert messages[-1]["content"].find("SOURCE_DATA_PAGE_CONFLICTING_PATH") > -1
-            return {"root_kind": "map", "root_text": "",
-                    "nodes": [{"path": "/other", "kind": "integer", "text": "7"}],
-                    "has_more": False}
-    result = _collect_source_data_pages(Conflict(), [], "immutable")
-    assert _source_data_from_nodes(result) == {"value": "original", "other": 7}
-
-
-def test_colab_trace_relative_pointers_recover_without_erasing_accepted_pages():
-    """Production logs (34): 9B omitted leading slash in all three responses."""
-    first = {"root_kind": "map", "root_text": "", "nodes": [
-        {"path": "season_registry", "kind": "map", "text": ""},
-        {"path": "season_registry/seasons", "kind": "list", "text": ""},
-        {"path": "season_registry/seasons/0", "kind": "map", "text": ""},
-    ], "has_more": True}
-    replayed = {**first, "has_more": False}
-    repaired = {"root_kind": "map", "root_text": "", "nodes": [
-        {"path": "season_registry/seasons/0/crops",
-         "kind": "list", "text": ""},
-        {"path": "season_registry/seasons/0/crops/0",
-         "kind": "string", "text": "spring_broccoli"},
-        {"path": "season_registry/seasons/0/crops/1",
-         "kind": "string", "text": "spring_carrot"},
-    ], "has_more": False}
-
-    class Trace:
-        def __init__(self):
-            self.requests = []
-
+            self.locations = []
         def generate_structured_data(self, role, messages, *, data_name, parameters):
             context = json.loads(messages[-1]["content"])
-            self.requests.append((data_name, context))
-            if data_name == "trace_page_0":
-                return first
-            if data_name == "trace_page_1":
-                return replayed
-            if data_name == "trace_repair_1_page_1":
-                return repaired
-            raise AssertionError("Unexpected regeneration: " + data_name)
-
-    model = Trace()
-    result = _collect_source_data_pages(model, [], "trace")
-    assert [name for name, _ in model.requests] == [
-        "trace_page_0", "trace_page_1", "trace_repair_1_page_1",
-    ]
-    assert model.requests[1][1]["accepted_node_paths"] == [
-        "/season_registry", "/season_registry/seasons",
-        "/season_registry/seasons/0",
-    ]
-    assert model.requests[2][1]["rejected_page"]["error"] == (
-        "SOURCE_DATA_PAGE_NO_NEW_PATH")
-    assert all(row["path"].startswith("/") for row in result["nodes"])
-    assert _source_data_from_nodes(result) == {
-        "season_registry": {
-            "seasons": [{"crops": ["spring_broccoli", "spring_carrot"]}]
-        }
+            location = tuple(context["container_keys"])
+            self.locations.append(location)
+            assert "path" not in parameters["properties"]["nodes"]["items"]["properties"]
+            if location == ():
+                return _page("map", [_node("a/b~c", "list"), _node("other", "map")])
+            if location == ("a/b~c",):
+                assert parameters["properties"]["nodes"]["items"]["properties"]["key"]["const"] == ""
+                return _page("list", [_node("", "map"), _node("", "string", "second")])
+            if location == ("other",):
+                return _page("map", [_node("literal/0", "integer", "7")])
+            assert location == ("a/b~c", "0")
+            return _page("map", [_node("label", "string", "first")])
+    model = Pages()
+    wire = _collect_source_data_pages(model, [], "nested", fixed_root_kind="map")
+    assert _source_data_from_nodes(wire) == {
+        "a/b~c": [{"label": "first"}, "second"],
+        "other": {"literal/0": 7},
     }
+    assert model.locations == [(), ("a/b~c",), ("other",), ("a/b~c", "0")]
+    assert "/a~1b~0c/0/label" in [row["path"] for row in wire["nodes"]]
 
 
-@pytest.mark.parametrize("bad", [
-    "registry//item", "registry/bad~2key", "registry/",
-    "/", "registry/" + "a/" * 11 + "leaf", "a" * 48,
-])
-def test_ambiguous_or_invalid_relative_pointer_never_enters_accepted_graph(bad):
-    class Invalid:
-        count = 0
-        def generate_structured_data(self, *args, **kwargs):
-            self.count += 1
-            return {
-                "root_kind": "map", "root_text": "", "has_more": False,
-                "nodes": [{"path": bad, "kind": "string", "text": "data"}],
-            }
-    model = Invalid()
-    with pytest.raises(ValueError, match="SOURCE_DATA_PAGE_NO_SEMANTIC_PROGRESS"):
-        _collect_source_data_pages(model, [], "invalid")
-    assert model.count == 3
-    with pytest.raises(ValueError, match="SOURCE_DATA_POINTER"):
-        _source_data_from_nodes({
-            "root_kind": "map", "root_text": "",
-            "nodes": [{"path": "registry", "kind": "string", "text": "data"}],
-        })
+def test_array_continuation_indices_are_host_allocated_and_allow_repeated_values():
+    class Pages:
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            context = json.loads(messages[-1]["content"])
+            count = len(context["accepted_siblings"])
+            return _page("list", [_node("", "string", "same")], more=count == 0)
+    wire = _collect_source_data_pages(Pages(), [], "array", fixed_root_kind="list")
+    assert _source_data_from_nodes(wire) == ["same", "same"]
+    assert [node["path"] for node in wire["nodes"]] == ["/0", "/1"]
 
 
-def test_relative_absolute_pointer_aliases_cannot_double_own_one_value():
-    class Alias:
-        calls = 0
-        def generate_structured_data(self, *args, **kwargs):
-            self.calls += 1
-            if self.calls == 1:
-                return {
-                    "root_kind": "map", "root_text": "", "has_more": True,
-                    "nodes": [{"path": "/record", "kind": "string", "text": "a"}],
-                }
-            return {
-                "root_kind": "map", "root_text": "", "has_more": False,
-                "nodes": [{"path": "record", "kind": "string", "text": "b"}],
-            }
-    model = Alias()
-    with pytest.raises(ValueError, match="SOURCE_DATA_PAGE_CONFLICTING_PATH"):
-        _collect_source_data_pages(model, [], "alias")
-    assert model.calls == 4
+def test_duplicate_map_key_repairs_only_current_page():
+    class Pages:
+        def __init__(self):
+            self.calls = []
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            self.calls.append(data_name)
+            if data_name == "data_page_0":
+                return _page("map", [_node("saved", "string", "original")], True)
+            if data_name == "data_page_1":
+                return _page("map", [_node("saved", "string", "changed")])
+            assert data_name == "data_repair_1_page_1"
+            context = json.loads(messages[-1]["content"])
+            assert context["rejected_page"]["error"] == "SOURCE_DATA_PAGE_CONFLICTING_KEY"
+            assert context["accepted_siblings"] == [_node("saved", "string", "original")]
+            return _page("map", [_node("new", "integer", "7")])
+    model = Pages()
+    assert _source_data_from_nodes(_collect_source_data_pages(model, [], "data")) == {
+        "saved": "original", "new": 7}
+    assert model.calls == ["data_page_0", "data_page_1", "data_repair_1_page_1"]
 
 
-def test_valid_relative_escaped_tokens_preserve_exact_rfc6901_key_semantics():
-    class Escaped:
-        def generate_structured_data(self, *args, **kwargs):
-            return {
-                "root_kind": "map", "root_text": "", "has_more": False,
-                "nodes": [
-                    {"path": "a~1b", "kind": "list", "text": ""},
-                    {"path": "a~1b/0", "kind": "string", "text": "ok"},
-                ],
-            }
-    result = _collect_source_data_pages(Escaped(), [], "escaping")
-    assert _source_data_from_nodes(result) == {"a/b": ["ok"]}
-    assert [item["path"] for item in result["nodes"]] == ["/a~1b", "/a~1b/0"]
-
-
-def test_relative_pointer_data_materializes_into_host_compiled_java():
-    from minecraft_mod_ai.source_runtime_values import (
-        _materialize_paged_runtime_configuration,
-    )
-
-    class DataPages:
-        def generate_structured_data(self, *args, **kwargs):
-            return {
-                "root_kind": "map", "root_text": "", "has_more": False,
-                "nodes": [
-                    {"path": "registry", "kind": "map", "text": ""},
-                    {"path": "registry/items", "kind": "list", "text": ""},
-                    {"path": "registry/items/0", "kind": "string", "text": "A"},
-                ],
-            }
-
-    plan = _materialize_paged_runtime_configuration(
-        DataPages(), {"source_requirement_id": "generic-request"},
-        request_id="generic-request", source_name="item_registry",
-        required_java_type=None,
-    )
-    assert plan["java_type"] == "java.util.Map"
-    assert '"A"' in plan["expression"]
-    java = ("class SourceData { java.util.Map get() { return "
-            + plan["expression"] + "; } }")
-    assert not _parse(java)[1].has_error
-
-
-@pytest.mark.parametrize("invalid", [
-    {"path": "/saved/child", "kind": "string", "text": "impossible"},
-    {"path": "/numbers/nonindex", "kind": "integer", "text": "3"},
-    {"path": "/new", "kind": "integer", "text": "not a number"},
-    {"path": "/missing/child", "kind": "string", "text": "missing parent"},
-])
-def test_bad_tree_delta_is_repaired_before_immutable_paths_are_committed(invalid):
+def test_echo_cannot_consume_unbounded_retries():
+    from minecraft_mod_ai.source_platform_data_compiler import _validated_source_data_inference
     class Pages:
         calls = []
         def generate_structured_data(self, role, messages, *, data_name, parameters):
             self.calls.append(data_name)
-            def page(nodes, more):
-                return {"root_kind": "map", "root_text": "", "nodes": nodes,
-                        "has_more": more}
-            if data_name == "delta_page_0":
-                return page([
-                    {"path": "/saved", "kind": "string", "text": "original"},
-                    {"path": "/numbers", "kind": "list", "text": ""},
-                    {"path": "/numbers/0", "kind": "integer", "text": "1"},
-                ], True)
-            if data_name == "delta_page_1":
-                return page([invalid], False)
-            assert data_name == "delta_repair_1_page_1"
-            context = json.loads(messages[-1]["content"])
-            assert invalid["path"] not in context["accepted_node_paths"]
-            return page([{"path": "/new", "kind": "integer", "text": "2"}], False)
+            return _page("map", [_node("saved", "integer", "1")], True)
     model = Pages()
-    result = _collect_source_data_pages(model, [], "delta")
-    assert _source_data_from_nodes(result) == {"saved": "original", "numbers": [1], "new": 2}
-    assert model.calls == ["delta_page_0", "delta_page_1", "delta_repair_1_page_1"]
-
-
-def test_future_parent_and_array_gap_are_allowed_only_until_tree_completion():
-    from minecraft_mod_ai.source_platform_data_compiler import _validate_source_data_delta
-    partial = {"root_kind": "map", "root_text": "", "nodes": [
-        {"path": "/values/1", "kind": "integer", "text": "2"},
-    ]}
-    _validate_source_data_delta(partial)
-    with pytest.raises(ValueError, match="MISSING_PARENT"):
-        _source_data_from_nodes(partial)
-    partial["nodes"].extend([
-        {"path": "/values", "kind": "list", "text": ""},
-        {"path": "/values/0", "kind": "integer", "text": "1"},
-    ])
-    _validate_source_data_delta(partial)
-    assert _source_data_from_nodes(partial) == {"values": [1, 2]}
-
-
-def test_transaction_retry_budget_is_shared_with_continuation_repair():
-    from minecraft_mod_ai.source_platform_data_compiler import (
-        _validated_source_data_inference,
-    )
-
-    class Pages:
-        def __init__(self):
-            self.calls = []
-
-        def generate_structured_data(self, role, messages, *, data_name, parameters):
-            self.calls.append(data_name)
-            first = {"path": "/value", "kind": "integer", "text": "1"}
-            if data_name.endswith("_page_0"):
-                return {"root_kind": "map", "root_text": "",
-                        "nodes": [first], "has_more": True}
-            # A repeated path cannot advance the accepted tree.
-            return {"root_kind": "map", "root_text": "",
-                    "nodes": [first], "has_more": False}
-
-    router = Pages()
     with pytest.raises(ValueError, match="SOURCE_DATA_PAGE_NO_SEMANTIC_PROGRESS"):
-        _validated_source_data_inference(
-            router, [], "bounded", _source_data_from_nodes)
-    assert router.calls == [
-        "bounded_attempt_0_page_0",
-        "bounded_attempt_0_page_1",
-        "bounded_attempt_0_repair_1_page_1",
-    ]
+        _validated_source_data_inference(model, [], "bounded", _source_data_from_nodes)
+    assert len(model.calls) == 3
 
 
-def test_transaction_budget_allows_valid_continuation_after_repair():
-    from minecraft_mod_ai.source_platform_data_compiler import (
-        _validated_source_data_inference,
-    )
-
+@pytest.mark.parametrize("bad", [
+    _page("map", [_node("", "integer", "1")]),
+    _page("map", [_node("x", "integer", "bad")]),
+    _page("map", [_node("x", "map", "not a container")]),
+    _page("list", [_node("0", "integer", "1")]),
+    _page("map", [{"path": "/invented", "kind": "integer", "text": "1"}]),
+])
+def test_invalid_child_values_never_publish_partial_tree(bad):
     class Pages:
-        def __init__(self):
-            self.calls = []
-
-        def generate_structured_data(self, role, messages, *, data_name, parameters):
-            self.calls.append(data_name)
-            first = {"path": "/value", "kind": "integer", "text": "1"}
-            if data_name.endswith("_page_0"):
-                return {"root_kind": "map", "root_text": "",
-                        "nodes": [first], "has_more": True}
-            if data_name == "bounded_attempt_0_page_1":
-                return {"root_kind": "map", "root_text": "",
-                        "nodes": [first], "has_more": False}
-            if data_name == "bounded_attempt_0_repair_1_page_1":
-                return {"root_kind": "map", "root_text": "",
-                        "nodes": [{"path": "/next", "kind": "integer",
-                                   "text": "2"}], "has_more": True}
-            assert data_name == "bounded_attempt_0_page_2"
-            return {"root_kind": "map", "root_text": "",
-                    "nodes": [{"path": "/last", "kind": "integer",
-                               "text": "3"}], "has_more": False}
-
-    router = Pages()
-    _, data = _validated_source_data_inference(
-        router, [], "bounded", _source_data_from_nodes)
-    assert data == {"value": 1, "next": 2, "last": 3}
-    assert len(router.calls) == 4
-
-
-def test_native_schema_failure_repairs_only_unaccepted_continuation():
-    class Pages:
-        def __init__(self):
-            self.names = []
         def generate_structured_data(self, *args, **kwargs):
-            self.names.append(kwargs["data_name"])
-            if len(self.names) == 1:
-                return {"root_kind": "map", "root_text": "", "has_more": True,
-                        "nodes": [{"path": "/first", "kind": "string", "text": "saved"}]}
-            if len(self.names) == 2:
-                return {"root_kind": "not_a_type", "root_text": "", "has_more": False, "nodes": []}
-            context = json.loads(args[1][-1]["content"])
-            assert context["accepted_node_paths"] == ["/first"]
-            assert context["rejected_page"]["error"] == "SOURCE_DATA_PAGE_SCHEMA_INVALID"
-            return {"root_kind": "map", "root_text": "", "has_more": False,
-                    "nodes": [{"path": "/second", "kind": "string", "text": "new"}]}
-    model = Pages()
-    result = _collect_source_data_pages(model, [], "native", transaction_retry_budget=[1])
-    assert _source_data_from_nodes(result) == {"first": "saved", "second": "new"}
-    assert model.names == ["native_page_0", "native_page_1", "native_repair_1_page_1"]
+            return bad
+    with pytest.raises(ValueError, match="SOURCE_DATA_PAGE_NO_SEMANTIC_PROGRESS"):
+        _collect_source_data_pages(Pages(), [], "invalid")
+
+
+def test_fixed_scalar_has_no_children():
+    class Scalar:
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            assert parameters["properties"]["root_kind"]["const"] == "string"
+            assert parameters["properties"]["nodes"]["maxItems"] == 0
+            return _page("string", [], text="typed literal")
+    assert _source_data_from_nodes(_collect_source_data_pages(
+        Scalar(), [], "scalar", fixed_root_kind="string")) == "typed literal"
+
+
+def test_host_key_encoding_supports_nested_keys_longer_than_old_pointer_budget():
+    key = "x/" * 24
+    class Pages:
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            location = json.loads(messages[-1]["content"])["container_keys"]
+            return _page("map", [_node(key, "map") if not location else _node(key, "string", "ok")])
+    wire = _collect_source_data_pages(Pages(), [], "long", fixed_root_kind="map")
+    assert _source_data_from_nodes(wire) == {key: {key: "ok"}}
+    assert len(wire["nodes"][-1]["path"]) > 48
+
+
+def test_nested_direct_children_compile_into_real_java():
+    from minecraft_mod_ai.source_runtime_values import _materialize_paged_runtime_configuration
+    class Pages:
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            path = json.loads(messages[-1]["content"])["container_keys"]
+            if not path:
+                return _page("map", [_node("registry", "list")])
+            return _page("list", [_node("", "string", "A")])
+    plan = _materialize_paged_runtime_configuration(
+        Pages(), {"source_requirement_id": "generic-request"},
+        request_id="generic-request", source_name="item_registry",
+        required_java_type=None)
+    assert plan["java_type"] == "java.util.Map"
+    assert '"A"' in plan["expression"]
+    assert not _parse("class Data { java.util.Map get() { return " +
+                      plan["expression"] + "; } }")[1].has_error

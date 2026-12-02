@@ -375,7 +375,16 @@ def preflight_source_runtime_producers(
         row["consumer_behavior_id"]
     ].get("provenance") in {"host_source_ui_action", "host_typed_ui_action"}):
         owner = job["consumer_behavior_id"]
-        behavior = rows_by_id[owner]
+        behavior = dict(rows_by_id[owner])
+        # A source policy is owned by the original feature; a UI consumer
+        # merely samples it through its own inspected event receiver.
+        behavior["_source_policy_behaviors"] = [
+            candidate for candidate_id, candidate in rows_by_id.items()
+            if candidate_id != owner
+            and candidate.get("requirement_id") == behavior.get("requirement_id")
+            and selected_events.get(candidate_id, {}).get("provenance")
+                not in {"host_source_ui_action", "host_typed_ui_action"}
+        ]
         name = job["source_name"]
         try:
             identity = (job["original_requirement_id"], name)

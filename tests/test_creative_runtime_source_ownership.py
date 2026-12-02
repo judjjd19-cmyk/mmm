@@ -97,8 +97,8 @@ def test_model_created_design_data_is_really_materialized_not_marked_live():
                     "root_kind": "map",
                     "root_text": "",
                     "nodes": [
-                        {"path": "/spring", "kind": "string", "text": "carrot"},
-                        {"path": "/summer", "kind": "string", "text": "melon"},
+                        {"key": "spring", "kind": "string", "text": "carrot"},
+                        {"key": "summer", "kind": "string", "text": "melon"},
                     ],
                     "has_more": False,
                 }

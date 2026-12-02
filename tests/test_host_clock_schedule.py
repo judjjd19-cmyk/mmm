@@ -120,7 +120,7 @@ class FormatRouter:
             assert parameters["properties"]["nodes"]["maxItems"] == 3
             return {
                 "root_kind": "map", "root_text": "",
-                "nodes": [{"path": "/alpha", "kind": "integer", "text": "2"}],
+                "nodes": [{"key": "alpha", "kind": "integer", "text": "2"}],
                 "has_more": False,
             }
         raise AssertionError(data_name)

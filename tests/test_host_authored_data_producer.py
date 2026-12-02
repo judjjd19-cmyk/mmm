@@ -52,8 +52,8 @@ class DesignRouter:
         self.root_kind = root_kind
         self.root_text = root_text
         self.nodes = nodes if nodes is not None else [
-            {"path": "/alpha", "kind": "integer", "text": "2"},
-            {"path": "/beta", "kind": "integer", "text": "17"},
+            {"key": "alpha", "kind": "integer", "text": "2"},
+            {"key": "beta", "kind": "integer", "text": "17"},
         ]
 
     def generate_structured_data(self, role, messages, *, data_name, parameters):
@@ -409,8 +409,8 @@ def test_independent_set_design_data_is_compiled_replayed_and_cannot_duplicate()
     )
     behavior = _behavior()
     router = DesignRouter(root_kind="list", nodes=[
-        {"path": "/0", "kind": "integer", "text": "1200"},
-        {"path": "/1", "kind": "integer", "text": "2400"},
+        {"key": "", "kind": "integer", "text": "1200"},
+        {"key": "", "kind": "integer", "text": "2400"},
     ])
     plan = plan_runtime_value(
         router, behavior=behavior, source_name="phase_table",

@@ -1063,7 +1063,7 @@ def execute_missing_runtime_producer(
             # Materialize its actual time-dependent read from existing Java
             # registry members and a checked callback clock before falling
             # back to the native-only expression author. No constant fallback.
-            if not semantic_live and not allow_design_data:
+            if not semantic_live:
                 from .runtime_registry_projection import try_clock_registry_projection
                 projected = try_clock_registry_projection(
                     router, graph=graph, behavior=behavior,
