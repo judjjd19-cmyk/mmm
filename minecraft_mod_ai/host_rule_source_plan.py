@@ -19,6 +19,8 @@ from .java_operation_ir import PRIMITIVES, parameter_types
 
 
 MAX_OBSERVER_HOPS = 3
+_LEVEL_CLOCK_READS = tuple(observation_words(name) for name in (
+    "game_time", "day_time", "overworld_clock_time", "default_clock_time"))
 
 # These rules are shared by discovery AND lowering. A checked ABI proves
 # type/access/arity, not purity: never treat arbitrary no-arg methods as reads.
@@ -251,6 +253,26 @@ class RuntimeSourcePlanner:
         result = sorted(unique.values(), key=lambda p: (
             len(p["symbol_refs"]), p["input_index"] if p["input_index"] is not None else len(input_types),
             p["symbol_refs"], p.get("entity_owner", "")))
+        if wanted in _LEVEL_CLOCK_READS:
+            from .host_callback_state_context import _LEVELS, _SOURCES
+            command_indices = [i for i, kind in enumerate(input_types) if kind in _SOURCES]
+            if command_indices and not any(kind in _LEVELS for kind in input_types):
+                # A command's level is authoritative. A player's nullable
+                # entity or another dimension on the same server is not.
+                result = [] if len(command_indices) != 1 else [
+                    path for path in result
+                    if path["input_index"] == command_indices[0]
+                    and path["return_type"] == "long"
+                    and len(path["symbol_refs"]) >= 2
+                    and (member := self.symbols[path["symbol_refs"][0]]).get("name")
+                        in {"getLevel", "getWorld"}
+                    and member.get("return_type") in _LEVELS
+                ]
+                if result:
+                    # A direct level getter dominates redundant traversal
+                    # through that same level's data wrapper.
+                    shortest = len(result[0]["symbol_refs"])
+                    result = [path for path in result if len(path["symbol_refs"]) == shortest]
         self._plans[identity] = result
         return result
 

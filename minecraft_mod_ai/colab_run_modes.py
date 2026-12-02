@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shutil
 import zipfile
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -59,8 +60,8 @@ def should_build(run_mode: str) -> bool:
     return validate_run_mode(run_mode) not in {PLAN_MODE, AUDIT_MODE}
 
 
-def _download_latest_progressive_candidate(run_root: Path) -> None:
-    """Download only this production run's accepted intermediate JAR.
+def _latest_progressive_candidate(run_root: Path) -> Path | None:
+    """Find only this production run's accepted intermediate JAR.
 
     The notebook output directory can differ from the active Colab workspace.
     Never search other runs: a previous prompt's JAR is not this run's result.
@@ -88,15 +89,46 @@ def _download_latest_progressive_candidate(run_root: Path) -> None:
                 continue
         except (OSError, ValueError, TypeError, KeyError):
             continue
-        print("중간 모드 JAR (Gradle 빌드 확인, 게임 실행 미검증):", jar, flush=True)
-        try:
-            from google.colab import files as colab_files
-            colab_files.download(str(jar))
-        except ImportError:
-            pass
-        except Exception as exc:
-            print("중간 JAR 자동 다운로드 실패:", type(exc).__name__, "; 파일:", jar, flush=True)
+        return jar
+    return None
+
+
+def _download_latest_progressive_candidate(run_root: Path) -> None:
+    jar = _latest_progressive_candidate(run_root)
+    if jar is None:
         return
+    print("중간 모드 JAR (Gradle 빌드 확인, 게임 실행 미검증):", jar, flush=True)
+    try:
+        from google.colab import files as colab_files
+        colab_files.download(str(jar))
+    except ImportError:
+        pass
+    except Exception as exc:
+        print("중간 JAR 자동 다운로드 실패:", type(exc).__name__, "; 파일:", jar, flush=True)
+
+
+def _write_run_diagnostics(archive, trace_path, extra_paths, run_root):
+    trace_dir = trace_path.parent
+    paths = [trace_path, *(trace_dir / "model_completions").glob("*.jsonl"),
+             *(trace_dir / "artifacts").glob("*.json"),
+             *(trace_dir / "gradle_commands").glob("*.log")]
+    for path in paths:
+        if path.is_file():
+            archive.write(path, arcname="traces/" + path.relative_to(trace_dir).as_posix())
+    for raw_path in extra_paths:
+        if raw_path is not None and (path := Path(raw_path)).is_file():
+            archive.write(path, arcname="failure/" + path.name)
+    if run_root is not None:
+        root = Path(run_root)
+        reports = root.glob("base/workspaces/*/.minecraft_ai/construction-failures.json")
+        for report in reports:
+            if report.is_file() and not report.is_symlink():
+                archive.write(report, arcname="failure/" + report.relative_to(root).as_posix())
+
+
+def _write_run_plan(archive, plan_path):
+    if plan_path is not None and (plan := Path(plan_path)).is_file():
+        archive.write(plan, arcname="plan/proposal.json")
 
 
 def download_failure_logs(
@@ -105,6 +137,8 @@ def download_failure_logs(
     stage: str,
     extra_paths: tuple[str | Path | None, ...] = (),
     progressive_run_root: str | Path | None = None,
+    plan_path: str | Path | None = None,
+    repo_commit: str = "",
 ) -> Path | None:
     """Keep full diagnostics off the notebook page and download them on failure."""
     from .root_cause_trace import durable_trace_path
@@ -112,23 +146,27 @@ def download_failure_logs(
     trace_path = durable_trace_path()
     trace_dir = trace_path.parent
     target = Path(output_root) / "diagnostics" / f"{stage}-logs.zip"
+    temp = target.with_name("." + target.name + ".tmp")
     print("원문 로그 폴더:", trace_dir.resolve(), flush=True)
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
-        with zipfile.ZipFile(target, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-            paths = [trace_path]
-            paths.extend((trace_dir / "model_completions").glob("*.jsonl"))
-            paths.extend((trace_dir / "artifacts").glob("*.json"))
-            # Project probes can run in disposable scaffold copies. Their
-            # redacted command logs live beside the trace and must survive it.
-            paths.extend((trace_dir / "gradle_commands").glob("*.log"))
-            for path in paths:
-                if path.is_file():
-                    archive.write(path, arcname="traces/" + path.relative_to(trace_dir).as_posix())
-            for raw_path in extra_paths:
-                if raw_path is not None and (path := Path(raw_path)).is_file():
-                    archive.write(path, arcname="failure/" + path.name)
+        with zipfile.ZipFile(temp, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            _write_run_plan(archive, plan_path)
+            _write_run_diagnostics(archive, trace_path, extra_paths, progressive_run_root)
+            candidate = (_latest_progressive_candidate(Path(progressive_run_root))
+                         if stage == "production" and progressive_run_root is not None else None)
+            if candidate is not None:
+                archive.write(candidate, arcname="artifacts/" + candidate.name)
+            archive.writestr("run.json", json.dumps({
+                "stage": stage, "status": "FAILED", "repo_commit": repo_commit,
+                "artifact_kind": "progressive_build_only_jar" if candidate else None,
+            }, indent=2))
+        temp.replace(target)
     except (OSError, zipfile.BadZipFile, ValueError) as exc:
+        try:
+            temp.unlink(missing_ok=True)
+        except OSError:
+            pass
         print("로그 ZIP 저장 실패:", type(exc).__name__, "; 원문 로그 폴더:", trace_dir.resolve(), flush=True)
         # A corrupt trace or full diagnostics storage must not hide a
         # previously compiled current-run JAR.
@@ -147,11 +185,6 @@ def download_failure_logs(
         pass
     except Exception as exc:
         print("자동 다운로드 실패:", type(exc).__name__, "; 로그 ZIP:", target.resolve(), flush=True)
-    if stage == "production" and progressive_run_root is not None:
-        try:
-            _download_latest_progressive_candidate(Path(progressive_run_root))
-        except Exception as exc:
-            print("중간 JAR 확인 실패:", type(exc).__name__, flush=True)
     return target
 
 
@@ -285,6 +318,43 @@ def build_result_download_target(build_result: Any) -> tuple[Path | None, str]:
         if path.is_file():
             return path, kind
     return None, "none"
+
+
+def build_run_download_zip(output_root, *, plan_path, build_result=None,
+                           progressive_run_root=None, repo_commit=""):
+    """Package the saved plan with the result from this Colab run."""
+    artifact, kind = build_result_download_target(build_result)
+    if plan_path is None and artifact is None:
+        return None
+    target = Path(output_root) / ("mmm-result.zip" if build_result is not None else "mmm-plan.zip")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temp = target.with_name("." + target.name + ".tmp")
+    unresolved = list(getattr(build_result, "unresolved_gates", ()) or ())
+    try:
+        with zipfile.ZipFile(temp, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            _write_run_plan(archive, plan_path)
+            if kind == "user_mod_zip":
+                # The verified download contains only the runnable artifact.
+                # Copy it as-is so the player can locate the JAR directly.
+                with zipfile.ZipFile(artifact) as verified:
+                    for entry in verified.infolist():
+                        with verified.open(entry) as source, archive.open(
+                                "artifacts/" + entry.filename, "w") as target_entry:
+                            shutil.copyfileobj(source, target_entry)
+            elif artifact is not None:
+                archive.write(artifact, arcname="artifacts/" + artifact.name)
+            if unresolved or (build_result is not None and artifact is None):
+                from .root_cause_trace import durable_trace_path
+                _write_run_diagnostics(archive, durable_trace_path(), (), progressive_run_root)
+            archive.writestr("run.json", json.dumps({
+                "status": str(getattr(build_result, "status", "PLAN_SAVED")),
+                "repo_commit": repo_commit, "artifact_kind": kind,
+                "unresolved_gates": unresolved,
+            }, ensure_ascii=False, indent=2))
+        temp.replace(target)
+    finally:
+        temp.unlink(missing_ok=True)
+    return target
 
 
 def audit_path(repo_dir: str | Path) -> Path:
@@ -714,6 +784,7 @@ __all__ = [
     "PlanDialogResult",
     "audit_path",
     "build_result_download_target",
+    "build_run_download_zip",
     "debug_audit_path",
     "needs_existing_mod",
     "needs_prompt",

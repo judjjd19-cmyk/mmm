@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from minecraft_mod_ai.colab_run_modes import (
     _download_latest_progressive_candidate,
+    build_run_download_zip,
     download_failure_logs,
 )
 
@@ -77,6 +78,11 @@ def test_production_diagnostics_download_current_run_even_with_separate_output(t
     saved_output.mkdir()
     trace = tmp_path / "trace.jsonl"
     trace.write_text("trace", encoding="utf-8")
+    plan = saved_output / "proposal.json"
+    plan.write_bytes(b'{"schema":"mmm/authored-plan-v2"}')
+    failure = run_root / "base/workspaces/example/.minecraft_ai/construction-failures.json"
+    failure.parent.mkdir(parents=True)
+    failure.write_bytes(b'{"failed_nodes":["source-job"]}')
     downloads, installed = _colab_downloads()
     with installed, patch(
         "minecraft_mod_ai.root_cause_trace.durable_trace_path",
@@ -84,11 +90,42 @@ def test_production_diagnostics_download_current_run_even_with_separate_output(t
     ):
         result = download_failure_logs(
             saved_output, stage="production", progressive_run_root=run_root,
+            plan_path=plan, repo_commit="run-commit",
         )
     assert result is not None and result.is_file()
-    assert len(downloads) == 2
-    assert downloads[0] == str(result)
-    assert downloads[1] == str(current.resolve())
+    assert downloads == [str(result)]
+    with zipfile.ZipFile(result) as archive:
+        assert archive.read("plan/proposal.json") == plan.read_bytes()
+        assert archive.read("artifacts/" + current.name) == current.read_bytes()
+        assert archive.read("traces/trace.jsonl") == trace.read_bytes()
+        assert archive.read("failure/" + failure.relative_to(run_root).as_posix()) == failure.read_bytes()
+        receipt = json.loads(archive.read("run.json"))
+        assert receipt["repo_commit"] == "run-commit"
+        assert receipt["artifact_kind"] == "progressive_build_only_jar"
+
+
+def test_plan_only_and_partial_result_package_exact_input(tmp_path):
+    root = tmp_path / "run"
+    candidate = _candidate(root, marker="partial")
+    plan = tmp_path / "uploaded-replay.json"
+    plan.write_bytes(b'{"schema":"mmm/authored-plan-v2"}')
+    plan_zip = build_run_download_zip(tmp_path, plan_path=plan)
+    with zipfile.ZipFile(plan_zip) as archive:
+        assert archive.namelist() == ["plan/proposal.json", "run.json"]
+        assert archive.read("plan/proposal.json") == plan.read_bytes()
+
+    result = types.SimpleNamespace(jar_path=str(candidate), status="PARTIAL_BUILD_ONLY",
+                                   unresolved_gates=["source:incomplete"])
+    trace = tmp_path / "trace.jsonl"
+    trace.write_text("trace", encoding="utf-8")
+    with patch("minecraft_mod_ai.root_cause_trace.durable_trace_path", return_value=trace):
+        bundle = build_run_download_zip(tmp_path, plan_path=plan, build_result=result,
+                                        progressive_run_root=root)
+    with zipfile.ZipFile(bundle) as archive:
+        assert archive.read("plan/proposal.json") == plan.read_bytes()
+        assert archive.read("artifacts/" + candidate.name) == candidate.read_bytes()
+        assert archive.read("traces/trace.jsonl") == trace.read_bytes()
+        assert json.loads(archive.read("run.json"))["unresolved_gates"] == ["source:incomplete"]
 
 
 def test_download_rejects_same_run_symlink_alias(tmp_path):

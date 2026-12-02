@@ -563,7 +563,7 @@ def _schedule_missing_runtime_value(
     binding, symbols, source_records, verified_state_access=(),
     inspected_planner=None, router=None, allow_source_authoring=False,
     compiler_diagnostic="", rejected_source_expression="",
-    allow_design_data=False, materialized_prerequisite_api=(),
+    allow_design_data=False, materialized_prerequisite_api=(), shared_plan=None,
 ):
     """Execute pending source work before failing into a report-only state."""
     from .runtime_source_graph import (
@@ -603,7 +603,7 @@ def _schedule_missing_runtime_value(
             inspected_planner=inspected_planner,
             router=router, allow_source_authoring=allow_source_authoring,
             behavior=behavior, source_records=source_records,
-            allow_design_data=allow_design_data)
+            allow_design_data=allow_design_data, shared_plan=shared_plan)
     except SourceWorkExecutionBlocked as exc:
         # Missing authoring evidence remains a real producer obligation.
         # Never mark it implemented just because the scheduler attempted it.
@@ -633,6 +633,7 @@ def plan_runtime_value(
     inspected_planner=None,
     allow_source_authoring: bool = False,
     materialized_prerequisite_api=(),
+    shared_plan=None,
 ):
     """Materialize one real typed value expression with explicit provenance.
 
@@ -919,7 +920,8 @@ def plan_runtime_value(
             inspected_planner=inspected_planner,
             router=router, allow_source_authoring=allow_source_authoring,
             allow_design_data=provisional_design,
-            materialized_prerequisite_api=materialized_prerequisite_api)
+            materialized_prerequisite_api=materialized_prerequisite_api,
+            shared_plan=shared_plan)
     allowed = ["live_runtime_read"]
     # Legacy *preview* can author creative, explicitly UNVERIFIED design
     # samples without a source resource. Strict production is handled above

@@ -321,6 +321,9 @@ def preflight_source_runtime_producers(
                 "behavior_id": owner,
                 "requirement_id": behavior.get("requirement_id"),
                 "source_quote": behavior.get("source_quote"),
+                "trigger": behavior.get("trigger"),
+                "intent": behavior.get("intent"),
+                "effects": behavior.get("effects"),
                 "runtime_state_reads": behavior.get("runtime_state_reads"),
                 "runtime_state_writes": behavior.get("runtime_state_writes"),
             }
@@ -358,6 +361,7 @@ def preflight_source_runtime_producers(
     types_by_source: dict[tuple[str, str], str] = {}
     readonly_values: dict[tuple[str, str], str] = {}
     shared_origins: dict[tuple[str, str], str] = {}
+    shared_plans: dict[tuple[str, str], dict] = {}
     def persist():
         incremental_state["runtime_producer_preflight"] = deepcopy(graph)
         _checkpoint_snapshot(
@@ -365,7 +369,11 @@ def preflight_source_runtime_producers(
             plans, resolved, derived_clock_plans,
         )
     blocked_sources = []
-    for job in jobs:
+    # A UI action is a reader of an existing feature value when both name
+    # the same requirement and observation. Plan the feature source first.
+    for job in sorted(jobs, key=lambda row: selected_events[
+        row["consumer_behavior_id"]
+    ].get("provenance") in {"host_source_ui_action", "host_typed_ui_action"}):
         owner = job["consumer_behavior_id"]
         behavior = rows_by_id[owner]
         name = job["source_name"]
@@ -378,7 +386,8 @@ def preflight_source_runtime_producers(
             # Only a complete, host-verifiable source DAG receipt is safe to
             # reuse; bare model claims and old Java expressions are reauthored.
             saved_job = saved_jobs.get(job["producer_task_id"], {})
-            if (not isinstance(saved_plan, Mapping)
+            if (identity in shared_plans
+                    or not isinstance(saved_plan, Mapping)
                     or not isinstance(saved_plan.get("source_work_receipt"), Mapping)
                     or saved_job.get("status") != "expression_authored_unverified"
                     or saved_job.get("plan_sha256") != _digest(saved_plan)
@@ -396,6 +405,7 @@ def preflight_source_runtime_producers(
                 inspected_planner=inspected_planner,
                 prior_plan=saved_plan,
                 allow_source_authoring=True,
+                shared_plan=shared_plans.get(identity),
             )
             if (not isinstance(plan, Mapping)
                     or not isinstance(plan.get("expression"), str)
@@ -465,6 +475,12 @@ def preflight_source_runtime_producers(
             persist()
             raise
         plans[owner][name] = dict(plan)
+        if ("design_source_receipt" in plan or "clock_registry_projection" in plan):
+            shared_plans.setdefault(identity, {
+                **plan,
+                "policy_behavior": {key: behavior.get(key) for key in (
+                    "requirement_id", "source_quote", "trigger", "intent", "effects")},
+            })
         job["status"] = "expression_authored_unverified"
         job["java_type"] = plan["java_type"]
         job["expression_sha256"] = _digest(plan["expression"])
@@ -480,9 +496,8 @@ def preflight_source_runtime_producers(
         if plan.get("source_contract") == CLOCK_SCHEDULE_CONTRACT:
             from .runtime_source_graph import (
                 RuntimeSourceWorkRequired, pending_runtime_source_work,
-                unique_inspected_runtime_read,
             )
-            from .runtime_source_scheduler import _inspected_chain_candidates
+            from .runtime_registry_projection import resolve_inspected_clock
             from .source_runtime_values import runtime_value_method
             params = callbacks[owner]
             clock_name = "__mmmSampledClock"
@@ -527,16 +542,7 @@ def preflight_source_runtime_producers(
                 clock_plan = dict(saved_clock)
                 clock_job = {**saved_job, "depends_on": [job["producer_task_id"]]}
             else:
-                clock = unique_inspected_runtime_read(
-                    "game_time", params, symbols, "long",
-                )
-                if clock is None:
-                    options = _inspected_chain_candidates(
-                        "game_time", params, symbols, "long",
-                        inspected_planner=inspected_planner,
-                    )
-                    if len(options) == 1:
-                        clock = options[0]
+                clock = resolve_inspected_clock(params, symbols, inspected_planner)
                 if clock is None:
                     waiting = pending_runtime_source_work(
                         behavior, "game_time", required_java_type="long",

@@ -362,6 +362,27 @@ def produce_requirement_cyclic_schedule(
     }
 
 
+def rebind_requirement_design_data(plan, *, behavior, source_name, source_records):
+    """Bind an accepted owner value to another read of the same requirement."""
+    fact = plan["design_source_receipt"]
+    requirement = str(behavior.get("requirement_id") or "")
+    verify_design_source_receipt(
+        plan, behavior_id=fact["behavior_id"], source_name=source_name,
+        source_requirement_id=requirement, original_source_quote=fact["original_source_quote"],
+        source_records=source_records,
+    )
+    rebound = {
+        **fact,
+        "behavior_id": str(behavior["behavior_id"]),
+        "original_source_quote": str(behavior.get("source_quote") or "").strip(),
+    }
+    return {
+        **plan["source_work_receipt"]["last_result"],
+        "source_symbol_refs": ["design-value:" + _sha(rebound)],
+        "design_source_receipt": rebound,
+    }
+
+
 def verify_design_source_receipt(
     plan: Mapping[str, Any], *,
     behavior_id: str,

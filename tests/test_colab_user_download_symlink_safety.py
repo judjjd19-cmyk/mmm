@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from minecraft_mod_ai.colab_run_modes import _user_download_zip
+from minecraft_mod_ai.colab_run_modes import _user_download_zip, build_run_download_zip
 
 
 def _sha256(data: bytes) -> str:
@@ -58,6 +58,21 @@ def test_verified_regular_bundle_creates_only_expected_download(tmp_path: Path) 
     with zipfile.ZipFile(archive_path) as archive:
         assert archive.namelist() == ["generated-mod.jar"]
         assert archive.read("generated-mod.jar") == b"verified mod jar"
+
+
+def test_verified_result_zip_has_plan_and_jar_without_an_inner_zip(tmp_path: Path) -> None:
+    root = tmp_path / "bundle"
+    root.mkdir()
+    (root / "generated-mod.jar").write_bytes(b"verified mod jar")
+    plan = tmp_path / "proposal.json"
+    plan.write_bytes(b'{"schema":"mmm/authored-plan-v2"}')
+
+    archive_path = build_run_download_zip(tmp_path, plan_path=plan, build_result=_result(root))
+
+    with zipfile.ZipFile(archive_path) as archive:
+        assert archive.namelist() == ["plan/proposal.json", "artifacts/generated-mod.jar", "run.json"]
+        assert archive.read("artifacts/generated-mod.jar") == b"verified mod jar"
+        assert archive.read("plan/proposal.json") == plan.read_bytes()
 
 
 def test_reject_symlinked_primary_artifact_even_with_matching_hash(tmp_path: Path) -> None:

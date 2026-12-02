@@ -865,6 +865,7 @@ def execute_missing_runtime_producer(
     behavior: Mapping[str, Any] | None = None,
     source_records: Sequence[Mapping[str, Any]] = (),
     allow_design_data: bool = False,
+    shared_plan: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Actually materialize a Java producer from inspected receiver chains.
 
@@ -970,6 +971,12 @@ def execute_missing_runtime_producer(
                 name, materialized_prerequisite_api, requirement,
                 callback_params=callback_params, native_symbols=symbols),
         ])
+        if not options and isinstance(behavior, Mapping):
+            from .runtime_command_item import command_held_item
+            held = command_held_item(
+                behavior, name, callback_params, symbols, requirement, inspected_planner)
+            if held is not None:
+                options = fresh([held])
         pinned = graph.get("binding")
         pinned_ref = pinned.get("verified_symbol_ref") if isinstance(pinned, Mapping) else None
         if pinned_ref is not None:
@@ -980,6 +987,30 @@ def execute_missing_runtime_producer(
             options = [row for row in options if pinned_ref in row.get("source_symbol_refs", ())]
             if not options:
                 raise SourceWorkExecutionBlocked(task["id"], "VERIFIED_SOURCE_SYMBOL_REF_NOT_USED")
+        if (not options and allow_source_authoring and shared_plan is not None
+                and not rejected):
+            from .host_authored_data_producer import rebind_requirement_design_data
+            from .runtime_registry_projection import try_clock_registry_projection
+            origin = (shared_plan.get("source_work_receipt") or {}).get("graph") or {}
+            if (origin.get("source_requirement_id") != graph.get("source_requirement_id")
+                    or origin.get("binding") != graph.get("binding")
+                    or (requirement is not None and shared_plan.get("java_type") != requirement)):
+                raise ValueError("SOURCE_WORK_SHARED_PRODUCER_IDENTITY_DRIFT")
+            verify_runtime_source_execution_receipt(
+                shared_plan, behavior_id=origin.get("behavior_id"), source_name=name)
+            if allow_design_data and "design_source_receipt" in shared_plan:
+                return rebind_requirement_design_data(
+                    shared_plan, behavior=behavior, source_name=name, source_records=source_records)
+            if "clock_registry_projection" in shared_plan:
+                projection = try_clock_registry_projection(
+                    router, graph=graph, behavior=behavior,
+                    callback_params=callback_params, symbols=symbols,
+                    source_records=source_records, materialized_prerequisite_api=materialized_prerequisite_api,
+                    inspected_planner=inspected_planner, shared_plan=shared_plan)
+                if projection is not None:
+                    return projection
+                raise SourceWorkExecutionBlocked(
+                    task["id"], "SHARED_REGISTRY_POLICY_CLOCK_UNAVAILABLE")
         if not options and allow_source_authoring:
             # A formula is a new executable producer, not an existing API
             # whose name happens to resemble the output. Resolve each exact
@@ -1147,20 +1178,11 @@ def execute_missing_runtime_producer(
                         # publishing any table require a real inspected long
                         # clock on this callback, to be wired as its separate
                         # dependency by the first-pass composer.
-                        from .runtime_source_graph import unique_inspected_runtime_read
-                        clock = unique_inspected_runtime_read(
-                            "game_time", callback_params, symbols, "long",
-                        )
-                        if clock is None:
-                            candidates = _inspected_chain_candidates(
-                                "game_time", callback_params, symbols, "long",
-                                inspected_planner=inspected_planner,
+                        from .runtime_registry_projection import resolve_inspected_clock
+                        if resolve_inspected_clock(callback_params, symbols, inspected_planner) is None:
+                            raise SourceWorkExecutionBlocked(
+                                task["id"], "SOURCE_CYCLIC_CLOCK_PRODUCER_UNAVAILABLE",
                             )
-                            if len(candidates) != 1:
-                                raise SourceWorkExecutionBlocked(
-                                    task["id"],
-                                    "SOURCE_CYCLIC_CLOCK_PRODUCER_UNAVAILABLE",
-                                )
                         options = [produce_requirement_cyclic_schedule(
                             router, behavior=behavior,
                             source_name=name, source_records=source_records,

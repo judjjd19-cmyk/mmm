@@ -21,6 +21,7 @@ PLAN_KEY = "source_ui_behavior_plan"
 BINDING_KEY = "source_ui_behavior_plan_json"
 _FIELDS = ("state_reads", "state_writes", "runtime_state_reads", "runtime_state_writes")
 _ACCESS = ("read", "write", "read_write")
+_DEPENDENCY_SCHEMA = "mmm/ui-state-atomic-v3"
 
 
 def _records(plan):
@@ -201,6 +202,16 @@ def _plan_action(router, plan, record, behavior_rows, row):
     clauses = [record["trigger"], record["server_action"]["intent"]]
     requirement = next(r for r in plan.request_scope["requirements"]
                        if r["requirement_id"] == record["source_requirement_id"])
+    contract = plan.structured_sections.get("behavior_contract", {}).get("specification", {})
+    io_records = {
+        direction: [entry for entry in contract.get(direction, ())
+                    if entry.get("source_requirement_id") == record["source_requirement_id"]]
+        for direction in ("inputs", "outputs")
+    }
+    input_names = {_identifier_parts((entry.get("identity") or {}).get("name", ""))
+                   for entry in io_records["inputs"]}
+    output_names = {_identifier_parts(entry.get("name", ""))
+                    for entry in io_records["outputs"]} - input_names
     catalogue = _state_catalogue(plan, behavior_rows, record)
     # Existing producer identities are finite, including their aliases and
     # provenance. The host still owns all exact state names.
@@ -220,7 +231,7 @@ def _plan_action(router, plan, record, behavior_rows, row):
                 "type": "object", "properties": {
                     "source_quote": {"type": "string", "enum": list(spans)},
                     "access": {"type": "string", "enum": list(_ACCESS)},
-                    "binding": {"type": "string", "enum": [*by_id, "new_data"]},
+                    "binding": {"type": "string", "enum": [*by_id, "new_data", "action_local"]},
                 }, "required": ["source_quote", "access", "binding"],
                 "additionalProperties": False}}},
             "required": ["dependencies"], "additionalProperties": False}
@@ -230,6 +241,7 @@ def _plan_action(router, plan, record, behavior_rows, row):
         context = {"action": record, "source_clause": clause,
                    "source_clause_index": clause_index,
                    "original_requirement": requirement, "assigned_behavior": row,
+                   "behavior_value_contract": io_records,
                    "existing_data": by_id, "selected_dependencies": decisions}
         answer = router.generate_structured_data(
             "planner", [{"role": "system", "content": (
@@ -237,8 +249,11 @@ def _plan_action(router, plan, record, behavior_rows, row):
                 "in the current source clause. Choose the shortest complete exact quote, "
                 "not verbs, incidental words, class names or composite lists. "
                 "Bind each to the supplied existing data ID with compatible meaning and ownership. "
-                "Use new_data only when an actual required value has no existing producer. "
-                "An observation or display is read; write requires a mutation by this action. "
+                "A value computed or assembled by this action, including its presentation "
+                "result, is action_local. Its implementation belongs in the action body. "
+                "Use new_data only for an actual input or persistent mutation target with "
+                "no existing binding. A past event is not an input unless the action "
+                "actually consumes its stored result. Write requires a state mutation. "
                 "Do not repeat already selected dependencies unless adding another access mode. "
                 "An empty array is appropriate if this clause has no additional data dependency.")},
                 {"role": "user", "content": json.dumps(context, ensure_ascii=False,
@@ -248,14 +263,37 @@ def _plan_action(router, plan, record, behavior_rows, row):
         for dependency in answer["dependencies"]:
             quote, access = dependency["source_quote"], dependency["access"]
             key = _identifier_parts(quote)
+            selected = by_id.get(dependency["binding"])
+            aliases = {
+                _identifier_parts(alias) for alias in
+                selected.get("original_names", [selected["name"]])
+            } if selected else set()
+            if access == "read" and (key in output_names or aliases & output_names):
+                # Worksheet outputs are provided by the action body. A model
+                # may echo one through a read slot even with output context.
+                continue
             exact = [item for item in by_id.values()
                      if key in {_identifier_parts(alias) for alias in
                                 item.get("original_names", [item["name"]])}]
-            selected = by_id.get(dependency["binding"])
+            if dependency["binding"] == "action_local":
+                if access != "read":
+                    raise ValueError("SOURCE_UI_ACTION_LOCAL_MUTATION: " + quote)
+                continue
             if len(exact) == 1:
                 selected = exact[0]
             elif exact and selected not in exact:
                 raise ValueError("SOURCE_UI_STATE_DEPENDENCY_AMBIGUOUS: " + quote)
+            elif selected is not None:
+                # A supplied binding ID must be supported by this clause.
+                # Preserve the actual value span when a decoder echoes a
+                # generic action phrase into the independent quote field.
+                names = aliases | {alias[:-1] for alias in aliases & input_names
+                                   if len(alias) > 1 and alias[-1] in ("type", "kind")}
+                grounded = [span for span in spans if _identifier_parts(span) in names]
+                if not grounded:
+                    continue
+                if not any(name and key[-len(name):] == name for name in names):
+                    quote = grounded[0]
             if selected is None:
                 selected = {"kind": "logical", "name": quote,
                             "original_names": [quote], "source_quote": quote,
@@ -277,7 +315,7 @@ def _validate_plan_identity(scope, records, *, package):
         receipt = plans[key]
         owner = receipt.get("behavior_id")
         if (receipt.get("record_sha256") != _digest(record)
-                or receipt.get("dependency_schema") != "mmm/ui-state-atomic-v2"
+                or receipt.get("dependency_schema") != _DEPENDENCY_SCHEMA
                 or receipt.get("event") != source_ui_callback(record, package=package)
                 or owner in seen or owner not in rows
                 or rows[owner]["requirement_id"] != record["source_requirement_id"]):
@@ -460,8 +498,6 @@ def _reuse_planned_ui_occurrences(router, scope, records, plans, variables):
     """Give an equivalent action one dispatcher and its planned input contract."""
     from .host_action_occurrence import select_original_player_action
     from .player_action_modality import _forms
-    from .source_runtime_values import required_live_runtime_reads
-
     def activation_verbs(behavior):
         action = select_original_player_action(behavior)
         if action is None or action["request_field"] != "trigger":
@@ -509,15 +545,7 @@ def _reuse_planned_ui_occurrences(router, scope, records, plans, variables):
         merged = {**action, "behavior_id": owner, "source_quote": baseline["source_quote"]}
         # Keep actual declared state and native effects from the original action.
         # Read-only descriptions without a producer are planned from the UI action.
-        original_reads = [name for name in baseline.get("state_reads", ()) if name in variables]
-        native_reads = required_live_runtime_reads(baseline, bindings)
-        for field, inherited in (
-            ("state_reads", original_reads),
-            ("state_writes", baseline.get("state_writes", ())),
-            ("runtime_state_reads", native_reads),
-            ("runtime_state_writes", baseline.get("runtime_state_writes", ())),
-        ):
-            merged[field] = list(dict.fromkeys([*action.get(field, ()), *inherited]))
+        _retain_original_action_dependencies(merged, baseline, variables, bindings)
         by_id[owner] = merged
         claimed.add(owner)
         receipt.update(behavior_id=owner, baseline_behavior=baseline,
@@ -527,6 +555,18 @@ def _reuse_planned_ui_occurrences(router, scope, records, plans, variables):
     if changed:
         rows[:] = [by_id[row["behavior_id"]] for row in rows if row["behavior_id"] in by_id]
     return changed
+
+
+def _retain_original_action_dependencies(row, baseline, variables, bindings):
+    from .source_runtime_values import required_live_runtime_reads
+
+    for field, inherited in (
+        ("state_reads", [name for name in baseline.get("state_reads", ()) if name in variables]),
+        ("state_writes", baseline.get("state_writes", ())),
+        ("runtime_state_reads", required_live_runtime_reads(baseline, bindings)),
+        ("runtime_state_writes", baseline.get("runtime_state_writes", ())),
+    ):
+        row[field] = list(dict.fromkeys([*row.get(field, ()), *inherited]))
 
 
 def bind_source_ui_behavior_scope(router, plan, *, package, prepared=False):
@@ -582,10 +622,14 @@ def bind_source_ui_behavior_scope(router, plan, *, package, prepared=False):
         # Only the exact action occurrence owns this selection. The native
         # occurrence picker must not replace it with an unrelated Fabric hook.
         row.pop("event_binding", None)
+        if baseline is not None:
+            row.update({field: [] for field in _FIELDS})
+            _retain_original_action_dependencies(
+                row, baseline, variables, scope.get("behavior_state_bindings", {}))
         row["state_reads"] = list(dict.fromkeys([*row.get("state_reads", ()), *trigger_reads]))
         decisions = _plan_action(router, plan, record, original, row)
         plans[key] = {"record_sha256": _digest(record), "event": event,
-                      "dependency_schema": "mmm/ui-state-atomic-v2",
+                      "dependency_schema": _DEPENDENCY_SCHEMA,
                       "behavior_id": row["behavior_id"], "decisions": decisions,
                       "semantic_status": "model_authored_unverified"}
         if baseline is not None:
@@ -670,7 +714,7 @@ def validated_ui_plan_rows(bindings, callbacks, behaviors):
                        if k not in {"source_ui_record", "parent_requirement_id"}}
         if (row is None or owner in claimed
                 or row.get("requirement_id") != callback["source_requirement_id"]
-                or receipt.get("dependency_schema") != "mmm/ui-state-atomic-v2"
+                or receipt.get("dependency_schema") != _DEPENDENCY_SCHEMA
                 or receipt.get("record_sha256") != _digest(callback["source_ui_record"])
                 or receipt.get("event") != exact_event
                 or receipt.get("resolved") != {field: list(row.get(field, ())) for field in _FIELDS}):
