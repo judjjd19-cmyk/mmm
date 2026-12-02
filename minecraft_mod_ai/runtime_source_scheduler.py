@@ -1018,6 +1018,15 @@ def execute_missing_runtime_producer(
                     return projection
                 raise SourceWorkExecutionBlocked(
                     task["id"], "SHARED_REGISTRY_POLICY_CLOCK_UNAVAILABLE")
+        if allow_source_authoring and allow_design_data and not rejected and pinned_ref is None:
+            from .runtime_source_authority import resolve_owned_design_data_resource
+            from .host_authored_data_producer import produce_requirement_design_data
+            table_owner = resolve_owned_design_data_resource(behavior, name, graph.get("binding"), source_records)
+            if (table_owner and table_owner["record"].get("runtime_conversion_table")
+                    and requirement in (None, "java.util.Map", "java.util.List")):
+                return produce_requirement_design_data(
+                    router, behavior=behavior, source_name=name,
+                    required_java_type=requirement, source_records=source_records)
         if not options and allow_source_authoring:
             # A formula is a new executable producer, not an existing API
             # whose name happens to resemble the output. Resolve each exact

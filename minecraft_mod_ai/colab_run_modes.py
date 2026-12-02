@@ -161,6 +161,30 @@ def _write_run_diagnostics(archive, trace_path, extra_paths, run_root):
                 archive.write(report, arcname="failure/" + report.relative_to(root).as_posix())
 
 
+def _write_partial_project_sources(archive, build_result, run_root):
+    """Save actual generated source without Gradle caches or machine secrets."""
+    if run_root is None:
+        return
+    raw = Path(str(getattr(build_result, "project_root", "")))
+    root = Path(run_root).resolve()
+    if raw.is_symlink() or not raw.is_dir():
+        return
+    project = raw.resolve()
+    if not project.is_relative_to(root):
+        return
+    names = {"build.gradle", "build.gradle.kts", "settings.gradle",
+             "settings.gradle.kts", "gradle.properties", "gradlew", "gradlew.bat"}
+    files = [*(project / "src").rglob("*"), *(project / "gradle" / "wrapper").rglob("*"),
+             *(project / name for name in names)]
+    for file in files:
+        relative = file.relative_to(project)
+        if (relative.parts[0] not in {"src", "gradle"} and relative.as_posix() not in names):
+            continue
+        if (file.is_file() and not file.is_symlink()
+                and not any(parent.is_symlink() for parent in file.parents if parent.is_relative_to(project))):
+            archive.write(file, arcname="partial-source/" + relative.as_posix())
+
+
 def _write_run_plan(archive, plan_path):
     if plan_path is not None and (plan := Path(plan_path)).is_file():
         archive.write(plan, arcname="plan/proposal.json")
@@ -359,11 +383,13 @@ def build_run_download_zip(output_root, *, plan_path, build_result=None,
                            progressive_run_root=None, repo_commit=""):
     """Package the saved plan with the result from this Colab run."""
     artifact, kind = build_result_download_target(build_result)
-    if build_result is not None and artifact is None and progressive_run_root is not None:
+    if (build_result is not None and artifact is None and progressive_run_root is not None
+            and getattr(build_result, "status", "") != "PARTIAL_SOURCE_ONLY"):
         artifact = _latest_progressive_candidate(Path(progressive_run_root))
         if artifact is not None:
             kind = "progressive_build_only_jar"
-    if plan_path is None and artifact is None:
+    if (plan_path is None and artifact is None
+            and getattr(build_result, "status", "") != "PARTIAL_SOURCE_ONLY"):
         return None
     target = Path(output_root) / ("mmm-result.zip" if build_result is not None else "mmm-plan.zip")
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -382,6 +408,8 @@ def build_run_download_zip(output_root, *, plan_path, build_result=None,
                             shutil.copyfileobj(source, target_entry)
             elif artifact is not None:
                 archive.write(artifact, arcname="artifacts/" + artifact.name)
+            if getattr(build_result, "status", "") == "PARTIAL_SOURCE_ONLY":
+                _write_partial_project_sources(archive, build_result, progressive_run_root)
             if unresolved or kind == "progressive_build_only_jar" or (build_result is not None and artifact is None):
                 from .root_cause_trace import durable_trace_path
                 _write_run_diagnostics(archive, durable_trace_path(), (), progressive_run_root)

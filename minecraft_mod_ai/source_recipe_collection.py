@@ -212,6 +212,11 @@ def runtime_conversion_record(row, index, design):
     source_hash = sha256(data_resource_source_json(row).encode("utf-8")).hexdigest()
     allowed = {item.get("entity_id") for item in design.get("_content_entities", ())
                if isinstance(item, Mapping) and item.get("kind") == "item"}
+    mod_id = design.get("_mod_id")
+    if mod_id is not None and (not isinstance(mod_id, str) or not re.fullmatch(r"[a-z0-9_.-]+", mod_id)):
+        raise ValueError("RUNTIME_CONVERSION_MOD_ID_INVALID")
+    def registry_id(item):
+        return f"{mod_id}:{item}" if mod_id else item
     values = {}
     for conversion in conversions:
         if (conversion.get("source_record_sha256") != source_hash
@@ -222,6 +227,7 @@ def runtime_conversion_record(row, index, design):
                 or conversion["recipe_id"] in values):
             raise ValueError("RUNTIME_CONVERSION_SOURCE_OWNER_DRIFT")
         values[conversion["recipe_id"]] = {
-            "ingredients": list(conversion["ingredients"]), "result": conversion["result"],
+            "ingredients": [registry_id(item) for item in conversion["ingredients"]],
+            "result": registry_id(conversion["result"]),
         }
     return {**row, "runtime_conversion_table": values}

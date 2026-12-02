@@ -188,3 +188,28 @@ def test_recovery_epoch_excludes_stale_candidate(tmp_path):
     status["candidates"][0]["node_recovery_epochs"] = _epochs_from_attempts(history)
     index.write_text(json.dumps(status), encoding="utf-8")
     assert _latest_progressive_candidate(run) == candidate.resolve()
+
+
+def test_partial_source_result_saves_real_sources_without_old_jar(tmp_path):
+    run = tmp_path / "run"
+    _candidate(run, marker="stale")
+    project = run / "base/workspaces/example"
+    source = project / "src/main/java/example/Feature.java"
+    source.parent.mkdir(parents=True)
+    source.write_text("class Feature {}", encoding="utf-8")
+    cache = project / "build/cache.bin"
+    cache.parent.mkdir()
+    cache.write_bytes(b"cache")
+    result = types.SimpleNamespace(status="PARTIAL_SOURCE_ONLY",
+        project_root=str(project), unresolved_gates=["source:incomplete"])
+    plan = tmp_path / "proposal.json"
+    plan.write_text("{}", encoding="utf-8")
+    trace = tmp_path / "trace.jsonl"
+    trace.write_text("trace", encoding="utf-8")
+    with patch("minecraft_mod_ai.root_cause_trace.durable_trace_path", return_value=trace):
+        output = build_run_download_zip(tmp_path, plan_path=plan, build_result=result,
+                                        progressive_run_root=run)
+    with zipfile.ZipFile(output) as archive:
+        assert archive.read("partial-source/src/main/java/example/Feature.java") == b"class Feature {}"
+        assert not any(name.startswith("artifacts/") or "cache.bin" in name for name in archive.namelist())
+        assert json.loads(archive.read("run.json"))["status"] == "PARTIAL_SOURCE_ONLY"

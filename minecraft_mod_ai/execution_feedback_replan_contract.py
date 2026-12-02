@@ -1073,7 +1073,7 @@ def execution_feedback_scoped(current_execute: Any) -> Any:
             # end-to-end pipeline. Preserve this distinction in root-cause
             # traces so analytics and later resumes never confuse a checkpoint
             # with a verified release.
-            incomplete_build = getattr(result, "status", None) == "PARTIAL_BUILD_ONLY"
+            incomplete_build = getattr(result, "status", None) in {"PARTIAL_BUILD_ONLY", "PARTIAL_SOURCE_ONLY"}
             emit_root_cause(
                 "pipeline_boundary_result",
                 stage="runtime",
@@ -1081,7 +1081,7 @@ def execution_feedback_scoped(current_execute: Any) -> Any:
                 gate="end_to_end_execution",
                 result="PARTIAL" if incomplete_build else "PASS",
                 reason=(
-                    "Independent features were compiled; approved generation "
+                    "Independent feature artifacts were preserved; approved generation "
                     "remains incomplete and runtime verification was not performed."
                     if incomplete_build else ""
                 ),

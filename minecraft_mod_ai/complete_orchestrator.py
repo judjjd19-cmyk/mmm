@@ -570,14 +570,9 @@ class CompleteProductionOrchestrator:
                     node_recovery_epochs=source_recovery_node_epochs(ledger))
                 if not options.source_only else None
             )
-            if candidate is None:
-                raise CompleteProductionError(
-                    'GENERATION_PARTIAL_NO_VALID_COMPILED_JAR: '
-                    'independent features were preserved, but no matching '
-                    'compiled build-only candidate exists for this run. '
-                    'See failure report: '
-                    + str(generation.get('partial_failure_path') or '')
-                )
+            # Incomplete source is still a reproducible result. Package it
+            # as source-only evidence instead of losing it behind an exception.
+            # Never label it a successful JAR or a release.
             incomplete = tuple(sorted(set([
                 *unresolved,
                 *generation['unresolved'],
@@ -588,10 +583,10 @@ class CompleteProductionOrchestrator:
             self._persist_work_evidence(project_root, ledger, work_plan)
             return CompletePipelineResult(
                 schema_version='mmm/complete-pipeline-result-v3',
-                status='PARTIAL_BUILD_ONLY',
+                status='PARTIAL_BUILD_ONLY' if candidate else 'PARTIAL_SOURCE_ONLY',
                 project_root=str(project_root),
                 release_zip=None,
-                jar_path=str(candidate['jar_path']),
+                jar_path=str(candidate['jar_path']) if candidate else None,
                 complete_proposal_hash=approved.calculate_hash(),
                 source_validation={
                     'status': 'NOT_RUN',
@@ -600,12 +595,12 @@ class CompleteProductionOrchestrator:
                 },
                 build_report={
                     'schema_version': 'mmm/partial-build-evidence-v1',
-                    'status': 'BUILD_ONLY',
-                    'jar_sha256': 'sha256:' + candidate['jar_sha256'],
-                    'build_input_manifest_sha256':
-                        candidate['build_input_manifest_sha256'],
-                    'completed_generation_nodes':
-                        list(candidate['completed_generation_nodes']),
+                    'status': 'BUILD_ONLY' if candidate else 'NOT_BUILT',
+                    **({'jar_sha256': 'sha256:' + candidate['jar_sha256'],
+                        'build_input_manifest_sha256': candidate['build_input_manifest_sha256'],
+                        'completed_generation_nodes': list(candidate['completed_generation_nodes'])}
+                       if candidate else {
+                           'completed_generation_nodes': list(failure['independent_completed'])}),
                     'failed_generation_nodes':
                         list(failure['failed_nodes']),
                     'blocked_generation_nodes':
@@ -2471,6 +2466,26 @@ class CompleteProductionOrchestrator:
         node_futures: dict[str, Future[Any]] = {}
         generation_errors: dict[str, str] = {}
         source_dependency_failures: dict[str, dict[str, Any]] = {}
+        report_path = project_root / '.minecraft_ai' / 'construction-failures.json'
+        if report_path.is_file() and not report_path.is_symlink():
+            # Reuse diagnostic edges only for the identical graph, input
+            # identity and still-failed attempt. Never retry a successful or
+            # changed producer because an older report mentioned it.
+            try:
+                old = json.loads(report_path.read_text(encoding='utf-8'))
+                if old.get('graph_hash') == work_plan.graph_hash:
+                    for previous in generation_nodes:
+                        node_id = previous.node_id
+                        task = ledger.task(node_id)
+                        fact = old.get('source_dependency_failures', {}).get(node_id)
+                        saved = old.get('failure_attempts', {}).get(node_id)
+                        if (isinstance(fact, dict) and task.get('state') == 'failed'
+                                and saved == {'input_hash': previous.input_hash,
+                                              'attempt': task.get('attempt'),
+                                              'error': task.get('error')}):
+                            source_dependency_failures[node_id] = fact
+            except (OSError, ValueError, TypeError, AttributeError):
+                pass
         # Read a resume ledger once, then maintain accepted states from actual
         # worker completions. Re-querying every node on every scheduler tick
         # turns a large plan into O(nodes * progress_events) SQLite operations.
@@ -2596,6 +2611,7 @@ class CompleteProductionOrchestrator:
                         generation_errors[node_id] = error_text
                         from .generation_source_recovery import failure_record
                         source_failure = failure_record(exc)
+                        source_dependency_failures.pop(node_id, None)
                         if source_failure is not None:
                             source_dependency_failures[node_id] = source_failure
                 for node_id in done_ids:
@@ -2734,6 +2750,13 @@ class CompleteProductionOrchestrator:
                     }
                     failure_report = {
                         'schema_version': 'mmm/construction-failures-v1',
+                        'graph_hash': work_plan.graph_hash,
+                        'failure_attempts': {
+                            node_id: {'input_hash': task_rows[node_id].get('input_hash'),
+                                      'attempt': task_rows[node_id].get('attempt'),
+                                      'error': task_rows[node_id].get('error')}
+                            for node_id in sorted(failed_ids)
+                        },
                         'failed_nodes': sorted(failed_ids),
                         'blocked_dependents': sorted(blocked_ids),
                         # Include persisted errors when a resumed run did not

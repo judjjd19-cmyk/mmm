@@ -291,6 +291,7 @@ def preflight_source_runtime_producers(
                 "original_source_quote": behavior.get("source_quote"),
                 "event_id": event.get("event_id"),
                 "callback_parameters": deepcopy(params),
+                "callback_inputs": deepcopy(event.get("inputs") or (event.get("action") or {}).get("inputs") or []),
                 "selected_hook_task_id": hook["task_id"],
                 "owned_data_resource_refs": source_ref,
                 "source_class": (
@@ -369,6 +370,7 @@ def preflight_source_runtime_producers(
             plans, resolved, derived_clock_plans,
         )
     blocked_sources = []
+    producer_errors = []
     # A UI action is a reader of an existing feature value when both name
     # the same requirement and observation. Plan the feature source first.
     for job in sorted(jobs, key=lambda row: selected_events[
@@ -385,6 +387,11 @@ def preflight_source_runtime_producers(
             and selected_events.get(candidate_id, {}).get("provenance")
                 not in {"host_source_ui_action", "host_typed_ui_action"}
         ]
+        event = selected_events[owner]
+        if event.get("provenance") == "host_source_ui_action":
+            behavior["_source_ui_inputs"] = event.get("inputs", ())
+        elif event.get("provenance") == "host_typed_ui_action":
+            behavior["_source_ui_inputs"] = (event.get("action") or {}).get("inputs", ())
         name = job["source_name"]
         try:
             identity = (job["original_requirement_id"], name)
@@ -425,7 +432,7 @@ def preflight_source_runtime_producers(
                     "SOURCE_PREFLIGHT_MATERIALIZED_EXPRESSION_OR_ABI_REQUIRED"
                 )
             _verify_producer_resource_owner(job, plan)
-            existing_type = types_by_source.setdefault(identity, plan["java_type"])
+            existing_type = types_by_source.get(identity, plan["java_type"])
             if existing_type != plan["java_type"]:
                 raise ValueError(
                     "SOURCE_PREFLIGHT_SHARED_SOURCE_ABI_CONFLICT: " + name
@@ -439,7 +446,7 @@ def preflight_source_runtime_producers(
                 "bound_canonical_source_value_unverified",
             }
             origin = "design" if is_design else "inspected"
-            previous_origin = shared_origins.setdefault(identity, origin)
+            previous_origin = shared_origins.get(identity, origin)
             if previous_origin != origin:
                 raise ValueError(
                     "SOURCE_PREFLIGHT_SHARED_SOURCE_ORIGIN_CONFLICT: " + name
@@ -454,11 +461,14 @@ def preflight_source_runtime_producers(
                     digest = _digest([
                         plan.get("expression"), plan.get("source_record_ref"),
                     ])
-                prev_value = readonly_values.setdefault(identity, digest)
+                prev_value = readonly_values.get(identity, digest)
                 if prev_value != digest:
                     raise ValueError(
                         "SOURCE_PREFLIGHT_SHARED_SOURCE_VALUE_CONFLICT: " + name
                     )
+                readonly_values[identity] = digest
+            types_by_source[identity] = plan["java_type"]
+            shared_origins[identity] = origin
         except RuntimeSourceWorkRequired as exc:
             job["status"] = "blocked"
             job["blocking_reason"] = (
@@ -481,8 +491,9 @@ def preflight_source_runtime_producers(
             job["blocking_reason"] = (
                 type(exc).__name__ + ": " + str(exc)[:600]
             )
+            producer_errors.append((job["producer_task_id"], exc))
             persist()
-            raise
+            continue
         plans[owner][name] = dict(plan)
         from .runtime_shared_level_source import is_shareable_level_source
         if ("design_source_receipt" in plan or "clock_registry_projection" in plan
@@ -606,6 +617,12 @@ def preflight_source_runtime_producers(
                 derived_clock_plans[owner] = clock_plan
                 graph["derived_clock_jobs"].append(clock_job)
         persist()
+    if producer_errors:
+        incremental_state["runtime_producer_errors"] = {
+            task_id: type(error).__name__ + ": " + str(error)
+            for task_id, error in producer_errors
+        }
+        raise producer_errors[0][1]
     if blocked_sources:
         first_id, first_error = blocked_sources[0]
         raise RuntimeSourceWorkRequired({
