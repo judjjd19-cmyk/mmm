@@ -119,26 +119,6 @@ def resolve_inspected_clock(callback_params, symbols, inspected_planner=None, *,
         options = _inspected_chain_candidates(
             source, callback_params, symbols, "long",
             inspected_planner=inspected_planner)
-        # Commands carry the authoritative level directly. Traversing the
-        # nullable entity or a server-selected dimension changes that scope.
-        from .host_callback_state_context import _LEVELS, _SOURCES
-        commands = [param for param in callback_params
-                    if isinstance(param, Mapping) and param.get("type") in _SOURCES]
-        if len(commands) > 1:
-            return None
-        if commands:
-            receiver = commands[0].get("name")
-            options = [
-                option for option in options
-                if option["expression"].partition(".")[0] == receiver
-                and (first := symbols[option["source_symbol_refs"][0]]).get("name")
-                    in {"getLevel", "getWorld"}
-                and first.get("return_type") in _LEVELS
-            ]
-            if options:
-                shortest = min(len(row["source_symbol_refs"]) for row in options)
-                options = [row for row in options
-                           if len(row["source_symbol_refs"]) == shortest]
         if len(options) == 1:
             clock = options[0]
     return clock

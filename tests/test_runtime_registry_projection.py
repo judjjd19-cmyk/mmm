@@ -154,6 +154,11 @@ def test_command_observer_reuses_policy_with_authoritative_level():
               "source_quote": "Show the available tokens in the panel."}
     shared = {**original, "policy_behavior": args["behavior"]}
     consumer = {**args, "behavior": viewer, "callback_params": [{"name": "command", "type": actor}]}
+    from minecraft_mod_ai.host_rule_source_plan import RuntimeSourcePlanner
+    paths = RuntimeSourcePlanner(args["symbols"]).plans("game_time", [actor])
+    assert [path["symbol_refs"] for path in paths] == [
+        [actor + "#getLevel", "example.World#getGameTime"],
+    ]
     rebound = plan_runtime_value(router, shared_plan=shared, **consumer)
     assert len(router.calls) == 5
     fact = rebound["clock_registry_projection"]
