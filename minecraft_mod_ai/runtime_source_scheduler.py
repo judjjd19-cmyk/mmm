@@ -987,6 +987,11 @@ def execute_missing_runtime_producer(
             options = [row for row in options if pinned_ref in row.get("source_symbol_refs", ())]
             if not options:
                 raise SourceWorkExecutionBlocked(task["id"], "VERIFIED_SOURCE_SYMBOL_REF_NOT_USED")
+        if allow_source_authoring and shared_plan is not None and pinned_ref is None and not rejected:
+            from .runtime_shared_level_source import rebind_level_source
+            rebound = rebind_level_source(shared_plan, graph, callback_params, symbols)
+            if rebound is not None:
+                return rebound
         if (allow_source_authoring and shared_plan is not None
                 and pinned_ref is None and not rejected
                 and ("clock_registry_projection" in shared_plan

@@ -169,7 +169,16 @@ def produce_requirement_design_data(
         _json([requirement, source_name, quote,
                required_java_type, candidates]).encode()
     ).hexdigest()[:20]
-    root = _root_for_type(router, context, required_java_type, identity)
+    from .runtime_source_authority import _owned_resource_names_value
+    tables = [entry["record"]["runtime_conversion_table"] for entry in candidates
+              if isinstance(entry["record"].get("runtime_conversion_table"), Mapping)
+              and _owned_resource_names_value(source_name, entry["record"])]
+    # The content graph already chose concrete item identities. A design
+    # producer of this exact named table must not sample them a second time.
+    existing_table = tables[0] if len(tables) == 1 else None
+    root = ("list" if required_java_type == "java.util.List" else "map") if (
+        existing_table is not None and required_java_type in (None, "java.util.Map", "java.util.List")
+    ) else _root_for_type(router, context, required_java_type, identity)
     purpose = {
         "type": root,
         "request": quote,
@@ -231,10 +240,15 @@ def produce_requirement_design_data(
             )
         return author_whole_tree(router)[1]
 
-    accepted = infer_shared_source_owner(
-        router, "typed-original-data-tree", identity,
-        publish_complete_tree,
-    )
+    if existing_table is not None and root in {"map", "list"} and required_java_type != "java.util.Set":
+        value = (list(existing_table.values()) if root == "list" else existing_table)
+        accepted = {"source_value": value, "java_plan": _compile_typed_design_value(
+            value, source_name, required_java_type, task=context)}
+    else:
+        accepted = infer_shared_source_owner(
+            router, "typed-original-data-tree", identity,
+            publish_complete_tree,
+        )
     value = accepted["source_value"]
     plan = _compile_typed_design_value(
         value, source_name, required_java_type, task=context,

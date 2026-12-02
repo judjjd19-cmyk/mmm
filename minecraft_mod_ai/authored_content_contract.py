@@ -355,7 +355,7 @@ def materialized_data_resource_indices(
         digest = hashlib.sha256(source_clause.encode("utf-8")).hexdigest()
         nodes = candidates[index, digest]
         collection = [node for node in nodes if "recipe_collection_size" in node]
-        if kind is None and collection:
+        if collection:
             # Match the whole source-owned recipe set. A partial set must
             # still reach the source planner rather than losing its owner.
             subjects = {node["entity_id"] for node in collection

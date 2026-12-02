@@ -484,7 +484,9 @@ def preflight_source_runtime_producers(
             persist()
             raise
         plans[owner][name] = dict(plan)
-        if ("design_source_receipt" in plan or "clock_registry_projection" in plan):
+        from .runtime_shared_level_source import is_shareable_level_source
+        if ("design_source_receipt" in plan or "clock_registry_projection" in plan
+                or is_shareable_level_source(plan)):
             shared_plans.setdefault(identity, {
                 **plan,
                 "policy_behavior": {key: behavior.get(key) for key in (

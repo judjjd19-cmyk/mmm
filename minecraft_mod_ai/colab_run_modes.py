@@ -68,29 +68,64 @@ def _latest_progressive_candidate(run_root: Path) -> Path | None:
     """
     root = Path(run_root).expanduser().resolve()
     index = root / "progressive-builds" / "index.json"
-    indices = [index] if index.is_file() and not index.is_symlink() else []
-    for index in indices:
-        try:
-            status = json.loads(index.read_text(encoding="utf-8"))
-            jar_raw = status.get("latest_verified_build_only_jar")
-            if not isinstance(jar_raw, str) or not jar_raw:
+    if not index.is_file() or index.is_symlink():
+        return None
+    import sqlite3
+    from .progressive_builds import (
+        _best_receipt, _sha256, _unaliased_file_within, candidate_matches_node_epochs,
+    )
+    ledger = root / ".minecraft_ai/work-ledger.sqlite3"
+    try:
+        status = json.loads(index.read_text(encoding="utf-8"))
+        if status.get("schema") != "mmm/progressive-build-index-v1":
+            return None
+        epochs = {}
+        accepted = None
+        if ledger.is_file():
+            if ledger.is_symlink():
+                return None
+            # Read the current recovery generation without initializing or
+            # altering the live ledger. A stale build must never be returned
+            # just because the index still points at it.
+            from .generation_source_recovery import _META, _epochs_from_attempts
+            from contextlib import closing
+            with closing(sqlite3.connect(ledger.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+                graph = db.execute("SELECT value FROM metadata WHERE key='graph_hash'").fetchone()
+                if not graph or not graph[0]:
+                    return None
+                saved = db.execute("SELECT value FROM metadata WHERE key=?",
+                                   (_META + ":" + graph[0],)).fetchone()
+                if saved:
+                    history = json.loads(saved[0])
+                    if history.get("graph_hash") != graph[0]:
+                        return None
+                    epochs = _epochs_from_attempts(history["attempts"])
+                accepted = {row[0] for row in db.execute(
+                    "SELECT node_id FROM tasks WHERE state IN ('succeeded','completed')")}
+        candidates = []
+        for row in status.get("candidates", ()):
+            if not isinstance(row, dict) or row.get("status") != "BUILD_ONLY":
                 continue
-            from .progressive_builds import _unaliased_file_within
-            jar = _unaliased_file_within(jar_raw, index.parent / "jars")
-            candidate = next(
-                (row for row in reversed(status.get("candidates", ()))
-                 if row.get("status") == "BUILD_ONLY"
-                 and row.get("jar_path") == str(jar)), None,
-            )
-            if not candidate:
+            if accepted is not None:
+                if (not candidate_matches_node_epochs(row, epochs)
+                        or not set(row["completed_generation_nodes"]) <= accepted
+                        or row.get("runtime_verified") is not False):
+                    continue
+            elif row.get("jar_path") != status.get("latest_verified_build_only_jar"):
                 continue
-            from .progressive_builds import _sha256
-            if _sha256(jar) != candidate.get("jar_sha256"):
+            try:
+                jar = _unaliased_file_within(row.get("jar_path", ""), index.parent / "jars")
+                if _sha256(jar) != row.get("jar_sha256"):
+                    continue
+            except (OSError, ValueError, TypeError):
                 continue
-        except (OSError, ValueError, TypeError, KeyError):
-            continue
-        return jar
-    return None
+            if accepted is None:
+                return jar
+            candidates.append({**row, "jar_path": str(jar)})
+        best = _best_receipt(candidates)
+        return Path(best["jar_path"]) if best else None
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, sqlite3.Error):
+        return None
 
 
 def _download_latest_progressive_candidate(run_root: Path) -> None:
@@ -324,7 +359,7 @@ def build_run_download_zip(output_root, *, plan_path, build_result=None,
                            progressive_run_root=None, repo_commit=""):
     """Package the saved plan with the result from this Colab run."""
     artifact, kind = build_result_download_target(build_result)
-    if artifact is None and progressive_run_root is not None:
+    if build_result is not None and artifact is None and progressive_run_root is not None:
         artifact = _latest_progressive_candidate(Path(progressive_run_root))
         if artifact is not None:
             kind = "progressive_build_only_jar"

@@ -654,3 +654,27 @@ def test_mixed_recipe_collection_preserves_runtime_record_and_emits_only_native_
     assert "recipe_collection_size" not in recipes[0]
     assert recipes[0]["recipe_collection_links"][-1]["target_id"] == "c_plain"
     assert next(iter(progress.values()))["recipes"][0]["execution_owner"] == "runtime_action"
+
+
+def test_runtime_conversion_record_transfers_exact_ids_without_native_recipe(monkeypatch):
+    from minecraft_mod_ai import source_recipe_collection as recipes
+    from minecraft_mod_ai import fixed_template_generation
+    monkeypatch.setattr(fixed_template_generation, "generate_fixed_template_value",
+        lambda *a, **k: {"role": "recipe_collection", "recipes": [{
+            "kind": "crafting_recipe", "execution_owner": "runtime_action",
+            "ingredients": [0, 0], "result": 1}]})
+    class Router:
+        def generate_text(self): pass
+    row = {"kind": "mapping", "purpose": "ingredient conversion", "owner": "processor",
+           "source_requirement_id": "feature"}
+    entities = {name: {"entity_id": name, "kind": "item", "role": name}
+                for name in ("a_input", "b_output")}
+    transfers = {}
+    assert recipes.materialize_recipe_collection(
+        row, "Convert input when the player activates the machine", entities,
+        source_record_index=0, router=Router(), runtime_conversions=transfers) == []
+    design = {"_runtime_item_conversions": transfers, "_content_entities": list(entities.values())}
+    augmented = recipes.runtime_conversion_record(row, 0, design)
+    assert list(augmented["runtime_conversion_table"].values()) == [
+        {"ingredients": ["a_input", "a_input"], "result": "b_output"}]
+    assert "source_value" not in augmented

@@ -161,3 +161,30 @@ def test_both_colab_notebooks_pass_live_run_root_to_failure_handler():
         )
         assert "progressive_run_root=_progressive_run_root" in contents
         assert '_active_run_root' in contents
+
+
+def test_recovery_epoch_excludes_stale_candidate(tmp_path):
+    import sqlite3
+    from minecraft_mod_ai.colab_run_modes import _latest_progressive_candidate
+    from minecraft_mod_ai.generation_source_recovery import _META, _epochs_from_attempts
+
+    run = tmp_path / "run"
+    candidate = _candidate(run, marker="partial")
+    index = run / "progressive-builds/index.json"
+    status = json.loads(index.read_text(encoding="utf-8"))
+    status["candidates"][0].update(completed_generation_nodes=["producer"], runtime_verified=False)
+    index.write_text(json.dumps(status), encoding="utf-8")
+    ledger = run / ".minecraft_ai/work-ledger.sqlite3"
+    ledger.parent.mkdir()
+    history = [{"impacted_node_ids": ["producer"], "fingerprint": "repaired"}]
+    with sqlite3.connect(ledger) as db:
+        db.execute("CREATE TABLE metadata(key TEXT PRIMARY KEY,value TEXT)")
+        db.execute("CREATE TABLE tasks(node_id TEXT,state TEXT)")
+        db.execute("INSERT INTO metadata VALUES ('graph_hash','graph')")
+        db.execute("INSERT INTO metadata VALUES (?,?)", (_META + ":graph",
+                   json.dumps({"graph_hash": "graph", "attempts": history})))
+        db.execute("INSERT INTO tasks VALUES ('producer','succeeded')")
+    assert _latest_progressive_candidate(run) is None
+    status["candidates"][0]["node_recovery_epochs"] = _epochs_from_attempts(history)
+    index.write_text(json.dumps(status), encoding="utf-8")
+    assert _latest_progressive_candidate(run) == candidate.resolve()

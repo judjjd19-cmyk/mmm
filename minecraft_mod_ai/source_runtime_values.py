@@ -882,10 +882,12 @@ def plan_runtime_value(
         raise ValueError("SOURCE_RUNTIME_VALUE_SEMANTIC_BINDING_INVALID")
     # When preflight has established a shared owner, a consumer must sample
     # that owner instead of discovering another same-named native getter.
+    from .runtime_shared_level_source import is_shareable_level_source
     shared_owner = (strict_source and isinstance(shared_plan, Mapping)
                     and not writable and not native and not source_changes
                     and not (binding or {}).get("verified_symbol_ref")
                     and ("clock_registry_projection" in shared_plan
+                         or is_shareable_level_source(shared_plan)
                          or (provisional_design and "design_source_receipt" in shared_plan)))
     if (prior_plan is None and not shared_owner and not writable and not native
             and not runtime_owned and not source_changes
