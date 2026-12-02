@@ -200,9 +200,21 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
     data_proof_path = root / ".mmm" / "construction_host_runtime_values" / (identifier + ".json")
     work_proof_path = root / ".mmm" / "construction_host_source_work" / (identifier + ".json")
     platform_proof_path = root / ".mmm" / "construction_host_platform" / (identifier + ".json")
-    source_preflight_path = root / ".mmm" / "construction_host_source_preflights" / (identifier + ".json")
+    # A compilation-unit cache must change with the full spec, but its
+    # producer journal owns independent read expressions. Keep a stable
+    # per-class journal within this project and let the preflight compare
+    # each producer's exact input identity. A new recovery generation still
+    # uses a new journal, so a rejected producer cannot be resurrected.
+    source_preflight_identity = _digest({
+        "schema": "mmm/host-source-producer-journal-v2",
+        "owner": owner, "target": context["target"],
+        "classpath": context.get("java_classpath_fingerprint", ""),
+        "implementation": construction_implementation_fingerprint(),
+        "source_generation_recovery": context.get("source_generation_recovery"),
+    })
+    source_preflight_path = root / ".mmm" / "construction_host_source_preflights" / (source_preflight_identity + ".json")
     context["source_producer_checkpoint_path"] = str(source_preflight_path)
-    context["source_producer_checkpoint_identity"] = identifier
+    context["source_producer_checkpoint_identity"] = source_preflight_identity
     from .runtime_mutation_author import verify_native_runtime_mutation_coverage
     from .incremental_java_work_order import native_mutation_receipts_required
     # The source-owned route for newly requested features now emits native

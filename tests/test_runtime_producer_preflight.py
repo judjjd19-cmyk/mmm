@@ -841,3 +841,32 @@ def test_selected_callback_satisfies_provisional_read_without_duplicate_producer
     assert result["graph"]["jobs"] == []
     assert result["available_reads"] == {"one": ["observed_value"]}
     assert next(row for row in amended["tasks"] if row["kind"] == "runtime_producer")["status"] == "inspected_input_bound"
+
+
+def test_changed_independent_requirement_keeps_exact_producer_checkpoint(monkeypatch, tmp_path):
+    from minecraft_mod_ai import first_pass_java_declarations, host_source_callback_values, source_runtime_values
+    monkeypatch.setattr(first_pass_java_declarations, "callback_parameter_metadata",
+                        lambda event: [{"name": "world", "type": "example.World"}])
+    monkeypatch.setattr(host_source_callback_values, "partition_callback_runtime_reads",
+        lambda planner, callback, behavior, params, bindings: ([], list(behavior["runtime_state_reads"])))
+    calls = []
+    def author(router, *, behavior, source_name, prior_plan=None, **kw):
+        calls.append((behavior["behavior_id"], prior_plan is not None))
+        if prior_plan is not None:
+            return prior_plan
+        return {"java_type": "long", "expression": "world.getValue()",
+                "provenance": "host_authored_checked_source_unverified",
+                "source_work_receipt": {"schema": "mock-external-producer"}}
+    monkeypatch.setattr(source_runtime_values, "plan_runtime_value", author)
+    rows = [{**_behavior("alpha", "first"), "requirement_id": "r1"},
+            {**_behavior("beta", "second"), "requirement_id": "r2"}]
+    events = {row["behavior_id"]: _event(row["behavior_id"]) for row in rows}
+    def run(behaviors):
+        return preflight_source_runtime_producers(object(), behaviors=behaviors,
+            selected_events=events, symbols={}, runtime_bindings={}, source_records=[],
+            verified_state_access=[], inspected_planner=object(),
+            source_work_graph=_graph(behaviors, events), incremental_state={},
+            checkpoint_path=str(tmp_path/"producer.json"), checkpoint_identity="same-run")
+    run(rows)
+    run([rows[0], {**rows[1], "trigger": "Another callback condition"}])
+    assert calls == [("alpha", False), ("beta", False), ("alpha", True), ("beta", False)]

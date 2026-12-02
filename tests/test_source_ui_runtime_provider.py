@@ -219,7 +219,7 @@ def test_dynamic_only_route_does_not_require_invented_state_model():
     assert "AuthoredStateModel" not in files["src/main/java/proof/AuthoredNetworkSync.java"]
 
 
-def test_nonformula_composition_uses_actual_scheduler_receipt():
+def test_nonformula_composition_uses_actual_scheduler_receipt(monkeypatch):
     from minecraft_mod_ai.source_ui_runtime_provider import materialize_ui_runtime_provider
     routes, route, atom, provider = route_plan(setup_plan())
     provider["work"] = {"trigger": "change"}
@@ -231,13 +231,54 @@ def test_nonformula_composition_uses_actual_scheduler_receipt():
     class Router:
         calls = 0
         def generate_structured_data(self, role, messages, *, data_name, parameters):
-            assert data_name.startswith("runtime_producer_atom_")
+            assert data_name.startswith("runtime_producer_type_")
             self.calls += 1
-            return {"expression": 'java.util.Map.of("health", serverPlayer.getHealth())',
-                    "java_type": "java.util.Map"}
+            return {"java_type": "java.util.Map"}
+    def lower(router, messages, *, data_name, validate, **kwargs):
+        assert data_name.startswith("runtime_producer_graph_")
+        expression = 'java.util.Map.of("health", serverPlayer.getHealth())'
+        validate(expression)
+        return expression
+    monkeypatch.setattr("minecraft_mod_ai.host_typed_callback.compile_standalone_value", lower)
     router = Router()
     result = materialize_ui_runtime_provider(router, provider, symbols=symbols,
         original_requirement="Show a health summary from the actual player health.")
     assert result["health_summary"]["producer"]["source_work_receipt"]
     assert router.calls == 1
     assert "serverPlayer.getHealth()" in provider_body(provider)
+
+
+def test_public_level_observation_is_recipient_bound_and_not_global_access():
+    from minecraft_mod_ai.ui_public_world_read import public_world_read
+    level = "net.minecraft.server.level.ServerLevel"
+    params = [{"name": "serverPlayer", "type": PLAYER}]
+    symbols = {
+        "bridge": {"kind": "METHOD", "owner": PLAYER, "name": "level",
+                   "access": 1, "parameters": [], "return_type": level},
+        "time": {"kind": "METHOD", "owner": level, "name": "getGameTime",
+                 "access": 1, "parameters": [], "return_type": "long"},
+        "private": {"kind": "METHOD", "owner": level, "name": "getAllEntities",
+                    "access": 1, "parameters": [], "return_type": "java.util.List"},
+    }
+    plan = public_world_read("game_time", params, symbols)
+    assert plan["expression"] == "serverPlayer.level().getGameTime()"
+    _prove_receiver({}, plan, "game_time", params, symbols)
+    assert public_world_read("all_entities", params, symbols) is None
+    assert public_world_read("game_time", params, symbols,
+                             binding={"verified_symbol_ref": "private"}) is None
+    with pytest.raises(ValueError):
+        _prove_receiver({}, {**plan, "expression": "serverPlayer.level().getAllEntities()",
+                             "java_type": "java.util.List"}, "all_entities", params, symbols)
+
+
+def test_production_network_serializes_registered_objects_by_stable_id():
+    from minecraft_mod_ai.typed_network_mojang import render_mojang_network_policy_files
+    routes, _, _, _ = route_plan(setup_plan())
+    files = render_mojang_network_policy_files(package_name="proof", mod_id="proof",
+        field_types={}, interval=1, max_bytes=8192, ui_deliveries=routes)
+    server = next(code for path, code in files.items() if path.endswith("/AuthoredNetworkSync.java"))
+    assert "BuiltInRegistries.ITEM.getKey(item)" in server
+    assert "BuiltInRegistries.BLOCK.getKey(block)" in server
+    assert 'result.add("count", encodeUiValue(stack.getCount()' in server
+    assert 'Duplicate UI map key' in server
+    assert "MMM_UI_NATIVE_VALUE" not in server

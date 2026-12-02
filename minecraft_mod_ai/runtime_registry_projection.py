@@ -148,7 +148,10 @@ def resolve_inspected_clock(callback_params, symbols, inspected_planner=None, *,
     """Resolve a clock on the authoritative level of the inspected callback."""
     from .runtime_source_graph import unique_inspected_runtime_read
     from .runtime_source_scheduler import _inspected_chain_candidates
-    clock = unique_inspected_runtime_read(source, callback_params, symbols, "long")
+    from .ui_public_world_read import public_world_read
+    clock = public_world_read(source, callback_params, symbols)
+    if clock is None:
+        clock = unique_inspected_runtime_read(source, callback_params, symbols, "long")
     if clock is None:
         options = _inspected_chain_candidates(
             source, callback_params, symbols, "long",

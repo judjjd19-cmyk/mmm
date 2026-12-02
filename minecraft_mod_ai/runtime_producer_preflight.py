@@ -85,11 +85,35 @@ def _checkpoint_replay(path, identity, expected_graph):
         saved_digest = _preflight_input_digest(payload["graph"])
     except (KeyError, TypeError, ValueError):
         return {}
-    if (payload["graph"].get("input_sha256") != expected_graph["input_sha256"]
-            or saved_digest != expected_graph["input_sha256"]):
-        # Stale partial work is diagnostic only; no source can inherit it.
+    if payload["graph"].get("input_sha256") != saved_digest:
         return {}
-    return payload
+    if saved_digest == expected_graph["input_sha256"]:
+        return payload
+    # A changed independent job is not a reason to discard all source
+    # receipts. Only reuse exact producer input identities, including its
+    # owner policy, callback, binding, records and inspected API catalogue.
+    current = {row["producer_task_id"]: row for row in expected_graph["jobs"]}
+    matches = [
+        row for row in payload["graph"]["jobs"]
+        if isinstance(row, Mapping) and row.get("producer_input_sha256")
+        and current.get(row.get("producer_task_id"), {}).get("producer_input_sha256")
+            == row["producer_input_sha256"]
+    ]
+    owners = {(row["consumer_behavior_id"], row["source_name"]) for row in matches}
+    reused_ids = {row["producer_task_id"] for row in matches}
+    plans = payload.get("plans") or {}
+    if not isinstance(plans, Mapping):
+        return {}
+    selected_plans = {owner: {name: plan for name, plan in rows.items() if (owner, name) in owners}
+                      for owner, rows in plans.items() if isinstance(rows, Mapping)}
+    clocks = [row for row in payload["graph"].get("derived_clock_jobs", ())
+              if isinstance(row, Mapping) and row.get("depends_on")
+              and set(row["depends_on"]) <= reused_ids]
+    clock_owners = {row["consumer_behavior_id"] for row in clocks}
+    return {**payload, "plans": selected_plans,
+            "graph": {**payload["graph"], "jobs": matches, "derived_clock_jobs": clocks},
+            "derived_clock_plans": {owner: plan for owner, plan in
+                (payload.get("derived_clock_plans") or {}).items() if owner in clock_owners}}
 
 
 def _preflight_record_owner(
@@ -340,6 +364,22 @@ def preflight_source_runtime_producers(
             materialized_prerequisite_api),
         "runtime_verified": False,
     }
+    for job in jobs:
+        owner = job["original_requirement_id"]
+        # Include same-owner siblings because periodic/design policies may
+        # be shared by an action whose own trigger does not mention them.
+        job["producer_input_sha256"] = _digest({
+            "job": job,
+            "owner_behaviors": [row for row in rows_by_id.values()
+                                if str(row.get("requirement_id") or "") == owner],
+            "owner_records": [row for row in source_records
+                              if isinstance(row, Mapping)
+                              and isinstance(row.get("record"), Mapping)
+                              and row["record"].get("source_requirement_id") in {None, owner}],
+            "symbols_sha256": graph["symbols_sha256"],
+            "verified_state_access_sha256": graph["verified_state_access_sha256"],
+            "materialized_prerequisite_api_sha256": graph["materialized_prerequisite_api_sha256"],
+        })
     graph["input_sha256"] = _preflight_input_digest(graph)
     prior = _checkpoint_replay(
         checkpoint_path, checkpoint_identity, graph,
