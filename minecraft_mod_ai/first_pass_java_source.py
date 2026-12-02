@@ -1682,7 +1682,8 @@ def compose_first_pass_java(
         nonlocal callback_api_index
         if kind in {"class", "record", "enum"}:
             for index, child in enumerate(parts["fields"], 1):
-                implement("field", child["name"], child, owner=name, action=f"{action}_field_{index}", purpose=purpose)
+                implement("field", child["name"], child, owner=name, action=f"{action}_field_{index}",
+                          purpose=child.get("purpose") or purpose)
             for index, child in enumerate(parts["constructors"], 1):
                 implement("constructor", name, child, owner=name, action=f"{action}_constructor_{index}", purpose=purpose)
             # Complete callback/helper bodies before the producer links
@@ -1690,7 +1691,8 @@ def compose_first_pass_java(
             indexed = list(enumerate(parts["methods"], 1))
             indexed.sort(key=lambda pair: not bool(pair[1].get("host_source_auxiliary")))
             for index, child in indexed:
-                implement("method", child["name"], child, owner=name, action=f"{action}_method_{index}", purpose=purpose)
+                implement("method", child["name"], child, owner=name, action=f"{action}_method_{index}",
+                          purpose=child.get("purpose") or purpose)
             return
         # No static initializer blocks are authored by this protocol. A final
         # field needs an expression unless an instance constructor can assign it.

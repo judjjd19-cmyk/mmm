@@ -220,6 +220,7 @@ def _aux_schema(kind):
     props.pop("visibility")
     props.pop("static")
     props.pop("annotations", None)
+    props["purpose"] = {"type": "string", "minLength": 1, "maxLength": 240}
     if kind == "field":
         props["initialization"] = {"type": "string", "enum": ["expression", "empty_mutable_collection"]}
     return _object(props)
@@ -487,8 +488,7 @@ def author_source_owner_declarations(router, unit, base, *, authored_atoms,
             item["previous_source_failure"] = previous
         work.append(item)
     task = {"owner": owner, "source_work": work, "original_requirement": original_requirement,
-            "fixed_members": _signature_view(base),
-            "materialized_prerequisite_api": inventory.prerequisites}
+            "fixed_members": _signature_view(base)}
     prompt = [{"role": "system", "content": (
         "Choose the additional private static Java fields and helper methods together as one owner layout. "
         "Host-fixed members already exist; do not repeat them. Use real inspected or materialized Java types, "
@@ -535,9 +535,26 @@ def author_source_owner_declarations(router, unit, base, *, authored_atoms,
     })
     actual_types = sorted(inventory.source_types | inventory.local_types)
     catalogue = _aux_type_catalogue(inventory, work, base)
+    # The full API stays in inventory for type resolution and body generation.
+    # Layout decisions need the original obligation and known value ports,
+    # not every method of every generated prerequisite class.
+    compact_work = []
     for item in work:
-        item["class_members"] = [{"verified_class": row["verified_class"]}
-                                 for row in item["class_members"]]
+        atom = item["atom"]
+        compact = {key: item[key] for key in (
+            "required_source_inputs", "required_source_output", "source_operation_work",
+            "host_runtime_contract", "previous_source_failure") if key in item}
+        compact["atom"] = {key: atom[key] for key in (
+            "atomic_ref", "record_ref", "source_text", "responsibility", "record") if key in atom}
+        compact["target_api"] = list({
+            (row.get("owner"), row.get("kind"), row.get("name"), str(row.get("parameters"))): {
+                key: row[key] for key in (
+                    "owner", "kind", "name", "static", "return_type", "parameters",
+                    "generic_return_type", "generic_parameters") if key in row}
+            for row in item["target_api"]
+        }.values())
+        compact_work.append(compact)
+    task["source_work"] = compact_work
     task["available_project_types"] = actual_types
     task["type_choices"] = catalogue
     prompt[-1] = {"role": "user", "content": json.dumps(task, ensure_ascii=False, default=str)}
@@ -560,9 +577,15 @@ def author_source_owner_declarations(router, unit, base, *, authored_atoms,
             for index, planned in enumerate(layout[key]):
                 member_schema = deepcopy(field_schema if kind == "field" else method_schema)
                 member_schema["properties"]["name"] = {"const": planned["name"]}
+                # Purpose is a previously selected work item, not another
+                # generated field in the signature response.
+                member_schema["properties"].pop("purpose")
+                member_schema["required"].remove("purpose")
                 member_schema, decode_type_metadata = _typed_aux_transport(kind, member_schema, catalogue, inventory)
                 member_task = {
-                    **task, "owner_layout": layout, "selected_member": planned,
+                    "owner": owner, "original_requirement": original_requirement,
+                    "source_work": compact_work, "type_choices": catalogue,
+                    "fixed_members": task["fixed_members"], "selected_member": planned,
                     "member_kind": kind, "completed_auxiliary_signatures": _signature_view(extra),
                 }
                 member_prompt = [
@@ -587,21 +610,24 @@ def author_source_owner_declarations(router, unit, base, *, authored_atoms,
                         member_task, ensure_ascii=False, default=str)},
                 ]
 
+                def decode(candidate):
+                    return {**decode_type_metadata(candidate), "purpose": planned["purpose"]}
+
                 def accept(candidate):
-                    return check_member(kind, decode_type_metadata(candidate), occupied)
+                    return check_member(kind, decode(candidate), occupied)
 
                 candidate, row = _checked_attempts(
                     raw_router, member_prompt, data_name + "_" + kind + "_" + str(index),
                     member_schema, accept, _call)
                 occupied.add(row["name"])
-                raw[key].append(decode_type_metadata(candidate))
+                raw[key].append(decode(candidate))
                 extra[key].append(row)
         # The existing journal still commits the entire owner atomically.
         # Individual rejected candidates never enter the source or journal.
         return raw, merge_source_owner_auxiliaries(unit, base, extra)
 
     try:
-        return _transaction(router, prompt, data_name + "_typed_member_layout_owner_v5", schema, validate, infer)
+        return _transaction(router, prompt, data_name + "_typed_member_layout_owner_v6", schema, validate, infer)
     except Exception as exc:
         from .llama_finish_reason_contract import CONTEXT_PRESSURE, completion_boundary_error
         boundary = completion_boundary_error(exc)

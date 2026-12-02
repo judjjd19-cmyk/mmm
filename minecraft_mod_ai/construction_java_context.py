@@ -382,9 +382,32 @@ def scoped_java_member_messages(
     )
     if inspected:
         # Keep callable evidence rather than project-wide source inventories.
-        task["inspected_target_api"] = _relevant_current_api(
-            inspected, verified_callback_types, current,
-        )
+        from .java_authoring_api import target_interfaces
+        if standalone_source:
+            # Auxiliary owners concatenate per-atom API evidence. The same
+            # class and signature must not be serialized once per atom.
+            evidence = dict(inspected)
+            evidence["target_api"] = list({
+                json.dumps(row, sort_keys=True, default=str): row
+                for row in inspected.get("target_api", ()) if isinstance(row, Mapping)
+            }.values())
+            classes = {}
+            for entry in inspected.get("class_members", ()):
+                if not isinstance(entry, Mapping) or not entry.get("verified_class"):
+                    continue
+                name = entry["verified_class"]
+                dest = classes.setdefault(name, {**entry, "members": {}})
+                dest["members"].update({
+                    json.dumps(row, sort_keys=True, default=str): row
+                    for row in entry.get("members", ()) if isinstance(row, Mapping)
+                })
+            evidence["class_members"] = [{**entry, "members": list(entry["members"].values())}
+                                         for entry in classes.values()]
+            task["inspected_target_api"] = target_interfaces(evidence)
+        else:
+            task["inspected_target_api"] = _relevant_current_api(
+                inspected, verified_callback_types, current,
+            )
     def source_prerequisites(records):
         projected = _source_producer_prerequisites(records, state_owners)
         if sync_reads is None or not isinstance(projected, list):
