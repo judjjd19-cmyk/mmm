@@ -177,8 +177,8 @@ def produce_requirement_design_data(
         "source_records": candidates,
         "contract": (
             "Produce ONLY the data's concrete values as bounded typed nodes. "
-            "For map/list roots, root_text is the empty string and each node "
-            "has an RFC-6901 path and one typed scalar/container. "
+            "For map/list roots, root_text is empty; each immediate child "
+            "has one literal map key (empty for a list) and a typed value. "
             "A string that contains JSON or a repeated worksheet metadata "
             "envelope is NOT data. Design values not specified by the user "
             "are tentative creative choices, never native/runtime facts."

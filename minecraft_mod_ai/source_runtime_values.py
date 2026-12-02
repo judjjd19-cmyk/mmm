@@ -90,8 +90,8 @@ def _materialize_paged_runtime_configuration(
         {"role": "system", "content": (
             "Materialize immutable domain data as typed nodes. "
             "Do NOT serialize a JSON document into any string field. "
-            "Return a root type and all its child paths; use zero-based "
-            "array indices and preserve source identifiers and ordering. "
+            "Return immediate typed children of the host-selected container. "
+            "Preserve source identifiers and ordering; the host assigns positions. "
             "Every map and list must be nonempty and every element must "
             "be a real source value, not a copied task envelope. "
             "This is design-authored data, not runtime observation proof."

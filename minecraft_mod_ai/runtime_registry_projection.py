@@ -72,6 +72,40 @@ def _registry_records(behavior, source_name, source_records):
     return [records[ref] for ref in sorted(records)]
 
 
+
+def _select_registry_policy(behavior, source_name, source_records):
+    """Select the authoritative source policy, not the consumer's UI trigger.
+
+    The preflight supplies the original sibling feature behaviors. A panel
+    opening or an item interaction can sample a periodic producer even if
+    its own occurrence is not a clock boundary. Never invent a trigger or
+    borrow a policy from an unrelated requirement.
+    """
+    direct = _registry_records(behavior, source_name, source_records)
+    if direct:
+        return (behavior, direct) if len(direct) == 1 else (None, [])
+    candidates = []
+    for candidate in behavior.get("_source_policy_behaviors", ()):
+        if (not isinstance(candidate, Mapping)
+                or candidate.get("requirement_id") != behavior.get("requirement_id")):
+            continue
+        matches = _registry_records(candidate, source_name, source_records)
+        if len(matches) == 1:
+            candidates.append((candidate, matches))
+    # An explicit declaration of the same observation takes precedence over
+    # other same-requirement policies. Ambiguous authorities stay unresolved.
+    exact = [pair for pair in candidates
+             if source_name in (pair[0].get("runtime_state_reads") or ())]
+    if exact:
+        candidates = exact
+    distinct = {}
+    for candidate, records in candidates:
+        identity = _digest([records, {key: candidate.get(key) for key in (
+            "requirement_id", "source_quote", "trigger", "intent", "effects")}])
+        distinct[identity] = (candidate, records)
+    return next(iter(distinct.values())) if len(distinct) == 1 else (None, [])
+
+
 def _fields(declarations):
     from .host_prerequisite_api import inspected_prerequisite_symbols
     trusted = [
@@ -328,12 +362,12 @@ def try_clock_registry_projection(
                     inspected_planner=inspected_planner)
                 return plan
         return None
-    registries = _registry_records(behavior, name, source_records)
+    policy_behavior, registries = _select_registry_policy(behavior, name, source_records)
     # A single canonical source owner must be known before policy authoring.
     # Do not let the model choose between competing registry authorities.
     if len(registries) != 1:
         return None
-    recurrence = recurrence_evidence(behavior, registries[0]["record"])
+    recurrence = recurrence_evidence(policy_behavior, registries[0]["record"])
     clock = _projection_clock(recurrence["unit"], callback_params, symbols, inspected_planner)
     if clock is None:
         return None
@@ -345,14 +379,14 @@ def try_clock_registry_projection(
     if not types:
         return None
     all_fields = [row for row in all_fields if row["type"] in types]
-    membership_sources = _membership_sources(behavior["source_quote"], registries[0]["record"])
+    membership_sources = _membership_sources(policy_behavior["source_quote"], registries[0]["record"])
     evidence = {
         "source_name": name,
         "original_requirement_id": behavior.get("requirement_id"),
-        "original_source_quote": behavior["source_quote"],
-        "behavior_intent": behavior.get("intent"),
-        "behavior_trigger": behavior.get("trigger"),
-        "behavior_effects": behavior.get("effects"),
+        "original_source_quote": policy_behavior["source_quote"],
+        "behavior_intent": policy_behavior.get("intent"),
+        "behavior_trigger": policy_behavior.get("trigger"),
+        "behavior_effects": policy_behavior.get("effects"),
         "registry_records": registries,
         "recurrence_evidence": recurrence,
         "real_clock": clock,
@@ -407,7 +441,7 @@ def try_clock_registry_projection(
             "source_name": name,
             "registry": registries[selected["registry_index"]],
             "recurrence_evidence": recurrence,
-            "source_quote": str(behavior["source_quote"]).strip(),
+            "source_quote": str(policy_behavior["source_quote"]).strip(),
             "membership_rule": policy["membership_rule"],
             "fields": fields, "clock": clock, "result_type": kind,
             "phase_count": policy["phase_count"],
@@ -415,6 +449,10 @@ def try_clock_registry_projection(
             "masks": policy["masks"],
             "runtime_verified": False,
         }
+        if policy_behavior is not behavior:
+            fact["policy_behavior"] = {key: policy_behavior.get(key) for key in (
+                "requirement_id", "source_quote", "trigger", "intent", "effects")}
+            fact["consumer_source_quote"] = str(behavior["source_quote"]).strip()
         return _lower(fact)
 
     def infer(delegate):

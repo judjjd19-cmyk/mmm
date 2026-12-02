@@ -71,8 +71,8 @@ def test_original_configuration_without_declared_name_can_be_materialized():
                 return {
                     "root_kind": "map", "root_text": "",
                     "nodes": [
-                        {"path": "/first", "kind": "integer", "text": "5"},
-                        {"path": "/second", "kind": "integer", "text": "8"},
+                        {"key": "first", "kind": "integer", "text": "5"},
+                        {"key": "second", "kind": "integer", "text": "8"},
                     ],
                     "has_more": False,
                 }

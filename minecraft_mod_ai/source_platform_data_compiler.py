@@ -37,7 +37,7 @@ _SOURCE_DATA_NODE_SCHEMA = {
             "items": {
                 "type": "object",
                 "properties": {
-                    "path": {"type": "string", "minLength": 1, "maxLength": 48},
+                    "path": {"type": "string", "minLength": 1, "maxLength": 970},
                     "kind": {
                         "type": "string",
                         "enum": ["map", "list", "string", "integer", "number", "boolean"],
@@ -58,9 +58,8 @@ _INTEGER = re.compile(r"-?(?:0|[1-9][0-9]*)\Z")
 _NUMBER = re.compile(r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?\Z")
 
 
-# Unlike the host's aggregate node schema, this schema is sent to the model.
-# Three nodes keep the same effective llama.cpp decoder well below the global
-# 4096-token atomic output limit. Each page is independently schema-enforced.
+# Model pages contain only direct children of a host-selected container.
+# Paths and array indices exist only in the aggregate host receipt.
 _SOURCE_DATA_PAGE_SCHEMA = {
     "type": "object",
     "properties": {
@@ -68,7 +67,16 @@ _SOURCE_DATA_PAGE_SCHEMA = {
         "root_text": _SOURCE_DATA_NODE_SCHEMA["properties"]["root_text"],
         "nodes": {
             "type": "array", "minItems": 0, "maxItems": 3,
-            "items": _SOURCE_DATA_NODE_SCHEMA["properties"]["nodes"]["items"],
+            "items": {
+                "type": "object",
+                "properties": {
+                    "key": {"type": "string", "maxLength": 48},
+                    "kind": _SOURCE_DATA_NODE_SCHEMA["properties"]["root_kind"],
+                    "text": {"type": "string", "maxLength": 64},
+                },
+                "required": ["key", "kind", "text"],
+                "additionalProperties": False,
+            },
         },
         "has_more": {"type": "boolean"},
     },
@@ -77,36 +85,49 @@ _SOURCE_DATA_PAGE_SCHEMA = {
 }
 
 
-def _canonical_source_data_page(page: Mapping) -> dict:
-    """Normalize an unambiguous pointer spelling BEFORE cross-page identity.
+def _child_page_schema(kind, depth):
+    from copy import deepcopy
+    schema = deepcopy(_SOURCE_DATA_PAGE_SCHEMA)
+    props = schema["properties"]
+    children = props["nodes"]
+    fields = children["items"]["properties"]
+    if kind is not None:
+        if kind not in _SOURCE_DATA_NODE_SCHEMA["properties"]["root_kind"]["enum"]:
+            raise ValueError("SOURCE_DATA_FIXED_ROOT_KIND_INVALID")
+        props["root_kind"] = {"type": "string", "const": kind}
+        if kind in {"map", "list"}:
+            props["root_text"] = {"type": "string", "const": ""}
+            children["minItems"] = 1
+            fields["key"] = (
+                {"type": "string", "minLength": 1, "maxLength": 48}
+                if kind == "map" else {"type": "string", "const": ""}
+            )
+        else:
+            children["maxItems"] = 0
+            props["has_more"] = {"type": "boolean", "const": False}
+    if depth >= 9:
+        fields["kind"] = {"type": "string", "enum": [
+            "string", "integer", "number", "boolean"]}
+    return schema
 
-    A model may omit the initial slash of an RFC 6901 pointer even when
-    constrained to the correct node schema. Prefixing that separator changes
-    only its notation, never a path segment or a typed value. The strict
-    pointer decoder remains the single validity/escaping/depth authority.
-    Direct consumers of _source_data_from_nodes still require proper RFC 6901.
-    """
-    normalized = []
-    for node in page["nodes"]:
-        raw = node["path"]
-        pointer = raw if raw.startswith("/") else "/" + raw
-        _source_pointer(pointer)
-        if len(pointer) > _SOURCE_DATA_NODE_SCHEMA["properties"][
-                "nodes"]["items"]["properties"]["path"]["maxLength"]:
-            raise ValueError("SOURCE_DATA_POINTER_TOO_LONG")
-        normalized.append({**node, "path": pointer})
-    return {**page, "nodes": normalized}
+
+def _host_pointer(parts):
+    return "/" + "/".join(part.replace("~", "~0").replace("/", "~1")
+                          for part in parts)
 
 
 def _collect_source_data_pages(
     delegate, messages, data_name, *, fixed_root_kind=None,
     transaction_retry_budget=None,
 ):
-    """Page real model inference; reject all cross-page inconsistencies.
+    """Author values, not addressing instructions.
 
-    The journal receives only the fully validated aggregate, never a broken
-    partial page. No stringified JSON can cross this boundary.
+    The host owns traversal, parents, append positions, and RFC-6901
+    encoding. A model page describes only one container's immediate values.
+    Pending child containers are real host work items, even after the model
+    closes its parent. Only the complete tree can enter the journal.
     """
+    from collections import deque
     from .fixed_template_generation import _validate_native_arguments
     from .structured_output import StructuredOutputValidationError
     from .model_output_atomicity_contract import (
@@ -114,214 +135,117 @@ def _collect_source_data_pages(
     )
     from .execution_contract_policy import PLANNER_RECORD_PAGE_OUTPUT_TOKEN_CEILING
 
-    from copy import deepcopy
-    schema = deepcopy(_SOURCE_DATA_PAGE_SCHEMA)
-    if fixed_root_kind is not None:
-        if fixed_root_kind not in {
-            "map", "list", "string", "integer", "number", "boolean",
-        }:
-            raise ValueError("SOURCE_DATA_FIXED_ROOT_KIND_INVALID")
-        schema["properties"]["root_kind"] = {
-            "type": "string", "const": fixed_root_kind,
-        }
-        if fixed_root_kind in {"map", "list"}:
-            # JSON text stuffed into a container was the old failure mode.
-            # There is no content ambiguity: container roots have empty text.
-            schema["properties"]["root_text"] = {
-                "type": "string", "const": "",
-            }
-        else:
-            # A typed scalar cannot contain RFC-6901 child nodes or request
-            # continuation pages. Make this a CLOSED decoder contract, not
-            # a downstream exception after an expensive model response.
-            # Its semantic type is already selected by the source producer
-            # contract; the model only supplies the literal value.
-            schema["properties"]["nodes"] = {
-                "type": "array", "minItems": 0, "maxItems": 0,
-                # The model-output bounded-schema checker still requires a
-                # concrete item schema even for an empty-only array.
-                "items": _SOURCE_DATA_NODE_SCHEMA["properties"][
-                    "nodes"]["items"],
-            }
-            schema["properties"]["has_more"] = {
-                "type": "boolean", "const": False,
-            }
-    structured_output_token_ceiling(
-        effective_model_transport_schema(schema),
-        absolute_ceiling=PLANNER_RECORD_PAGE_OUTPUT_TOKEN_CEILING,
-    )
+    pending = deque([((), fixed_root_kind)])
     nodes = []
-    used_paths = set()
-    nodes_by_path = {}
     root_kind = root_text = None
-    # The transport schema bounds one page, but does not make the LLM obey
-    # an append-only cursor. Keep the accepted tree immutable and repair a
-    # *single* rejected page with explicit counterexamples, without throwing
-    # away already accepted nodes or blessing an echoed page as progress.
-    for page_idx in range(171):
-        page_context = {
-            "page": page_idx,
-            "previous_root_kind": root_kind,
-            "accepted_nodes_count": len(nodes),
-            "accepted_node_paths": sorted(used_paths),
-            "accepted_containers": [
-                {"path": node["path"], "kind": node["kind"]}
-                for node in nodes if node["kind"] in {"map", "list"}
-            ],
-            "recent_accepted_nodes": nodes[-16:],
-            "append_only": True,
-            "required_new_node": root_kind in {"map", "list"},
-        }
-        rejected = None
-        # A whole-tree transaction owns its retry budget. With no accepted
-        # page, let that transaction retry the root once; repairing here as
-        # well would multiply inference calls. For later pages, spend the
-        # same budget to preserve the accepted prefix instead of restarting.
-        corrections = 1 if transaction_retry_budget is not None and page_idx == 0 else 3
-        for correction in range(corrections):
-            if correction and transaction_retry_budget is not None:
-                if transaction_retry_budget[0] <= 0:
-                    raise ValueError(
-                        "SOURCE_DATA_PAGE_NO_SEMANTIC_PROGRESS: "
-                        + str(rejected.get("error") if rejected else "unknown")
-                    )
-                transaction_retry_budget[0] -= 1
-            context = dict(page_context)
-            if rejected is not None:
-                context["rejected_page"] = rejected
-                context["required_action"] = (
-                    "Keep the accepted tree unchanged. Return ONLY NEW RFC-6901 "
-                    "paths not in accepted_node_paths. Do not repeat previous "
-                    "pages, do not rewrite a value at an accepted path, and "
-                    "ensure at least one new node before has_more=false."
-                )
-            request_messages = [
-                *messages,
-                {"role": "user", "content": json.dumps(
-                    context, ensure_ascii=False, sort_keys=True)},
-            ]
-            # Keep the numeric _page_ suffix for existing journal/decoder
-            # adapters; change the preceding identity on repair to avoid
-            # replaying a rejected cached page.
-            name = data_name
-            if correction:
-                name += "_repair_" + str(correction)
-            name += "_page_" + str(page_idx)
-            # A rejected native response is a failure of this page, not of
-            # the already accepted prefix. Keep the same bounded grammar
-            # and repair using the actual decoder/schema diagnostic.
-            try:
-                page = delegate.generate_structured_data(
-                    "coder", request_messages, data_name=name,
-                    parameters=schema,
-                )
-                page = _validate_native_arguments(page, schema)
-            except (StructuredOutputValidationError, json.JSONDecodeError) as exc:
-                rejected = {"error": "SOURCE_DATA_PAGE_SCHEMA_INVALID",
-                            "diagnostic": str(exc)[:1200],
-                            "requested_page": page_idx}
-                continue
-            try:
-                page = _canonical_source_data_page(page)
-            except ValueError as exc:
-                # Reject the malformed page before it can enter the immutable
-                # accepted tree; retry only this page with the actual bad paths.
-                rejected = {
-                    "error": str(exc),
-                    "invalid_paths": [node["path"] for node in page["nodes"]],
-                    "accepted_paths": sorted(used_paths),
-                    "requested_page": page_idx,
-                }
-                continue
-            proposed_root = (page["root_kind"], page["root_text"])
-            if root_kind is not None and proposed_root != (root_kind, root_text):
-                rejected = {
-                    "error": "SOURCE_DATA_PAGE_ROOT_DRIFT",
-                    "expected_root_kind": root_kind,
-                    "expected_root_text": root_text,
-                }
-                continue
-            fresh = []
-            echoed = []
-            conflicting = []
-            seen_in_page = set()
-            for node in page["nodes"]:
-                path = node["path"]
-                if path in seen_in_page:
-                    conflicting.append(path)
-                seen_in_page.add(path)
-                if path not in used_paths:
-                    fresh.append(node)
-                elif nodes_by_path[path] == node:
-                    echoed.append(path)
-                else:
-                    conflicting.append(path)
-            # Repeated path with different contents is never a valid update.
-            # Identical echoed nodes are non-progress context, not new data.
-            if conflicting or (
-                page["root_kind"] in {"map", "list"} and not fresh
-            ):
-                rejected = {
-                    "error": (
-                        "SOURCE_DATA_PAGE_CONFLICTING_PATH" if conflicting
-                        else "SOURCE_DATA_PAGE_NO_NEW_PATH"
-                    ),
-                    "conflicting_paths": sorted(set(conflicting)),
-                    "echoed_paths": sorted(set(echoed)),
-                    "accepted_paths": sorted(used_paths),
-                    "requested_page": page_idx,
-                }
-                continue
-            if page["root_kind"] not in {"map", "list"} and (
-                fresh or page["has_more"]
-            ):
-                rejected = {"error": "SOURCE_DATA_SCALAR_PAGE_INVALID"}
-                continue
-            # Validate the tentative aggregate BEFORE mutating the accepted
-            # tree. A malformed scalar, scalar parent, or illegal array index
-            # cannot be repaired after its path becomes immutable.
-            staged = {
-                "root_kind": proposed_root[0], "root_text": proposed_root[1],
-                "nodes": [*nodes, *fresh],
-            }
-            try:
-                _validate_source_data_delta(staged)
-                if not page["has_more"]:
-                    _source_data_from_nodes(staged)
-            except ValueError as exc:
-                rejected = {"error": str(exc),
-                            "rejected_paths": [node["path"] for node in fresh],
-                            "accepted_paths": sorted(used_paths),
-                            "requested_page": page_idx}
-                continue
-
-            # Commit only a validated delta. Never add anything from a failed
-            # correction attempt, and never erase an already accepted node.
-            if root_kind is None:
-                root_kind, root_text = proposed_root
-            nodes.extend(fresh)
-            for node in fresh:
-                used_paths.add(node["path"])
-                nodes_by_path[node["path"]] = node
-            if len(nodes) > 512:
-                raise ValueError("SOURCE_DATA_REQUIRES_DECOMPOSITION")
-            if not page["has_more"]:
-                response = {
-                    "root_kind": root_kind,
-                    "root_text": root_text,
-                    "nodes": nodes,
-                }
-                # Completion was validated against the tentative aggregate,
-                # before any accepted paths were committed.
-                return response
-            break
-        else:
-            raise ValueError(
-                "SOURCE_DATA_PAGE_NO_SEMANTIC_PROGRESS: "
-                + str(rejected.get("error") if rejected else "unknown")
+    page_idx = 0
+    while pending:
+        parent, kind = pending.popleft()
+        siblings = {}
+        while True:
+            schema = _child_page_schema(kind, len(parent))
+            structured_output_token_ceiling(
+                effective_model_transport_schema(schema),
+                absolute_ceiling=PLANNER_RECORD_PAGE_OUTPUT_TOKEN_CEILING,
             )
-    raise ValueError("SOURCE_DATA_PAGES_REQUIRE_DECOMPOSITION")
-
+            context = {
+                "container_keys": list(parent),
+                "container_kind": kind,
+                "accepted_siblings": list(siblings.values()),
+                "accepted_nodes_count": len(nodes),
+                "recent_tree_nodes": nodes[-16:],
+                "contract": (
+                    "Return only immediate children of this container. "
+                    "A map child key is its literal property name; a list "
+                    "child key is empty. The host assigns array positions "
+                    "and visits every nested map/list separately. For a "
+                    "container child, text is empty. has_more means more "
+                    "siblings in this container, not descendants."
+                ),
+            }
+            rejected = None
+            accepted = False
+            corrections = 1 if transaction_retry_budget is not None and page_idx == 0 else 3
+            for correction in range(corrections):
+                if correction and transaction_retry_budget is not None:
+                    if transaction_retry_budget[0] <= 0:
+                        break
+                    transaction_retry_budget[0] -= 1
+                name = data_name
+                if correction:
+                    name += "_repair_" + str(correction)
+                name += "_page_" + str(page_idx)
+                request_context = dict(context)
+                if rejected:
+                    request_context["rejected_page"] = rejected
+                try:
+                    page = _validate_native_arguments(
+                        delegate.generate_structured_data(
+                            "coder", [*messages, {"role": "user", "content": json.dumps(
+                                request_context, ensure_ascii=False, sort_keys=True)}],
+                            data_name=name, parameters=schema,
+                        ), schema)
+                except (StructuredOutputValidationError, json.JSONDecodeError) as exc:
+                    rejected = {"error": "SOURCE_DATA_PAGE_SCHEMA_INVALID",
+                                "diagnostic": str(exc)[:1200]}
+                    continue
+                try:
+                    chosen = page["root_kind"]
+                    _source_atom(chosen, page["root_text"])
+                    if chosen not in {"map", "list"}:
+                        if parent or page["nodes"] or page["has_more"]:
+                            raise ValueError("SOURCE_DATA_SCALAR_PAGE_INVALID")
+                        return {"root_kind": chosen, "root_text": page["root_text"],
+                                "nodes": []}
+                    staged = {}
+                    fresh = []
+                    children = []
+                    for row in page["nodes"]:
+                        _source_atom(row["kind"], row["text"])
+                        if chosen == "list":
+                            if row["key"]:
+                                raise ValueError("SOURCE_DATA_LIST_KEY_NOT_EMPTY")
+                            key = str(len(siblings) + len(staged))
+                        else:
+                            key = row["key"]
+                            if not key:
+                                raise ValueError("SOURCE_DATA_EMPTY_MAP_KEY")
+                        if key in staged:
+                            raise ValueError("SOURCE_DATA_PAGE_CONFLICTING_KEY")
+                        if key in siblings:
+                            if siblings[key] == row:
+                                continue
+                            raise ValueError("SOURCE_DATA_PAGE_CONFLICTING_KEY")
+                        parts = (*parent, key)
+                        staged[key] = row
+                        fresh.append({"path": _host_pointer(parts),
+                                      "kind": row["kind"], "text": row["text"]})
+                        if row["kind"] in {"map", "list"}:
+                            children.append((parts, row["kind"]))
+                    if not fresh:
+                        raise ValueError("SOURCE_DATA_PAGE_NO_NEW_KEY")
+                    if len(nodes) + len(fresh) > 512:
+                        raise ValueError("SOURCE_DATA_REQUIRES_DECOMPOSITION")
+                except ValueError as exc:
+                    rejected = {"error": str(exc)}
+                    continue
+                if root_kind is None:
+                    root_kind, root_text = chosen, page["root_text"]
+                kind = chosen
+                siblings.update(staged)
+                nodes.extend(fresh)
+                pending.extend(children)
+                page_idx += 1
+                accepted = True
+                break
+            if not accepted:
+                raise ValueError("SOURCE_DATA_PAGE_NO_SEMANTIC_PROGRESS: "
+                                 + str(rejected.get("error") if rejected else "unknown"))
+            if not page["has_more"]:
+                break
+    response = {"root_kind": root_kind, "root_text": root_text, "nodes": nodes}
+    _source_data_from_nodes(response)
+    return response
 
 
 def _validated_source_data_inference(delegate, messages, data_name, validate):

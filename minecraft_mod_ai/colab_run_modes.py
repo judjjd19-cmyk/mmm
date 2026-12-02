@@ -324,6 +324,10 @@ def build_run_download_zip(output_root, *, plan_path, build_result=None,
                            progressive_run_root=None, repo_commit=""):
     """Package the saved plan with the result from this Colab run."""
     artifact, kind = build_result_download_target(build_result)
+    if artifact is None and progressive_run_root is not None:
+        artifact = _latest_progressive_candidate(Path(progressive_run_root))
+        if artifact is not None:
+            kind = "progressive_build_only_jar"
     if plan_path is None and artifact is None:
         return None
     target = Path(output_root) / ("mmm-result.zip" if build_result is not None else "mmm-plan.zip")
@@ -343,11 +347,12 @@ def build_run_download_zip(output_root, *, plan_path, build_result=None,
                             shutil.copyfileobj(source, target_entry)
             elif artifact is not None:
                 archive.write(artifact, arcname="artifacts/" + artifact.name)
-            if unresolved or (build_result is not None and artifact is None):
+            if unresolved or kind == "progressive_build_only_jar" or (build_result is not None and artifact is None):
                 from .root_cause_trace import durable_trace_path
                 _write_run_diagnostics(archive, durable_trace_path(), (), progressive_run_root)
             archive.writestr("run.json", json.dumps({
-                "status": str(getattr(build_result, "status", "PLAN_SAVED")),
+                "status": ("BUILD_ONLY" if kind == "progressive_build_only_jar" else
+                           str(getattr(build_result, "status", "PLAN_SAVED"))),
                 "repo_commit": repo_commit, "artifact_kind": kind,
                 "unresolved_gates": unresolved,
             }, ensure_ascii=False, indent=2))

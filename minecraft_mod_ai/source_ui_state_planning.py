@@ -21,7 +21,7 @@ PLAN_KEY = "source_ui_behavior_plan"
 BINDING_KEY = "source_ui_behavior_plan_json"
 _FIELDS = ("state_reads", "state_writes", "runtime_state_reads", "runtime_state_writes")
 _ACCESS = ("read", "write", "read_write")
-_DEPENDENCY_SCHEMA = "mmm/ui-state-atomic-v3"
+_DEPENDENCY_SCHEMA = "mmm/ui-state-atomic-v4"
 
 
 def _records(plan):
@@ -191,6 +191,21 @@ def _merge_decision(decisions, kind, name, access, quote):
             quotes.append(quote)
 
 
+def _action_io_contract(plan, record):
+    contract = plan.structured_sections.get("behavior_contract", {}).get("specification", {})
+    return {direction: [entry for entry in contract.get(direction, ())
+                        if entry.get("source_requirement_id") == record["source_requirement_id"]]
+            for direction in ("inputs", "outputs")}
+
+
+def _output_only_names(io_records):
+    from .construction_behavior_state import _identifier_parts
+    inputs = {_identifier_parts((entry.get("identity") or {}).get("name", ""))
+              for entry in io_records["inputs"]}
+    outputs = {_identifier_parts(entry.get("name", "")) for entry in io_records["outputs"]}
+    return (outputs - inputs) - {()}
+
+
 def _plan_action(router, plan, record, behavior_rows, row):
     """Select the actual dependencies and their bindings together.
 
@@ -202,12 +217,7 @@ def _plan_action(router, plan, record, behavior_rows, row):
     clauses = [record["trigger"], record["server_action"]["intent"]]
     requirement = next(r for r in plan.request_scope["requirements"]
                        if r["requirement_id"] == record["source_requirement_id"])
-    contract = plan.structured_sections.get("behavior_contract", {}).get("specification", {})
-    io_records = {
-        direction: [entry for entry in contract.get(direction, ())
-                    if entry.get("source_requirement_id") == record["source_requirement_id"]]
-        for direction in ("inputs", "outputs")
-    }
+    io_records = _action_io_contract(plan, record)
     input_names = {_identifier_parts((entry.get("identity") or {}).get("name", ""))
                    for entry in io_records["inputs"]}
     output_names = {_identifier_parts(entry.get("name", ""))
@@ -494,7 +504,7 @@ def recover_source_ui_behavior_scope(router, plan, *, package):
     return replace(plan, request_scope=scope)
 
 
-def _reuse_planned_ui_occurrences(router, scope, records, plans, variables):
+def _reuse_planned_ui_occurrences(router, scope, records, plans, variables, *, plan):
     """Give an equivalent action one dispatcher and its planned input contract."""
     from .host_action_occurrence import select_original_player_action
     from .player_action_modality import _forms
@@ -545,7 +555,8 @@ def _reuse_planned_ui_occurrences(router, scope, records, plans, variables):
         merged = {**action, "behavior_id": owner, "source_quote": baseline["source_quote"]}
         # Keep actual declared state and native effects from the original action.
         # Read-only descriptions without a producer are planned from the UI action.
-        _retain_original_action_dependencies(merged, baseline, variables, bindings)
+        _retain_original_action_dependencies(merged, baseline, variables, bindings,
+                                             output_names=_output_only_names(_action_io_contract(plan, record)))
         by_id[owner] = merged
         claimed.add(owner)
         receipt.update(behavior_id=owner, baseline_behavior=baseline,
@@ -557,13 +568,32 @@ def _reuse_planned_ui_occurrences(router, scope, records, plans, variables):
     return changed
 
 
-def _retain_original_action_dependencies(row, baseline, variables, bindings):
+def _retain_original_action_dependencies(row, baseline, variables, bindings, *, output_names=()):
     from .source_runtime_values import required_live_runtime_reads
+    from .construction_behavior_state import _identifier_parts
+
+    # An output of this action is not an external read merely because the
+    # original behavior planner assigned it to a state-read slot. Preserve
+    # actual trigger inputs, declared mutations, and pinned native reads.
+    written = set(baseline.get("state_writes", ())) | set(baseline.get("runtime_state_writes", ()))
+    trigger = _identifier_parts(row.get("trigger", ""))
+    def external(name):
+        binding = bindings.get(name) or {}
+        aliases = {_identifier_parts(name)}
+        for alias in (binding.get("original_name"), binding.get("observation")):
+            if isinstance(alias, str):
+                aliases.add(_identifier_parts(alias))
+        if name in written or binding.get("verified_symbol_ref"):
+            return True
+        if any(parts and any(trigger[i:i+len(parts)] == parts
+                            for i in range(len(trigger) - len(parts) + 1)) for parts in aliases):
+            return True
+        return not (aliases & set(output_names))
 
     for field, inherited in (
-        ("state_reads", [name for name in baseline.get("state_reads", ()) if name in variables]),
+        ("state_reads", [name for name in baseline.get("state_reads", ()) if name in variables and external(name)]),
         ("state_writes", baseline.get("state_writes", ())),
-        ("runtime_state_reads", required_live_runtime_reads(baseline, bindings)),
+        ("runtime_state_reads", [name for name in required_live_runtime_reads(baseline, bindings) if external(name)]),
         ("runtime_state_writes", baseline.get("runtime_state_writes", ())),
     ):
         row[field] = list(dict.fromkeys([*row.get(field, ()), *inherited]))
@@ -625,7 +655,8 @@ def bind_source_ui_behavior_scope(router, plan, *, package, prepared=False):
         if baseline is not None:
             row.update({field: [] for field in _FIELDS})
             _retain_original_action_dependencies(
-                row, baseline, variables, scope.get("behavior_state_bindings", {}))
+                row, baseline, variables, scope.get("behavior_state_bindings", {}),
+                output_names=_output_only_names(_action_io_contract(plan, record)))
         row["state_reads"] = list(dict.fromkeys([*row.get("state_reads", ()), *trigger_reads]))
         decisions = _plan_action(router, plan, record, original, row)
         plans[key] = {"record_sha256": _digest(record), "event": event,
@@ -636,7 +667,7 @@ def bind_source_ui_behavior_scope(router, plan, *, package, prepared=False):
             plans[key]["baseline_behavior"] = baseline
             plans[key]["baseline_sha256"] = _digest(baseline)
         changed = True
-    changed = _reuse_planned_ui_occurrences(router, scope, records, plans, variables) or changed
+    changed = _reuse_planned_ui_occurrences(router, scope, records, plans, variables, plan=plan) or changed
     if not changed:
         return plan
     scope[PLAN_KEY] = plans

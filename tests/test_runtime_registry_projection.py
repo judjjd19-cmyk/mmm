@@ -490,3 +490,25 @@ def test_canonical_registry_definition_reuses_compiled_projection_without_second
         alternate_units = source_platform_units(alternate, side="COMMON")
         assert checked_projection_value_port(alternate_units[0], plan=plan,
                                             source_name=args["source_name"]) is None
+
+def test_ui_consumer_can_sample_original_registry_policy_without_own_clock_trigger():
+    args = fixture()
+    owner = args["behavior"]
+    args["behavior"] = {
+        **owner, "behavior_id": "panel",
+        "source_quote": "Display the available token list in the panel.",
+        "trigger": "Player opens the panel",
+        "intent": "Display available tokens",
+        "effects": "Show the live list",
+        "_source_policy_behaviors": [owner],
+    }
+    router = Router()
+    plan = plan_runtime_value(router, **args)
+    assert "world.getGameTime()" in plan["expression"]
+    fact = plan["clock_registry_projection"]
+    assert fact["source_quote"] == owner["source_quote"]
+    assert fact["consumer_source_quote"] == args["behavior"]["source_quote"]
+    assert fact["policy_behavior"]["trigger"] == owner["trigger"]
+    assert len(router.calls) == 5
+    assert plan_runtime_value(router, prior_plan=plan, **args) == plan
+    assert len(router.calls) == 5

@@ -264,11 +264,16 @@ def test_ambiguous_resource_kind_uses_exact_original_requirement_and_typed_selec
     from types import SimpleNamespace
     from minecraft_mod_ai import fixed_template_generation
 
-    entities = {"ingot": _primary("item", "ingot")}
+    entities = {"ingot": _primary("item", "ingot"), "ore": _primary("item", "ore")}
     evidence = []
     def choose(_router, role, messages, **kwargs):
         assert role == "planner"
         schema = kwargs["response_schema"]
+        if "recipes" in schema["properties"]:
+            return {"role": "recipe_collection", "recipes": [{
+                "kind": "crafting_recipe", "execution_owner": "vanilla_recipe",
+                "ingredients": [1], "result": 0,
+            }]}
         assert set(schema["properties"]["kind"]["enum"]) == {
             "none", "crafting_recipe", "smelting_recipe",
             "recipe_collection", "recipe_components",
@@ -300,11 +305,11 @@ def test_ambiguous_resource_kind_uses_exact_original_requirement_and_typed_selec
     assert entities[selected[0]]["kind"] == "crafting_recipe"
     assert entities[selected[0]]["source_resource_record_index"] == 0
     assert len(evidence) == 1
-    assert len(progress) == 1
+    assert len(progress) == 2
     # The original evidence and output are bound to one checkpoint. A re-run
     # never reclassifies from fresh prose or model randomness.
     replay = _materialize_authored_resource_definitions(
-        {"ingot": _primary("item", "ingot")}, {"data_resources": [row]},
+        {"ingot": _primary("item", "ingot"), "ore": _primary("item", "ore")}, {"data_resources": [row]},
         [{"requirement_id": "req-one", "requirement":
           "Forge one alloy recipe from materials."}],
         router=SimpleNamespace(generate_text=lambda *a, **k: None),
@@ -464,7 +469,7 @@ def test_source_owned_recipe_collection_materializes_each_valid_input_and_output
             return {"kind": "recipe_collection"}
         calls.append(kwargs["response_schema"])
         return {"role": "recipe_collection", "recipes": [{
-            "kind": "smelting_recipe",
+            "kind": "smelting_recipe", "execution_owner": "vanilla_recipe",
             "ingredients": [1],
             "result": 0,
         }]}
@@ -512,7 +517,7 @@ def test_source_recipe_collection_fails_closed_on_unowned_item():
     def wrong(role, messages, **kwargs):
         if "kind" in kwargs["response_schema"]["properties"]:
             return '{"kind":"recipe_collection"}'
-        return '{"role":"recipe_collection","recipes":[{"kind":"smelting_recipe","ingredients":[3],"result":0}]}'
+        return '{"role":"recipe_collection","recipes":[{"kind":"smelting_recipe","execution_owner":"vanilla_recipe","ingredients":[3],"result":0}]}'
 
     with pytest.raises(StructuredOutputValidationError):
         _materialize_authored_resource_definitions(
@@ -536,9 +541,9 @@ def test_source_recipe_collection_enters_actual_resource_lowering(monkeypatch):
         if "kind" in kwargs["response_schema"]["properties"]:
             return {"kind": "recipe_collection"}
         return {"role": "recipe_collection", "recipes": [{
-            "kind": "smelting_recipe", "ingredients": [1], "result": 0,
+            "kind": "smelting_recipe", "execution_owner": "vanilla_recipe", "ingredients": [1], "result": 0,
         }, {
-            "kind": "crafting_recipe", "ingredients": [1, 1], "result": 0,
+            "kind": "crafting_recipe", "execution_owner": "vanilla_recipe", "ingredients": [1, 1], "result": 0,
         }]}
     monkeypatch.setattr(fixed_template_generation, "generate_fixed_template_value", choose)
 
@@ -626,3 +631,29 @@ def test_source_recipe_collection_enters_actual_resource_lowering(monkeypatch):
     assert materialized_data_resource_indices(source_rows, design) == {0}
     design["modules"] = [row for row in design["modules"] if row["module_id"] != cooked.module_id]
     assert not materialized_data_resource_indices(source_rows, design)
+
+def test_mixed_recipe_collection_preserves_runtime_record_and_emits_only_native_conversion(monkeypatch):
+    from types import SimpleNamespace
+    from minecraft_mod_ai import fixed_template_generation
+    from minecraft_mod_ai.source_recipe_collection import materialize_recipe_collection
+
+    def author(*args, **kwargs):
+        return {"role": "recipe_collection", "recipes": [
+            {"kind": "crafting_recipe", "execution_owner": "runtime_action",
+             "ingredients": [0], "result": 1},
+            {"kind": "smelting_recipe", "execution_owner": "vanilla_recipe",
+             "ingredients": [0], "result": 2},
+        ]}
+    monkeypatch.setattr(fixed_template_generation, "generate_fixed_template_value", author)
+    entities = {name: _primary("item", name) for name in ("a_raw", "b_guarded", "c_plain")}
+    row = {"kind": "registry", "purpose": "Guarded and independent conversions",
+           "source_requirement_id": "feature", "owner": "feature"}
+    progress = {}
+    recipes = materialize_recipe_collection(row, "Some conversions require an action; others use a furnace.",
+        entities, source_record_index=0, router=SimpleNamespace(generate_text=lambda *a: None),
+        progress=progress)
+    assert len(recipes) == 1
+    assert recipes[0]["kind"] == "smelting_recipe"
+    assert "recipe_collection_size" not in recipes[0]
+    assert recipes[0]["recipe_collection_links"][-1]["target_id"] == "c_plain"
+    assert next(iter(progress.values()))["recipes"][0]["execution_owner"] == "runtime_action"

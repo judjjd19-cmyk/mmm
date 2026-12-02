@@ -34,7 +34,7 @@ def _runtime_test_wire(payload, *, page_index):
     except ValueError:
         # Broken legacy JSON is represented as an invalid typed tree, rather
         # than silently repairing model-authored text.
-        value = {"invalid": {}}
+        value = {}
 
     def kind(item):
         if isinstance(item, dict): return "map"
@@ -42,7 +42,7 @@ def _runtime_test_wire(payload, *, page_index):
         if type(item) is bool: return "boolean"
         if type(item) is int: return "integer"
         if type(item) is float: return "number"
-        if item is None: return "map"  # null is not a supported typed value
+        if item is None: return "null"  # intentionally invalid wire value
         return "string"
 
     def text(item):
@@ -50,25 +50,23 @@ def _runtime_test_wire(payload, *, page_index):
         if type(item) is bool: return "true" if item else "false"
         return str(item)
 
-    rows = []
-    def walk(parent, item):
-        if isinstance(item, dict):
-            pairs = item.items()
-        elif isinstance(item, list):
-            pairs = enumerate(item)
-        else:
-            return
-        for key, child in pairs:
-            segment = str(key).replace("~", "~0").replace("/", "~1")
-            path = parent + "/" + segment
-            rows.append({"path": path, "kind": kind(child), "text": text(child)})
-            walk(path, child)
-    walk("", value)
-    segment = rows[page_index*3:page_index*3+3]
-    return {
-        "root_kind": kind(value), "root_text": text(value), "nodes": segment,
-        "has_more": page_index*3+3 < len(rows),
-    }
+    from collections import deque
+    pending = deque([value])
+    pages = []
+    while pending:
+        item = pending.popleft()
+        pairs = list(item.items()) if isinstance(item, dict) else (
+            [("", child) for child in item] if isinstance(item, list) else [])
+        rows = [{"key": key, "kind": kind(child), "text": text(child)}
+                for key, child in pairs]
+        pending.extend(child for _, child in pairs if isinstance(child, (dict, list)) or child is None)
+        for offset in range(0, max(1, len(rows)), 3):
+            pages.append({
+                "root_kind": kind(item), "root_text": text(item),
+                "nodes": rows[offset:offset+3], "has_more": offset+3 < len(rows),
+            })
+    return pages[page_index]
+
 
 
 class DataRouter:
@@ -698,7 +696,7 @@ def test_runtime_configuration_retries_rejected_data_then_journals_only_valid_va
                 if data_name.endswith("_page_0"):
                     self.config_attempts += 1
                 if "_attempt_0_" in data_name:
-                    return _runtime_test_wire('{"invalid": {}}', page_index=0)
+                    return _runtime_test_wire('{}', page_index=0)
                 index = int(data_name.rsplit("_page_", 1)[1])
                 return _runtime_test_wire('{"real_data": [1, 2, 3]}', page_index=index)
             return super().generate_structured_data(
@@ -733,8 +731,8 @@ def test_runtime_configuration_recovery_is_bounded_and_does_not_save_invalid_dat
             JournaledConstructionRouter(router, tmp_path, spec, context),
             behavior=behavior(), source_name="assigned_table",
             callback_params=[{"name": "world", "type": "example.World"}])
-    # Repeated invalid data must terminate after the bounded first retry.
-    assert sum(name.startswith("runtime_value_config_") for name, *_ in router.calls) == 2
+    # One valid root page, one rejected child page, and one child repair.
+    assert sum(name.startswith("runtime_value_config_") for name, *_ in router.calls) == 3
 
 
 def test_runtime_configuration_accepts_legitimate_event_data_but_not_copied_record_batch():
@@ -852,18 +850,17 @@ def test_runtime_symbolic_scalar_is_rejected_by_host_required_map_contract_and_r
 
 @pytest.mark.parametrize("malformed", [
     {"root_kind": "map", "root_text": "", "nodes": [
-        {"path": "/k", "kind": "string", "text": "a"},
-        {"path": "/k", "kind": "string", "text": "b"},
+        {"key": "k", "kind": "string", "text": "a"},
+        {"key": "k", "kind": "string", "text": "b"},
     ], "has_more": False},
     {"root_kind": "map", "root_text": "", "nodes": [
-        {"path": "/a/1", "kind": "string", "text": "gap"},
-        {"path": "/a", "kind": "list", "text": ""},
+        {"key": "", "kind": "string", "text": "invalid map key"},
     ], "has_more": False},
     {"root_kind": "map", "root_text": "", "nodes": [
-        {"path": "/a", "kind": "map", "text": ""},
+        {"key": "a", "kind": "map", "text": "invalid container text"},
     ], "has_more": False},
     {"root_kind": "map", "root_text": "", "nodes": [
-        {"path": "/a", "kind": "null", "text": ""},
+        {"key": "a", "kind": "null", "text": ""},
     ], "has_more": False},
     {"root_kind": "number", "root_text": "NaN", "nodes": [],
      "has_more": False},
@@ -903,12 +900,12 @@ def test_repeated_rejected_runtime_data_cannot_consume_long_retry_sequence():
                 return {"format": "json_data"}
             return {
                 "root_kind":"map", "root_text":"",
-                "nodes":[{"path":"/invalid","kind":"map","text":""}],
+                "nodes":[],
                 "has_more":False,
             }
 
     router = AlwaysBadData()
-    with pytest.raises(ValueError, match="SOURCE_DATA_EMPTY_COLLECTION"):
+    with pytest.raises(ValueError, match="SOURCE_DATA_PAGE_NO_SEMANTIC_PROGRESS"):
         plan_runtime_value(
             router, behavior=behavior(), source_name="some_data",
             callback_params=[{"name": "world", "type": "example.World"}])

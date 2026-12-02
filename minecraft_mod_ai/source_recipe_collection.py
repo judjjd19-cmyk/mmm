@@ -40,10 +40,8 @@ def materialize_recipe_collection(
         json.dumps(source, ensure_ascii=False, sort_keys=True,
                    separators=(",", ":"), default=str).encode("utf-8")
     ).hexdigest()
-    identity = "recipe-collection-v2:" + digest
+    identity = "recipe-collection-v3:" + digest
     saved = (progress or {}).get(identity)
-    if saved is None and owns_record:
-        saved = (progress or {}).get("recipe-collection-v1:" + digest)
     if saved is None:
         from .fixed_template_generation import generate_fixed_template_value
 
@@ -62,6 +60,7 @@ def materialize_recipe_collection(
                                     "crafting_recipe", "smelting_recipe",
                                 ],
                             },
+                            "execution_owner": {"type": "string", "enum": ["vanilla_recipe", "runtime_action"]},
                             "ingredients": {
                                 "type": "array", "minItems": 1, "maxItems": 9,
                                 "items": item_refs,
@@ -69,7 +68,7 @@ def materialize_recipe_collection(
                             "result": item_refs,
                         },
                         "required": [
-                            "kind", "ingredients", "result",
+                            "kind", "execution_owner", "ingredients", "result",
                         ],
                         "additionalProperties": False,
                     },
@@ -83,7 +82,11 @@ def materialize_recipe_collection(
                     "Author the executable item conversions in the exact source record. "
                     "Use the listed item indices for each ingredient and result, "
                     "including repeated ingredients. Preserve every requested conversion "
-                    "as a separate recipe. Live conditions belong to the runtime owner. "
+                    "as a separate conversion. Classify each conversion by its actual execution owner: "
+                    "vanilla_recipe only if the exact source permits the ordinary crafting or "
+                    "smelting mechanism independently of the mod action. Any conversion with "
+                    "custom state, trigger, actor, timing, or live conditions is runtime_action. "
+                    "A registry mapping is not permission to expose a crafting-table conversion. "
                     "If the source has no concrete recipe, return not_recipes and an empty list."
                 )},
                 {"role": "user", "content": json.dumps(
@@ -102,7 +105,8 @@ def materialize_recipe_collection(
             kind = recipe["kind"]
             suffix = sha256(json.dumps([kind, ingredients, output]).encode()).hexdigest()[:10]
             recipes.append({"recipe_id": canonical_spec_id(output[:40] + "_" + suffix),
-                            "ingredients": ingredients, "result": output, "kind": kind})
+                            "ingredients": ingredients, "result": output, "kind": kind,
+                            "execution_owner": recipe["execution_owner"]})
         saved = {"role": authored["role"], "recipes": recipes}
     if not isinstance(saved, Mapping) or set(saved) != {"role", "recipes"}:
         raise ValueError("SOURCE_RECIPE_COLLECTION_RESPONSE_INVALID")
@@ -113,11 +117,16 @@ def materialize_recipe_collection(
             or (role == "recipe_collection" and not recipes)):
         raise ValueError("SOURCE_RECIPE_COLLECTION_CARDINALITY_INVALID")
     allowed = {item["id"] for item in item_rows}
+    # A mixed collection cannot discharge the original runtime source record.
+    # Only independent native recipe files are materialized here. The original
+    # record stays in the runtime producer graph for all guarded conversions.
+    fully_native = owns_record and all(isinstance(recipe, Mapping) and
+        recipe.get("execution_owner") == "vanilla_recipe" for recipe in recipes)
     used_names, used_signatures = set(), set()
     result = []
     for recipe in recipes:
         if not isinstance(recipe, Mapping) or set(recipe) != {
-                "recipe_id", "kind", "ingredients", "result"}:
+                "recipe_id", "kind", "execution_owner", "ingredients", "result"}:
             raise ValueError("SOURCE_RECIPE_COLLECTION_ROW_INVALID")
         name, kind, ingredients, output = (
             recipe["recipe_id"], recipe["kind"],
@@ -126,6 +135,7 @@ def materialize_recipe_collection(
         if (not isinstance(name, str)
                 or re.fullmatch(r"[a-z][a-z0-9_]{1,63}", name) is None
                 or name in used_names
+                or recipe["execution_owner"] not in {"vanilla_recipe", "runtime_action"}
                 or kind not in {"crafting_recipe", "smelting_recipe"}
                 or not isinstance(ingredients, list)
                 or not 1 <= len(ingredients) <= (
@@ -141,6 +151,8 @@ def materialize_recipe_collection(
             raise ValueError("SOURCE_RECIPE_COLLECTION_DUPLICATE")
         used_signatures.add(signature)
         used_names.add(name)
+        if recipe["execution_owner"] == "runtime_action":
+            continue
         marker = sha256(json.dumps([
             source_record_index, dict(row), recipe,
         ], sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()[:12]
@@ -157,7 +169,7 @@ def materialize_recipe_collection(
             "host_derived_resource_definition": True,
             "source_resource_record_index": source_record_index,
             "source_resource_record_sha256": source_digest,
-            **({"recipe_collection_size": len(recipes)} if owns_record else {}),
+            **({"recipe_collection_size": len(recipes)} if fully_native else {}),
             "recipe_collection_ingredients": list(ingredients),
             "recipe_collection_links": [
                 *[{"relation_type": "consumes",

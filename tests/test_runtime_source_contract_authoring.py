@@ -74,8 +74,8 @@ class ContractRouter:
             return {
                 "root_kind": "map", "root_text": "",
                 "nodes": [
-                    {"path": "/phaseA", "kind": "integer", "text": "3"},
-                    {"path": "/phaseB", "kind": "integer", "text": "8"},
+                    {"key": "phaseA", "kind": "integer", "text": "3"},
+                    {"key": "phaseB", "kind": "integer", "text": "8"},
                 ],
                 "has_more": False,
             }

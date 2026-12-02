@@ -107,3 +107,20 @@ def test_reject_symlinked_optional_resource_pack(tmp_path: Path) -> None:
 
     assert _user_download_zip(_result(root, resource=True)) is None
     assert not (tmp_path / "bundle-user.zip").exists()
+
+def test_nonexception_partial_result_keeps_jar_and_plan(tmp_path, monkeypatch):
+    import json
+    from minecraft_mod_ai import colab_run_modes
+    candidate = tmp_path / "candidate.jar"
+    candidate.write_bytes(b"compiled partial mod")
+    plan = tmp_path / "proposal.json"
+    plan.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(colab_run_modes, "_latest_progressive_candidate", lambda _: candidate)
+    monkeypatch.setattr(colab_run_modes, "_write_run_diagnostics", lambda *a: None)
+    result = colab_run_modes.build_run_download_zip(
+        tmp_path, plan_path=plan, build_result=SimpleNamespace(status="PARTIAL"),
+        progressive_run_root=tmp_path)
+    with zipfile.ZipFile(result) as archive:
+        assert archive.read("artifacts/candidate.jar") == candidate.read_bytes()
+        assert archive.read("plan/proposal.json") == b"{}"
+        assert json.loads(archive.read("run.json"))["status"] == "BUILD_ONLY"
