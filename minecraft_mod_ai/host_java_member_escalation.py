@@ -147,6 +147,49 @@ def _unwrap_exact_source_member(raw: Any, frame: Mapping[str, Any]) -> Any:
     return raw
 
 
+def field_initializer_expression(value, frame):
+    """Extract only an AST-identical repeated field declaration, not statements."""
+    from .java_region_parser import JavaRegionParseError, _parse, _text
+    import re
+    def single_field(source):
+        raw, root = _parse("class MmmFieldFrame {\n" + source + "\n}")
+        klass = root.named_children[0]
+        members = [node for node in klass.child_by_field_name("body").named_children
+                   if node.type not in {"line_comment", "block_comment"}]
+        if len(members) != 1 or members[0].type != "field_declaration":
+            return None
+        field = members[0]
+        variables = [node for node in field.named_children if node.type == "variable_declarator"]
+        if len(variables) != 1:
+            return None
+        variable = variables[0]
+        initializer = variable.child_by_field_name("value")
+        name = variable.child_by_field_name("name")
+        if initializer is None or name is None:
+            return None
+        head = raw[field.start_byte:name.end_byte].decode("utf-8")
+        return re.sub(r"\s+", "", head), _text(raw, initializer)
+    value = value.strip()
+    if not value:
+        return value
+    # The host already owns the final semicolon. Remove only one transport
+    # terminator, then try the original expression first.
+    candidate = value.removesuffix(";").rstrip()
+    try:
+        _parse("class MmmFieldFrame {\n" + frame["prefix"] + candidate + frame["suffix"] + "\n}")
+        return candidate
+    except JavaRegionParseError:
+        pass
+    try:
+        expected = single_field(frame["prefix"] + "null" + frame["suffix"])
+        actual = single_field(candidate + ";")
+    except JavaRegionParseError:
+        return candidate
+    if expected is not None and actual is not None and expected[0] == actual[0]:
+        return actual[1]
+    return candidate
+
+
 def validate_complete_source_member(raw: Any, frame: Mapping[str, Any],
                                     require_effect: bool) -> dict[str, str]:
     """Validate a member on BOTH first publication and checkpoint replay."""
@@ -264,7 +307,7 @@ def author_scoped_source_body(router, messages, *, data_name, frame, require_eff
         raw = _validate_native_arguments(raw, schema)
         if field:
             from .construction_source_repair import validate_generated_java_source
-            body = raw["implementation"]
+            body = field_initializer_expression(raw["implementation"], frame)
             source = (frame["empty_value"] if not body.strip() and "empty_value" in frame
                       else frame["prefix"] + body + frame["suffix"])
             return validate_generated_java_source(source, frame, frame["prefix"], frame["suffix"])

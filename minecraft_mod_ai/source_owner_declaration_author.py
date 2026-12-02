@@ -341,7 +341,8 @@ def _typed_aux_transport(kind, schema, catalogue, inventory):
         props["type"] = shape()
     else:
         props["return_type"] = shape(True)
-        props["parameters"]["items"]["properties"]["type"] = shape()
+        props["parameters"]["items"] = shape()
+        props["parameters"]["maxItems"] = 8
         # Private implementation helpers use concrete, already known types.
         # Generic collection shapes are composed by the host instead.
         props["type_parameters"] = {"const": ""}
@@ -372,8 +373,8 @@ def _typed_aux_transport(kind, schema, catalogue, inventory):
             raw["type"] = render(raw["type"])
         else:
             raw["return_type"] = render(raw["return_type"])
-            for row in raw["parameters"]:
-                row["type"] = render(row["type"])
+            raw["parameters"] = [{"type": render(choice), "name": "arg" + str(index)}
+                                 for index, choice in enumerate(raw["parameters"])]
             raw["throws"] = [catalogue[key] for key in raw["throws"]]
         return raw
     return result, decode
@@ -382,6 +383,27 @@ def _typed_aux_transport(kind, schema, catalogue, inventory):
 def _fixed(kind, raw):
     return {**raw, "visibility": "private", "static": True,
             **({"annotations": []} if kind == "method" else {})}
+
+
+def auxiliary_collection_initializer(parts):
+    """Allocate mutable collection storage from the selected concrete ABI."""
+    typ = parts.get("type", "").strip()
+    base = typ.split("<", 1)[0].strip()
+    implementation = {
+        "java.util.Map": "java.util.LinkedHashMap",
+        "java.util.List": "java.util.ArrayList",
+        "java.util.Set": "java.util.LinkedHashSet",
+        "java.util.Collection": "java.util.ArrayList",
+        "java.util.ArrayList": "java.util.ArrayList",
+        "java.util.HashMap": "java.util.HashMap",
+        "java.util.LinkedHashMap": "java.util.LinkedHashMap",
+        "java.util.HashSet": "java.util.HashSet",
+        "java.util.LinkedHashSet": "java.util.LinkedHashSet",
+    }.get(base)
+    if implementation is None or not typ.endswith(">"):
+        return None
+    # Allocate storage only; its original producer body still supplies data.
+    return "new " + implementation + "<>()"
 
 
 def _signature_view(parts):
@@ -552,6 +574,7 @@ def author_source_owner_declarations(router, unit, base, *, authored_atoms,
                         "with its value type and a map key when needed; key is none otherwise. "
                         "A named domain concept without a declared Java class should be represented "
                         "by suitable existing data types, not a class declaration. "
+                        "Select parameter types in argument order; the host supplies parameter names. "
                         "Return metadata only, not implementation.")},
                     {"role": "user", "content": json.dumps(
                         member_task, ensure_ascii=False, default=str)},
@@ -571,7 +594,7 @@ def author_source_owner_declarations(router, unit, base, *, authored_atoms,
         return raw, merge_source_owner_auxiliaries(unit, base, extra)
 
     try:
-        return _transaction(router, prompt, data_name + "_typed_member_layout_owner_v3", schema, validate, infer)
+        return _transaction(router, prompt, data_name + "_typed_member_layout_owner_v4", schema, validate, infer)
     except Exception as exc:
         from .llama_finish_reason_contract import CONTEXT_PRESSURE, completion_boundary_error
         boundary = completion_boundary_error(exc)

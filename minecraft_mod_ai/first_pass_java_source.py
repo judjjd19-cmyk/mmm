@@ -1734,6 +1734,15 @@ def compose_first_pass_java(
             parts["source"] = validate_generated_java_source(
                 source, frame, frame["prefix"], frame["suffix"])
             return
+        if host_mode and parts.get("host_source_auxiliary") and kind == "field":
+            from .source_owner_declaration_author import auxiliary_collection_initializer
+            initializer = auxiliary_collection_initializer(parts)
+            if initializer is not None:
+                from .construction_source_repair import validate_generated_java_source
+                parts["source"] = validate_generated_java_source(
+                    frame["prefix"] + initializer + frame["suffix"], frame,
+                    frame["prefix"], frame["suffix"])
+                return
         if host_mode and parts.get("host_source_auxiliary"):
             support = next(unit for unit in source_support_units if unit["name"] == owner)
             record = support["host_source_producer"]["record"]
@@ -1749,6 +1758,8 @@ def compose_first_pass_java(
             scoped_reads = source_sync_read_contracts(
                 record, reference, frame.get("host_state_access") or (),
                 state_names=scoped_names or None)
+            if scoped_names:
+                frame["host_sync_state_names"] = scoped_names
             if scoped_reads is not None:
                 frame["host_state_access"] = scoped_reads
             frame["host_single_source_record"] = reference
