@@ -221,7 +221,7 @@ def _typed_resource_definition_kind(
         "canonical_data_record": dict(row),
         "existing_concrete_targets": target_rows,
     }
-    binding = "resource-kind-typed-v2:" + sha256(
+    binding = "resource-kind-typed-v3:" + sha256(
         json.dumps(
             {"source": source, "choices": choices},
             sort_keys=True, ensure_ascii=False, default=str,
@@ -320,7 +320,11 @@ def _materialize_authored_resource_definitions(
             row, requirements, entities,
             router=router, progress=progress, checkpoint=checkpoint,
         )
-        if kind in {"recipe_collection", "recipe_components"}:
+        inferred_recipe = (
+            kind in {"crafting_recipe", "smelting_recipe"}
+            and resource_definition_kind_for_data_resource(row.get("kind", "")) is None
+        )
+        if kind in {"recipe_collection", "recipe_components"} or inferred_recipe:
             source_id = row.get("source_requirement_id")
             if (not isinstance(source_id, str)
                     or source_id not in requirements or router is None):
@@ -330,7 +334,7 @@ def _materialize_authored_resource_definitions(
             for recipe in materialize_recipe_collection(
                     row, requirements[source_id], entities,
                     source_record_index=index, router=router,
-                    owns_record=kind == "recipe_collection",
+                    owns_record=kind != "recipe_components",
                     progress=progress, checkpoint=checkpoint):
                 entity_id = recipe["entity_id"]
                 if entity_id in entities:

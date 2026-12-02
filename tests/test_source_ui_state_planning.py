@@ -293,7 +293,7 @@ def test_legacy_ui_receipt_rebuilds_only_stale_overlay():
     assert recovered.request_scope[PLAN_KEY] == {}
     assert recovered.request_scope["behavior_requirements"] == original.request_scope["behavior_requirements"]
     rebuilt = bind_source_ui_behavior_scope(Router(), recovered, package="demo", prepared=True)
-    assert rebuilt.request_scope[PLAN_KEY][key]["dependency_schema"] == "mmm/ui-state-atomic-v3"
+    assert rebuilt.request_scope[PLAN_KEY][key]["dependency_schema"] == "mmm/ui-state-atomic-v4"
     assert rebuilt.request_scope["behavior_requirements"] == bind_source_ui_behavior_scope(
         Router(), original, package="demo").request_scope["behavior_requirements"]
 
@@ -389,3 +389,19 @@ def test_replayed_compound_quote_cannot_bypass_atomic_dependency_contract():
     restored = recover_source_ui_behavior_scope(None, plan, package="demo")
     assert not restored.request_scope[PLAN_KEY]
     assert restored.request_scope["behavior_requirements"] == original.request_scope["behavior_requirements"]
+
+def test_inherited_presentation_output_is_not_reintroduced_as_runtime_input():
+    from minecraft_mod_ai.source_ui_state_planning import _retain_original_action_dependencies
+    from minecraft_mod_ai.construction_behavior_state import _identifier_parts
+
+    baseline = {"state_reads": ["result text", "limit"], "state_writes": [],
+                "runtime_state_reads": ["result text", "actual clock"], "runtime_state_writes": []}
+    row = {"trigger": "Player confirms operation"}
+    variables = {"result text": {}, "limit": {}}
+    bindings = {"result text": {"binding": "world_state"},
+                "actual clock": {"binding": "world_state"}}
+    _retain_original_action_dependencies(row, baseline, variables, bindings,
+        output_names={_identifier_parts("result text")})
+    assert row["state_reads"] == ["limit"]
+    assert "result text" not in row["runtime_state_reads"]
+    assert "actual clock" in row["runtime_state_reads"]
