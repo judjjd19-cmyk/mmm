@@ -178,56 +178,6 @@ def _append_access(row, kind, name, access):
             row[field] = list(dict.fromkeys([*row.get(field, ()), name]))
 
 
-def _bind_atomic_span(router, task, quote, catalogue, decisions):
-    """Resolve an atomic reference to a declared producer, not a guessed name.
-
-    Exact aliases have host-owned meaning. Other semantic matches must select
-    a concrete catalogue ID. Only a confirmed missing atomic value proceeds
-    to ordinary canonical/native producer reconciliation.
-    """
-    from .construction_behavior_state import _identifier_parts
-    key = _identifier_parts(quote)
-    exact = [item for item in catalogue
-             if key in {_identifier_parts(alias) for alias in
-                        item.get("original_names", [item["name"]])}]
-    if len(exact) == 1:
-        item = exact[0]
-        return item["kind"], item["name"]
-    context = {**task, "atomic_source_quote": quote, "selected_dependencies": decisions}
-    candidates = exact or catalogue
-    matched = []
-    for offset in range(0, len(candidates), 12):
-        page = {str(offset+i): item for i,item in enumerate(candidates[offset:offset+12])}
-        chosen = _select(router, {**context, "existing_data": page},
-                         ["no_match", *page], name="source_ui_atomic_binding",
-                         instruction=("Bind the ONE quoted data value to its actual existing "
-                                      "declaration/observation if and only if they mean the same data "
-                                      "with compatible ownership. A different type, owner, value or "
-                                      "merely similar wording is not equivalence. Select no_match "
-                                      "if none of this page's identities is that data."))
-        if chosen != "no_match":
-            matched.append(page[chosen])
-    if len(matched) > 1:
-        page = {str(i): item for i, item in enumerate(matched)}
-        chosen = _select(router, {**context, "matching_data": page},
-                         list(page), name="source_ui_atomic_disambiguation",
-                         instruction="Choose the exact source identity for this value using its owner and source uses.")
-        matched = [page[chosen]]
-    if matched:
-        return matched[0]["kind"], matched[0]["name"]
-    if exact:
-        # An exact alias with multiple owners cannot become a new variable
-        # merely because the model declined to disambiguate it.
-        raise ValueError("SOURCE_UI_STATE_DEPENDENCY_AMBIGUOUS: " + quote)
-    chosen = _select(router, context, ["new_data", "not_data"],
-                     name="source_ui_atomic_missing",
-                     instruction=("The quoted span has no matched existing data source. Choose new_data "
-                                  "only for one genuinely required value or mutation target; not_data "
-                                  "for an action verb, class name, generic prose, or incidental phrase. "
-                                  "Do not create data just to complete this choice."))
-    return ("logical", quote) if chosen == "new_data" else None
-
-
 def _merge_decision(decisions, kind, name, access, quote):
     existing = next((d for d in decisions if d["kind"] == kind and d["name"] == name), None)
     if existing is None:
@@ -241,64 +191,79 @@ def _merge_decision(decisions, kind, name, access, quote):
 
 
 def _plan_action(router, plan, record, behavior_rows, row):
+    """Select the actual dependencies and their bindings together.
+
+    Word spans are source evidence, not independent work items. Sending
+    every span page through a discovery loop used dozens of requests per
+    action, even when only one or two values were actually needed.
+    """
     from .construction_behavior_state import _identifier_parts
     clauses = [record["trigger"], record["server_action"]["intent"]]
     requirement = next(r for r in plan.request_scope["requirements"]
                        if r["requirement_id"] == record["source_requirement_id"])
-    task = {"action": record, "source_clauses": clauses,
-            "original_requirement": requirement, "assigned_behavior": row}
     catalogue = _state_catalogue(plan, behavior_rows, record)
+    # Existing producer identities are finite, including their aliases and
+    # provenance. The host still owns all exact state names.
+    by_id = {"d" + str(i): item for i, item in enumerate(catalogue)}
     decisions = []
-    consumed = []
-    known_spans = {}
-    # A span is selected at most once per source occurrence. Each iteration
-    # strictly shrinks a finite frontier; done ends only the current page,
-    # not coverage of the remaining action. No arbitrary retry count.
-    for page in _atomic_source_pages(clauses):
-        def overlaps(span):
-            return any(span["clause"] == other["clause"] and
-                       span["start"] < other["end"] and other["start"] < span["end"]
-                       for other in consumed)
-        remaining = {k: v for k,v in page.items() if not overlaps(v)}
-        while remaining:
-            options = {k + ":" + mode: (k, mode)
-                       for k in remaining for mode in _ACCESS}
-            chosen = _select(router, {**task, "source_spans": remaining,
-                "selected_dependencies": decisions,
-                "existing_data": [{"kind": item["kind"], "name": item["name"],
-                    "original_names": item.get("original_names", [item["name"]])}
-                    for item in catalogue]}, ["done", *options],
-                name="source_ui_atomic_dependency",
-                instruction=("Select one precise DATA phrase from this finite source page and "
-                             "its required access (read/write/read_write), or done if no more data "
-                             "is needed on this page. Pick the shortest complete value/target "
-                             "phrase, not a sentence, API class, action verb or composite list. "
-                             "A display reads state; a write requires an actual mutation in this "
-                             "action. Distinct later actions are not writes of this occurrence. "
-                             "Do not repeat a dependency already covered unless this occurrence "
-                             "adds a different access mode. All later pages will be inspected."))
-            if chosen == "done":
-                break
-            k, access = options[chosen]
-            span = remaining[k]
-            quote = span["quote"]
+    # One decision per complete clause, preserving all its possible exact
+    # atomic quotes. No per-word model call or extra missing-data decision.
+    for clause_index, clause in enumerate(clauses):
+        spans = {}
+        for page in _atomic_source_pages([clause]):
+            for span in page.values():
+                spans.setdefault(span["quote"], span)
+        if not spans:
+            continue
+        schema = {"type": "object", "properties": {"dependencies": {
+            "type": "array", "maxItems": len(spans), "items": {
+                "type": "object", "properties": {
+                    "source_quote": {"type": "string", "enum": list(spans)},
+                    "access": {"type": "string", "enum": list(_ACCESS)},
+                    "binding": {"type": "string", "enum": [*by_id, "new_data"]},
+                }, "required": ["source_quote", "access", "binding"],
+                "additionalProperties": False}}},
+            "required": ["dependencies"], "additionalProperties": False}
+        # The existing aliases are included once, with ownership and type
+        # evidence. The model reads the clause, not a sequence of unrelated
+        # word combinations.
+        context = {"action": record, "source_clause": clause,
+                   "source_clause_index": clause_index,
+                   "original_requirement": requirement, "assigned_behavior": row,
+                   "existing_data": by_id, "selected_dependencies": decisions}
+        answer = router.generate_structured_data(
+            "planner", [{"role": "system", "content": (
+                "Return only data values or mutation targets genuinely needed by this action "
+                "in the current source clause. Choose the shortest complete exact quote, "
+                "not verbs, incidental words, class names or composite lists. "
+                "Bind each to the supplied existing data ID with compatible meaning and ownership. "
+                "Use new_data only when an actual required value has no existing producer. "
+                "An observation or display is read; write requires a mutation by this action. "
+                "Do not repeat already selected dependencies unless adding another access mode. "
+                "An empty array is appropriate if this clause has no additional data dependency.")},
+                {"role": "user", "content": json.dumps(context, ensure_ascii=False,
+                                                       separators=(",", ":"))}],
+            data_name="source_ui_clause_dependencies", parameters=schema)
+        answer = _validate_native_arguments(answer, schema)
+        for dependency in answer["dependencies"]:
+            quote, access = dependency["source_quote"], dependency["access"]
             key = _identifier_parts(quote)
-            # Repeated textual references share identity, but access is
-            # merged rather than dropping a legitimate read/write edge.
-            if key not in known_spans:
-                known_spans[key] = _bind_atomic_span(router, task, quote, catalogue, decisions)
-            bound = known_spans[key]
-            if bound is not None:
-                kind, name = bound
-                _append_access(row, kind, name, access)
-                _merge_decision(decisions, kind, name, access, quote)
-                if kind == "logical" and not any(
-                        item["kind"] == "logical" and item["name"] == name for item in catalogue):
-                    catalogue.append({"kind": "logical", "name": name,
-                                      "original_names": [quote],
-                                      "source_quote": quote, "producer_verified": False})
-            consumed.append(span)
-            remaining = {k:v for k,v in remaining.items() if not overlaps(v)}
+            exact = [item for item in by_id.values()
+                     if key in {_identifier_parts(alias) for alias in
+                                item.get("original_names", [item["name"]])}]
+            selected = by_id.get(dependency["binding"])
+            if len(exact) == 1:
+                selected = exact[0]
+            elif exact and selected not in exact:
+                raise ValueError("SOURCE_UI_STATE_DEPENDENCY_AMBIGUOUS: " + quote)
+            if selected is None:
+                selected = {"kind": "logical", "name": quote,
+                            "original_names": [quote], "source_quote": quote,
+                            "producer_verified": False}
+                by_id["d" + str(len(by_id))] = selected
+            kind, name = selected["kind"], selected["name"]
+            _append_access(row, kind, name, access)
+            _merge_decision(decisions, kind, name, access, quote)
     return decisions
 
 

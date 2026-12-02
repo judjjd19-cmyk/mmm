@@ -528,16 +528,9 @@ def author_source_owner_declarations(router, unit, base, *, authored_atoms,
                 extra[key].append(row)
         return merge_source_owner_auxiliaries(unit, base, extra)
 
-    # Generate a semantic layout once, then complete each indivisible Java ABI.
-    # An owner-sized schema multiplies the parameter and exception arrays by
-    # the number of helpers, encouraging a small decoder to repeat long type
-    # strings and regenerate unrelated declarations after one mistake.
-    layout_item = _object({"name": deepcopy(IDENTIFIER),
-                           "purpose": {"type": "string", "minLength": 1, "maxLength": 240}})
-    layout_schema = _object({
-        key: {"type": "array", "maxItems": 8, "items": layout_item}
-        for key in ("fields", "methods")
-    })
+    # Select complete typed signatures directly, not a speculative layout
+    # followed by one model request per name. Existing fixed source ports
+    # are the first implementation choice. Private helpers are optional.
     actual_types = sorted(inventory.source_types | inventory.local_types)
     catalogue = _aux_type_catalogue(inventory, work, base)
     # The full API stays in inventory for type resolution and body generation.
@@ -571,77 +564,68 @@ def author_source_owner_declarations(router, unit, base, *, authored_atoms,
     prompt[-1] = {"role": "user", "content": json.dumps(task, ensure_ascii=False, default=str)}
 
     def infer(raw_router):
-        layout_prompt = [
-            {"role": "system", "content": (
-                "Design the private owner layout for the supplied work. Choose names and concrete "
-                "responsibilities of necessary persistent fields and helper methods; no Java type "
-                "strings or signatures yet. Use existing fixed storage and readers where available. "
-                "A conceptual name in the requirement is not a declared Java class. Do not duplicate "
-                "fixed members. Return empty lists only when no additional member is needed.")},
-            prompt[-1],
-        ]
-        layout = _call(raw_router, layout_prompt, data_name + "_layout", layout_schema)
         occupied = set(reserved)
         raw = {"fields": [], "methods": []}
         extra = {"fields": [], "methods": []}
         for kind, key in (("field", "fields"), ("method", "methods")):
-            for index, planned in enumerate(layout[key]):
-                member_schema = deepcopy(field_schema if kind == "field" else method_schema)
-                member_schema["properties"]["name"] = {"const": planned["name"]}
-                # Purpose is a previously selected work item, not another
-                # generated field in the signature response.
-                member_schema["properties"].pop("purpose")
-                member_schema["required"].remove("purpose")
-                member_schema, decode_type_metadata = _typed_aux_transport(kind, member_schema, catalogue, inventory)
-                member_task = {
-                    "owner": owner, "original_requirement": original_requirement,
-                    "source_work": compact_work, "type_choices": catalogue,
-                    "materialized_value_members": value_members,
-                    "fixed_members": task["fixed_members"], "selected_member": planned,
-                    "member_kind": kind, "completed_auxiliary_signatures": _signature_view(extra),
-                }
-                member_prompt = [
-                    {"role": "system", "content": (
-                        "Complete exactly one Java member signature for the selected responsibility. "
-                        "Use the fixed signatures, selected target API and actual project types. "
-                        "Do not spell a conceptual manager, registry or domain type as a Java class "
-                        "unless it is declared in that evidence. Prefer existing concrete value types "
-                        "and standard Java collections when the work needs owned storage. "
-                        "A static registry field has the declared value type, not the class "
-                        "which owns that field; use the actual member signatures below. "
-                        "A generic type must be complete; use no type_parameters for a non-generic "
-                        "method and no throws unless needed. Select type IDs from type_choices. "
-                        "Use direct for a single type, array for an array, or a collection container "
-                        "with its value type and a map key when needed; key is none otherwise. "
-                        "A named domain concept without a declared Java class should be represented "
-                        "by suitable existing data types, not a class declaration. "
-                        "Select parameter types in argument order; the host supplies parameter names. "
-                        "For fields, select empty_mutable_collection only for a collection to be "
-                        "populated by a producer or later operation. Select expression for a "
-                        "prepopulated value, noncollection or other required initial value. "
-                        "Return metadata only, not implementation.")},
-                    {"role": "user", "content": json.dumps(
-                        member_task, ensure_ascii=False, default=str)},
-                ]
+            member_schema, decode_type_metadata = _typed_aux_transport(
+                kind, field_schema if kind == "field" else method_schema,
+                catalogue, inventory)
+            batch_schema = _object({key: {"type": "array", "maxItems": 8,
+                                          "items": member_schema}})
+            member_task = {
+                **task, "member_kind": kind,
+                "completed_auxiliary_signatures": _signature_view(extra),
+            }
+            guidance = (
+                "Declare only additional persistent fields which must survive a producer call. "
+                "Use existing fixed storage or an actual prerequisite field when it supplies the value. "
+                "Do not declare temporary locals as fields. Select empty_mutable_collection only "
+                "for a collection that a real producer will populate; otherwise expression. "
+                if kind == "field" else
+                "Declare only additional methods necessary for shared or separately callable work. "
+                "Ordinary statements, loops, local variables and collection operations belong "
+                "inside the existing fixed producer body, not new helpers. Do not create wrappers "
+                "around an existing callable API or split one operation into redundant methods. "
+            )
+            member_prompt = [
+                {"role": "system", "content": (
+                    "Choose the complete typed signatures and precise responsibilities together. "
+                    + guidance +
+                    "Return an empty array when fixed members are sufficient. "
+                    "Select actual type IDs from type_choices. A registry class is not the "
+                    "type of the items it stores. For a simple value use direct with key none; "
+                    "for a collection choose the container, value and (for a map) key. "
+                    "Parameters are types in argument order; the host supplies names. "
+                    "Use no type parameters or throws unless the selected signature needs them. "
+                    "Do not invent classes. Do not write implementation bodies. "
+                    "The array limit is a ceiling, not a target. Prefer the smallest layout "
+                    "that implements every original source duty.")},
+                {"role": "user", "content": json.dumps(member_task, ensure_ascii=False,
+                                                       separators=(",", ":"), default=str)},
+            ]
 
-                def decode(candidate):
-                    return {**decode_type_metadata(candidate), "purpose": planned["purpose"]}
+            def accept(candidate):
+                used = set(occupied)
+                result = []
+                for entry in candidate[key]:
+                    decoded = decode_type_metadata(entry)
+                    row = check_member(kind, decoded, used)
+                    used.add(row["name"])
+                    result.append((decoded, row))
+                return result
 
-                def accept(candidate):
-                    return check_member(kind, decode(candidate), occupied)
-
-                candidate, row = _checked_attempts(
-                    raw_router, member_prompt, data_name + "_" + kind + "_" + str(index),
-                    member_schema, accept, _call)
+            _, accepted = _checked_attempts(
+                raw_router, member_prompt, data_name + "_" + key,
+                batch_schema, accept, _call)
+            for decoded, row in accepted:
                 occupied.add(row["name"])
-                raw[key].append(decode(candidate))
+                raw[key].append(decoded)
                 extra[key].append(row)
-        # The existing journal still commits the entire owner atomically.
-        # Individual rejected candidates never enter the source or journal.
         return raw, merge_source_owner_auxiliaries(unit, base, extra)
 
     try:
-        return _transaction(router, prompt, data_name + "_typed_member_layout_owner_v6", schema, validate, infer)
+        return _transaction(router, prompt, data_name + "_typed_signature_batch_owner_v7", schema, validate, infer)
     except Exception as exc:
         from .llama_finish_reason_contract import CONTEXT_PRESSURE, completion_boundary_error
         boundary = completion_boundary_error(exc)
