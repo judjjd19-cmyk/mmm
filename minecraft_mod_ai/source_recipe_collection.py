@@ -21,7 +21,7 @@ def materialize_recipe_collection(
     row: Mapping, original_requirement: str,
     entities: Mapping[str, Mapping], *,
     source_record_index: int, router, owns_record=True, progress=None, checkpoint=None,
-    runtime_conversions=None,
+    runtime_conversions=None, required_recipe=False, runtime_only=False,
 ) -> list[dict]:
     if not callable(getattr(router, "generate_text", None)):
         return []
@@ -41,7 +41,7 @@ def materialize_recipe_collection(
         json.dumps(source, ensure_ascii=False, sort_keys=True,
                    separators=(",", ":"), default=str).encode("utf-8")
     ).hexdigest()
-    identity = "recipe-collection-v4:" + digest
+    identity = "recipe-collection-v5:" + ("required:" if required_recipe else "optional:") + ("runtime:" if runtime_only else "mixed:") + digest
     saved = (progress or {}).get(identity)
     if saved is None:
         from .fixed_template_generation import generate_fixed_template_value
@@ -50,9 +50,8 @@ def materialize_recipe_collection(
         schema = {
             "type": "object",
             "properties": {
-                "role": {"type": "string", "enum": ["not_recipes", "recipe_collection"]},
                 "recipes": {
-                    "type": "array", "maxItems": 24,
+                    "type": "array", "minItems": 1 if required_recipe else 0, "maxItems": 24,
                     "items": {
                         "type": "object",
                         "properties": {
@@ -61,7 +60,8 @@ def materialize_recipe_collection(
                                     "crafting_recipe", "smelting_recipe",
                                 ],
                             },
-                            "execution_owner": {"type": "string", "enum": ["vanilla_recipe", "runtime_action"]},
+                            "execution_owner": {"type": "string", "enum": (
+                                ["runtime_action"] if runtime_only else ["vanilla_recipe", "runtime_action"])},
                             "ingredients": {
                                 "type": "array", "minItems": 1, "maxItems": 24,
                                 "items": item_refs,
@@ -75,7 +75,7 @@ def materialize_recipe_collection(
                     },
                 },
             },
-            "required": ["role", "recipes"], "additionalProperties": False,
+            "required": ["recipes"], "additionalProperties": False,
         }
         authored = generate_fixed_template_value(
             router, "planner", (
@@ -88,7 +88,10 @@ def materialize_recipe_collection(
                     "smelting mechanism independently of the mod action. Any conversion with "
                     "custom state, trigger, actor, timing, or live conditions is runtime_action. "
                     "A registry mapping is not permission to expose a crafting-table conversion. "
-                    "If the source has no concrete recipe, return not_recipes and an empty list."
+                    "Return only concrete conversions, not an independent classification. "
+                    "For an optional collection, an empty list means the exact source has no concrete "
+                    "conversion to materialize; the original record remains owned by runtime work. "
+                    "An explicitly declared recipe requires a nonempty list."
                 )},
                 {"role": "user", "content": json.dumps(
                     {**source, "materialized_item_targets": [
@@ -108,20 +111,18 @@ def materialize_recipe_collection(
             recipes.append({"recipe_id": canonical_spec_id(output[:40] + "_" + suffix),
                             "ingredients": ingredients, "result": output, "kind": kind,
                             "execution_owner": recipe["execution_owner"]})
-        saved = {"role": authored["role"], "recipes": recipes}
-    if not isinstance(saved, Mapping) or set(saved) != {"role", "recipes"}:
+        saved = {"recipes": recipes}
+    if not isinstance(saved, Mapping) or set(saved) != {"recipes"}:
         raise ValueError("SOURCE_RECIPE_COLLECTION_RESPONSE_INVALID")
-    role, recipes = saved["role"], saved["recipes"]
-    if (role not in {"not_recipes", "recipe_collection"}
-            or not isinstance(recipes, list) or len(recipes) > 24
-            or (role == "not_recipes" and recipes)
-            or (role == "recipe_collection" and not recipes)):
+    recipes = saved["recipes"]
+    if (not isinstance(recipes, list) or len(recipes) > 24
+            or (required_recipe and not recipes)):
         raise ValueError("SOURCE_RECIPE_COLLECTION_CARDINALITY_INVALID")
     allowed = {item["id"] for item in item_rows}
     # A mixed collection cannot discharge the original runtime source record.
     # Only independent native recipe files are materialized here. The original
     # record stays in the runtime producer graph for all guarded conversions.
-    fully_native = owns_record and all(isinstance(recipe, Mapping) and
+    fully_native = bool(recipes) and owns_record and all(isinstance(recipe, Mapping) and
         recipe.get("execution_owner") == "vanilla_recipe" for recipe in recipes)
     used_names, used_signatures = set(), set()
     result = []
@@ -136,7 +137,8 @@ def materialize_recipe_collection(
         if (not isinstance(name, str)
                 or re.fullmatch(r"[a-z][a-z0-9_]{1,63}", name) is None
                 or name in used_names
-                or recipe["execution_owner"] not in {"vanilla_recipe", "runtime_action"}
+                or recipe["execution_owner"] not in (
+                    {"runtime_action"} if runtime_only else {"vanilla_recipe", "runtime_action"})
                 or kind not in {"crafting_recipe", "smelting_recipe"}
                 or not isinstance(ingredients, list)
                 or not 1 <= len(ingredients) <= (
@@ -190,7 +192,7 @@ def materialize_recipe_collection(
             ],
         })
     if (progress or {}).get(identity) is None:
-        payload = {"role": role, "recipes": [
+        payload = {"recipes": [
             dict(recipe) for recipe in recipes
         ]}
         if checkpoint is not None:

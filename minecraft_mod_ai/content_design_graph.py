@@ -212,7 +212,7 @@ def _typed_resource_definition_kind(
     ]
     choices = ["none"]
     if any(node["kind"] == "item" for node in target_rows):
-        choices.extend(("crafting_recipe", "smelting_recipe", "recipe_collection", "recipe_components"))
+        choices.extend(("crafting_recipe", "smelting_recipe", "recipe_collection", "recipe_components", "runtime_conversion"))
     if len(choices) == 1:
         return None
     source = {
@@ -221,7 +221,7 @@ def _typed_resource_definition_kind(
         "canonical_data_record": dict(row),
         "existing_concrete_targets": target_rows,
     }
-    binding = "resource-kind-typed-v3:" + sha256(
+    binding = "resource-kind-typed-v4:" + sha256(
         json.dumps(
             {"source": source, "choices": choices},
             sort_keys=True, ensure_ascii=False, default=str,
@@ -256,8 +256,10 @@ def _typed_resource_definition_kind(
                         "Select recipe_collection ONLY when the original "
                         "resource is wholly implemented by multiple recipe files. "
                         "Select recipe_components when independent recipe files accompany "
-                        "live rules. Conversions that require a live guard, generic catalogs, "
-                        "UIs and feature families are none. Preserve separate recipes "
+                        "live rules. Select runtime_conversion when this exact record owns "
+                        "concrete item conversions that require a live guard or custom action. "
+                        "A generic catalog, UI, or feature family without concrete conversions "
+                        "is none. Preserve separate recipes "
                         "and use existing item identities."
                     ),
                 },
@@ -324,7 +326,7 @@ def _materialize_authored_resource_definitions(
         # A worksheet's resource label is not permission to publish a native
         # conversion. Explicit and inferred recipes use the same source-owned
         # ingredient/result and execution-owner producer.
-        if kind in {"recipe_collection", "recipe_components", "crafting_recipe", "smelting_recipe"}:
+        if kind in {"recipe_collection", "recipe_components", "crafting_recipe", "smelting_recipe", "runtime_conversion"}:
             source_id = row.get("source_requirement_id")
             if (not isinstance(source_id, str)
                     or source_id not in requirements or router is None):
@@ -334,9 +336,12 @@ def _materialize_authored_resource_definitions(
             for recipe in materialize_recipe_collection(
                     row, requirements[source_id], entities,
                     source_record_index=index, router=router,
-                    owns_record=kind != "recipe_components",
+                    owns_record=kind not in {"recipe_components", "runtime_conversion"},
                     progress=progress, checkpoint=checkpoint,
-                    runtime_conversions=runtime_conversions):
+                    runtime_conversions=runtime_conversions,
+                    runtime_only=kind == "runtime_conversion",
+                    required_recipe=resource_definition_kind_for_data_resource(
+                        str(row.get("kind") or "")) in {"crafting_recipe", "smelting_recipe"}):
                 entity_id = recipe["entity_id"]
                 if entity_id in entities:
                     raise SlotFillError(

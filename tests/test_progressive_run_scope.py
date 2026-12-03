@@ -213,3 +213,19 @@ def test_partial_source_result_saves_real_sources_without_old_jar(tmp_path):
         assert archive.read("partial-source/src/main/java/example/Feature.java") == b"class Feature {}"
         assert not any(name.startswith("artifacts/") or "cache.bin" in name for name in archive.namelist())
         assert json.loads(archive.read("run.json"))["status"] == "PARTIAL_SOURCE_ONLY"
+
+
+def test_old_notebook_failure_zip_keeps_exact_production_input(tmp_path):
+    from minecraft_mod_ai.colab_run_modes import production_input_snapshot
+    snapshot = production_input_snapshot(tmp_path)
+    snapshot.parent.mkdir()
+    snapshot.write_text('{"approved_input":"current"}', encoding="utf-8")
+    (tmp_path/"proposal.json").write_text('{"approved_input":"stale"}', encoding="utf-8")
+    trace = tmp_path/"traces/root_cause.jsonl"
+    trace.parent.mkdir()
+    trace.write_text("", encoding="utf-8")
+    with patch("minecraft_mod_ai.root_cause_trace.durable_trace_path", return_value=trace):
+        output = download_failure_logs(tmp_path, stage="production")
+    with zipfile.ZipFile(output) as archive:
+        assert json.loads(archive.read("plan/proposal.json")) == {"approved_input":"current"}
+        assert json.loads(archive.read("run.json"))["status"] == "FAILED"
