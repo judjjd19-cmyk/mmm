@@ -1,5 +1,14 @@
 from __future__ import annotations
 
+
+def _output_page(messages, properties, selected):
+    import json
+    candidates = json.loads(messages[-1]["content"])["materialized_item_targets"]
+    assert len(candidates) <= 4
+    assert set(properties) == {item["slot"] for item in candidates}
+    assert all(field == {"type": "boolean"} for field in properties.values())
+    return {item["slot"]: item["index"] in selected for item in candidates}
+
 from minecraft_mod_ai.authored_content_contract import (
     CONTENT_CONCERN_MINIMUM_ENTITY_COUNT,
 )
@@ -266,8 +275,8 @@ def test_ambiguous_resource_kind_uses_exact_original_requirement_and_typed_selec
     def choose(_router, role, messages, **kwargs):
         assert role == "planner"
         schema = kwargs["response_schema"]
-        if "results" in schema["properties"]:
-            return {"results": [0]}
+        if "p0" in schema["properties"]:
+            return _output_page(messages, schema["properties"], {0})
         if "recipes" in schema["properties"]:
             return {"recipes": [{
                 "kind": "crafting_recipe", "execution_owner": "vanilla_recipe",
@@ -466,8 +475,8 @@ def test_source_owned_recipe_collection_materializes_each_valid_input_and_output
     def author(_router, role, messages, **kwargs):
         if "kind" in kwargs["response_schema"]["properties"]:
             return {"kind": "recipe_collection"}
-        if "results" in kwargs["response_schema"]["properties"]:
-            return {"results": [0]}
+        if "p0" in kwargs["response_schema"]["properties"]:
+            return _output_page(messages, kwargs["response_schema"]["properties"], {0})
         calls.append(kwargs["response_schema"])
         return {"recipes": [{
             "kind": "smelting_recipe", "execution_owner": "vanilla_recipe",
@@ -517,8 +526,8 @@ def test_source_recipe_collection_fails_closed_on_unowned_item():
     def wrong(role, messages, **kwargs):
         if "kind" in kwargs["response_schema"]["properties"]:
             return '{"kind":"recipe_collection"}'
-        if "results" in kwargs["response_schema"]["properties"]:
-            return '{"results":[0]}'
+        if "p0" in kwargs["response_schema"]["properties"]:
+            return __import__("json").dumps(_output_page(messages, kwargs["response_schema"]["properties"], {0}))
         return '{"recipes":[{"kind":"smelting_recipe","execution_owner":"vanilla_recipe","ingredients":[3]}]}'
 
     with pytest.raises(StructuredOutputValidationError):
@@ -542,8 +551,8 @@ def test_source_recipe_collection_enters_actual_resource_lowering(monkeypatch):
     def choose(_router, role, messages, **kwargs):
         if "kind" in kwargs["response_schema"]["properties"]:
             return {"kind": "recipe_collection"}
-        if "results" in kwargs["response_schema"]["properties"]:
-            return {"results": [0]}
+        if "p0" in kwargs["response_schema"]["properties"]:
+            return _output_page(messages, kwargs["response_schema"]["properties"], {0})
         return {"recipes": [{
             "kind": "smelting_recipe", "execution_owner": "vanilla_recipe", "ingredients": [1],
         }, {
@@ -643,8 +652,8 @@ def test_mixed_recipe_collection_preserves_runtime_record_and_emits_only_native_
 
     def author(*args, **kwargs):
         import json
-        if "results" in kwargs["response_schema"]["properties"]:
-            return {"results": [1, 2]}
+        if "p0" in kwargs["response_schema"]["properties"]:
+            return _output_page(args[2], kwargs["response_schema"]["properties"], {1, 2})
         idx = json.loads(args[2][-1]["content"])["fixed_result"]["index"]
         return {"recipes": [{"kind": "crafting_recipe" if idx == 1 else "smelting_recipe",
             "execution_owner": "runtime_action" if idx == 1 else "vanilla_recipe",
@@ -668,7 +677,7 @@ def test_runtime_conversion_record_transfers_exact_ids_without_native_recipe(mon
     from minecraft_mod_ai import source_recipe_collection as recipes
     from minecraft_mod_ai import fixed_template_generation
     monkeypatch.setattr(fixed_template_generation, "generate_fixed_template_value",
-        lambda *a, **k: {"results": [1]} if "results" in k["response_schema"]["properties"] else {"recipes": [{
+        lambda *a, **k: _output_page(a[2], k["response_schema"]["properties"], {1}) if "p0" in k["response_schema"]["properties"] else {"recipes": [{
             "kind": "crafting_recipe", "execution_owner": "runtime_action",
             "ingredients": [0, 0]}]})
     class Router:
@@ -698,18 +707,18 @@ def test_empty_optional_conversion_collection_retains_original_owner(monkeypatch
     calls = []
     def author(*a, **kw):
         schema = kw["response_schema"]
-        assert set(schema["properties"]) == {"results"}
-        assert schema["properties"]["results"]["minItems"] == 0
         calls.append(schema)
-        return {"results": []}
+        return _output_page(a[2], schema["properties"], set())
     monkeypatch.setattr(fixed_template_generation, "generate_fixed_template_value", author)
     progress = {}
     conversions = {}
     kwargs = dict(source_record_index=0, router=SimpleNamespace(generate_text=lambda: None),
                   progress=progress, runtime_conversions=conversions)
     assert materialize_recipe_collection(row, "Unlock items through a live controller", entities, **kwargs) == []
+    first_calls = len(calls)
+    assert first_calls > 0
     assert materialize_recipe_collection(row, "Unlock items through a live controller", entities, **kwargs) == []
-    assert len(calls) == 1
+    assert len(calls) == first_calls
     assert not conversions
     assert list(progress.values()) == [{"recipes": []}]
 
@@ -723,8 +732,8 @@ def test_live_registry_conversion_does_not_publish_unguarded_native_recipe(monke
         schema = kw["response_schema"]
         if "kind" in schema["properties"]:
             return {"kind": "recipe_collection"}
-        if "results" in schema["properties"]:
-            return {"results":[1]}
+        if "p0" in schema["properties"]:
+            return _output_page(a[2], schema["properties"], {1})
         owners = schema["properties"]["recipes"]["items"]["properties"]["execution_owner"]["enum"]
         assert owners == ["runtime_action"]
         calls.append(owners)
@@ -777,8 +786,8 @@ def test_resource_catalog_preserves_execution_evidence_from_actual_worksheet_sha
             # Even when the classifier selects a native family, runtime
             # authority still comes from the original execution conditions.
             return {"kind":"recipe_collection"}
-        if "results" in schema:
-            return {"results":[1]}
+        if "p0" in schema:
+            return _output_page(messages, schema, {1})
         fields = schema["recipes"]["items"]["properties"]
         assert "result" not in fields
         assert fields["ingredients"]["items"]["enum"] == [0]
@@ -795,3 +804,48 @@ def test_resource_catalog_preserves_execution_evidence_from_actual_worksheet_sha
     assert calls == [1]
     assert transfers["0"][0]["result"] == "b_output"
     assert transfers["0"][0]["ingredients"] == ["a_input"]
+
+
+def test_large_candidate_catalog_is_grouped_and_each_output_selected_once(monkeypatch):
+    import json
+    from types import SimpleNamespace
+    from minecraft_mod_ai import fixed_template_generation
+    from minecraft_mod_ai.source_recipe_collection import materialize_recipe_collection
+    from minecraft_mod_ai.model_output_atomicity_contract import structured_output_token_ceiling
+    entities = {}
+    for role, owner in (("raw", "supply"), ("processed", "transform")):
+        for i in range(10):
+            name = f"{role}_{i}"
+            entities[name] = {"kind":"item", "role":"primary_content_owner",
+                              "source_clauses":[owner], "requirement_refs":[owner]}
+    pages, outputs = [], []
+    def author(router, role, messages, **kwargs):
+        schema = kwargs["response_schema"]
+        task = json.loads(messages[-1]["content"])
+        if "p0" in schema["properties"]:
+            targets = task["materialized_item_targets"]
+            assert len(targets) <= 4
+            group, = task["target_provenance_groups"]
+            assert all(item["group"] == group["group"] for item in targets)
+            response = {item["slot"]: group["requirement_refs"] == ["transform"] for item in targets}
+            assert structured_output_token_ceiling(schema) >= len(json.dumps(response, indent=2))
+            pages.extend(item["index"] for item in targets)
+            return response
+        fixed = task["fixed_result"]
+        outputs.append(fixed["id"])
+        source = next(item for item in task["materialized_item_targets"]
+                      if item["id"] == fixed["id"].replace("processed", "raw"))
+        assert fixed["index"] not in schema["properties"]["recipes"]["items"]["properties"]["ingredients"]["items"]["enum"]
+        return {"recipes":[{"kind":"crafting_recipe","execution_owner":"runtime_action",
+                            "ingredients":[source["index"]]}]}
+    monkeypatch.setattr(fixed_template_generation,"generate_fixed_template_value",author)
+    transfers = {}
+    assert materialize_recipe_collection(
+        {"kind":"registry","owner":"machine","purpose":"Processing table",
+         "source_requirement_id":"transform"},
+        "Process supplied materials into finished items.", entities,
+        router=SimpleNamespace(generate_text=lambda: None), source_record_index=0,
+        runtime_conversions=transfers,runtime_only=True) == []
+    assert sorted(pages) == list(range(20))
+    assert sorted(outputs) == [f"processed_{i}" for i in range(10)]
+    assert len(transfers["0"]) == 10

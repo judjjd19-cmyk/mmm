@@ -48,7 +48,7 @@ def materialize_recipe_collection(
         json.dumps(source, ensure_ascii=False, sort_keys=True,
                    separators=(",", ":"), default=str).encode("utf-8")
     ).hexdigest()
-    identity = "recipe-collection-v6:" + ("required:" if required_recipe else "optional:") + ("runtime:" if runtime_only else "mixed:") + digest
+    identity = "recipe-collection-v7:" + ("required:" if required_recipe else "optional:") + ("runtime:" if runtime_only else "mixed:") + digest
     saved = (progress or {}).get(identity)
     if saved is None:
         from .fixed_template_generation import generate_fixed_template_value
@@ -69,23 +69,53 @@ def materialize_recipe_collection(
                 ), response_schema=schema, enable_tools=False,
                 description="Author source-owned directed item conversion",
             )
-        context = {**source, "materialized_item_targets": [
-            {"index": index, **item} for index, item in enumerate(item_rows)]}
-        result_schema = {
-            "type": "object", "properties": {"results": {
-                "type": "array", "minItems": 1 if required_recipe else 0,
-                "maxItems": min(24, len(item_rows)), "uniqueItems": True,
-                "items": {"type": "integer", "enum": item_refs}}},
-            "required": ["results"], "additionalProperties": False,
-        }
-        result_indices = select(
-            "Identify ONLY the distinct produced items (outputs), never the consumed items. "
-            "Preserve every output required by the source. A catalog with no concrete conversion "
-            "has no result ports. Do not yet choose ingredients.",
-            context, result_schema)["results"]
-        # Host preserves first occurrence; a result may have several alternative
-        # ingredient sets, which are authored together in the second stage.
-        result_indices = list(dict.fromkeys(result_indices))
+        # Group equivalent provenance once instead of repeating identical
+        # requirement text for every target. IDs still refer to the exact
+        # materialized item table and can belong to multiple original duties.
+        groups = {}
+        target_rows = []
+        for index, item in enumerate(item_rows):
+            evidence = {key: value for key, value in item.items() if key != "id"}
+            key = json.dumps(evidence, sort_keys=True, ensure_ascii=False)
+            if key not in groups:
+                groups[key] = {"group": len(groups), **evidence}
+            target_rows.append({"index": index, "id": item["id"],
+                                "group": groups[key]["group"]})
+        context = {**source, "materialized_item_targets": target_rows,
+                   "target_provenance_groups": list(groups.values())}
+        # A variable-length list of free integer indices encouraged copying
+        # the entire catalogue and consumed the output budget on indentation.
+        # Instead every decision belongs to one known candidate, with no
+        # repeated indices, missing candidates, or manufactured item count.
+        # Separate candidates by provenance so each page has a focused duty.
+        result_indices = []
+        for group in groups.values():
+            candidates = [item for item in target_rows if item["group"] == group["group"]]
+            for start in range(0, len(candidates), 4):
+                page = candidates[start:start + 4]
+                fields = {"p" + str(i): {"type": "boolean"}
+                          for i in range(len(page))}
+                schema = {"type": "object", "properties": fields,
+                          "required": list(fields), "additionalProperties": False}
+                answer = select(
+                    "Decide separately for each named slot whether the item is a produced "
+                    "result of this exact conversion. True means this item is actually "
+                    "granted or created by the conversion, not merely consumed, displayed, "
+                    "registered, or referenced. False means it is not a result. "
+                    "The provenance describes why each item exists. Use the item's identity "
+                    "and source evidence, including its role in other requirements. "
+                    "Do not copy the catalogue or select a result merely because it exists.",
+                    {**context, "materialized_item_targets": [
+                        {"slot": slot, **item} for slot, item in zip(fields, page)],
+                     "target_provenance_groups": [group]}, schema)
+                result_indices.extend(item["index"] for slot, item in zip(fields, page)
+                                      if answer[slot])
+        # The existing collection bound remains an authoring capacity limit,
+        # not a target for how many items should be produced.
+        if len(result_indices) > 24:
+            raise ValueError("SOURCE_RECIPE_COLLECTION_REQUIRES_DECOMPOSITION")
+        if required_recipe and not result_indices:
+            raise ValueError("SOURCE_RECIPE_COLLECTION_CARDINALITY_INVALID")
         recipes = []
         allowed = [item["id"] for item in item_rows]
         for ordinal, output_index in enumerate(result_indices):

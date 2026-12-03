@@ -552,23 +552,22 @@ def _schema_max_json_chars(
     *,
     root: Mapping[str, Any],
     ref_stack: tuple[str, ...] = (),
+    indent: int = 0,
+    depth: int = 0,
 ) -> int:
     """Conservative serialized-JSON upper bound for one structured model page."""
 
+    def serialized_size(value):
+        text = json.dumps(value, ensure_ascii=True,
+                          separators=(",", ":") if not indent else None,
+                          indent=indent if indent else None)
+        return len(text) + text.count("\n") * indent * depth
+
     if "const" in schema:
-        return len(
-            json.dumps(
-                schema["const"],
-                ensure_ascii=True,
-                separators=(",", ":"),
-            )
-        )
+        return serialized_size(schema["const"])
     enum = schema.get("enum")
     if isinstance(enum, list) and enum:
-        return max(
-            len(json.dumps(value, ensure_ascii=True, separators=(",", ":")))
-            for value in enum
-        )
+        return max(serialized_size(value) for value in enum)
 
     candidates: list[int] = []
 
@@ -581,6 +580,7 @@ def _schema_max_json_chars(
             target,
             root=root,
             ref_stack=(*ref_stack, raw_ref),
+            indent=indent, depth=depth,
         )
         sibling_shape = {
             key: value
@@ -594,6 +594,7 @@ def _schema_max_json_chars(
                     sibling_shape,
                     root=root,
                     ref_stack=ref_stack,
+                    indent=indent, depth=depth,
                 )
             )
         else:
@@ -605,7 +606,8 @@ def _schema_max_json_chars(
             branches, (str, bytes, bytearray)
         ) and branches:
             bounds = [
-                _schema_max_json_chars(branch, root=root, ref_stack=ref_stack)
+                _schema_max_json_chars(branch, root=root, ref_stack=ref_stack,
+                                       indent=indent, depth=depth)
                 for branch in branches
                 if isinstance(branch, Mapping)
             ]
@@ -618,7 +620,8 @@ def _schema_max_json_chars(
         branches, (str, bytes, bytearray)
     ) and branches:
         bounds = [
-            _schema_max_json_chars(branch, root=root, ref_stack=ref_stack)
+            _schema_max_json_chars(branch, root=root, ref_stack=ref_stack,
+                                       indent=indent, depth=depth)
             for branch in branches
             if isinstance(branch, Mapping)
         ]
@@ -656,7 +659,12 @@ def _schema_max_json_chars(
                 child,
                 root=root,
                 ref_stack=ref_stack,
+                indent=indent, depth=depth + 1,
             )
+        if indent and properties:
+            # One ordinary pretty-print line per member, including the
+            # space after its colon and the closing-brace indentation.
+            parts += len(properties) * (2 + indent * (depth + 1)) + 1 + indent * depth
         candidates.append(parts)
 
     if "array" in types:
@@ -671,8 +679,12 @@ def _schema_max_json_chars(
             items,
             root=root,
             ref_stack=ref_stack,
+            indent=indent, depth=depth + 1,
         )
-        candidates.append(2 + max_items * item_chars + max(0, max_items - 1))
+        parts = 2 + max_items * item_chars + max(0, max_items - 1)
+        if indent and max_items:
+            parts += max_items * (1 + indent * (depth + 1)) + 1 + indent * depth
+        candidates.append(parts)
 
     if "string" in types:
         try:
@@ -705,10 +717,15 @@ def structured_output_token_ceiling(
         raise TypeError("structured output budget requires a schema mapping")
     max_json_chars = _schema_max_json_chars(schema, root=schema)
     derived = max(64, max_json_chars + 32)
+    # The compact representation is a finite schema-size check, not the
+    # amount of text that llama will actually emit. Reserve room for ordinary
+    # two-space JSON indentation, without adding a new admission condition.
+    # Arbitrary whitespace is not finitely bounded by logical JSON Schema.
+    formatted = max(derived, _schema_max_json_chars(schema, root=schema, indent=2) + 32)
     if absolute_ceiling is None:
         # A host pager needs the finite size before selecting page boundaries.
         # Callers still enforce their page capacity before sending any inference.
-        return derived
+        return formatted
     limit = max(1, int(absolute_ceiling))
     if derived > limit:
         raise ValueError(
@@ -716,7 +733,7 @@ def structured_output_token_ceiling(
             "split the page further before inference: "
             f"derived={derived} limit={limit}"
         )
-    return derived
+    return min(limit, formatted)
 
 def effective_structured_output_token_ceiling(
     schema: Mapping[str, Any],
