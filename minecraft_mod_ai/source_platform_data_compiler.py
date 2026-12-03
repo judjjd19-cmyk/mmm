@@ -85,29 +85,51 @@ _SOURCE_DATA_PAGE_SCHEMA = {
 }
 
 
+def _source_atom_text_schema(kind):
+    # The selected type owns its lexical representation. Containers do not
+    # have a separate value: their contents are authored in child pages.
+    if kind in {"map", "list"}:
+        return {"type": "string", "const": ""}
+    if kind == "boolean":
+        return {"type": "string", "enum": ["true", "false"]}
+    if kind == "integer":
+        return {"type": "string", "maxLength": 64, "pattern": r"^-?(?:0|[1-9][0-9]*)$"}
+    if kind == "number":
+        return {"type": "string", "maxLength": 64,
+                "pattern": r"^-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?$"}
+    return {"type": "string", "maxLength": 64}
+
+
 def _child_page_schema(kind, depth):
     from copy import deepcopy
+    kinds = _SOURCE_DATA_NODE_SCHEMA["properties"]["root_kind"]["enum"]
+    if kind is None:
+        # The first page selects an entire valid root shape, rather than
+        # independently selecting a type, incompatible text, and children.
+        return {"anyOf": [_child_page_schema(choice, depth) for choice in kinds]}
+    if kind not in kinds:
+        raise ValueError("SOURCE_DATA_FIXED_ROOT_KIND_INVALID")
     schema = deepcopy(_SOURCE_DATA_PAGE_SCHEMA)
     props = schema["properties"]
     children = props["nodes"]
-    fields = children["items"]["properties"]
-    if kind is not None:
-        if kind not in _SOURCE_DATA_NODE_SCHEMA["properties"]["root_kind"]["enum"]:
-            raise ValueError("SOURCE_DATA_FIXED_ROOT_KIND_INVALID")
-        props["root_kind"] = {"type": "string", "const": kind}
-        if kind in {"map", "list"}:
-            props["root_text"] = {"type": "string", "const": ""}
-            children["minItems"] = 0 if depth else 1
-            fields["key"] = (
-                {"type": "string", "minLength": 1, "maxLength": 48}
-                if kind == "map" else {"type": "string", "const": ""}
-            )
-        else:
-            children["maxItems"] = 0
-            props["has_more"] = {"type": "boolean", "const": False}
-    if depth >= 9:
-        fields["kind"] = {"type": "string", "enum": [
-            "string", "integer", "number", "boolean"]}
+    props["root_kind"] = {"type": "string", "const": kind}
+    props["root_text"] = _source_atom_text_schema(kind)
+    if kind in {"map", "list"}:
+        children["minItems"] = 0 if depth else 1
+        key = ({"type": "string", "minLength": 1, "maxLength": 48}
+               if kind == "map" else {"type": "string", "const": ""})
+        choices = [choice for choice in kinds
+                   if depth < 9 or choice not in {"map", "list"}]
+        children["items"] = {"anyOf": [
+            {"type": "object", "properties": {
+                "key": deepcopy(key),
+                "kind": {"type": "string", "const": choice},
+                "text": _source_atom_text_schema(choice),
+            }, "required": ["key", "kind", "text"], "additionalProperties": False}
+            for choice in choices]}
+    else:
+        children["maxItems"] = 0
+        props["has_more"] = {"type": "boolean", "const": False}
     return schema
 
 

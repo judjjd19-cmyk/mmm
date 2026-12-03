@@ -184,11 +184,11 @@ def test_host_visits_nested_containers_even_after_parent_closes():
             context = json.loads(messages[-1]["content"])
             location = tuple(context["container_keys"])
             self.locations.append(location)
-            assert "path" not in parameters["properties"]["nodes"]["items"]["properties"]
+            assert all("path" not in branch["properties"] for branch in parameters["properties"]["nodes"]["items"]["anyOf"])
             if location == ():
                 return _page("map", [_node("a/b~c", "list"), _node("other", "map")])
             if location == ("a/b~c",):
-                assert parameters["properties"]["nodes"]["items"]["properties"]["key"]["const"] == ""
+                assert all(branch["properties"]["key"]["const"] == "" for branch in parameters["properties"]["nodes"]["items"]["anyOf"])
                 return _page("list", [_node("", "map"), _node("", "string", "second")])
             if location == ("other",):
                 return _page("map", [_node("literal/0", "integer", "7")])
@@ -335,3 +335,20 @@ def test_full_root_map_can_close_without_reauthoring_accepted_values(echo):
             return _page("map", [_node("three", "integer", "3")] if echo else [])
     assert _source_data_from_nodes(_collect_source_data_pages(
         Pages(), [], "root", fixed_root_kind="map")) == {"one": 1, "two": 2, "three": 3}
+
+
+def test_container_children_have_no_independent_nonempty_text_choice_in_decoder():
+    from jsonschema import Draft202012Validator
+    from minecraft_mod_ai.source_platform_data_compiler import _child_page_schema
+    from minecraft_mod_ai.model_output_atomicity_contract import (
+        effective_model_transport_schema, effective_structured_output_token_ceiling)
+    for kind in (None, "map", "list"):
+        schema = effective_model_transport_schema(_child_page_schema(kind, 0))
+        validator = Draft202012Validator(schema)
+        root_kind = kind or "map"
+        key = "" if root_kind == "list" else "nested"
+        assert validator.is_valid(_page(root_kind, [_node(key, "map")]))
+        assert not validator.is_valid(_page(root_kind, [_node(key, "map", "inline object")]))
+        assert not validator.is_valid(_page(root_kind, [_node(key, "boolean", "not a bool")]))
+        assert validator.is_valid(_page(root_kind, [_node(key, "integer", "12")]))
+        assert effective_structured_output_token_ceiling(schema) <= 4096
