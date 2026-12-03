@@ -910,44 +910,6 @@ def install(autotune_module: Any) -> None:
         strict_selected_server_generate._mmm_explicit_server_strict = True  # type: ignore[attr-defined]
         LlamaCppAdapter.generate = strict_selected_server_generate
 
-    from . import complete_orchestrator_services as services
-
-    original_assets = services.generate_assets
-    if not getattr(original_assets, "_mmm_releases_managed_llama", False):
-
-        @wraps(original_assets)
-        def assets_with_llama_release(router: Any, *args: Any, **kwargs: Any):
-            registry = getattr(router, "registry", None)
-            profile = getattr(router, "profile", None)
-            local_exclusive_image = False
-            if registry is not None and profile is not None:
-                try:
-                    config = registry.role(profile, "image_generator")
-                    local_exclusive_image = (
-                        config.provider == "local"
-                        and config.adapter == "image_diffusion"
-                        and config.exclusive_gpu
-                    )
-                except Exception as exc:  # noqa: BLE001 - optional registry lookup boundary
-                    print(
-                        "llama server: image role lookup unavailable",
-                        f" error={type(exc).__name__}",
-                        flush=True,
-                    )
-                    local_exclusive_image = False
-            if local_exclusive_image:
-                process = getattr(autotune_module, "_MANAGED_PROCESS", None)
-                if process is not None and process.poll() is None:
-                    managed_url = getattr(autotune_module, "_MANAGED_URL", None)
-                    autotune_module._shutdown_managed_server()
-                    if managed_url and os.environ.get("LLAMA_SERVER_URL") == managed_url:
-                        os.environ.pop("LLAMA_SERVER_URL", None)
-                    autotune_module._ATTEMPTED_KEYS.clear()
-            return original_assets(router, *args, **kwargs)
-
-        assets_with_llama_release._mmm_releases_managed_llama = True  # type: ignore[attr-defined]
-        services.generate_assets = assets_with_llama_release
-
 
 __all__ = [
     "_metrics_snapshot",

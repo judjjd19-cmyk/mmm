@@ -4,7 +4,12 @@ import json
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-from .platform_catalog import adapter_for_lock_values
+from .fabric_official_template_provider import (
+    FABRIC_OFFICIAL_TEMPLATE_SCHEMA,
+    FabricTemplateProviderError,
+    read_generated_fabric_toolchain,
+)
+from .platform_catalog import adapter_for_lock_values, adapter_from_project
 from .project_edit import ProjectEditError, inspect_fabric_project
 from .spec import Proposal
 from .toolchain_contract import fabric_dependency_predicates
@@ -89,9 +94,13 @@ def prepared_project_matches_spec(project_root: Path, spec: Any) -> bool:
     english = _json_object(en_path)
     korean = _json_object(ko_path)
     properties = _gradle_properties(properties_path)
-    if any(value is None for value in (fabric, pack, english, korean, properties)):
+    template = _json_object(root / ".minecraft_ai/fabric-template-receipt.json")
+    official = template is not None and template.get("schema_version") == FABRIC_OFFICIAL_TEMPLATE_SCHEMA
+    if any(value is None for value in (fabric, english, korean, properties)):
         return False
-    assert fabric is not None and pack is not None and properties is not None
+    if pack is None and (not official or pack_path.exists() or pack_path.is_symlink()):
+        return False
+    assert fabric is not None and properties is not None
 
     if fabric.get("id") != spec.mod_id or fabric.get("version") != "${version}" or fabric.get("environment") != "*":
         return False
@@ -131,11 +140,33 @@ def prepared_project_matches_spec(project_root: Path, spec: Any) -> bool:
     if not isinstance(gametest_depends, Mapping) or gametest_depends.get(spec.mod_id) != "*":
         return False
 
-    pack_section = pack.get("pack")
-    if not isinstance(pack_section, Mapping):
-        return False
-    if pack_section.get("pack_format") != adapter.resource_pack_format:
-        return False
+    if pack is not None:
+        pack_section = pack.get("pack")
+        if not isinstance(pack_section, Mapping):
+            return False
+        if pack_section.get("pack_format") != adapter.resource_pack_format:
+            return False
+
+    if official:
+        try:
+            if adapter_from_project(root) != adapter:
+                return False
+            toolchain = read_generated_fabric_toolchain(root)
+        except (OSError, ValueError, TypeError, FabricTemplateProviderError):
+            return False
+        wrapper = _gradle_properties(root / "gradle/wrapper/gradle-wrapper.properties") or {}
+        return (
+            wrapper.get("distributionUrl", "").replace("\\:", ":") == adapter.gradle_distribution_url
+            and wrapper.get("distributionSha256Sum") == adapter.gradle_sha256
+            and toolchain == {
+                "minecraft_version": adapter.minecraft_version,
+                "loader_version": adapter.fabric_loader,
+                "fabric_api": adapter.fabric_api,
+                "loom": adapter.fabric_loom,
+                "gradle": adapter.gradle,
+                "java": adapter.java_version,
+            }
+        )
 
     expected_properties = {
         "minecraft_version": str(spec.platform.minecraft_version),

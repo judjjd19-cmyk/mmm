@@ -889,8 +889,14 @@ class GradleRunner:
         log_path: Path,
     ) -> CommandResult:
         from .agent_tool_runtime import _sanitize_observation
+        from .model_concurrency import (
+            ModelExecutionDeadlineExceeded,
+            remaining_model_execution_seconds,
+        )
         from .root_cause_trace import emit_root_cause
 
+        if remaining_model_execution_seconds() == 0.0:
+            raise ModelExecutionDeadlineExceeded("artifact deadline expired before starting Gradle")
         command = (str(executable), *arguments)
         started = time.monotonic()
         creation_flags = (
@@ -931,10 +937,12 @@ class GradleRunner:
             daemon=True,
         )
         reader.start()
-        exit_code, timed_out = self._wait_for_process(process)
-        reader.join(timeout=15)
-        if not reader.is_alive() and process.stdout is not None:
-            process.stdout.close()
+        try:
+            exit_code, timed_out = self._wait_for_process(process)
+        finally:
+            reader.join(timeout=15)
+            if not reader.is_alive() and process.stdout is not None:
+                process.stdout.close()
         if reader.is_alive() or reader_errors:
             raise BuildRunnerError("Gradle command log could not be fully drained") from (
                 reader_errors[0] if reader_errors else None
@@ -1024,8 +1032,30 @@ class GradleRunner:
         self,
         process: subprocess.Popen[str],
     ) -> tuple[int, bool]:
+        from .model_concurrency import (
+            ModelExecutionDeadlineExceeded,
+            remaining_model_execution_seconds,
+        )
+
         try:
-            process.wait(timeout=self.command_timeout_seconds)
+            if remaining_model_execution_seconds() is None:
+                process.wait(timeout=self.command_timeout_seconds)
+            else:
+                deadline = time.monotonic() + self.command_timeout_seconds
+                while True:
+                    artifact_remaining = remaining_model_execution_seconds()
+                    if artifact_remaining == 0.0:
+                        raise ModelExecutionDeadlineExceeded("artifact deadline expired during Gradle")
+                    command_remaining = deadline - time.monotonic()
+                    if command_remaining <= 0:
+                        raise subprocess.TimeoutExpired(process.args, self.command_timeout_seconds)
+                    try:
+                        process.wait(timeout=min(0.25, command_remaining, artifact_remaining))
+                        break
+                    except subprocess.TimeoutExpired:
+                        continue
+                if remaining_model_execution_seconds() == 0.0:
+                    raise ModelExecutionDeadlineExceeded("artifact deadline expired during Gradle")
         except subprocess.TimeoutExpired:
             self._terminate_timed_out_process(process)
             return 124, True
@@ -1131,6 +1161,10 @@ def _exclusive_cache_lock(
     *,
     timeout_seconds: int,
 ) -> Iterable[None]:
+    from .model_concurrency import (
+        ModelExecutionDeadlineExceeded,
+        remaining_model_execution_seconds,
+    )
     from .root_cause_trace import emit_root_cause
 
     if type(timeout_seconds) is not int or timeout_seconds < 1:
@@ -1152,6 +1186,8 @@ def _exclusive_cache_lock(
     )
     try:
         while not acquired:
+            if remaining_model_execution_seconds() == 0.0:
+                raise ModelExecutionDeadlineExceeded("artifact deadline expired waiting for the Gradle cache")
             try:
                 _acquire_cache_lock_fd(fd)
                 acquired = True

@@ -9,6 +9,13 @@ from jsonschema import validators
 from jsonschema.exceptions import SchemaError
 
 
+def _preview_diagnostic(value: str, limit: int) -> str:
+    if len(value) <= limit:
+        return value
+    tail = limit // 4
+    return value[:limit - tail - 3] + "..." + value[-tail:]
+
+
 class StructuredOutputValidationError(RuntimeError):
     """Raised when one completed model response violates its JSON contract."""
 
@@ -21,7 +28,9 @@ class StructuredOutputValidationError(RuntimeError):
         self.output = output
         self.errors = tuple(errors)
         self.repair_attempts = 0
-        details = "; ".join(self.errors)
+        details = "; ".join(_preview_diagnostic(error, 768) for error in self.errors[:8])
+        if len(self.errors) > 8:
+            details += f" ({len(self.errors) - 8} more errors)"
         super().__init__(f"structured output is invalid: {details}")
 
 
@@ -312,11 +321,24 @@ def _emit_validation_failure(
         "errors": list(errors),
         "response_schema": dict(response_schema) if response_schema is not None else None,
     }
-    print(
-        "MODEL STRUCTURED OUTPUT FAILURE: "
-        + json.dumps(payload, ensure_ascii=True, sort_keys=True, default=str),
-        flush=True,
-    )
+    serialized = json.dumps(payload, ensure_ascii=True, sort_keys=True, default=str)
+    if len(serialized) > 4096:
+        from .planner_trace_artifacts import save_trace_artifact
+        from .root_cause_trace import durable_trace_path
+
+        try:
+            report = save_trace_artifact(payload, durable_trace_path().parent / "artifacts")
+        except (OSError, ValueError) as exc:
+            # If durable diagnostics are unavailable, keep the exact evidence on stdout.
+            payload["report_save_error"] = type(exc).__name__
+        else:
+            payload.pop("response_schema")
+            payload["output"] = _preview_diagnostic(output, 1024)
+            payload["errors"] = [_preview_diagnostic(error, 256) for error in errors[:8]]
+            payload["error_count"] = len(errors)
+            payload["report_artifact"] = report
+        serialized = json.dumps(payload, ensure_ascii=True, sort_keys=True, default=str)
+    print("MODEL STRUCTURED OUTPUT FAILURE: " + serialized, flush=True)
 
 
 def _emit_parser_owned_recovery(

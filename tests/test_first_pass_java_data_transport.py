@@ -236,6 +236,10 @@ def test_native_field_grammar_survives_actual_llama_transport(monkeypatch):
     from minecraft_mod_ai import (
         llama_lora_runtime, llama_stream_efficiency_contract,
     )
+    from minecraft_mod_ai.java_fragment_grammar import native_java_implementation_grammar
+    from minecraft_mod_ai.model_output_atomicity_contract import (
+        effective_structured_output_token_ceiling,
+    )
 
     config = AdapterConfig(
         role="coder", adapter="llama_cpp", model_id="MiMo",
@@ -260,28 +264,28 @@ def test_native_field_grammar_survives_actual_llama_transport(monkeypatch):
 
     def reply(_url, payload):
         captured.append(dict(payload))
-        return {"content": "private static final long count = 42L;"}
+        return {"content": '{"implementation":"42L"}'}
 
     monkeypatch.setattr(llama_cpp_adapter, "_completion_message", reply)
-    frame = {
-        "kind": "field", "prefix": "private static final long count = ",
-        "suffix": ";", "host_native_field_grammar": True,
-        "host_native_field_max_initializer_chars": 1024,
+    schema = {
+        "type": "object",
+        "properties": {"implementation": {"type": "string", "maxLength": 1024}},
+        "required": ["implementation"],
+        "additionalProperties": False,
     }
-    assert DataRouter(adapter).generate_java_source(
+    assert DataRouter(adapter).generate_structured_data(
         "coder", [{"role": "user", "content": "field only"}],
-        data_name="real_field", source_frame=frame,
-    ) == "private static final long count = 42L;"
+        data_name="real_field", parameters=schema, java_source_frame={"kind": "field"},
+    ) == {"implementation": "42L"}
     assert len(captured) == 1
     payload = captured[0]
-    assert "grammar" in payload
-    assert payload["grammar"].startswith('root ::= "private static final long count = "')
-    assert payload["grammar"].find('";"') != -1
-    assert payload["max_tokens"] == (
-        len(frame["prefix"]) + 1024 + len(frame["suffix"])
-    ) * 6 + 32
+    assert payload["grammar"] == native_java_implementation_grammar("field")
+    assert payload["max_tokens"] == effective_structured_output_token_ceiling(
+        schema, absolute_ceiling=None,
+    )
     assert payload["max_tokens"] < 31_400
     assert payload.get("response_format") is None
+    assert "json_schema" not in payload
     assert payload.get("json_schema") is None
 
 

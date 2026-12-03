@@ -255,6 +255,24 @@ def _atomic_copy(source: Path, destination: Path) -> Path:
 
 
 
+def _save_build_proposal(path: Path, proposal: CompleteProposal | AuthoredPlan) -> None:
+    from tempfile import NamedTemporaryFile
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = None
+    try:
+        with NamedTemporaryFile(
+            dir=path.parent, prefix="." + path.name + ".", suffix=".tmp",
+            mode="w", encoding="utf-8", delete=False,
+        ) as handle:
+            temporary = Path(handle.name)
+            json.dump(proposal.to_dict(), handle, ensure_ascii=False, indent=2)
+        temporary.replace(path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
 def _saved_proposal_from_data(data: dict[str, Any]) -> CompleteProposal | AuthoredPlan:
     schema_version = data.get("schema_version")
     if schema_version == "mmm/authored-plan-v2":
@@ -802,9 +820,12 @@ class CompleteModAISession:
         # Preflight can fail before execute() resets the active run scope.
         # Never download a previous build's JAR as the current run's output.
         self.orchestrator._active_run_root = None
-        from .colab_run_modes import production_input_snapshot
+        from .colab_run_modes import production_execution_snapshot, production_input_snapshot
+
         input_snapshot = production_input_snapshot(self.output_root)
+        execution_snapshot = production_execution_snapshot(self.output_root)
         input_snapshot.unlink(missing_ok=True)
+        execution_snapshot.unlink(missing_ok=True)
         _validate_internal_engine_preflight()
 
         if isinstance(candidate, CompleteChatReply):
@@ -823,14 +844,8 @@ class CompleteModAISession:
         # Save the exact approved input before production-only planning.
         # Failure in content authoring must still leave a replayable proposal,
         # even when an older notebook does not pass plan_path to its logger.
-        input_snapshot.parent.mkdir(parents=True, exist_ok=True)
-        temporary = input_snapshot.with_name("." + input_snapshot.name + ".tmp")
-        try:
-            temporary.write_text(json.dumps(proposal.to_dict(), ensure_ascii=False,
-                                            indent=2), encoding="utf-8")
-            temporary.replace(input_snapshot)
-        finally:
-            temporary.unlink(missing_ok=True)
+        _save_build_proposal(input_snapshot, proposal)
+        needs_compilation = isinstance(proposal, AuthoredPlan)
 
         selected = options or CompleteExecutionOptions(source_only=source_only)
         if source_only and not selected.source_only:
@@ -859,6 +874,13 @@ class CompleteModAISession:
                 _preflight_production_construction(self, bound_platform)
 
             proposal = _production_proposal(self, proposal)
+        if needs_compilation and isinstance(proposal, CompleteProposal):
+            # Preserve the actual execution graph before the first job can fail.
+            # An AuthoredPlan replay would redo content/IR authoring.
+            try:
+                _save_build_proposal(execution_snapshot, proposal)
+            except OSError as exc:
+                print("PRODUCTION_EXECUTION_SNAPSHOT_FAILED:", type(exc).__name__, flush=True)
         # Colab's reusable launch options may have been created before the
         # approved plan was compiled. A plan with entity/boss/NPC geometry must
         # not silently disable host-mandatory Blockbench verification.

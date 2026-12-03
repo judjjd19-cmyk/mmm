@@ -182,7 +182,7 @@ def test_public_api_normalizes_before_scaffold_and_generation():
     assert "selected.validate()" in source
 
 
-def test_old_colab_options_are_normalized_on_actual_session_build_path(monkeypatch):
+def test_old_colab_options_are_normalized_on_actual_session_build_path(monkeypatch, tmp_path):
     """Replay the 31st log's public call without Minecraft, model or network."""
     from contextlib import nullcontext
     from minecraft_mod_ai import api as public_api
@@ -199,9 +199,13 @@ def test_old_colab_options_are_normalized_on_actual_session_build_path(monkeypat
 
     class _Approved:
         modules = ()
+
         @staticmethod
         def calculate_hash():
             return "approved-hash"
+
+        def to_dict(self):
+            return {"approval_hash": self.calculate_hash()}
 
     approved = _Approved()
     monkeypatch.setattr(public_api, "_production_proposal",
@@ -219,6 +223,7 @@ def test_old_colab_options_are_normalized_on_actual_session_build_path(monkeypat
     session = public_api.CompleteModAISession.__new__(
         public_api.CompleteModAISession
     )
+    session.output_root = tmp_path
     session.orchestrator = _RecordingOrchestrator()
     session.existing_input = None
     monkeypatch.setattr(session, "_persist_result_artifacts",

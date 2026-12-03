@@ -48,7 +48,6 @@ TRANSITIONS: dict[str, TransitionSpec] = {
     "read_quality_contract": _spec(effects=("quality_contract",)),
     "execute_complete_project": _spec(pre=("plan_approved",), effects=("project_changed", "source_generated", "generated"), cost=2),
     "generate_fabric_project": _spec(pre=("evidence_ready",), effects=("project_changed", "source_generated", "generated"), cost=2),
-    "generate_assets": _spec(pre=("project_observed",), effects=("project_changed", "assets_generated", "generated"), cost=2),
     "generate_geckolib_entity": _spec(pre=("project_observed", "evidence_ready"), effects=("project_changed", "source_generated", "generated"), cost=2),
     "generate_system_plugin": _spec(pre=("project_observed", "evidence_ready"), effects=("project_changed", "source_generated", "generated"), cost=2),
     "apply_minecraft_content_spec": _spec(pre=("project_observed",), effects=("project_changed", "source_generated", "generated"), cost=1),

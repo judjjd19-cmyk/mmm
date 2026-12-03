@@ -173,7 +173,9 @@ def build_production_work_plan(proposal: CompleteProposal, *, policy: ScalePolic
     artifact_by_id = {job.job_id: job for job in artifact_jobs}
     try:
         source_edges = approved_source_job_edges(artifact_jobs)
-        additional = {}
+        additional = _typed_initializer_dependencies(
+            proposal.game_design.get("_authored_execution_manifest"), artifact_jobs, module_node,
+        )
         for consumer, prerequisites in source_edges.items():
             consumer_node = module_node.get(artifact_by_id[consumer].owner_module)
             if consumer_node is None:
@@ -238,6 +240,32 @@ def build_production_work_plan(proposal: CompleteProposal, *, policy: ScalePolic
         'nodes': [node.to_dict() for node in nodes],
     }
     return WorkGraphPlan(schema_version='mmm/production-work-graph-v1', proposal_hash=proposal_hash, graph_hash=_hash_json(graph_body), module_count=len(selected_modules), nodes=tuple(nodes))
+
+def _typed_initializer_dependencies(manifest, artifact_jobs, module_node):
+    """Run the host initializer bindings before jobs checkpoint that same Java file."""
+    if not isinstance(manifest, Mapping):
+        return {}
+    entrypoint = manifest.get("entrypoint")
+    if not isinstance(entrypoint, Mapping) or entrypoint.get("owner") != "host_scaffold":
+        return {}
+    entrypoint_path = entrypoint.get("path")
+    units = manifest.get("units")
+    if not entrypoint_path or not isinstance(units, (list, tuple)):
+        return {}
+    host_nodes = {
+        module_node[unit["module_id"]]
+        for unit in units
+        if isinstance(unit, Mapping) and unit.get("module_id") in module_node
+    }
+    if not host_nodes:
+        return {}
+    return {
+        node_id: host_nodes - {node_id}
+        for job in artifact_jobs
+        if job.target_path == entrypoint_path
+        and (node_id := module_node.get(job.owner_module)) is not None
+    }
+
 
 class DurableWorkLedger:
     """SQLite-backed task/checkpoint ledger for resumable large production.

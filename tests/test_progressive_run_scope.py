@@ -232,7 +232,7 @@ def test_old_notebook_failure_zip_keeps_exact_production_input(tmp_path):
 
 
 def test_partial_build_zip_includes_source_replay_input_and_run_evidence(tmp_path, monkeypatch):
-    from minecraft_mod_ai.colab_run_modes import production_input_snapshot
+    from minecraft_mod_ai.colab_run_modes import production_execution_snapshot, production_input_snapshot
 
     output = tmp_path / "output"
     run = tmp_path / "live"
@@ -250,6 +250,8 @@ def test_partial_build_zip_includes_source_replay_input_and_run_evidence(tmp_pat
     snapshot = production_input_snapshot(output)
     snapshot.parent.mkdir(parents=True)
     snapshot.write_text('{"input":"resolved"}', encoding="utf-8")
+    execution = production_execution_snapshot(output)
+    execution.write_text('{"modules":["ready","failed"]}', encoding="utf-8")
     monkeypatch.setattr("minecraft_mod_ai.runtime_memory_watchdog.read_last_snapshot",
                         lambda: {"pressure": "ok"})
     monkeypatch.setattr("minecraft_mod_ai.root_cause_trace.durable_trace_path",
@@ -267,6 +269,7 @@ def test_partial_build_zip_includes_source_replay_input_and_run_evidence(tmp_pat
         assert archive.read("artifacts/" + candidate.name) == candidate.read_bytes()
         assert archive.read("plan/proposal.json") == plan.read_bytes()
         assert archive.read("plan/production-input.json") == snapshot.read_bytes()
+        assert archive.read("plan/execution-proposal.json") == execution.read_bytes()
         assert archive.read("partial-source/src/main/java/example/Feature.java") == source.read_bytes()
         assert "diagnostics/base/workspaces/example/.minecraft_ai/production-receipts.jsonl" in archive.namelist()
         assert "failure/base/workspaces/example/.minecraft_ai/construction-failures.json" in archive.namelist()

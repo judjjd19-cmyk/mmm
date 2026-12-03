@@ -10,7 +10,6 @@ import pytest
 from minecraft_mod_ai import complete_orchestrator_services
 from minecraft_mod_ai import llama_server_autotune as autotune
 from minecraft_mod_ai import llama_server_hardware_policy as hardware_policy
-from minecraft_mod_ai import model_router
 from minecraft_mod_ai import llama_server_runtime_tuning as runtime_tuning
 from minecraft_mod_ai import llama_vram_parallel_policy as vram_policy
 from minecraft_mod_ai.llama_server_autotune import (
@@ -23,7 +22,6 @@ from minecraft_mod_ai.llama_server_autotune import (
     _variant_args,
 )
 from minecraft_mod_ai.llama_tuning_pipeline import install_native_llama_tuning_pipeline
-from minecraft_mod_ai.colab_gpu_handoff_contract import install as install_gpu_handoff
 from minecraft_mod_ai.llama_server_runtime_tuning import (
     _cache_reuse_candidates,
     _parallel_candidates,
@@ -38,10 +36,6 @@ def _install_native_runtime_contracts() -> None:
         autotune=autotune,
         hardware_policy=hardware_policy,
         runtime_tuning=runtime_tuning,
-    )
-    install_gpu_handoff(
-        services_module=complete_orchestrator_services,
-        model_router_module=model_router,
     )
 
 
@@ -87,11 +81,7 @@ def test_server_runtime_tuning_contract_is_installed() -> None:
     assert getattr(autotune._cache_path, "_mmm_persistent_tuning_cache", False)
     assert getattr(autotune.ensure_tuned_server, "_mmm_managed_server_fast_path", False)
     assert getattr(autotune.ensure_tuned_server, "_mmm_llama_no_reload_fast_start_v7", False)
-    assert getattr(
-        complete_orchestrator_services.generate_assets,
-        "_mmm_releases_managed_llama",
-        False,
-    )
+    assert not hasattr(complete_orchestrator_services, "generate_assets")
 
 
 def test_default_variant_search_keeps_baseline_and_mtp_widths(monkeypatch) -> None:

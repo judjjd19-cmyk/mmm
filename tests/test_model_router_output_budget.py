@@ -209,28 +209,33 @@ def test_coder_atomic_structured_data_carries_host_proven_output_ceiling():
             schema, absolute_ceiling=None)
     )
 
-def test_native_field_generation_uses_java_grammar_not_unbounded_json():
+def test_native_field_generation_carries_bounded_scoped_source_metadata():
+    from minecraft_mod_ai.model_output_atomicity_contract import (
+        effective_structured_output_token_ceiling,
+    )
+
     router = _Router()
-    frame = {
-        "kind": "field", "prefix": "private static final long count = ",
-        "suffix": ";", "host_native_field_grammar": True,
-        "host_native_field_max_initializer_chars": 1024,
+    schema = {
+        "type": "object",
+        "properties": {"implementation": {"type": "string", "maxLength": 1024}},
+        "required": ["implementation"],
+        "additionalProperties": False,
     }
     router.adapter.generate = lambda request: (
         setattr(router.adapter, "request", request)
-        or "private static final long count = 42L;"
+        or '{"implementation":"42L"}'
     )
-    result = router.generate_java_source(
+    result = router.generate_structured_data(
         "coder", [{"role": "user", "content": "one field"}],
-        data_name="native_java_field", source_frame=frame,
+        data_name="native_java_field", parameters=schema, java_source_frame={"kind": "field"},
     )
-    assert result == "private static final long count = 42L;"
+    assert result == {"implementation": "42L"}
     request = router.adapter.request
-    assert request.response_format == "text"
-    assert request.response_schema is None
+    assert request.response_format == "json"
+    assert request.response_schema == schema
     assert request.tools == ()
-    assert request.metadata["mmm_java_source_frame"] == frame
-    assert request.metadata["mmm_native_java_field"] is True
-    assert request.metadata["mmm_output_token_ceiling"] == (
-        6 * (len(frame["prefix"]) + 1024 + len(frame["suffix"])) + 32
+    assert request.metadata["mmm_source_declaration_frame"] == {"kind": "field"}
+    assert request.metadata["mmm_source_implementation"] is True
+    assert request.metadata["mmm_output_token_ceiling"] == effective_structured_output_token_ceiling(
+        schema, absolute_ceiling=None,
     )

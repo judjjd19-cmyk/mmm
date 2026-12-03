@@ -11,6 +11,7 @@ from minecraft_mod_ai.artifact_job import ArtifactJob
 from minecraft_mod_ai.artifact_materializer import materialize_whole_file
 from minecraft_mod_ai.artifact_ports import PortRegistry
 from minecraft_mod_ai.model_concurrency import (
+    _MODEL_EXECUTION_DEADLINE,
     refresh_model_execution_deadline,
     remaining_model_execution_seconds,
 )
@@ -31,7 +32,7 @@ def _jobs():
 
 @pytest.mark.parametrize('late_action', ['model_capacity', 'port', 'file'])
 def test_timeout_cancels_running_worker_before_late_side_effect(monkeypatch, tmp_path, late_action):
-    started, release, stopped = threading.Event(), threading.Event(), threading.Event()
+    started, stopped = threading.Event(), threading.Event()
     registry = PortRegistry()
     proceeded = []
     errors = []
@@ -43,7 +44,8 @@ def test_timeout_cancels_running_worker_before_late_side_effect(monkeypatch, tmp
             return {'status': 'PASS'}
         started.set()
         try:
-            assert release.wait(2)
+            budget = _MODEL_EXECUTION_DEADLINE.get()
+            assert budget is not None and budget.cancelled.wait(2)
             if late_action == 'model_capacity':
                 remaining_model_execution_seconds()
             elif late_action == 'port':
@@ -59,12 +61,9 @@ def test_timeout_cancels_running_worker_before_late_side_effect(monkeypatch, tmp
             stopped.set()
 
     monkeypatch.setattr(executor, '_execute_one', execute)
-    try:
-        with pytest.raises(executor.ArtifactGraphError, match='ARTIFACT_GRAPH_WORK_TIMEOUT'):
-            executor.execute_artifact_graph(_jobs(), port_registry=registry)
-    finally:
-        release.set()
-        assert stopped.wait(2)
+    with pytest.raises(executor.ArtifactGraphError, match='ARTIFACT_GRAPH_WORK_TIMEOUT'):
+        executor.execute_artifact_graph(_jobs(), port_registry=registry)
+    assert stopped.is_set()
     assert not proceeded
     assert errors and 'cancel' in str(errors[0]).lower()
     assert not registry.has('late')
@@ -84,6 +83,23 @@ def test_graph_observes_worker_progress_refreshed_deadline(monkeypatch):
     result = executor.execute_artifact_graph(_jobs())
     assert result['status'] == 'PASS'
     assert result['completed_jobs'] == ['slow', 'peer']
+
+
+def test_timed_out_receipt_cannot_start_validation(monkeypatch):
+    def wait_timeout_with_late_receipt(active, **_):
+        for future in active:
+            assert future.result(timeout=2) == {'status': 'PASS'}
+        return set(), set(active)
+
+    def unexpected_validation(*args, **kwargs):
+        pytest.fail('an expired receipt reached validation')
+
+    monkeypatch.setattr(executor, 'planning_work_unit_timeout_seconds', lambda: 0.0)
+    monkeypatch.setattr(executor, 'wait', wait_timeout_with_late_receipt)
+    monkeypatch.setattr(executor, '_execute_one', lambda *args, **kwargs: {'status': 'PASS'})
+    monkeypatch.setattr(executor, '_validate_completed_job', unexpected_validation)
+    with pytest.raises(executor.ArtifactGraphError, match='ARTIFACT_GRAPH_WORK_TIMEOUT'):
+        executor.execute_artifact_graph([_jobs()[0]])
 
 
 def test_peer_failure_cancels_running_sibling(monkeypatch):

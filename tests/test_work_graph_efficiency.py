@@ -79,6 +79,24 @@ def test_typed_host_dependency_keeps_distinct_durable_nodes() -> None:
     ]
 
 
+def test_typed_initializer_orders_shared_artifact_writer_only() -> None:
+    path = "src/main/java/example/ExampleMod.java"
+    manifest = {
+        "entrypoint": {"owner": "host_scaffold", "path": path},
+        "units": [{"module_id": "typed_program"}],
+    }
+    jobs = [
+        SimpleNamespace(target_path=path, owner_module="item_binding"),
+        SimpleNamespace(target_path="src/main/java/example/Other.java", owner_module="other"),
+    ]
+    nodes = {
+        "typed_program": "host-node", "item_binding": "binding-node", "other": "other-node",
+    }
+    assert work_graph._typed_initializer_dependencies(manifest, jobs, nodes) == {
+        "binding-node": {"host-node"},
+    }
+
+
 def test_long_serial_dependency_chain_is_compressed_into_bounded_shards() -> None:
     modules: list[ProductionModule] = []
     for index in range(120):

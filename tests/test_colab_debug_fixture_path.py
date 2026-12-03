@@ -188,3 +188,55 @@ def test_colab_build_checks_setup_and_core_package_before_generation() -> None:
     assert source.index("BUILD_DEPENDENCY_PREFLIGHT:") < dispatch
     assert '_distribution_version("rembg")' not in source
     assert "from rembg import" not in source
+
+
+def test_failing_authored_build_saves_the_exact_compiled_proposal_for_execute(tmp_path, monkeypatch):
+    from minecraft_mod_ai.authored_plan import AuthoredPlan
+    from minecraft_mod_ai.colab_run_modes import (
+        download_failure_logs,
+        production_execution_snapshot,
+        write_debug_example_plan,
+    )
+    import zipfile
+
+    session, _ = _debug_session(tmp_path)
+    plan = AuthoredPlan("Create a test mod", "One verified fixture.")
+    compiled_path = write_debug_example_plan(tmp_path / "compiled.json", minecraft_version="26.2", loader="Auto")
+    executed = session.load_plan(compiled_path).complete_proposal
+    monkeypatch.setattr("minecraft_mod_ai.api._validate_internal_engine_preflight", lambda: None)
+    monkeypatch.setattr("minecraft_mod_ai.api._prepare_production_scaffold", lambda *_: None)
+    compilations = []
+    session.planner = SimpleNamespace(
+        compile_for_production=lambda authored, **kwargs: (compilations.append(authored) or executed)
+    )
+
+    def fail_build(proposal, **kwargs):
+        assert proposal is executed
+        saved = production_execution_snapshot(tmp_path)
+        assert session.load_plan(saved).complete_proposal.calculate_hash() == proposal.calculate_hash()
+        raise RuntimeError("runtime source stopped")
+
+    session.orchestrator.execute = fail_build
+    with pytest.raises(RuntimeError, match="runtime source stopped"):
+        session.build(plan)
+    assert compilations == [plan]
+
+    trace = tmp_path / "traces" / "root_cause.jsonl"
+    monkeypatch.setenv("MMM_ROOT_CAUSE_TRACE_PATH", str(trace))
+    result = download_failure_logs(tmp_path, stage="production")
+    assert result is not None
+    with zipfile.ZipFile(result) as artifact:
+        execution = artifact.read("plan/execution-proposal.json")
+    replay = tmp_path / "replay.json"
+    replay.write_bytes(execution)
+    assert session.load_plan(replay).complete_proposal.calculate_hash() == executed.calculate_hash()
+
+    # A subsequent preflight failure cannot expose the earlier execution plan.
+    def fail_preflight():
+        raise RuntimeError("preflight stopped")
+
+    monkeypatch.setattr("minecraft_mod_ai.api._validate_internal_engine_preflight", fail_preflight)
+    with pytest.raises(RuntimeError, match="preflight stopped"):
+        session.build(plan)
+    assert not production_execution_snapshot(tmp_path).exists()
+    assert compilations == [plan]

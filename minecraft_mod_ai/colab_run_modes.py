@@ -208,6 +208,16 @@ def production_input_snapshot(output_root):
     return Path(output_root) / "diagnostics" / "production-input.json"
 
 
+def production_execution_snapshot(output_root):
+    return Path(output_root) / "diagnostics" / "execution-proposal.json"
+
+
+def _write_execution_proposal(archive, output_root):
+    path = production_execution_snapshot(output_root)
+    if path.is_file() and not path.is_symlink():
+        archive.write(path, arcname="plan/execution-proposal.json")
+
+
 def download_failure_logs(
     output_root: str | Path,
     *,
@@ -240,6 +250,8 @@ def download_failure_logs(
                     archive.write(plan_path, arcname="plan/notebook-proposal.json")
             else:
                 _write_run_plan(archive, plan_path)
+            if stage == "production" and include_production_snapshot:
+                _write_execution_proposal(archive, output_root)
             _write_run_diagnostics(archive, trace_path, extra_paths, progressive_run_root)
             candidate = (_latest_progressive_candidate(Path(progressive_run_root))
                          if stage == "production" and progressive_run_root is not None else None)
@@ -436,6 +448,8 @@ def build_run_download_zip(output_root, *, plan_path, build_result=None,
             if (build_result is not None and snapshot.is_file() and not snapshot.is_symlink()
                     and (plan_path is None or Path(plan_path).resolve() != snapshot.resolve())):
                 archive.write(snapshot, arcname="plan/production-input.json")
+            if build_result is not None:
+                _write_execution_proposal(archive, output_root)
             if kind == "user_mod_zip":
                 # The verified download contains only the runnable artifact.
                 # Copy it as-is so the player can locate the JAR directly.

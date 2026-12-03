@@ -409,7 +409,7 @@ def execute_artifact_graph(
     list is rescanned after each completion, so scheduler work grows with graph edges
     instead of degenerating toward quadratic work on large artifact sets. Generation
     and validation carry shared, progress-refreshable deadlines. Teardown cancels
-    their model/publication scopes without waiting for an uncooperative worker.
+    their publication scopes and joins workers before returning the workspace.
     """
     ordered_jobs = list(jobs)
     from .resolved_version_context import execution_context
@@ -582,7 +582,11 @@ def execute_artifact_graph(
                 # An uncooperative worker may still hold a publication/target
                 # lock. Never run its replacement concurrently. A finished
                 # cooperative deadline failure can be rerouted below.
-                done = {future for future in expired if future.done() and not future.cancelled()}
+                done = {
+                    future for future in expired
+                    if future.done() and not future.cancelled()
+                    and isinstance(future.exception(timeout=0), ModelExecutionDeadlineExceeded)
+                }
                 if len(done) != len(expired):
                     error = ArtifactGraphError(f"ARTIFACT_GRAPH_WORK_TIMEOUT: {owners}")
                     for future in expired:

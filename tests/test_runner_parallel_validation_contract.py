@@ -10,6 +10,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from minecraft_mod_ai.runner import GradleRunner
 from minecraft_mod_ai.runner_parallel_validation_contract import (
     _build_cache_profile,
@@ -741,8 +743,7 @@ def test_native_passing_xml_with_noncanonical_testcase_requires_new_run(
         report_path.read_text(encoding="utf-8")
     )
     assert "gametest_capabilities" in _FakeGradleRunner.run_calls
-    assert "gametest" in _FakeGradleRunner.run_calls
-    assert "gametest" not in _FakeGradleRunner.run_calls
+    assert _FakeGradleRunner.run_calls.count("gametest") == 1
 
 
 def test_aggregate_success_with_unrelated_native_testcase_does_not_fabricate_proof(
@@ -1000,3 +1001,57 @@ def test_parallel_build_cache_separates_inherited_eula_consent(
     monkeypatch.setenv("MMM_ACCEPT_MINECRAFT_EULA", "false")
     unconsented_profile = _build_cache_profile(runner)
     assert consented_profile != unconsented_profile
+
+
+@pytest.mark.parametrize("returns_after_cancellation", [False, True])
+def test_artifact_cancellation_terminates_inflight_gradle(
+    monkeypatch, tmp_path, returns_after_cancellation
+):
+    import subprocess
+
+    from minecraft_mod_ai.model_concurrency import (
+        ModelExecutionBudget,
+        ModelExecutionCancelled,
+        bind_model_execution_deadline,
+    )
+    budget = ModelExecutionBudget(time.monotonic() + 20)
+    timeout_windows = []
+    terminated = []
+
+    def wait(timeout):
+        timeout_windows.append(timeout)
+        budget.cancel()
+        if not returns_after_cancellation:
+            raise subprocess.TimeoutExpired(("gradle",), timeout)
+        return 0
+
+    process = SimpleNamespace(wait=wait)
+    runner = GradleRunner(tmp_path, command_timeout_seconds=1200)
+    monkeypatch.setattr(runner, "_terminate_interrupted_process", terminated.append)
+    with bind_model_execution_deadline(budget), pytest.raises(ModelExecutionCancelled):
+        runner._wait_for_process(process)
+    assert len(timeout_windows) == 1 and 0 < timeout_windows[0] <= 0.25
+    assert terminated == [process]
+
+
+def test_artifact_cancellation_interrupts_gradle_cache_wait(monkeypatch, tmp_path):
+    from minecraft_mod_ai import runner
+    from minecraft_mod_ai.model_concurrency import (
+        ModelExecutionBudget,
+        ModelExecutionCancelled,
+        bind_model_execution_deadline,
+    )
+
+    attempts = []
+    budget = ModelExecutionBudget(time.monotonic() + 20)
+
+    def contended(fd):
+        attempts.append(fd)
+        budget.cancel()
+        raise BlockingIOError
+
+    monkeypatch.setattr(runner, '_acquire_cache_lock_fd', contended)
+    with bind_model_execution_deadline(budget), pytest.raises(ModelExecutionCancelled):
+        with runner._exclusive_cache_lock(tmp_path, timeout_seconds=1200):
+            pytest.fail('an abandoned artifact acquired the Gradle cache lock')
+    assert len(attempts) == 1

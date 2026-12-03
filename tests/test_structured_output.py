@@ -136,6 +136,28 @@ def test_schema_failure_console_log_contains_exact_path_schema_and_raw_output(ca
     assert '"required": ["name", "count"]' in logged
 
 
+def test_long_schema_failure_saves_complete_output_without_flooding_console(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("MMM_ROOT_CAUSE_TRACE_PATH", str(tmp_path / "root_cause.jsonl"))
+    output = json.dumps({"name": "sample", "count": "head" + "x" * 10000 + "tail"})
+    with pytest.raises(StructuredOutputValidationError) as caught:
+        _validate(output)
+
+    assert caught.value.output == output
+    assert "is not of type 'integer'" in str(caught.value)
+    assert len(str(caught.value)) < 1200
+    logged = capsys.readouterr().out
+    report = json.loads(logged.split(": ", 1)[1])
+    from pathlib import Path
+
+    path = Path(report["report_artifact"]["path"])
+    original = json.loads(path.read_text(encoding="utf-8"))
+    assert original["output"] == output
+    assert original["errors"] == list(caught.value.errors)
+    assert original["response_schema"] == _SCHEMA
+    assert len(logged) < 2500
+    assert "x" * 2000 not in logged
+
+
 def test_parser_owned_research_schema_recovers_prose_wrapped_json(capsys) -> None:
     output = (
         "연구 결과입니다.\n"

@@ -25,6 +25,7 @@ class FabricTemplateSafetyError(FabricTemplateProviderError):
 _FABRIC_CLI = "@fabricmc/cli"
 _FABRIC_CLI_VERSION = "0.1.482"
 _FABRIC_CLI_DOCS = "https://fabricmc.net/develop/cli/"
+FABRIC_OFFICIAL_TEMPLATE_SCHEMA = "mmm/fabric-official-template-v2"
 
 
 def bootstrap_fabric_project(
@@ -95,51 +96,36 @@ def bootstrap_fabric_project(
             "Fabric official CLI reported success without creating the project."
         )
 
-    properties = _read_properties(root / "gradle.properties")
-    actual_mc = properties.get("minecraft_version", "")
+    provider_defaults = read_generated_fabric_toolchain(root)
+    actual_mc = provider_defaults["minecraft_version"]
     if actual_mc != adapter.minecraft_version:
         raise FabricTemplateProviderError(
             "Fabric official template generated a different Minecraft target: "
             f"expected={adapter.minecraft_version}, actual={actual_mc!r}"
         )
-    actual_java = _java_release(root)
+    actual_java = provider_defaults["java"]
     if actual_java != str(adapter.java_version):
         raise FabricTemplateProviderError(
             "Fabric official template Java target changed after target discovery; "
             f"expected={adapter.java_version}, actual={actual_java!r}. Restart planning."
         )
 
-    provider_defaults = {
-        "minecraft_version": actual_mc,
-        "loader_version": properties.get("loader_version", ""),
-        "fabric_api": properties.get("fabric_version", "")
-        or properties.get("fabric_api_version", ""),
-        "loom": properties.get("loom_version", ""),
-        "gradle": _gradle_wrapper_version(root),
-        "java": actual_java,
-    }
     _pin_generated_toolchain(root, adapter)
     _ensure_modern_client_source_set(root, spec, adapter)
     _clean_fresh_template_examples(root, spec)
     runtime_contract = _install_host_runtime_contract(root, spec, adapter)
     gametest_contract = _install_host_gametest_contract(root, spec, adapter)
 
-    properties = _read_properties(root / "gradle.properties")
-    actual_loader = properties.get("loader_version", "")
-    actual_api = properties.get("fabric_version", "") or properties.get(
-        "fabric_api_version", ""
-    )
-    actual_loom = properties.get("loom_version", "")
-    actual_gradle = _gradle_wrapper_version(root)
+    verified_toolchain = read_generated_fabric_toolchain(root)
     mismatches = {
-        key: (actual, expected)
-        for key, actual, expected in (
-            ("loader", actual_loader, adapter.fabric_loader),
-            ("fabric_api", actual_api, adapter.fabric_api),
-            ("loom", actual_loom, adapter.fabric_loom),
-            ("gradle", actual_gradle, adapter.gradle),
+        key: (verified_toolchain[key], expected)
+        for key, expected in (
+            ("loader_version", adapter.fabric_loader),
+            ("fabric_api", adapter.fabric_api),
+            ("loom", adapter.fabric_loom),
+            ("gradle", adapter.gradle),
         )
-        if actual != expected
+        if verified_toolchain[key] != expected
     }
     if mismatches:
         raise FabricTemplateProviderError(
@@ -151,7 +137,7 @@ def bootstrap_fabric_project(
         )
 
     receipt = {
-        "schema_version": "mmm/fabric-official-template-v2",
+        "schema_version": FABRIC_OFFICIAL_TEMPLATE_SCHEMA,
         "provider": _FABRIC_CLI,
         "provider_url": _FABRIC_CLI_DOCS,
         "minecraft_version": adapter.minecraft_version,
@@ -164,14 +150,7 @@ def bootstrap_fabric_project(
         "mappings": "mojang",
         "cli": cli_runtime,
         "provider_defaults_before_pin": provider_defaults,
-        "verified_generated_toolchain": {
-            "minecraft_version": actual_mc,
-            "loader_version": actual_loader,
-            "fabric_api": actual_api,
-            "loom": actual_loom,
-            "gradle": actual_gradle,
-            "java": actual_java,
-        },
+        "verified_generated_toolchain": verified_toolchain,
         "runtime_contract": runtime_contract,
         "gametest_contract": gametest_contract,
         "project_manifest_sha256": _manifest_hash(root),
@@ -845,6 +824,19 @@ public final class {gametest_class} implements FabricGameTest {{
         "mod_id": test_mod_id,
         "api_generation": api_generation,
         "minecraft_version": str(adapter.minecraft_version),
+    }
+
+
+def read_generated_fabric_toolchain(root: Path) -> dict[str, str]:
+    """Read the executable target coordinates from a generated Fabric scaffold."""
+    properties = _read_properties(root / "gradle.properties")
+    return {
+        "minecraft_version": properties.get("minecraft_version", ""),
+        "loader_version": properties.get("loader_version", ""),
+        "fabric_api": properties.get("fabric_api_version", "") or properties.get("fabric_version", ""),
+        "loom": properties.get("loom_version", ""),
+        "gradle": _gradle_wrapper_version(root),
+        "java": _java_release(root),
     }
 
 
