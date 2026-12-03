@@ -190,6 +190,10 @@ def _write_run_plan(archive, plan_path):
         archive.write(plan, arcname="plan/proposal.json")
 
 
+def production_input_snapshot(output_root):
+    return Path(output_root) / "diagnostics" / "production-input.json"
+
+
 def download_failure_logs(
     output_root: str | Path,
     *,
@@ -210,7 +214,16 @@ def download_failure_logs(
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
         with zipfile.ZipFile(temp, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-            _write_run_plan(archive, plan_path)
+            # The API captures the current input before production planning.
+            # Older notebook cells may omit plan_path; never substitute an
+            # arbitrary proposal from a previous run.
+            snapshot = production_input_snapshot(output_root)
+            if stage == "production" and snapshot.is_file() and not snapshot.is_symlink():
+                _write_run_plan(archive, snapshot)
+                if plan_path is not None and Path(plan_path).is_file() and Path(plan_path).resolve() != snapshot.resolve():
+                    archive.write(plan_path, arcname="plan/notebook-proposal.json")
+            else:
+                _write_run_plan(archive, plan_path)
             _write_run_diagnostics(archive, trace_path, extra_paths, progressive_run_root)
             candidate = (_latest_progressive_candidate(Path(progressive_run_root))
                          if stage == "production" and progressive_run_root is not None else None)

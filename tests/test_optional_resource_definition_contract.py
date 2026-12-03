@@ -267,13 +267,13 @@ def test_ambiguous_resource_kind_uses_exact_original_requirement_and_typed_selec
         assert role == "planner"
         schema = kwargs["response_schema"]
         if "recipes" in schema["properties"]:
-            return {"role": "recipe_collection", "recipes": [{
+            return {"recipes": [{
                 "kind": "crafting_recipe", "execution_owner": "vanilla_recipe",
                 "ingredients": [1], "result": 0,
             }]}
         assert set(schema["properties"]["kind"]["enum"]) == {
             "none", "crafting_recipe", "smelting_recipe",
-            "recipe_collection", "recipe_components",
+            "recipe_collection", "recipe_components", "runtime_conversion",
         }
         source = __import__("json").loads(messages[1]["content"])
         assert source["original_requirement_id"] == "req-one"
@@ -465,7 +465,7 @@ def test_source_owned_recipe_collection_materializes_each_valid_input_and_output
         if "kind" in kwargs["response_schema"]["properties"]:
             return {"kind": "recipe_collection"}
         calls.append(kwargs["response_schema"])
-        return {"role": "recipe_collection", "recipes": [{
+        return {"recipes": [{
             "kind": "smelting_recipe", "execution_owner": "vanilla_recipe",
             "ingredients": [1],
             "result": 0,
@@ -514,7 +514,7 @@ def test_source_recipe_collection_fails_closed_on_unowned_item():
     def wrong(role, messages, **kwargs):
         if "kind" in kwargs["response_schema"]["properties"]:
             return '{"kind":"recipe_collection"}'
-        return '{"role":"recipe_collection","recipes":[{"kind":"smelting_recipe","execution_owner":"vanilla_recipe","ingredients":[3],"result":0}]}'
+        return '{"recipes":[{"kind":"smelting_recipe","execution_owner":"vanilla_recipe","ingredients":[3],"result":0}]}'
 
     with pytest.raises(StructuredOutputValidationError):
         _materialize_authored_resource_definitions(
@@ -537,7 +537,7 @@ def test_source_recipe_collection_enters_actual_resource_lowering(monkeypatch):
     def choose(_router, role, messages, **kwargs):
         if "kind" in kwargs["response_schema"]["properties"]:
             return {"kind": "recipe_collection"}
-        return {"role": "recipe_collection", "recipes": [{
+        return {"recipes": [{
             "kind": "smelting_recipe", "execution_owner": "vanilla_recipe", "ingredients": [1], "result": 0,
         }, {
             "kind": "crafting_recipe", "execution_owner": "vanilla_recipe", "ingredients": [1, 1], "result": 0,
@@ -635,7 +635,7 @@ def test_mixed_recipe_collection_preserves_runtime_record_and_emits_only_native_
     from minecraft_mod_ai.source_recipe_collection import materialize_recipe_collection
 
     def author(*args, **kwargs):
-        return {"role": "recipe_collection", "recipes": [
+        return {"recipes": [
             {"kind": "crafting_recipe", "execution_owner": "runtime_action",
              "ingredients": [0], "result": 1},
             {"kind": "smelting_recipe", "execution_owner": "vanilla_recipe",
@@ -660,7 +660,7 @@ def test_runtime_conversion_record_transfers_exact_ids_without_native_recipe(mon
     from minecraft_mod_ai import source_recipe_collection as recipes
     from minecraft_mod_ai import fixed_template_generation
     monkeypatch.setattr(fixed_template_generation, "generate_fixed_template_value",
-        lambda *a, **k: {"role": "recipe_collection", "recipes": [{
+        lambda *a, **k: {"recipes": [{
             "kind": "crafting_recipe", "execution_owner": "runtime_action",
             "ingredients": [0, 0], "result": 1}]})
     class Router:
@@ -678,3 +678,29 @@ def test_runtime_conversion_record_transfers_exact_ids_without_native_recipe(mon
     assert list(augmented["runtime_conversion_table"].values()) == [
         {"ingredients": ["a_input", "a_input"], "result": "b_output"}]
     assert "source_value" not in augmented
+
+
+def test_empty_optional_conversion_collection_retains_original_owner(monkeypatch):
+    from types import SimpleNamespace
+    from minecraft_mod_ai import fixed_template_generation
+    from minecraft_mod_ai.source_recipe_collection import materialize_recipe_collection
+    row = {"kind": "registry", "purpose": "Authoritative catalog and live action registry",
+           "owner": "controller", "source_requirement_id": "req"}
+    entities = {"input": _primary("item", "input"), "output": _primary("item", "output")}
+    calls = []
+    def author(*a, **kw):
+        schema = kw["response_schema"]
+        assert set(schema["properties"]) == {"recipes"}
+        assert schema["properties"]["recipes"]["minItems"] == 0
+        calls.append(schema)
+        return {"recipes": []}
+    monkeypatch.setattr(fixed_template_generation, "generate_fixed_template_value", author)
+    progress = {}
+    conversions = {}
+    kwargs = dict(source_record_index=0, router=SimpleNamespace(generate_text=lambda: None),
+                  progress=progress, runtime_conversions=conversions)
+    assert materialize_recipe_collection(row, "Unlock items through a live controller", entities, **kwargs) == []
+    assert materialize_recipe_collection(row, "Unlock items through a live controller", entities, **kwargs) == []
+    assert len(calls) == 1
+    assert not conversions
+    assert list(progress.values()) == [{"recipes": []}]

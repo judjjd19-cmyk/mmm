@@ -802,6 +802,9 @@ class CompleteModAISession:
         # Preflight can fail before execute() resets the active run scope.
         # Never download a previous build's JAR as the current run's output.
         self.orchestrator._active_run_root = None
+        from .colab_run_modes import production_input_snapshot
+        input_snapshot = production_input_snapshot(self.output_root)
+        input_snapshot.unlink(missing_ok=True)
         _validate_internal_engine_preflight()
 
         if isinstance(candidate, CompleteChatReply):
@@ -816,6 +819,18 @@ class CompleteModAISession:
             )
         if proposal is None:
             raise SpecValidationError("Create a complete plan before building.")
+
+        # Save the exact approved input before production-only planning.
+        # Failure in content authoring must still leave a replayable proposal,
+        # even when an older notebook does not pass plan_path to its logger.
+        input_snapshot.parent.mkdir(parents=True, exist_ok=True)
+        temporary = input_snapshot.with_name("." + input_snapshot.name + ".tmp")
+        try:
+            temporary.write_text(json.dumps(proposal.to_dict(), ensure_ascii=False,
+                                            indent=2), encoding="utf-8")
+            temporary.replace(input_snapshot)
+        finally:
+            temporary.unlink(missing_ok=True)
 
         selected = options or CompleteExecutionOptions(source_only=source_only)
         if source_only and not selected.source_only:
