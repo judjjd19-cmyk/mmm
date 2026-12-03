@@ -253,8 +253,9 @@ class LlamaCppAdapter(ModelAdapter):
                     and _is_degenerate_decode_error(exc)):
                 metadata["mmm_data_page_repetition_recovery"] = True
                 metadata["mmm_force_non_thinking"] = True
+                active_request = replace(request, metadata=metadata)
                 try:
-                    return _generate_one_turn(self, server_url, replace(request, metadata=metadata))
+                    return _generate_one_turn(self, server_url, active_request)
                 except Exception as recovery_exc:
                     exc = recovery_exc
 
@@ -298,7 +299,7 @@ class LlamaCppAdapter(ModelAdapter):
 
             if isinstance(exc, ModelBackendError):
                 raise exc
-            if not strict_data and _transient_transport_failure(exc):
+            if _transient_transport_failure(exc):
                 try:
                     from .. import llama_server_autotune
 

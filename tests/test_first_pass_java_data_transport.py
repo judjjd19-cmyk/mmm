@@ -78,14 +78,16 @@ def test_data_page_does_not_extract_json_from_prose(monkeypatch):
         _one_structured_action(DataRouter(adapter), [], name='import_page', schema=IMPORT_PAGE)
 
 
-def test_strict_coder_data_page_keeps_schema_cap_after_exact_live_context(monkeypatch):
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_strict_coder_data_page_keeps_schema_cap_after_exact_live_context(monkeypatch, interrupted):
     """Real transport path must not undo the host-proven JSON page ceiling."""
     from types import SimpleNamespace
+    import httpx
     from minecraft_mod_ai.model_output_atomicity_contract import (
         effective_structured_output_token_ceiling,
     )
     from minecraft_mod_ai import (
-        llama_lora_runtime, llama_stream_efficiency_contract,
+        llama_lora_runtime, llama_server_autotune, llama_stream_efficiency_contract,
     )
 
     config = AdapterConfig(
@@ -114,17 +116,31 @@ def test_strict_coder_data_page_keeps_schema_cap_after_exact_live_context(monkey
         "required": ["initializer"], "additionalProperties": False,
     }
 
-    def completion(_url, payload):
+    recovery_calls = []
+
+    def recover(_config, request, *, failed_url):
+        assert request.response_schema == schema
+        assert request.metadata["mmm_strict_structured_data"] is True
+        recovery_calls.append(failed_url)
+        return "http://recovered/v1"
+
+    def completion(url, payload):
         captured.append(dict(payload))
+        if interrupted and len(captured) == 1:
+            raise httpx.RemoteProtocolError("incomplete chunked read")
+        assert url == ("http://recovered/v1" if interrupted else "http://local/v1")
         return {"content": '{"initializer":"42"}'}
 
+    monkeypatch.setattr(llama_server_autotune, "recover_managed_server", recover)
     monkeypatch.setattr(llama_cpp_adapter, "_completion_message", completion)
     assert DataRouter(adapter).generate_structured_data(
         "coder", [{"role": "user", "content": "one bounded initializer"}],
         data_name="actual_initializer_transport", parameters=schema,
     ) == {"initializer": "42"}
 
-    assert len(captured) == 1
+    assert len(captured) == (2 if interrupted else 1)
+    assert recovery_calls == (["http://local/v1"] if interrupted else [])
+    assert captured[0] == captured[-1]
     required = effective_structured_output_token_ceiling(
         schema, absolute_ceiling=None,
     )
