@@ -69,11 +69,13 @@ class DesignRouter:
             assert parameters["properties"]["root_kind"]["const"] == self.root_kind
             if self.root_kind in {"map", "list"}:
                 assert parameters["properties"]["root_text"]["const"] == ""
+            width = 1 if self.root_kind == "map" else 3
+            page = int(data_name.rsplit("_page_",1)[1])
             return {
                 "root_kind": self.root_kind,
                 "root_text": self.root_text,
-                "nodes": self.nodes,
-                "has_more": False,
+                "nodes": self.nodes[page*width:(page+1)*width],
+                "has_more": (page+1)*width < len(self.nodes),
             }
         raise AssertionError("unexpected model work: " + data_name)
 
@@ -86,7 +88,7 @@ def test_shared_design_data_binds_the_original_value_to_another_reader():
     source = plan_runtime_value(router, behavior=_behavior(), **args)
     reader = {**_behavior(), "behavior_id": "display", "source_quote": "Open the information panel."}
     rebound = plan_runtime_value(router, behavior=reader, shared_plan=source, **args)
-    assert len(router.calls) == 1
+    assert len(router.calls) == 2
     assert rebound["name"] != source["name"]
     assert rebound["expression"] == source["expression"]
     assert rebound["design_source_receipt"]["behavior_id"] == "display"
@@ -115,7 +117,7 @@ def test_original_source_owned_unbound_data_is_actually_authored_and_compiled():
     assert plan["runtime_verified"] is False
     # The source owner and required Map type are deterministic. There is no
     # model-only producer classification or root-type choice to persist.
-    assert len(router.calls) == 1
+    assert len(router.calls) == 2
     assert router.calls[0].startswith("design_data_nodes_")
     receipt = plan["design_source_receipt"]
     assert receipt["source_requirement_id"] == behavior["requirement_id"]
@@ -138,7 +140,7 @@ def test_original_source_owned_unbound_data_is_actually_authored_and_compiled():
         source_records=_design_records(), strict_source=True, allow_source_authoring=True,
         required_java_type="java.util.Map", prior_plan=plan)
     assert replay == plan
-    assert len(router.calls) == 1
+    assert len(router.calls) == 2
 
 
 def test_new_design_data_producer_runs_in_actual_jvm(tmp_path):
@@ -491,7 +493,7 @@ def test_same_original_data_reuses_one_atomic_journal_row_across_behavior_consum
     fresh = JournaledConstructionRouter(delegate, tmp_path, spec, context)
     first, next_use = read(fresh, original), read(fresh, second)
     assert len(fresh.rows) == 1
-    assert len(delegate.calls) == 1
+    assert len(delegate.calls) == 2
     assert first["expression"] == next_use["expression"]
     assert first["source_symbol_refs"] != next_use["source_symbol_refs"]
 

@@ -96,11 +96,11 @@ def _source_atom_text_schema(kind):
         return {"type": "string", "maxLength": 64, "pattern": r"^-?(?:0|[1-9][0-9]*)$"}
     if kind == "number":
         return {"type": "string", "maxLength": 64,
-                "pattern": r"^-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?$"}
+                "pattern": r"^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?$"}
     return {"type": "string", "maxLength": 64}
 
 
-def _child_page_schema(kind, depth):
+def _child_page_schema(kind, depth, *, accepted_keys=()):
     from copy import deepcopy
     kinds = _SOURCE_DATA_NODE_SCHEMA["properties"]["root_kind"]["enum"]
     if kind is None:
@@ -118,6 +118,14 @@ def _child_page_schema(kind, depth):
         children["minItems"] = 0 if depth else 1
         key = ({"type": "string", "minLength": 1, "maxLength": 48}
                if kind == "map" else {"type": "string", "const": ""})
+        if kind == "map":
+            # Each map key owns exactly one value. Author one new entry at a
+            # time, excluding already allocated keys in the sampler itself.
+            # A three-row page cannot express cross-row key uniqueness in
+            # the native structural grammar. Lists retain their batch size.
+            children["maxItems"] = 1
+            if accepted_keys:
+                key["not"] = {"enum": list(accepted_keys)}
         choices = [choice for choice in kinds
                    if depth < 9 or choice not in {"map", "list"}]
         children["items"] = {"anyOf": [
@@ -165,7 +173,8 @@ def _collect_source_data_pages(
         parent, kind = pending.popleft()
         siblings = {}
         while True:
-            schema = _child_page_schema(kind, len(parent))
+            schema = _child_page_schema(kind, len(parent),
+                                        accepted_keys=tuple(siblings) if kind == "map" else ())
             # A completed root can explicitly close after its last full
             # page. Requiring a fresh root child on every continuation
             # forced the model to repeat an existing key or invent one.
@@ -190,7 +199,9 @@ def _collect_source_data_pages(
                     "and visits every nested map/list separately. For a "
                     "container child, text is empty. has_more means more "
                      "siblings in this container, not descendants. "
-                     "Do not resend any accepted map key. If this container "
+                     "Map pages allocate at most one new entry; the existing keys "
+                    "are excluded from the available key choices. List pages may batch entries. "
+                    "If this container "
                      "is complete, return nodes=[] and has_more=false. "
                      "Never add another value merely to close a container."
                 ),

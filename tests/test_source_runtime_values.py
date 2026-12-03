@@ -60,10 +60,11 @@ def _runtime_test_wire(payload, *, page_index):
         rows = [{"key": key, "kind": kind(child), "text": text(child)}
                 for key, child in pairs]
         pending.extend(child for _, child in pairs if isinstance(child, (dict, list)) or child is None)
-        for offset in range(0, max(1, len(rows)), 3):
+        width = 1 if isinstance(item, dict) else 3
+        for offset in range(0, max(1, len(rows)), width):
             pages.append({
                 "root_kind": kind(item), "root_text": text(item),
-                "nodes": rows[offset:offset+3], "has_more": offset+3 < len(rows),
+                "nodes": rows[offset:offset+width], "has_more": offset+width < len(rows),
             })
     return pages[page_index]
 

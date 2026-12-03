@@ -1793,9 +1793,9 @@ def compose_first_pass_java(
                                     if unit_["name"] == owner)
                 initialized = set()
                 for child in owner_fields:
-                    initialized.add(child["name"])
                     if child["name"] == name:
                         break
+                    initialized.add(child["name"])
                 member_api = [entry for entry in signature_index
                               if entry["owner"] != owner or entry["kind"] != "field"
                               or entry["name"] in initialized]
