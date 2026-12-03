@@ -706,6 +706,21 @@ def _schema_max_json_chars(
     return max(candidates)
 
 
+def structured_output_token_minimum(schema: Mapping[str, Any]) -> int:
+    """Existing compact-JSON capacity requirement, without optional formatting.
+
+    Whitespace headroom is a decode allowance, not a second mandatory
+    schema admission threshold.
+    """
+    if not isinstance(schema, Mapping):
+        raise TypeError("structured output budget requires a schema mapping")
+    return max(64, _schema_max_json_chars(schema, root=schema) + 32)
+
+
+def effective_structured_output_token_minimum(schema: Mapping[str, Any]) -> int:
+    return structured_output_token_minimum(effective_model_transport_schema(schema))
+
+
 def structured_output_token_ceiling(
     schema: Mapping[str, Any],
     *,
@@ -715,8 +730,7 @@ def structured_output_token_ceiling(
 
     if not isinstance(schema, Mapping):
         raise TypeError("structured output budget requires a schema mapping")
-    max_json_chars = _schema_max_json_chars(schema, root=schema)
-    derived = max(64, max_json_chars + 32)
+    derived = structured_output_token_minimum(schema)
     # The compact representation is a finite schema-size check, not the
     # amount of text that llama will actually emit. Reserve room for ordinary
     # two-space JSON indentation, without adding a new admission condition.
