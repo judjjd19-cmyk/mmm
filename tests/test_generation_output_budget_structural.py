@@ -410,3 +410,42 @@ def test_native_source_honors_explicit_limits_but_rejects_unviable_caps(monkeypa
     monkeypatch.setenv("MMM_GENERATION_MAX_TOKENS", "1")
     with pytest.raises(GenerationOutputBudgetError, match="available=1"):
         apply_request_generation_budget(payload, config=_DynamicConfig(), request=request)
+
+
+def test_planner_page_cap_and_decoder_agree_when_formatting_headroom_exceeds_cap():
+    import json
+    from types import SimpleNamespace
+    from minecraft_mod_ai.fixed_template_generation import generate_fixed_template_value
+    from minecraft_mod_ai.generation_output_budget import apply_request_generation_budget
+    from minecraft_mod_ai.model_output_atomicity_contract import (
+        effective_structured_output_token_ceiling,
+        effective_structured_output_token_minimum,
+    )
+    # Exercise the production caller and adapter together at the actual
+    # worksheet boundary: compact capacity fits, preferred formatting does not.
+    schema = {
+        "type": "object", "properties": {
+            "value": {"type": "array", "minItems": 1, "maxItems": 8,
+                      "items": {"type":"string", "maxLength": 83}},
+        }, "required": ["value"], "additionalProperties": False,
+    }
+    minimum = effective_structured_output_token_minimum(schema)
+    preferred = effective_structured_output_token_ceiling(schema, absolute_ceiling=None)
+    assert minimum < 4096 < preferred, (minimum, preferred)
+    calls = []
+    class Router:
+        def generate_text(self, role, messages, **kwargs):
+            request = SimpleNamespace(
+                response_format=kwargs["response_format"],
+                response_schema=kwargs["response_schema"],
+                tools=(),
+                metadata={"role":role, "mmm_output_token_ceiling":kwargs["output_token_ceiling"]},
+            )
+            payload = apply_request_generation_budget(
+                {"messages": list(messages)}, config=_DynamicConfig(), request=request)
+            calls.append(payload["max_tokens"])
+            return json.dumps({"value":["a complete authored field"]})
+    result = generate_fixed_template_value(Router(), "planner",
+        ({"role":"user","content":"Author a design page."},), response_schema=schema)
+    assert result == {"value":["a complete authored field"]}
+    assert calls == [4096]

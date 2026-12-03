@@ -541,10 +541,13 @@ def apply_request_generation_budget(
             # cap, so a spurious small metadata value cannot truncate a valid
             # model response or silently discard required authored records.
             from .model_output_atomicity_contract import (
-                effective_structured_output_token_ceiling,
+                effective_structured_output_token_minimum,
             )
-            required = effective_structured_output_token_ceiling(
-                request.response_schema, absolute_ceiling=None)
+            # The producer allocates compact capacity plus as much optional
+            # formatting headroom as its page cap permits. Do not demand the
+            # uncapped recommendation here: it is not a schema requirement.
+            required = effective_structured_output_token_minimum(
+                request.response_schema)
             if ceiling < required:
                 raise GenerationOutputBudgetError(
                     "PLANNER_DECODER_OUTPUT_CEILING_BELOW_SCHEMA: "
