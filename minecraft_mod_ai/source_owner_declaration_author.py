@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from copy import deepcopy
+import hashlib
 import json
 import re
 
@@ -345,6 +346,10 @@ def _typed_aux_transport(kind, schema, catalogue, inventory):
             }))
         return {"anyOf": variants} if len(variants) > 1 else variants[0]
     props = result["properties"]
+    # The author supplies the purpose and ABI, never the Java identity of
+    # a new member. The same host owns both fixed and auxiliary names.
+    props.pop("name")
+    result["required"].remove("name")
     if kind == "field":
         props["type"] = shape()
     else:
@@ -384,6 +389,12 @@ def _typed_aux_transport(kind, schema, catalogue, inventory):
             raw["parameters"] = [{"type": render(choice), "name": "arg" + str(index)}
                                  for index, choice in enumerate(raw["parameters"])]
             raw["throws"] = [catalogue[key] for key in raw["throws"]]
+        # Derive a stable descriptive name from the semantic purpose and
+        # complete typed declaration. Identical requests share one member.
+        stem = re.sub(r"[^a-zA-Z0-9]+", "_", raw["purpose"]).strip("_")[:32]
+        digest = hashlib.sha256(json.dumps([kind, raw], sort_keys=True,
+            ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()[:20]
+        raw["name"] = "mmmAux_" + (stem or kind) + "_" + digest
         return raw
     return result, decode
 
@@ -592,6 +603,8 @@ def author_source_owner_declarations(router, unit, base, *, authored_atoms,
             member_prompt = [
                 {"role": "system", "content": (
                     "Choose the complete typed signatures and precise responsibilities together. "
+                     "The host assigns names from each purpose and signature. "
+                     "Do not declare an already fixed member as new work. "
                     + guidance +
                     "Return an empty array when fixed members are sufficient. "
                     "Select actual type IDs from type_choices. A registry class is not the "
@@ -609,10 +622,29 @@ def author_source_owner_declarations(router, unit, base, *, authored_atoms,
             def accept(candidate):
                 used = set(occupied)
                 result = []
+                identities = {row["name"]: row for row in extra[key]}
+                # For a split owner, the previous batch is part of base.
+                identities.update({row["name"]: row for row in base[key]
+                                   if row.get("host_source_auxiliary")})
                 for entry in candidate[key]:
                     decoded = decode_type_metadata(entry)
+                    existing = identities.get(decoded["name"])
+                    if existing is not None:
+                        # Same purpose and signature is a reference to the
+                        # one existing helper, not a second declaration.
+                        expected = _fixed(kind, decoded)
+                        if all(existing.get(k) == v for k, v in expected.items()):
+                            continue
+                    if decoded["name"] in used:
+                        # Host allocation never redefines a fixed member.
+                        stem = decoded["name"]
+                        index = 2
+                        while decoded["name"] in used:
+                            decoded["name"] = stem + "_" + str(index)
+                            index += 1
                     row = check_member(kind, decoded, used)
                     used.add(row["name"])
+                    identities[row["name"]] = row
                     result.append((decoded, row))
                 return result
 
@@ -626,7 +658,7 @@ def author_source_owner_declarations(router, unit, base, *, authored_atoms,
         return raw, merge_source_owner_auxiliaries(unit, base, extra)
 
     try:
-        return _transaction(router, prompt, data_name + "_typed_signature_batch_owner_v7", schema, validate, infer)
+        return _transaction(router, prompt, data_name + "_typed_signature_batch_owner_v8", schema, validate, infer)
     except Exception as exc:
         from .llama_finish_reason_contract import CONTEXT_PRESSURE, completion_boundary_error
         boundary = completion_boundary_error(exc)

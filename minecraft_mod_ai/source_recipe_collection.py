@@ -22,6 +22,7 @@ def materialize_recipe_collection(
     entities: Mapping[str, Mapping], *,
     source_record_index: int, router, owns_record=True, progress=None, checkpoint=None,
     runtime_conversions=None, required_recipe=False, runtime_only=False,
+    execution_behaviors=(),
 ) -> list[dict]:
     if not callable(getattr(router, "generate_text", None)):
         return []
@@ -35,6 +36,7 @@ def materialize_recipe_collection(
     source = {
         "original_requirement": original_requirement,
         "exact_source_record": dict(row),
+        "source_execution_behaviors": list(execution_behaviors),
         "materialized_item_targets": item_rows,
     }
     digest = sha256(

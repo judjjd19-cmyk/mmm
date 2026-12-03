@@ -704,3 +704,31 @@ def test_empty_optional_conversion_collection_retains_original_owner(monkeypatch
     assert len(calls) == 1
     assert not conversions
     assert list(progress.values()) == [{"recipes": []}]
+
+
+def test_live_registry_conversion_does_not_publish_unguarded_native_recipe(monkeypatch):
+    from types import SimpleNamespace
+    from minecraft_mod_ai import fixed_template_generation
+    from minecraft_mod_ai.content_design_graph import _materialize_authored_resource_definitions
+    calls = []
+    def author(*a, **kw):
+        schema = kw["response_schema"]
+        if "kind" in schema["properties"]:
+            return {"kind": "recipe_collection"}
+        owners = schema["properties"]["recipes"]["items"]["properties"]["execution_owner"]["enum"]
+        assert owners == ["runtime_action"]
+        calls.append(owners)
+        return {"recipes":[{"kind":"crafting_recipe","execution_owner":"runtime_action","ingredients":[0],"result":1}]}
+    monkeypatch.setattr(fixed_template_generation, "generate_fixed_template_value", author)
+    entities = {"a_input": _primary("item", "a_input"), "b_output": _primary("item","b_output")}
+    row = {"kind":"registry", "purpose":"conversion registry", "owner":"processor","source_requirement_id":"r"}
+    transfers = {}
+    result = _materialize_authored_resource_definitions(
+        entities, {"data_resources":[row], "resource_execution_behaviors":[
+            {"requirement_id":"r", "runtime_state_reads":["machine energy"], "runtime_state_writes":[]}]},
+        [{"requirement_id":"r", "requirement":"Convert resources using a charged machine."}],
+        router=SimpleNamespace(generate_text=lambda:None), runtime_conversions=transfers)
+    assert result == ()
+    assert calls == [["runtime_action"]]
+    assert transfers["0"][0]["ingredients"] == ["a_input"]
+    assert transfers["0"][0]["result"] == "b_output"

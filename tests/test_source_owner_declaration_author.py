@@ -25,29 +25,43 @@ def method(type_="example.Result", **overrides):
     return {"name": "produceResult", "return_type": type_, "type_parameters": "",
             "parameters": [{"type": "java.lang.String", "name": "input"}], "throws": [], **overrides}
 
-def test_owner_declarations_are_whole_validated_members_and_corrected_without_dropping_work():
+def _typed_method(task, purpose):
+    ids = {value: key for key, value in task["type_choices"].items()}
+    return {"purpose": purpose, "return_type": {"container":"direct","value":ids["example.Result"],"key":"none"},
+            "type_parameters": "", "parameters": [{"container":"direct","value":ids["java.lang.String"],"key":"none"}],
+            "throws": []}
+
+
+def test_owner_declarations_allocate_unique_host_names_and_preserve_fixed_work():
     atom, unit, base = fixture()
+    fixed = {**method("void", name="produceSourcePart" + "a"*20, parameters=[]),
+             "visibility":"private","static":True,"annotations":[]}
+    base["methods"] = [fixed]
     calls = []
     class Router:
         def generate_structured_data(self, role, messages, *, data_name, parameters):
-            calls.append((data_name, messages, parameters))
-            if "_correction_" not in data_name:
-                return {"fields": [], "methods": [
-                    method(parameters=[{"type": "data_page", "name": "input"}])]}
-            assert "JAVA_DECLARATION_TYPE_UNRESOLVED" in messages[-1]["content"]
-            return {"fields": [], "methods": [method()]}
+            task = json.loads(messages[-1]["content"])
+            calls.append(data_name)
+            if "fields" in parameters["properties"]:
+                return {"fields":[]}
+            assert "name" not in parameters["properties"]["methods"]["items"]["properties"]
+            assert task["fixed_members"]
+            first = _typed_method(task, fixed["name"])
+            return {"methods":[first, first, _typed_method(task,"read a different result")]}
+    # Source catalog includes the real return type as a local admitted type.
+    inv = inventory()
+    inv.local_types.add("example.Result")
     result = author_source_owner_declarations(
         Router(), unit, base, authored_atoms=[atom], atom_api_catalogue={},
-        inventory=inventory(), data_name="test_owner")
+        inventory=inv, data_name="test_owner")
     assert len(calls) == 2
-    for _, messages, _ in calls:
-        payload = json.loads(messages[1]["content"])
-        assert payload["source_work"][0]["atom"] == atom
-        assert "fixed_members" in payload
-    assert result["methods"][0]["parameters"] == [{"type": "java.lang.String", "name": "input"}]
-    assert result["methods"][0]["annotations"] == []
-    assert result["methods"][0]["host_source_auxiliary"]
-    assert base["methods"] == []
+    assert result["methods"][0] == fixed
+    names = [row["name"] for row in result["methods"]]
+    assert len(names) == len(set(names)) == 3
+    assert all(name.startswith("mmmAux_") for name in names[1:])
+    assert all(row["host_source_auxiliary"] for row in result["methods"][1:])
+    assert base["methods"] == [fixed]
+
 
 @pytest.mark.parametrize("row", [
     method("net.minecraft.client.Test"),
@@ -99,19 +113,23 @@ def test_context_overflow_splits_owner_work_at_atom_boundary_and_retains_signatu
     calls = []
     class Router:
         def generate_structured_data(self, role, messages, *, data_name, parameters):
-            task = json.loads(messages[1]["content"])
+            task = json.loads(messages[-1]["content"])
             refs = [item["atom"]["atomic_ref"] for item in task["source_work"]]
             calls.append((refs, data_name))
             if len(refs) > 1:
                 raise LlamaCompletionBoundaryError("measured capacity", kind=CONTEXT_PRESSURE)
+            if "fields" in parameters["properties"]:
+                return {"fields":[]}
             if refs == ["r[1]"]:
-                assert "produceResult" in [row["name"] for row in task["fixed_members"]]
-            name = "produceResult" if refs == ["r[0]"] else "consumeResult"
-            return {"fields": [], "methods": [method(name=name)]}
+                assert any(row["name"].startswith("mmmAux_produceResult_") for row in task["fixed_members"])
+            purpose = "produceResult" if refs == ["r[0]"] else "consumeResult"
+            return {"methods": [_typed_method(task,purpose)]}
+    inv = inventory()
+    inv.local_types.add("example.Result")
     result = author_source_owner_declarations(Router(), unit, base,
-        authored_atoms=[atom, other], atom_api_catalogue={}, inventory=inventory(),
+        authored_atoms=[atom, other], atom_api_catalogue={}, inventory=inv,
         data_name="split_owner")
-    assert [row["name"] for row in result["methods"]] == ["produceResult", "consumeResult"]
+    assert [row["purpose"] for row in result["methods"]] == ["produceResult", "consumeResult"]
     assert base["methods"] == []
     assert calls[0][0] == ["r[0]", "r[1]"]
 
