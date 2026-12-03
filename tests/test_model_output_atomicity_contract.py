@@ -490,3 +490,14 @@ def test_structured_output_ceiling_rejects_oversized_page_before_inference() -> 
 
     with pytest.raises(ValueError, match="exceeds the global atomic output bound"):
         structured_output_token_ceiling(schema)
+
+
+def test_structured_output_budget_includes_ordinary_json_indentation():
+    import json
+    schema = {"type": "object", "properties": {"results": {
+        "type": "array", "items": {"type": "integer", "enum": list(range(20))},
+        "minItems": 0, "maxItems": 20,
+    }}, "required": ["results"], "additionalProperties": False}
+    # The earlier compact-only bound of 105 cut a valid response at 16.
+    formatted = json.dumps({"results": list(range(20))}, indent=2)
+    assert structured_output_token_ceiling(schema) >= len(formatted)
