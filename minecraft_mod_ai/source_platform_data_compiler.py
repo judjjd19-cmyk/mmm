@@ -144,6 +144,11 @@ def _collect_source_data_pages(
         siblings = {}
         while True:
             schema = _child_page_schema(kind, len(parent))
+            # A completed root can explicitly close after its last full
+            # page. Requiring a fresh root child on every continuation
+            # forced the model to repeat an existing key or invent one.
+            if siblings:
+                schema["properties"]["nodes"]["minItems"] = 0
             structured_output_token_ceiling(
                 effective_model_transport_schema(schema),
                 absolute_ceiling=PLANNER_RECORD_PAGE_OUTPUT_TOKEN_CEILING,
@@ -162,7 +167,10 @@ def _collect_source_data_pages(
                     "child key is empty. The host assigns array positions "
                     "and visits every nested map/list separately. For a "
                     "container child, text is empty. has_more means more "
-                    "siblings in this container, not descendants."
+                     "siblings in this container, not descendants. "
+                     "Do not resend any accepted map key. If this container "
+                     "is complete, return nodes=[] and has_more=false. "
+                     "Never add another value merely to close a container."
                 ),
             }
             rejected = None
@@ -227,9 +235,12 @@ def _collect_source_data_pages(
                     # Empty nested containers and an explicit final empty
                     # continuation are valid values, not failed inference.
                     # The root still requires a concrete authored datum.
-                    if not fresh and (page["has_more"] or page["nodes"]
-                                      or (not parent and not siblings)):
+                    if not fresh and (page["has_more"] or (not parent and not siblings)):
                         raise ValueError("SOURCE_DATA_PAGE_NO_NEW_KEY")
+                    # An explicit terminal map page containing only identical
+                    # already-accepted values is an idempotent close. Any
+                    # conflicting value was rejected above; no content is
+                    # fabricated or removed.
                     if len(nodes) + len(fresh) > 512:
                         raise ValueError("SOURCE_DATA_REQUIRES_DECOMPOSITION")
                 except ValueError as exc:

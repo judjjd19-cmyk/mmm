@@ -228,6 +228,14 @@ def content_request_catalog(
         for concern in CONTENT_GRAPH_HOST_CONSTRAINT_CONCERNS
         if records.get(concern)
     }
+    # Preserve the execution owner when deciding whether a resource can be
+    # lowered to an unconditional native recipe. Content discovery remains
+    # concern-scoped; only the resource producer receives this evidence.
+    if request_scope:
+        owner_rows = [deepcopy(row) for row in request_scope.get("behavior_requirements", ())
+                      if isinstance(row, Mapping) and row.get("requirement_id")]
+        if owner_rows:
+            host_constraints["resource_execution_behaviors"] = owner_rows
     gameplay_requirements = _gameplay_content_requirements(
         structured_sections, requested_prompt=requested_prompt,
     )

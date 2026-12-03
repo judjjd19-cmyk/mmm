@@ -320,3 +320,18 @@ def test_nested_empty_collections_are_valid_authored_data():
     assert value == {"enabled": True, "empty_list": [], "empty_map": {}}
     assert "java.util.List.of()" in _java_literal(value)
     assert "java.util.Map.ofEntries()" in _java_literal(value)
+
+
+@pytest.mark.parametrize("echo", [False, True])
+def test_full_root_map_can_close_without_reauthoring_accepted_values(echo):
+    class Pages:
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            if data_name.endswith("_page_0"):
+                return _page("map", [_node("one", "integer", "1"),
+                                     _node("two", "integer", "2"),
+                                     _node("three", "integer", "3")], True)
+            assert data_name.endswith("_page_1")
+            assert parameters["properties"]["nodes"]["minItems"] == 0
+            return _page("map", [_node("three", "integer", "3")] if echo else [])
+    assert _source_data_from_nodes(_collect_source_data_pages(
+        Pages(), [], "root", fixed_root_kind="map")) == {"one": 1, "two": 2, "three": 3}

@@ -186,6 +186,7 @@ def _typed_resource_definition_kind(
     router: object | None,
     progress: Mapping[str, object] | None,
     checkpoint,
+    execution_behaviors=(),
 ) -> str | None:
     """Classify an ambiguous data row using its original, exact owner.
 
@@ -219,9 +220,10 @@ def _typed_resource_definition_kind(
         "original_requirement_id": source_id,
         "original_requirement": requirements[source_id],
         "canonical_data_record": dict(row),
+        "source_execution_behaviors": list(execution_behaviors),
         "existing_concrete_targets": target_rows,
     }
-    binding = "resource-kind-typed-v4:" + sha256(
+    binding = "resource-kind-typed-v5:" + sha256(
         json.dumps(
             {"source": source, "choices": choices},
             sort_keys=True, ensure_ascii=False, default=str,
@@ -319,9 +321,15 @@ def _materialize_authored_resource_definitions(
     for index, row in enumerate(rows):
         if not isinstance(row, Mapping):
             continue
+        execution_behaviors = [
+            behavior for behavior in host_constraints.get("resource_execution_behaviors", ())
+            if isinstance(behavior, Mapping)
+            and behavior.get("requirement_id") == row.get("source_requirement_id")
+        ]
         kind = _typed_resource_definition_kind(
             row, requirements, entities,
             router=router, progress=progress, checkpoint=checkpoint,
+            execution_behaviors=execution_behaviors,
         )
         # A worksheet's resource label is not permission to publish a native
         # conversion. Explicit and inferred recipes use the same source-owned
@@ -333,13 +341,22 @@ def _materialize_authored_resource_definitions(
                 continue
             from .source_recipe_collection import materialize_recipe_collection
 
+            explicit_kind = resource_definition_kind_for_data_resource(str(row.get("kind") or ""))
+            # A generic data registry has no independent native execution
+            # authority when its source owns live runtime reads or writes.
+            # Preserve the mapping for the real action rather than publishing
+            # a second unguarded crafting/furnace mechanism.
+            runtime_owned = explicit_kind is None and any(
+                behavior.get("runtime_state_reads") or behavior.get("runtime_state_writes")
+                for behavior in execution_behaviors)
             for recipe in materialize_recipe_collection(
                     row, requirements[source_id], entities,
                     source_record_index=index, router=router,
-                    owns_record=kind not in {"recipe_components", "runtime_conversion"},
+                    owns_record=not runtime_owned and kind not in {"recipe_components", "runtime_conversion"},
                     progress=progress, checkpoint=checkpoint,
                     runtime_conversions=runtime_conversions,
-                    runtime_only=kind == "runtime_conversion",
+                    runtime_only=runtime_owned or kind == "runtime_conversion",
+                    execution_behaviors=execution_behaviors,
                     required_recipe=resource_definition_kind_for_data_resource(
                         str(row.get("kind") or "")) in {"crafting_recipe", "smelting_recipe"}):
                 entity_id = recipe["entity_id"]
