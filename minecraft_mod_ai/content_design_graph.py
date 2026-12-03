@@ -348,6 +348,13 @@ def _materialize_authored_resource_definitions(
             # a second unguarded crafting/furnace mechanism.
             runtime_owned = explicit_kind is None and any(
                 behavior.get("runtime_state_reads") or behavior.get("runtime_state_writes")
+                or (behavior.get("source_section") == "state_model"
+                    and behavior.get("source_concern") in {"transitions", "updates"}
+                    and (behavior.get("record", {}).get("guard")
+                         or behavior.get("record", {}).get("mutation")))
+                or (behavior.get("source_section") == "resources_and_ui"
+                    and behavior.get("source_concern") == "interactions"
+                    and behavior.get("record", {}).get("server_action"))
                 for behavior in execution_behaviors)
             for recipe in materialize_recipe_collection(
                     row, requirements[source_id], entities,
