@@ -27,11 +27,16 @@ def materialize_recipe_collection(
     if not callable(getattr(router, "generate_text", None)):
         return []
     item_rows = [
-        {"id": name, "role": str(item.get("role") or "")}
+        {"id": name, "role": str(item.get("role") or ""),
+         "source_clauses": list(item.get("source_clauses") or ()),
+         "requirement_refs": list(item.get("requirement_refs") or ()),
+         "obligations": list(item.get("implementation_obligations") or ())}
         for name, item in sorted(entities.items())
         if item.get("kind") == "item"
     ]
-    if not item_rows:
+    if len(item_rows) < 2:
+        if required_recipe:
+            raise ValueError("SOURCE_RECIPE_DISTINCT_ITEM_TARGETS_REQUIRED")
         return []
     source = {
         "original_requirement": original_requirement,
@@ -43,76 +48,79 @@ def materialize_recipe_collection(
         json.dumps(source, ensure_ascii=False, sort_keys=True,
                    separators=(",", ":"), default=str).encode("utf-8")
     ).hexdigest()
-    identity = "recipe-collection-v5:" + ("required:" if required_recipe else "optional:") + ("runtime:" if runtime_only else "mixed:") + digest
+    identity = "recipe-collection-v6:" + ("required:" if required_recipe else "optional:") + ("runtime:" if runtime_only else "mixed:") + digest
     saved = (progress or {}).get(identity)
     if saved is None:
         from .fixed_template_generation import generate_fixed_template_value
 
-        item_refs = {"type": "integer", "enum": list(range(len(item_rows)))}
-        schema = {
-            "type": "object",
-            "properties": {
-                "recipes": {
-                    "type": "array", "minItems": 1 if required_recipe else 0, "maxItems": 24,
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "kind": {
-                                "type": "string", "enum": [
-                                    "crafting_recipe", "smelting_recipe",
-                                ],
-                            },
-                            "execution_owner": {"type": "string", "enum": (
-                                ["runtime_action"] if runtime_only else ["vanilla_recipe", "runtime_action"])},
-                            "ingredients": {
-                                "type": "array", "minItems": 1, "maxItems": 24,
-                                "items": item_refs,
-                            },
-                            "result": item_refs,
-                        },
-                        "required": [
-                            "kind", "execution_owner", "ingredients", "result",
-                        ],
-                        "additionalProperties": False,
-                    },
-                },
-            },
-            "required": ["recipes"], "additionalProperties": False,
+        # A conversion is a directed relation. First establish its result
+        # ports, then author incoming ingredients for each actual result.
+        # The result cannot occur in its own ingredient domain; do not ask
+        # the model to predict two dependent free indices in one response.
+        item_refs = list(range(len(item_rows)))
+        def select(stage, context, schema):
+            return generate_fixed_template_value(
+                router, "planner", (
+                    {"role": "system", "content": (
+                        "Author item conversions from the exact source record and owned execution "
+                        "conditions. Use the listed indices, not names invented for new items. "
+                        + stage)},
+                    {"role": "user", "content": json.dumps(context, sort_keys=True, ensure_ascii=False)},
+                ), response_schema=schema, enable_tools=False,
+                description="Author source-owned directed item conversion",
+            )
+        context = {**source, "materialized_item_targets": [
+            {"index": index, **item} for index, item in enumerate(item_rows)]}
+        result_schema = {
+            "type": "object", "properties": {"results": {
+                "type": "array", "minItems": 1 if required_recipe else 0,
+                "maxItems": min(24, len(item_rows)), "uniqueItems": True,
+                "items": {"type": "integer", "enum": item_refs}}},
+            "required": ["results"], "additionalProperties": False,
         }
-        authored = generate_fixed_template_value(
-            router, "planner", (
-                {"role": "system", "content": (
-                    "Author the executable item conversions in the exact source record. "
-                    "Use the listed item indices for each ingredient and result, "
-                    "including repeated ingredients. Preserve every requested conversion "
-                    "as a separate conversion. Classify each conversion by its actual execution owner: "
-                    "vanilla_recipe only if the exact source permits the ordinary crafting or "
-                    "smelting mechanism independently of the mod action. Any conversion with "
-                    "custom state, trigger, actor, timing, or live conditions is runtime_action. "
-                    "A registry mapping is not permission to expose a crafting-table conversion. "
-                    "Return only concrete conversions, not an independent classification. "
-                    "For an optional collection, an empty list means the exact source has no concrete "
-                    "conversion to materialize; the original record remains owned by runtime work. "
-                    "An explicitly declared recipe requires a nonempty list."
-                )},
-                {"role": "user", "content": json.dumps(
-                    {**source, "materialized_item_targets": [
-                        {"index": index, **item} for index, item in enumerate(item_rows)
-                    ]}, sort_keys=True, ensure_ascii=False)},
-            ),
-            response_schema=schema, enable_tools=False,
-            description="Author item-bound recipes from a source-owned collection",
-        )
-        allowed = [item["id"] for item in item_rows]
+        result_indices = select(
+            "Identify ONLY the distinct produced items (outputs), never the consumed items. "
+            "Preserve every output required by the source. A catalog with no concrete conversion "
+            "has no result ports. Do not yet choose ingredients.",
+            context, result_schema)["results"]
+        # Host preserves first occurrence; a result may have several alternative
+        # ingredient sets, which are authored together in the second stage.
+        result_indices = list(dict.fromkeys(result_indices))
         recipes = []
-        for recipe in authored["recipes"]:
-            ingredients = [allowed[index] for index in recipe["ingredients"]]
-            output = allowed[recipe["result"]]
-            kind = recipe["kind"]
-            suffix = sha256(json.dumps([kind, ingredients, output]).encode()).hexdigest()[:10]
-            recipes.append({"recipe_id": canonical_spec_id(output[:40] + "_" + suffix),
-                            "ingredients": ingredients, "result": output, "kind": kind,
-                            "execution_owner": recipe["execution_owner"]})
+        allowed = [item["id"] for item in item_rows]
+        for ordinal, output_index in enumerate(result_indices):
+            output = allowed[output_index]
+            ingredient_refs = [index for index in item_refs if index != output_index]
+            owners = ["runtime_action"] if runtime_only else ["vanilla_recipe", "runtime_action"]
+            fields = {
+                "kind": {"type": "string", "enum": ["crafting_recipe", "smelting_recipe"]},
+                "execution_owner": {"type": "string", "enum": owners},
+                "ingredients": {"type": "array", "minItems": 1, "maxItems": 24,
+                                "items": {"type": "integer", "enum": ingredient_refs}},
+            }
+            schema = {"type": "object", "properties": {"recipes": {
+                "type": "array", "minItems": 1,
+                "maxItems": 24 - len(recipes) - (len(result_indices) - ordinal - 1),
+                "items": {"type": "object", "properties": fields,
+                          "required": list(fields), "additionalProperties": False}}},
+                "required": ["recipes"], "additionalProperties": False}
+            authored = select(
+                "The output is fixed. Author the incoming ingredient combination(s) for this "
+                "output only, with repeated indices for multiplicity. Use vanilla_recipe only "
+                "when the exact source permits the ordinary native mechanism independently of "
+                "custom state, triggers, actors, timing and live conditions; otherwise runtime_action. "
+                "A registry mapping alone is not permission for native crafting or smelting. "
+                "Return every genuinely distinct alternative conversion for this output.",
+                {**context, "fixed_result": {"index": output_index, **item_rows[output_index]},
+                 "ingredient_candidate_indices": ingredient_refs},
+                schema)
+            for recipe in authored["recipes"]:
+                ingredients = [allowed[index] for index in recipe["ingredients"]]
+                kind = recipe["kind"]
+                suffix = sha256(json.dumps([kind, ingredients, output]).encode()).hexdigest()[:10]
+                recipes.append({"recipe_id": canonical_spec_id(output[:40] + "_" + suffix),
+                                "ingredients": ingredients, "result": output, "kind": kind,
+                                "execution_owner": recipe["execution_owner"]})
         saved = {"recipes": recipes}
     if not isinstance(saved, Mapping) or set(saved) != {"recipes"}:
         raise ValueError("SOURCE_RECIPE_COLLECTION_RESPONSE_INVALID")

@@ -231,11 +231,29 @@ def content_request_catalog(
     # Preserve the execution owner when deciding whether a resource can be
     # lowered to an unconditional native recipe. Content discovery remains
     # concern-scoped; only the resource producer receives this evidence.
-    if request_scope:
-        owner_rows = [deepcopy(row) for row in request_scope.get("behavior_requirements", ())
-                      if isinstance(row, Mapping) and row.get("requirement_id")]
-        if owner_rows:
-            host_constraints["resource_execution_behaviors"] = owner_rows
+    # The scope only carries feature statements; actual action conditions
+    # are authored in the structured worksheet before content production.
+    # Keep those records intact, keyed to their exact original requirement.
+    owner_rows = []
+    for section, concerns in {
+        "behavior_contract": ("entry_conditions", "outputs", "success_postconditions", "ordering_and_timing"),
+        "state_model": ("transitions", "updates"),
+        "algorithm": ("steps", "branches", "atomic_mutations"),
+        "integration": ("entry_points", "responsibilities"),
+        "authority_and_network": ("decisions",),
+        "resources_and_ui": ("interactions",),
+        "failure_and_limits": ("invalid_inputs",),
+    }.items():
+        section_records = records if section == "resources_and_ui" else active_concern_records(
+            structured_sections, section)
+        for concern in concerns:
+            for record in section_records.get(concern, ()):
+                if isinstance(record, Mapping) and record.get("source_requirement_id"):
+                    owner_rows.append({"requirement_id": record["source_requirement_id"],
+                                       "source_section": section, "source_concern": concern,
+                                       "record": deepcopy(record)})
+    if owner_rows:
+        host_constraints["resource_execution_behaviors"] = owner_rows
     gameplay_requirements = _gameplay_content_requirements(
         structured_sections, requested_prompt=requested_prompt,
     )

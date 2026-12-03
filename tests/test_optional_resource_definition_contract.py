@@ -266,10 +266,12 @@ def test_ambiguous_resource_kind_uses_exact_original_requirement_and_typed_selec
     def choose(_router, role, messages, **kwargs):
         assert role == "planner"
         schema = kwargs["response_schema"]
+        if "results" in schema["properties"]:
+            return {"results": [0]}
         if "recipes" in schema["properties"]:
             return {"recipes": [{
                 "kind": "crafting_recipe", "execution_owner": "vanilla_recipe",
-                "ingredients": [1], "result": 0,
+                "ingredients": [1],
             }]}
         assert set(schema["properties"]["kind"]["enum"]) == {
             "none", "crafting_recipe", "smelting_recipe",
@@ -464,11 +466,12 @@ def test_source_owned_recipe_collection_materializes_each_valid_input_and_output
     def author(_router, role, messages, **kwargs):
         if "kind" in kwargs["response_schema"]["properties"]:
             return {"kind": "recipe_collection"}
+        if "results" in kwargs["response_schema"]["properties"]:
+            return {"results": [0]}
         calls.append(kwargs["response_schema"])
         return {"recipes": [{
             "kind": "smelting_recipe", "execution_owner": "vanilla_recipe",
             "ingredients": [1],
-            "result": 0,
         }]}
     monkeypatch.setattr(fixed_template_generation, "generate_fixed_template_value", author)
     original = {"raw_apple": _primary("item", "raw_apple"),
@@ -514,11 +517,13 @@ def test_source_recipe_collection_fails_closed_on_unowned_item():
     def wrong(role, messages, **kwargs):
         if "kind" in kwargs["response_schema"]["properties"]:
             return '{"kind":"recipe_collection"}'
-        return '{"recipes":[{"kind":"smelting_recipe","execution_owner":"vanilla_recipe","ingredients":[3],"result":0}]}'
+        if "results" in kwargs["response_schema"]["properties"]:
+            return '{"results":[0]}'
+        return '{"recipes":[{"kind":"smelting_recipe","execution_owner":"vanilla_recipe","ingredients":[3]}]}'
 
     with pytest.raises(StructuredOutputValidationError):
         _materialize_authored_resource_definitions(
-            {"baked_apple": _primary("item", "baked_apple")},
+            {"baked_apple": _primary("item", "baked_apple"), "raw_apple": _primary("item", "raw_apple")},
             {"data_resources": [{
                 "kind": "registry", "purpose": "Recipes",
                 "source_requirement_id": "cooking-feature",
@@ -537,10 +542,12 @@ def test_source_recipe_collection_enters_actual_resource_lowering(monkeypatch):
     def choose(_router, role, messages, **kwargs):
         if "kind" in kwargs["response_schema"]["properties"]:
             return {"kind": "recipe_collection"}
+        if "results" in kwargs["response_schema"]["properties"]:
+            return {"results": [0]}
         return {"recipes": [{
-            "kind": "smelting_recipe", "execution_owner": "vanilla_recipe", "ingredients": [1], "result": 0,
+            "kind": "smelting_recipe", "execution_owner": "vanilla_recipe", "ingredients": [1],
         }, {
-            "kind": "crafting_recipe", "execution_owner": "vanilla_recipe", "ingredients": [1, 1], "result": 0,
+            "kind": "crafting_recipe", "execution_owner": "vanilla_recipe", "ingredients": [1, 1],
         }]}
     monkeypatch.setattr(fixed_template_generation, "generate_fixed_template_value", choose)
 
@@ -635,12 +642,13 @@ def test_mixed_recipe_collection_preserves_runtime_record_and_emits_only_native_
     from minecraft_mod_ai.source_recipe_collection import materialize_recipe_collection
 
     def author(*args, **kwargs):
-        return {"recipes": [
-            {"kind": "crafting_recipe", "execution_owner": "runtime_action",
-             "ingredients": [0], "result": 1},
-            {"kind": "smelting_recipe", "execution_owner": "vanilla_recipe",
-             "ingredients": [0], "result": 2},
-        ]}
+        import json
+        if "results" in kwargs["response_schema"]["properties"]:
+            return {"results": [1, 2]}
+        idx = json.loads(args[2][-1]["content"])["fixed_result"]["index"]
+        return {"recipes": [{"kind": "crafting_recipe" if idx == 1 else "smelting_recipe",
+            "execution_owner": "runtime_action" if idx == 1 else "vanilla_recipe",
+            "ingredients": [0]}]}
     monkeypatch.setattr(fixed_template_generation, "generate_fixed_template_value", author)
     entities = {name: _primary("item", name) for name in ("a_raw", "b_guarded", "c_plain")}
     row = {"kind": "registry", "purpose": "Guarded and independent conversions",
@@ -660,9 +668,9 @@ def test_runtime_conversion_record_transfers_exact_ids_without_native_recipe(mon
     from minecraft_mod_ai import source_recipe_collection as recipes
     from minecraft_mod_ai import fixed_template_generation
     monkeypatch.setattr(fixed_template_generation, "generate_fixed_template_value",
-        lambda *a, **k: {"recipes": [{
+        lambda *a, **k: {"results": [1]} if "results" in k["response_schema"]["properties"] else {"recipes": [{
             "kind": "crafting_recipe", "execution_owner": "runtime_action",
-            "ingredients": [0, 0], "result": 1}]})
+            "ingredients": [0, 0]}]})
     class Router:
         def generate_text(self): pass
     row = {"kind": "mapping", "purpose": "ingredient conversion", "owner": "processor",
@@ -690,10 +698,10 @@ def test_empty_optional_conversion_collection_retains_original_owner(monkeypatch
     calls = []
     def author(*a, **kw):
         schema = kw["response_schema"]
-        assert set(schema["properties"]) == {"recipes"}
-        assert schema["properties"]["recipes"]["minItems"] == 0
+        assert set(schema["properties"]) == {"results"}
+        assert schema["properties"]["results"]["minItems"] == 0
         calls.append(schema)
-        return {"recipes": []}
+        return {"results": []}
     monkeypatch.setattr(fixed_template_generation, "generate_fixed_template_value", author)
     progress = {}
     conversions = {}
@@ -715,10 +723,12 @@ def test_live_registry_conversion_does_not_publish_unguarded_native_recipe(monke
         schema = kw["response_schema"]
         if "kind" in schema["properties"]:
             return {"kind": "recipe_collection"}
+        if "results" in schema["properties"]:
+            return {"results":[1]}
         owners = schema["properties"]["recipes"]["items"]["properties"]["execution_owner"]["enum"]
         assert owners == ["runtime_action"]
         calls.append(owners)
-        return {"recipes":[{"kind":"crafting_recipe","execution_owner":"runtime_action","ingredients":[0],"result":1}]}
+        return {"recipes":[{"kind":"crafting_recipe","execution_owner":"runtime_action","ingredients":[0]}]}
     monkeypatch.setattr(fixed_template_generation, "generate_fixed_template_value", author)
     entities = {"a_input": _primary("item", "a_input"), "b_output": _primary("item","b_output")}
     row = {"kind":"registry", "purpose":"conversion registry", "owner":"processor","source_requirement_id":"r"}
@@ -732,3 +742,56 @@ def test_live_registry_conversion_does_not_publish_unguarded_native_recipe(monke
     assert calls == [["runtime_action"]]
     assert transfers["0"][0]["ingredients"] == ["a_input"]
     assert transfers["0"][0]["result"] == "b_output"
+
+
+def test_resource_catalog_preserves_execution_evidence_from_actual_worksheet_shape(monkeypatch):
+    import json
+    from types import SimpleNamespace
+    from minecraft_mod_ai import fixed_template_generation
+    from minecraft_mod_ai.authored_content_contract import content_request_catalog
+    # Request scope contains only the original feature, not derived behaviors.
+    scope = {"requirements": [{"requirement_id":"r", "statement":"Process an item using a machine.",
+                                "source_span":{"text":"Process an item using a machine."}}]}
+    record = {"kind":"registry", "purpose":"Machine conversion registry", "owner":"processor",
+              "source_requirement_id":"r"}
+    from minecraft_mod_ai.planning_detail_slots import DETAIL_RECORDS
+    action = {"trigger":"activate machine", "server_action":"When the machine has energy, "
+              "consume the input item, spend energy, and produce the output item.",
+              "client_feedback":"Processed item", "source_requirement_id":"r"}
+    records = {key:[] for key in DETAIL_RECORDS["resources_and_ui"]}
+    records["inapplicable_concerns"] = []
+    records["data_resources"] = [record]
+    records["interactions"] = [action]
+    sections = {"resources_and_ui":{"specification":records, "constraint_evidence_refs":[]}}
+    catalog = content_request_catalog(sections, request_scope=scope)
+    constraints = catalog["host_constraints"]
+    rows = constraints["resource_execution_behaviors"]
+    assert rows[0]["record"] == action
+    entities = {"a_input":_primary("item","a_input"), "b_output":_primary("item","b_output")}
+    calls = []
+    def author(router, role, messages, **kwargs):
+        schema = kwargs["response_schema"]["properties"]
+        context = json.loads(messages[-1]["content"])
+        assert context["source_execution_behaviors"] == rows
+        if "kind" in schema:
+            # Even when the classifier selects a native family, runtime
+            # authority still comes from the original execution conditions.
+            return {"kind":"recipe_collection"}
+        if "results" in schema:
+            return {"results":[1]}
+        fields = schema["recipes"]["items"]["properties"]
+        assert "result" not in fields
+        assert fields["ingredients"]["items"]["enum"] == [0]
+        assert fields["execution_owner"]["enum"] == ["runtime_action"]
+        assert context["fixed_result"]["id"] == "b_output"
+        calls.append(context["fixed_result"]["index"])
+        return {"recipes":[{"kind":"crafting_recipe","execution_owner":"runtime_action","ingredients":[0]}]}
+    monkeypatch.setattr(fixed_template_generation,"generate_fixed_template_value",author)
+    transfers = {}
+    created = _materialize_authored_resource_definitions(entities,constraints,
+        [{"requirement_id":"r","requirement":"Process an item using a machine."}],
+        router=SimpleNamespace(generate_text=lambda:None),runtime_conversions=transfers)
+    assert not created
+    assert calls == [1]
+    assert transfers["0"][0]["result"] == "b_output"
+    assert transfers["0"][0]["ingredients"] == ["a_input"]
