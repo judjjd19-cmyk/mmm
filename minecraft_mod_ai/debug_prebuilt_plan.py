@@ -41,41 +41,21 @@ Failures must remain visible as failures.
 """
 
 
-def _records(section: str, active: dict[str, dict[str, str]] | None = None) -> dict[str, Any]:
-    """Build only fields from the canonical design schema, not ad-hoc keys."""
-    active = active or {}
-    spec: dict[str, Any] = {
-        concern: [] for concern in DETAIL_RECORDS[section]
+def _records(section: str) -> dict[str, Any]:
+    """Build empty worksheet rows for a fixture whose content is already specified."""
+    return {
+        "specification": {**{concern: [] for concern in DETAIL_RECORDS[section]}, "inapplicable_concerns": []},
+        "constraint_evidence_refs": [],
     }
-    for concern, values in active.items():
-        if concern not in spec:
-            raise ValueError(f"DEBUG_PREBUILT_UNKNOWN_CONCERN: {section}.{concern}")
-        spec[concern] = [{
-            field: values.get(
-                field,
-                f"{section}.{concern}: crystal crafting fixture; verify the implementation.",
-            )[:512]
-            for field in DETAIL_RECORDS[section][concern].split()
-        }]
-    spec["inapplicable_concerns"] = []
-    return {"specification": spec, "constraint_evidence_refs": []}
 
 
 def build_prebuilt_debug_plan() -> AuthoredPlan:
     """Return a complete saved-plan ABI with concrete multi-kind artifact facts."""
+    # The items and block own their registration and resource jobs through
+    # the canonical facts below. Free-text asset/registry worksheet rows
+    # would ask production for an additional source-specific producer.
     structured = normalize_structured_sections({
-        "resources_and_ui": _records(
-            "resources_and_ui",
-            {
-                "assets": {
-                    "purpose": "crystal_fragment item and crystal_block visual models",
-                    "production_owner": "crystal_fragment and crystal_block registries",
-                },
-                "registries": {
-                    "name": "crystal_fragment and crystal_block registry identities",
-                },
-            },
-        ),
+        "resources_and_ui": _records("resources_and_ui"),
         "verification": _records("verification"),
     })
     source_hash = "sha256:" + hashlib.sha256(

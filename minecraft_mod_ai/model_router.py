@@ -145,6 +145,8 @@ _PARALLEL_READ_TOOLS = frozenset(
 class ModelRouter:
     """Role router with strict profile selection and no silent backend fallback."""
 
+    supports_java_source_frame = True
+
     def __init__(
         self,
         *,
@@ -378,6 +380,7 @@ class ModelRouter:
         *,
         data_name: str,
         parameters: Mapping[str, Any],
+        java_source_frame: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Generate one bounded data page using the backend's schema sampler.
 
@@ -391,6 +394,16 @@ class ModelRouter:
         assert_atomic_model_schema(parameters, surface=f"structured data {data_name}")
         config, adapter = self._generation_adapter(role)
         schema = dict(parameters)
+        source_metadata = {}
+        if java_source_frame is not None and getattr(config, "adapter", "") == "llama_cpp":
+            source_metadata = {
+                "mmm_source_implementation": True,
+                "mmm_source_declaration_frame": {
+                    "kind": java_source_frame["kind"],
+                    **({"empty_value": java_source_frame["empty_value"]}
+                       if "empty_value" in java_source_frame else {}),
+                },
+            }
         from .generation_output_budget import structured_response_token_reserve
         from .model_output_atomicity_contract import (
             effective_model_transport_schema,
@@ -443,6 +456,7 @@ class ModelRouter:
                 "mmm_force_non_thinking": True,
                 'mmm_output_token_floor': output_reserve,
                 'mmm_output_capacity_basis': 'conservative_required_json_layout',
+                **source_metadata,
             },
         )
         with self._generation_scope(config):

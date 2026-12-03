@@ -229,3 +229,46 @@ def test_old_notebook_failure_zip_keeps_exact_production_input(tmp_path):
     with zipfile.ZipFile(output) as archive:
         assert json.loads(archive.read("plan/proposal.json")) == {"approved_input":"current"}
         assert json.loads(archive.read("run.json"))["status"] == "FAILED"
+
+
+def test_partial_build_zip_includes_source_replay_input_and_run_evidence(tmp_path, monkeypatch):
+    from minecraft_mod_ai.colab_run_modes import production_input_snapshot
+
+    output = tmp_path / "output"
+    run = tmp_path / "live"
+    candidate = _candidate(run, marker="partial")
+    project = run / "base/workspaces/example"
+    source = project / "src/main/java/example/Feature.java"
+    source.parent.mkdir(parents=True)
+    source.write_text("class Feature {}", encoding="utf-8")
+    metadata = project / ".minecraft_ai"
+    metadata.mkdir()
+    (metadata / "construction-failures.json").write_text("{}", encoding="utf-8")
+    (metadata / "production-receipts.jsonl").write_text("{}\n", encoding="utf-8")
+    plan = tmp_path / "replay.json"
+    plan.write_text('{"schema_version":"mmm/authored-plan-v2"}', encoding="utf-8")
+    snapshot = production_input_snapshot(output)
+    snapshot.parent.mkdir(parents=True)
+    snapshot.write_text('{"input":"resolved"}', encoding="utf-8")
+    monkeypatch.setattr("minecraft_mod_ai.runtime_memory_watchdog.read_last_snapshot",
+                        lambda: {"pressure": "ok"})
+    monkeypatch.setattr("minecraft_mod_ai.root_cause_trace.durable_trace_path",
+                        lambda: run / "root_cause.jsonl")
+
+    result = types.SimpleNamespace(
+        jar_path=str(candidate), status="PARTIAL_BUILD_ONLY",
+        project_root=str(project), unresolved_gates=["source:incomplete"],
+    )
+    target = build_run_download_zip(
+        output, plan_path=plan, build_result=result, progressive_run_root=run,
+        repo_commit="run-commit",
+    )
+    with zipfile.ZipFile(target) as archive:
+        assert archive.read("artifacts/" + candidate.name) == candidate.read_bytes()
+        assert archive.read("plan/proposal.json") == plan.read_bytes()
+        assert archive.read("plan/production-input.json") == snapshot.read_bytes()
+        assert archive.read("partial-source/src/main/java/example/Feature.java") == source.read_bytes()
+        assert "diagnostics/base/workspaces/example/.minecraft_ai/production-receipts.jsonl" in archive.namelist()
+        assert "failure/base/workspaces/example/.minecraft_ai/construction-failures.json" in archive.namelist()
+        assert json.loads(archive.read("diagnostics/runtime-memory-last.json")) == {"pressure": "ok"}
+        assert json.loads(archive.read("run.json"))["status"] == "PARTIAL_BUILD_ONLY"

@@ -397,7 +397,8 @@ def _validate_verified_prerequisite_calls(
     if not available:
         return
 
-    raw, root = _parse("class MmmVerifiedPrerequisiteFrame {\n" + source + "\n}")
+    prefix = "class MmmVerifiedPrerequisiteFrame {\n"
+    raw, root = _parse(prefix + source + "\n}")
     pending = [root]
     while pending:
         node = pending.pop()
@@ -410,10 +411,20 @@ def _validate_verified_prerequisite_calls(
                 if allowed is not None:
                     member_name = _text(raw, method)
                     if member_name not in allowed:
-                        raise ValueError(
+                        error = ValueError(
                             "HOST_PREREQUISITE_METHOD_UNVERIFIED: "
                             + owner_name + "." + member_name
-                            + " absent from materialized declarations")
+                            + " absent from materialized declarations; methods on this owner: "
+                            + ", ".join(sorted(allowed)))
+                        # The rejecting parser identifies the exact call receiver.
+                        # A member author can use this to recover an existing local ABI.
+                        args = node.child_by_field_name("arguments")
+                        arity = sum(child.type not in _COMMENT_NODES for child in args.named_children)
+                        error.prerequisite_call = (
+                            member_name, arity, receiver.start_byte - len(prefix),
+                            receiver.end_byte - len(prefix),
+                        )
+                        raise error
                     valid_ids = typed_actions.get(owner_name)
                     if member_name == "invoke" and valid_ids is not None:
                         args = node.child_by_field_name("arguments")

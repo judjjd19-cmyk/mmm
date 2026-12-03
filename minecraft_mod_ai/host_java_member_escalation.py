@@ -364,6 +364,33 @@ def validate_complete_source_member(raw: Any, frame: Mapping[str, Any],
     return response
 
 
+def _recover_local_auxiliary_field_call(source, error, frame, declarations):
+    """Restore the owner of an exact host-allocated helper in a field value."""
+    call = getattr(error, "prerequisite_call", None)
+    owner = frame.get("host_source_producer_owner")
+    if not frame.get("host_source_auxiliary") or not owner or not call:
+        raise error
+    name, arity, start, end = call
+    signatures = {
+        row["signature"] for row in declarations
+        if row.get("kind") == "method" and row.get("owner") == owner
+        and row.get("name") == name and row.get("source_owner_auxiliary") is True
+    }
+    if not name.startswith("mmmAux_") or len(signatures) != 1:
+        raise error
+    from .java_region_parser import class_body_member_contracts
+    member, = class_body_member_contracts(next(iter(signatures)) + " {}")
+    if not member["static"] or len(member["parameters"]) != arity:
+        raise error
+
+    encoded = source.encode("utf-8")
+    if not len(frame["prefix"].encode("utf-8")) <= start < end <= (
+        len(encoded) - len(frame["suffix"].encode("utf-8"))
+    ):
+        raise error
+    return (encoded[:start] + owner.encode("utf-8") + encoded[end:]).decode("utf-8")
+
+
 def author_scoped_source_body(router, messages, *, data_name, frame, require_effect=True):
     """Author one real Java body inside an immutable host-owned source member.
 
@@ -373,7 +400,10 @@ def author_scoped_source_body(router, messages, *, data_name, frame, require_eff
     wiring is accepted. This is a candidate, not runtime or compile evidence.
     """
     from .construction_journal import JournaledConstructionRouter
-    from .construction_java_context import scoped_java_member_messages
+    from .construction_java_context import _java_payloads, scoped_java_member_messages
+    from .llama_finish_reason_contract import OUTPUT_EXHAUSTED, completion_boundary_kind
+    from .model_adapters.base import ModelBackendError
+    from .structured_output import StructuredOutputValidationError
 
     field = frame.get("kind") == "field"
     producer_instruction = ""
@@ -389,7 +419,9 @@ def author_scoped_source_body(router, messages, *, data_name, frame, require_eff
             "Implement the single Java member body, not its signature or class. "
             "Use actual materialized prerequisite members and declared state accessors "
             "for the feature's data and use ordinary Java collections and local code "
-            "where appropriate. An API shortlist is optional evidence, not a list "
+            "where appropriate. Existing member signatures are references. Implement "
+            "only the assigned signature's purpose and call other members through their "
+            "declared owners. An API shortlist is optional evidence, not a list "
             "of operations you must call. A domain-owned lookup is not necessarily "
             "a Minecraft native registry. Never register unrelated objects merely "
             "to create an apparent effect. Honor Java generic arguments, receiver "
@@ -401,7 +433,8 @@ def author_scoped_source_body(router, messages, *, data_name, frame, require_eff
             if not field else
             "Return exactly one JSON field named implementation containing only the "
             "Java initializer expression for this fixed field. Use its declared "
-            "generic type and actual prerequisite interfaces. Initialize persistent "
+            "generic type and actual prerequisite interfaces. Owner-qualified calls "
+            "must name a method declared on that exact owner. Initialize persistent "
             "collections as usable collections, not null placeholders. For fields "
             "explicitly permitting deferred initialization, an empty expression "
             "means the declaration has no initializer. The value is the expression "
@@ -421,6 +454,10 @@ def author_scoped_source_body(router, messages, *, data_name, frame, require_eff
     # prerequisites. Preserve that view instead of dumping every declaration
     # and unrelated retrieval hit into a 9B decoder.
     scoped = [*scoped_java_member_messages(messages, frame), instruction, *input_context]
+    declarations = [
+        row for payload in _java_payloads(scoped)
+        for row in payload.get("declared_member_api", ()) if isinstance(row, Mapping)
+    ] if field and frame.get("host_source_auxiliary") else ()
     # Keep the model request bounded to one existing method. The same schema
     # is validated at the journal boundary and by the existing source checks.
     schema = {**_MEMBER_SCHEMA, "properties": {"implementation": {
@@ -435,7 +472,11 @@ def author_scoped_source_body(router, messages, *, data_name, frame, require_eff
             body = field_initializer_expression(raw["implementation"], frame)
             source = (frame["empty_value"] if not body.strip() and "empty_value" in frame
                       else frame["prefix"] + body + frame["suffix"])
-            return validate_generated_java_source(source, frame, frame["prefix"], frame["suffix"])
+            try:
+                return validate_generated_java_source(source, frame, frame["prefix"], frame["suffix"])
+            except ValueError as exc:
+                source = _recover_local_auxiliary_field_call(source, exc, frame, declarations)
+                return validate_generated_java_source(source, frame, frame["prefix"], frame["suffix"])
         # Materialize the exact upstream reader ABI in the host, rather than
         # asking the model to reproduce mandatory source declarations.
         if prelude:
@@ -446,24 +487,47 @@ def author_scoped_source_body(router, messages, *, data_name, frame, require_eff
         return frame["prefix"] + response["implementation"] + frame["suffix"]
 
     def infer(backend):
-        # One focused parser/contract correction is enough. Actual Java type
-        # diagnostics come from the existing whole-project compiler, not
-        # repeated graph selections or a new validation phase.
-        raw = backend.generate_structured_data(
-            "coder", scoped, data_name=data_name + "_body", parameters=schema)
+        def generate(prompt, suffix):
+            # ModelRouter applies the native Java fragment grammar on llama.cpp.
+            # Other routers still use the same schema and host parser.
+            kwargs = {"java_source_frame": frame} if getattr(
+                backend, "supports_java_source_frame", False) is True else {}
+            return backend.generate_structured_data(
+                "coder", prompt, data_name=data_name + suffix, parameters=schema, **kwargs)
+
+        raw = None
         try:
+            raw = generate(scoped, "_body")
             return raw, validate(raw)
+        except StructuredOutputValidationError:
+            # Schema diagnostics can embed the entire rejected class. Keep its
+            # original bytes in the trace and leave that class out of the retry.
+            diagnostic = (
+                "INVALID_MEMBER_ENVELOPE: the previous response did not fit the "
+                f"single implementation field (maximum {schema['properties']['implementation']['maxLength']} characters)."
+            )
+        except ModelBackendError as exc:
+            if completion_boundary_kind(exc) != OUTPUT_EXHAUSTED:
+                raise
+            diagnostic = (
+                "INCOMPLETE_MEMBER_OUTPUT: the decoder exhausted its output budget. "
+                "Use one compact implementation of the fixed member using the existing fields and methods."
+            )
+        except json.JSONDecodeError:
+            diagnostic = "INVALID_MEMBER_JSON: return a complete JSON object with one implementation string."
         except ValueError as exc:
-            correction = {"role": "user", "content": json.dumps({
-                "diagnostic": str(exc),
-                "previous_implementation": raw,
-                "immutable_signature": frame["prefix"],
-                "instruction": "Correct the actual invalid body; preserve the original behavior.",
-            }, ensure_ascii=False, default=str)}
-            raw = backend.generate_structured_data(
-                "coder", [*scoped, correction],
-                data_name=data_name + "_body_correction", parameters=schema)
-            return raw, validate(raw)
+            diagnostic = str(exc)
+        correction = {"role": "user", "content": json.dumps({
+            "diagnostic": diagnostic,
+            "previous_implementation": raw,
+            "immutable_signature": frame["prefix"],
+            "instruction": (
+                "Correct the body of this exact member. Preserve its behavior. "
+                "Use the recorded owner and signature of each callable dependency."
+            ),
+        }, ensure_ascii=False, default=str)}
+        raw = generate([*scoped, correction], "_body_correction")
+        return raw, validate(raw)
 
     if isinstance(router, JournaledConstructionRouter):
         return router.generate_validated_structured_data(

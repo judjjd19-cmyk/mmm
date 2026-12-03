@@ -283,3 +283,39 @@ def test_native_field_grammar_survives_actual_llama_transport(monkeypatch):
     assert payload["max_tokens"] < 31_400
     assert payload.get("response_format") is None
     assert payload.get("json_schema") is None
+
+
+@pytest.mark.parametrize("observed_repair", [False, True])
+def test_scoped_member_uses_java_fragment_grammar_on_the_production_wire(monkeypatch, observed_repair):
+    from minecraft_mod_ai.construction_journal import _ObservedFailureRouter
+    from minecraft_mod_ai.host_java_member_escalation import author_scoped_source_body
+    from minecraft_mod_ai.java_fragment_grammar import native_java_implementation_grammar
+
+    config = AdapterConfig(
+        role="coder", adapter="llama_cpp", model_id="MiMo",
+        max_new_tokens=8192, max_context=32768,
+        extra={"runtime_contract": "mimo", "dynamic_output_budget": True},
+    )
+    adapter = LlamaCppAdapter(config)
+    monkeypatch.setattr(adapter, "_server_url", lambda _request: "http://local/v1")
+    monkeypatch.setattr(llama_exact_context, "capacity_safe_payload",
+                        lambda _url, payload, **_kwargs: dict(payload))
+
+    def completion(_url, payload):
+        assert payload["grammar"] == native_java_implementation_grammar("field")
+        assert "json_schema" not in payload
+        assert not payload.get("tools")
+        assert payload["chat_template_kwargs"] == {"enable_thinking": False}
+        return {"content": '{"implementation":"java.util.List.of(1, 2)"}'}
+
+    monkeypatch.setattr(llama_cpp_adapter, "_completion_message", completion)
+    frame = {
+        "kind": "field", "prefix": "private static final java.util.List<Integer> values = ",
+        "suffix": ";",
+    }
+    router = DataRouter(adapter)
+    if observed_repair:
+        router = _ObservedFailureRouter(router, {"expected": "two values"})
+    assert author_scoped_source_body(
+        router, [], data_name="values", frame=frame, require_effect=False,
+    ) == "private static final java.util.List<Integer> values = java.util.List.of(1, 2);"

@@ -166,7 +166,8 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
     # A requested feature is new implementation work. Do not ask a capability
     # picker to prove that its state, event or original source method already
     # exists before allowing the source writer to create it.
-    direct_feature = bool(spec.get("bindings", {}).get("request_feature_entrypoint"))
+    bindings = spec.get("bindings") or {}
+    direct_feature = bool(bindings.get("request_feature_entrypoint"))
     context = {**context, "host_direct_feature_source": direct_feature,
                "host_typed_operation_members": True, "typed_java_only": True}
     if (direct_feature and context.get("namespace")
@@ -358,7 +359,6 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
         if direct_feature:
             from .host_fabric_callback_abi import callback_interfaces
 
-            bindings = spec.get("bindings", {})
             # API signatures are coding context, not an existence/semantic
             # admission decision. Missing gameplay owners are authored below.
             prompt["available_fabric_callbacks"] = callback_interfaces(
@@ -487,7 +487,7 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                 # Those jobs require multi-member source construction and a
                 # separate exact-record receipt, even if a template compiles.
                 source = None
-                if (not spec.get("bindings", {}).get("source_platform_records_json")
+                if (not bindings.get("source_platform_records_json")
                         and not bindings.get("source_behavior_completion_exports_json")
                         and not bindings.get("source_completion_bridge_exports_json")):
                     source = verified_entity_type_source(

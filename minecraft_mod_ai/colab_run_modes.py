@@ -148,17 +148,31 @@ def _write_run_diagnostics(archive, trace_path, extra_paths, run_root):
              *(trace_dir / "artifacts").glob("*.json"),
              *(trace_dir / "gradle_commands").glob("*.log")]
     for path in paths:
-        if path.is_file():
+        if path.is_file() and not path.is_symlink():
             archive.write(path, arcname="traces/" + path.relative_to(trace_dir).as_posix())
+    from .runtime_memory_watchdog import read_last_snapshot
+    memory = read_last_snapshot()
+    if memory:
+        archive.writestr("diagnostics/runtime-memory-last.json", json.dumps(memory, ensure_ascii=False))
     for raw_path in extra_paths:
         if raw_path is not None and (path := Path(raw_path)).is_file():
             archive.write(path, arcname="failure/" + path.name)
     if run_root is not None:
         root = Path(run_root)
-        reports = root.glob("base/workspaces/*/.minecraft_ai/construction-failures.json")
-        for report in reports:
-            if report.is_file() and not report.is_symlink():
-                archive.write(report, arcname="failure/" + report.relative_to(root).as_posix())
+        for metadata in root.glob("base/workspaces/*/.minecraft_ai"):
+            paths = [
+                metadata / "construction-failures.json",
+                metadata / "work-graph.json",
+                metadata / "production-receipts.jsonl",
+                *metadata.glob("logs/*.log"),
+            ]
+            for path in paths:
+                if path.is_file() and not any(
+                    parent.is_symlink() for parent in (path, *path.parents)
+                    if parent.is_relative_to(root)
+                ):
+                    folder = "failure" if path.name == "construction-failures.json" else "diagnostics"
+                    archive.write(path, arcname=folder + "/" + path.relative_to(root).as_posix())
 
 
 def _write_partial_project_sources(archive, build_result, run_root):
@@ -202,6 +216,7 @@ def download_failure_logs(
     progressive_run_root: str | Path | None = None,
     plan_path: str | Path | None = None,
     repo_commit: str = "",
+    include_production_snapshot: bool = True,
 ) -> Path | None:
     """Keep full diagnostics off the notebook page and download them on failure."""
     from .root_cause_trace import durable_trace_path
@@ -218,7 +233,8 @@ def download_failure_logs(
             # Older notebook cells may omit plan_path; never substitute an
             # arbitrary proposal from a previous run.
             snapshot = production_input_snapshot(output_root)
-            if stage == "production" and snapshot.is_file() and not snapshot.is_symlink():
+            if (stage == "production" and include_production_snapshot
+                    and snapshot.is_file() and not snapshot.is_symlink()):
                 _write_run_plan(archive, snapshot)
                 if plan_path is not None and Path(plan_path).is_file() and Path(plan_path).resolve() != snapshot.resolve():
                     archive.write(plan_path, arcname="plan/notebook-proposal.json")
@@ -249,15 +265,21 @@ def download_failure_logs(
                 print("중간 JAR 확인 실패:", type(candidate_exc).__name__, flush=True)
         return None
     print("로그 ZIP:", target.resolve(), flush=True)
+    download_colab_zip(target)
+    return target
+
+
+def download_colab_zip(target: Path) -> bool:
     try:
         from google.colab import files as colab_files
 
         colab_files.download(str(target))
+        return True
     except ImportError:
-        pass
+        return False
     except Exception as exc:
-        print("자동 다운로드 실패:", type(exc).__name__, "; 로그 ZIP:", target.resolve(), flush=True)
-    return target
+        print("자동 다운로드 실패:", type(exc).__name__, "; ZIP:", target.resolve(), flush=True)
+        return False
 
 
 def _user_download_zip(build_result: Any) -> Path | None:
@@ -401,8 +423,8 @@ def build_run_download_zip(output_root, *, plan_path, build_result=None,
         artifact = _latest_progressive_candidate(Path(progressive_run_root))
         if artifact is not None:
             kind = "progressive_build_only_jar"
-    if (plan_path is None and artifact is None
-            and getattr(build_result, "status", "") != "PARTIAL_SOURCE_ONLY"):
+    snapshot = production_input_snapshot(output_root)
+    if plan_path is None and artifact is None and build_result is None:
         return None
     target = Path(output_root) / ("mmm-result.zip" if build_result is not None else "mmm-plan.zip")
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -411,6 +433,9 @@ def build_run_download_zip(output_root, *, plan_path, build_result=None,
     try:
         with zipfile.ZipFile(temp, "w", compression=zipfile.ZIP_DEFLATED) as archive:
             _write_run_plan(archive, plan_path)
+            if (build_result is not None and snapshot.is_file() and not snapshot.is_symlink()
+                    and (plan_path is None or Path(plan_path).resolve() != snapshot.resolve())):
+                archive.write(snapshot, arcname="plan/production-input.json")
             if kind == "user_mod_zip":
                 # The verified download contains only the runnable artifact.
                 # Copy it as-is so the player can locate the JAR directly.
@@ -421,9 +446,10 @@ def build_run_download_zip(output_root, *, plan_path, build_result=None,
                             shutil.copyfileobj(source, target_entry)
             elif artifact is not None:
                 archive.write(artifact, arcname="artifacts/" + artifact.name)
-            if getattr(build_result, "status", "") == "PARTIAL_SOURCE_ONLY":
+            if getattr(build_result, "status", "") in {"PARTIAL_SOURCE_ONLY", "PARTIAL_BUILD_ONLY"}:
                 _write_partial_project_sources(archive, build_result, progressive_run_root)
-            if unresolved or kind == "progressive_build_only_jar" or (build_result is not None and artifact is None):
+            if (progressive_run_root is not None or unresolved or kind == "progressive_build_only_jar"
+                    or (build_result is not None and artifact is None)):
                 from .root_cause_trace import durable_trace_path
                 _write_run_diagnostics(archive, durable_trace_path(), (), progressive_run_root)
             archive.writestr("run.json", json.dumps({
