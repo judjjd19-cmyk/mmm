@@ -186,7 +186,9 @@ def test_host_visits_nested_containers_even_after_parent_closes():
             self.locations.append(location)
             assert all("path" not in branch["properties"] for branch in parameters["properties"]["nodes"]["items"]["anyOf"])
             if location == ():
-                return _page("map", [_node("a/b~c", "list"), _node("other", "map")])
+                if not context["accepted_map_keys"]:
+                    return _page("map", [_node("a/b~c", "list")], True)
+                return _page("map", [_node("other", "map")])
             if location == ("a/b~c",):
                 assert all(branch["properties"]["key"]["const"] == "" for branch in parameters["properties"]["nodes"]["items"]["anyOf"])
                 return _page("list", [_node("", "map"), _node("", "string", "second")])
@@ -200,7 +202,7 @@ def test_host_visits_nested_containers_even_after_parent_closes():
         "a/b~c": [{"label": "first"}, "second"],
         "other": {"literal/0": 7},
     }
-    assert model.locations == [(), ("a/b~c",), ("other",), ("a/b~c", "0")]
+    assert model.locations == [(), (), ("a/b~c",), ("other",), ("a/b~c", "0")]
     assert "/a~1b~0c/0/label" in [row["path"] for row in wire["nodes"]]
 
 
@@ -227,7 +229,7 @@ def test_duplicate_map_key_repairs_only_current_page():
                 return _page("map", [_node("saved", "string", "changed")])
             assert data_name == "data_repair_1_page_1"
             context = json.loads(messages[-1]["content"])
-            assert context["rejected_page"]["error"] == "SOURCE_DATA_PAGE_CONFLICTING_KEY"
+            assert context["rejected_page"]["error"] == "SOURCE_DATA_PAGE_SCHEMA_INVALID"
             assert context["recent_siblings"] == [_node("saved", "string", "original")]
             assert context["accepted_map_keys"] == ["saved"]
             return _page("map", [_node("new", "integer", "7")])
@@ -310,8 +312,9 @@ def test_nested_empty_collections_are_valid_authored_data():
             return next(self.pages)
     router = Router()
     router.pages = iter([
-        _page("map", [_node("enabled", "boolean", "true"),
-                      _node("empty_list", "list"), _node("empty_map", "map")]),
+        _page("map", [_node("enabled", "boolean", "true")], True),
+        _page("map", [_node("empty_list", "list")], True),
+        _page("map", [_node("empty_map", "map")]),
         _page("list", []), _page("map", []),
     ])
     from minecraft_mod_ai.source_platform_data_compiler import _collect_source_data_pages
@@ -322,19 +325,31 @@ def test_nested_empty_collections_are_valid_authored_data():
     assert "java.util.Map.ofEntries()" in _java_literal(value)
 
 
-@pytest.mark.parametrize("echo", [False, True])
-def test_full_root_map_can_close_without_reauthoring_accepted_values(echo):
+def test_map_continuations_allocate_new_keys_in_native_schema():
+    from minecraft_mod_ai.model_output_atomicity_contract import effective_model_transport_schema
+    import re
+    from jsonschema import Draft202012Validator
     class Pages:
         def generate_structured_data(self, role, messages, *, data_name, parameters):
-            if data_name.endswith("_page_0"):
-                return _page("map", [_node("one", "integer", "1"),
-                                     _node("two", "integer", "2"),
-                                     _node("three", "integer", "3")], True)
-            assert data_name.endswith("_page_1")
+            context = json.loads(messages[-1]["content"])
+            seen = context["accepted_map_keys"]
+            assert parameters["properties"]["nodes"]["maxItems"] == 1
+            if seen:
+                wire = effective_model_transport_schema(parameters)
+                branches = wire["properties"]["nodes"]["items"]["anyOf"]
+                for branch in branches:
+                    key = branch["properties"]["key"]
+                    assert all(re.fullmatch(key["pattern"], old) is None for old in seen)
+                    assert re.fullmatch(key["pattern"], "new_key") is not None
+                assert not Draft202012Validator(parameters).is_valid(
+                    _page("map", [_node(seen[0], "integer", "999")]))
+            names = ["one", "two", "three"]
+            if len(seen) < len(names):
+                return _page("map", [_node(names[len(seen)], "integer", str(len(seen)+1))], True)
             assert parameters["properties"]["nodes"]["minItems"] == 0
-            return _page("map", [_node("three", "integer", "3")] if echo else [])
+            return _page("map", [])
     assert _source_data_from_nodes(_collect_source_data_pages(
-        Pages(), [], "root", fixed_root_kind="map")) == {"one": 1, "two": 2, "three": 3}
+        Pages(), [], "root", fixed_root_kind="map")) == {"one":1,"two":2,"three":3}
 
 
 def test_container_children_have_no_independent_nonempty_text_choice_in_decoder():

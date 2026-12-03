@@ -208,6 +208,40 @@ def _unwrap_exact_source_member(raw: Any, frame: Mapping[str, Any]) -> Any:
             continue
         if member is not None and member[0] == expected[0]:
             return {**raw, "implementation": member[1]}
+    # A decoder can emit valid preparation statements followed by a repeated
+    # copy of the current signature. The host already owns that declaration.
+    # Remove just the redundant header; keep the original block, order and
+    # lexical scopes, and never discard any authored statement.
+    header = prefix.rstrip().removesuffix("{").strip()
+    tokens = _parser().parse(
+        ("class MmmMemberFrame {\n" + prefix + body + suffix + "\n}").encode("utf-8"))
+    # The tolerant parser still identifies string/comment ranges even when a
+    # nested method is invalid. Do not treat textual examples as declarations.
+    encoded_prefix = ("class MmmMemberFrame {\n" + prefix).encode("utf-8")
+    encoded_body = body.encode("utf-8")
+    protected = []
+    stack = [tokens.root_node]
+    while stack:
+        node = stack.pop()
+        if node.type in {"string_literal", "character_literal", "text_block",
+                         "line_comment", "block_comment"}:
+            protected.append((node.start_byte-len(encoded_prefix),
+                              node.end_byte-len(encoded_prefix)))
+        else:
+            stack.extend(node.children)
+    # Match the exact header with whitespace differences only, on its own
+    # source line. If the signature differs, normal authoring must correct it.
+    pattern = re.compile(r"(?m)^[ \t]*" + r"\s+".join(
+        re.escape(part) for part in header.split()) + r"[ \t]*(?=\{)")
+    matches = list(pattern.finditer(body))
+    if len(matches) == 1:
+        match = matches[0]
+        start = len(body[:match.start()].encode("utf-8"))
+        end = len(body[:match.end()].encode("utf-8"))
+        if not any(left < end and right > start for left, right in protected):
+            candidate = (encoded_body[:start] + encoded_body[end:]).decode("utf-8")
+            if fits(candidate):
+                return {**raw, "implementation": candidate}
     return raw
 
 
@@ -237,6 +271,29 @@ def field_initializer_expression(value, frame):
     # The host already owns the final semicolon. Remove only one transport
     # terminator, then try the original expression first.
     candidate = value.removesuffix(";").rstrip()
+    # A bare assignment to the current field is another representation of
+    # its initializer. Parse it as one statement before inserting it into
+    # the fixed declaration; otherwise field = field = value may be invalid
+    # or accidentally refer to the not-yet-initialized field.
+    try:
+        expected = single_field(frame["prefix"] + "null" + frame["suffix"])
+        assignment_raw, assignment_root = _parse(
+            "class MmmFieldFrame { void initialize() { " + candidate + "; } }")
+        method = assignment_root.named_children[0].child_by_field_name("body").named_children[0]
+        statements = [node for node in method.child_by_field_name("body").named_children
+                      if node.type not in {"line_comment", "block_comment"}]
+        if expected is not None and len(statements) == 1 and statements[0].type == "expression_statement":
+            expression = statements[0].named_children[0]
+            if expression.type == "assignment_expression":
+                left = expression.child_by_field_name("left")
+                right = expression.child_by_field_name("right")
+                operator = expression.child_by_field_name("operator")
+                if (left is not None and left.type == "identifier" and right is not None
+                        and operator is not None and _text(assignment_raw, operator) == "="
+                        and _text(assignment_raw, left) == expected[0]):
+                    candidate = _text(assignment_raw, right)
+    except (JavaRegionParseError, AttributeError, IndexError):
+        pass
     try:
         _parse("class MmmFieldFrame {\n" + frame["prefix"] + candidate + frame["suffix"] + "\n}")
         return candidate
@@ -347,7 +404,9 @@ def author_scoped_source_body(router, messages, *, data_name, frame, require_eff
             "generic type and actual prerequisite interfaces. Initialize persistent "
             "collections as usable collections, not null placeholders. For fields "
             "explicitly permitting deferred initialization, an empty expression "
-            "means the declaration has no initializer. Do not emit the field declaration."
+            "means the declaration has no initializer. The value is the expression "
+            "to the right of the host-owned equals sign. Do not emit the field name, "
+            "an assignment, a declaration, or statements."
         ),
     }
     from .source_consumer_inputs import verified_source_input_prelude

@@ -695,3 +695,22 @@ def test_source_member_missing_expression_is_not_fabricated():
     frame = {"kind":"method","prefix":"void run() {","suffix":"}"}
     body = "int a = ;"
     assert _complete_missing_punctuation(body, frame) == body
+
+
+def test_scoped_field_assignment_lowers_only_exact_rhs():
+    from minecraft_mod_ai.host_java_member_escalation import field_initializer_expression
+    frame = {"kind":"field","prefix":"private static java.util.Map<String, Integer> store = ","suffix":";"}
+    value = field_initializer_expression("store = new java.util.HashMap<>();", frame)
+    assert value == "new java.util.HashMap<>()"
+    # A write to another field is not the initializer wrapper.
+    assert field_initializer_expression("other = new java.util.HashMap<>();", frame) == "other = new java.util.HashMap<>()"
+
+
+def test_nested_repeated_exact_signature_retains_preparation_statements_and_block():
+    from minecraft_mod_ai.host_java_member_escalation import _unwrap_exact_source_member
+    frame = {"kind":"method","prefix":"private static void register() {\\n","suffix":"\\n}"}
+    frame = {key: value.replace(chr(92)+"n","\n") for key,value in frame.items()}
+    body = "int n = 1;\nprivate static void register() {\n    System.out.println(n);\n}"
+    result = _unwrap_exact_source_member({"implementation":body},frame)["implementation"]
+    assert result == "int n = 1;\n{\n    System.out.println(n);\n}"
+    assert _unwrap_exact_source_member({"implementation":body.replace("register()", "unrelated()")},frame)["implementation"] == body.replace("register()", "unrelated()")
