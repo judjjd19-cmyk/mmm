@@ -671,3 +671,27 @@ def test_qualified_type_occurrences_are_nonoverlapping_utf8_spans() -> None:
         assert row['start_byte'] >= previous_end
         assert encoded[row['start_byte']:row['end_byte']].decode('utf-8') == row['name']
         previous_end = row['end_byte']
+
+
+def test_missing_punctuation_reports_token_and_source_context():
+    import pytest
+    from minecraft_mod_ai.java_region_parser import _parse, JavaRegionParseError
+    with pytest.raises(JavaRegionParseError) as failure:
+        _parse("class Example { void run() { int a = 1 } }")
+    assert "expected ';'" in str(failure.value)
+    assert "int a = 1" in str(failure.value)
+
+
+def test_source_member_can_complete_multiple_independent_missing_semicolons():
+    from minecraft_mod_ai.host_java_member_escalation import _complete_missing_punctuation
+    frame = {"kind":"method","prefix":"void run() {","suffix":"}"}
+    body = "int a = 1\nint b = 2\n"
+    result = _complete_missing_punctuation(body, frame)
+    assert result == "int a = 1;\nint b = 2;\n"
+
+
+def test_source_member_missing_expression_is_not_fabricated():
+    from minecraft_mod_ai.host_java_member_escalation import _complete_missing_punctuation
+    frame = {"kind":"method","prefix":"void run() {","suffix":"}"}
+    body = "int a = ;"
+    assert _complete_missing_punctuation(body, frame) == body

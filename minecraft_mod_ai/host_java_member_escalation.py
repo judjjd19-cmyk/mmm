@@ -89,6 +89,50 @@ def recover_complete_source_member(router, messages, *, data_name, frame,
         declarations=declarations, class_headers=class_headers, rejected_source=rejected_source)
 
 
+def _complete_missing_punctuation(body, frame):
+    """Complete only parser-located punctuation inside the authored member.
+
+    Never supply a missing identifier, operand, block, or control-flow
+    branch. Each repair must remove the parser error without changing a
+    single existing source byte or the immutable declaration.
+    """
+    from .java_region_parser import _parser
+    prefix = ("class MmmMemberFrame {\n" + frame["prefix"]).encode("utf-8")
+    suffix = (frame["suffix"] + "\n}").encode("utf-8")
+    original = body.encode("utf-8")
+    current = original
+    allowed = {";", ")", "]"} if frame.get("kind") == "method" else {")", "]"}
+    for _ in range(5):
+        tree = _parser().parse(prefix + current + suffix)
+        if not tree.root_node.has_error:
+            return current.decode("utf-8")
+        errors, stack = [], [tree.root_node]
+        while stack:
+            node = stack.pop()
+            if node.type == "ERROR" or node.is_missing:
+                errors.append(node)
+            elif node.has_error:
+                stack.extend(node.children)
+        if not errors or len(errors) > 4 or any(
+                not node.is_missing or node.type not in allowed for node in errors):
+            return body
+        edits = []
+        for node in errors:
+            offset = node.start_byte - len(prefix)
+            if not 0 <= offset <= len(current):
+                return body
+            edits.append((offset, node.type.encode("ascii")))
+        # Stable order for different missing tokens at a common offset is
+        # ambiguous. Leave those to actual source authoring, not guessing.
+        if len({offset for offset, _ in edits}) != len(edits):
+            return body
+        for offset, value in sorted(edits, reverse=True):
+            current = current[:offset] + value + current[offset:]
+        if len(current) - len(original) > 4:
+            return body
+    return body
+
+
 def _unwrap_exact_source_member(raw: Any, frame: Mapping[str, Any]) -> Any:
     """Canonicalize only an AST-identical host signature emitted as a body.
 
@@ -154,27 +198,9 @@ def _unwrap_exact_source_member(raw: Any, frame: Mapping[str, Any]) -> Any:
                 return {**raw, "implementation": trimmed}
             alternatives.append(trimmed)
 
-    # Insert only a single parser-proven missing statement terminator
-    # inside the model-owned body. Never synthesize missing expressions,
-    # identifiers, control flow, or tokens in the immutable declaration.
-    wrapper = "class MmmMemberFrame {\n" + prefix
-    encoded_prefix = wrapper.encode("utf-8")
-    encoded_body = body.encode("utf-8")
-    encoded = encoded_prefix + encoded_body + (suffix + "\n}").encode("utf-8")
-    tree = _parser().parse(encoded)
-    errors, stack = [], [tree.root_node]
-    while stack:
-        node = stack.pop()
-        if node.type == "ERROR" or node.is_missing:
-            errors.append(node)
-        elif node.has_error:
-            stack.extend(node.children)
-    if len(errors) == 1 and errors[0].is_missing and errors[0].type == ";":
-        offset = errors[0].start_byte - len(encoded_prefix)
-        if 0 <= offset <= len(encoded_body):
-            candidate = (encoded_body[:offset] + b";" + encoded_body[offset:]).decode("utf-8")
-            if fits(candidate):
-                return {**raw, "implementation": candidate}
+    repaired = _complete_missing_punctuation(body, frame)
+    if repaired != body and fits(repaired):
+        return {**raw, "implementation": repaired}
     for candidate in alternatives:
         try:
             member = sole_member(candidate)
@@ -215,7 +241,9 @@ def field_initializer_expression(value, frame):
         _parse("class MmmFieldFrame {\n" + frame["prefix"] + candidate + frame["suffix"] + "\n}")
         return candidate
     except JavaRegionParseError:
-        pass
+        repaired = _complete_missing_punctuation(candidate, frame)
+        if repaired != candidate:
+            return repaired
     try:
         expected = single_field(frame["prefix"] + "null" + frame["suffix"])
         actual = single_field(candidate + ";")

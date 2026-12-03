@@ -73,8 +73,19 @@ def _first_error(node: Any, source: bytes) -> str:
         if len(snippet) > 160:
             snippet = snippet[:157] + "..."
         row, column = node.start_point
-        kind = "missing syntax" if getattr(node, "is_missing", False) else "syntax error"
-        return f"{kind} at {row + 1}:{column + 1}: {snippet!r}"
+        missing = getattr(node, "is_missing", False)
+        kind = "missing syntax" if missing else "syntax error"
+        # Tree-sitter missing nodes have zero bytes. Reporting their empty
+        # text alone made model corrections repeat the same invalid member.
+        token = f" expected {node.type!r}" if missing else ""
+        line_start = source.rfind(b"\n", 0, node.start_byte) + 1
+        line_end = source.find(b"\n", node.start_byte)
+        if line_end < 0:
+            line_end = len(source)
+        left = source[max(line_start, node.start_byte - 100):node.start_byte].decode("utf-8", errors="replace")
+        right = source[node.start_byte:min(line_end, node.start_byte + 100)].decode("utf-8", errors="replace")
+        return (f"{kind} at {row + 1}:{column + 1}:{token} {snippet!r}; "
+                f"near {left!r} >>> {right!r}")
     for child in node.children:
         issue = _first_error(child, source)
         if issue:
