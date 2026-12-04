@@ -240,17 +240,37 @@ def _unwrap_exact_source_member(raw: Any, frame: Mapping[str, Any]) -> Any:
             stack.extend(node.children)
     # Match the exact header with whitespace differences only, on its own
     # source line. If the signature differs, normal authoring must correct it.
-    pattern = re.compile(r"(?m)^[ \t]*" + r"\s+".join(
-        re.escape(part) for part in header.split()) + r"[ \t]*(?=\{)")
+    # Compare Java tokens rather than whitespace-separated chunks. A model
+    # may put spaces around parentheses, commas or generic delimiters while
+    # repeating the very same host header. Adjacent identifier tokens still
+    # require whitespace, and the candidate header must parse independently.
+    header_tokens = re.findall(r"[\w$]+|[^\s\w$]", header)
+    pieces = [re.escape(header_tokens[0])] if header_tokens else []
+    for left, right in zip(header_tokens, header_tokens[1:]):
+        separator = (r"\s+" if re.fullmatch(r"[\w$]+", left)
+                     and re.fullmatch(r"[\w$]+", right) else r"\s*")
+        pieces.extend((separator, re.escape(right)))
+    pattern = re.compile(r"(?m)^[ \t]*" + "".join(pieces) + r"[ \t]*(?=\{)")
     matches = list(pattern.finditer(body))
     if len(matches) == 1:
         match = matches[0]
         start = len(body[:match.start()].encode("utf-8"))
         end = len(body[:match.end()].encode("utf-8"))
         if not any(left < end and right > start for left, right in protected):
-            candidate = (encoded_body[:start] + encoded_body[end:]).decode("utf-8")
-            if fits(candidate):
-                return {**raw, "implementation": candidate}
+            try:
+                duplicate = sole_member(match.group(0) + "{}")
+            except JavaRegionParseError:
+                duplicate = None
+            if duplicate is not None and duplicate[0] == expected[0]:
+                candidate = (encoded_body[:start] + encoded_body[end:]).decode("utf-8")
+                if fits(candidate):
+                    return {**raw, "implementation": candidate}
+                # Header repetition and missing punctuation can coexist.
+                # Only the existing bounded, parser-located insertion
+                # policy is allowed; no executable tokens are discarded.
+                repaired = _complete_missing_punctuation(candidate, frame)
+                if repaired != candidate and fits(repaired):
+                    return {**raw, "implementation": repaired}
     return raw
 
 
@@ -543,9 +563,31 @@ def author_scoped_source_body(router, messages, *, data_name, frame, require_eff
                 decode_recovered = True
                 next_suffix = "_body_decode_recovery"
             except ValueError as exc:
+                from .java_region_parser import JavaRegionParseError
+
+                if isinstance(exc, JavaRegionParseError) and raw is not None:
+                    # This scoped author previously bypassed the declaration
+                    # failure artifact writer. Keep the exact rejected parser
+                    # input, including the host wrapper, not only its message.
+                    from .construction_source_repair import preserve_failed_java
+                    exc.failed_response = json.dumps(raw, ensure_ascii=False, default=str)
+                    if frame.get("kind") in {"method", "field"}:
+                        preserve_failed_java(
+                            exc, getattr(exc, "failed_source", None),
+                            kind=frame["kind"], name=data_name,
+                            owner="MmmSourceFrame", phase=suffix)
                 if raw is None or body_repaired:
                     raise
                 diagnostic = str(exc)
+                if isinstance(exc, JavaRegionParseError) and not field:
+                    diagnostic += (
+                        "; the parser is checking the assembled host method. "
+                        "A method declaration is not a Java statement. Do not "
+                        "declare the current method or another method inside "
+                        "this body. Use existing signatures only as calls, and "
+                        "implement the current duty as executable statements "
+                        "without dropping its effects."
+                    )
                 if diagnostic == "JAVA_MEMBER_RECOVERY_EFFECT_REQUIRED":
                     diagnostic += (
                         ": publish the result of this member's declared duty through its owned "

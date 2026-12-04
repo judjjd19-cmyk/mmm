@@ -499,3 +499,52 @@ def test_scoped_member_native_call_ignores_argument_comments():
         "kind": "METHOD", "owner": owner, "name": "register",
         "parameters": ["java.lang.String"], "static": True,
     }])
+
+
+def test_scoped_member_recovers_token_identical_nested_header():
+    from minecraft_mod_ai.host_java_member_escalation import _unwrap_exact_source_member
+
+    frame = {"kind": "method", "prefix": "private static void publish(int value) {\n",
+             "suffix": "\n}"}
+    body = "int local = value;\nprivate static void publish ( int value ) {\n" \
+           "    example.External.publish(local);\n}"
+    result = _unwrap_exact_source_member({"implementation": body}, frame)
+    assert result["implementation"] == (
+        "int local = value;\n{\n    example.External.publish(local);\n}"
+    )
+    # Another method's declaration is not a transport wrapper.
+    different = body.replace("void publish (", "void unrelated (")
+    assert _unwrap_exact_source_member({"implementation": different}, frame) == {
+        "implementation": different,
+    }
+
+
+def test_scoped_member_parser_failure_records_source_and_corrects_scope(monkeypatch):
+    from minecraft_mod_ai import construction_source_repair
+    from minecraft_mod_ai.host_java_member_escalation import author_scoped_source_body
+
+    frame = {"kind": "method", "prefix": "private static void publish() {\n",
+             "suffix": "\n}"}
+    invalid = "int local = 1;\nprivate static void unrelated() { example.External.publish(local); }"
+    corrected = "int local = 1;\nexample.External.publish(local);"
+    recorded = []
+    monkeypatch.setattr(construction_source_repair, "preserve_failed_java",
+                        lambda exc, candidate, **kwargs: recorded.append((exc, candidate, kwargs)))
+
+    class Router:
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            if data_name.endswith("_body"):
+                return {"implementation": invalid}
+            correction = json.loads(messages[-1]["content"])
+            assert "A method declaration is not a Java statement" in correction["diagnostic"]
+            assert correction["previous_implementation"] == {"implementation": invalid}
+            return {"implementation": corrected}
+
+    result = author_scoped_source_body(
+        Router(), [], data_name="publish", frame=frame, require_effect=False)
+    assert result == frame["prefix"] + corrected + frame["suffix"]
+    assert len(recorded) == 1
+    exc, source, metadata = recorded[0]
+    assert source == frame["prefix"] + invalid + frame["suffix"]
+    assert json.loads(exc.failed_response) == {"implementation": invalid}
+    assert metadata["phase"] == "_body"
