@@ -453,6 +453,17 @@ def test_repetition_guard_recognizes_token_splitting_without_false_positive():
         }))
 
 
+@pytest.mark.parametrize("escape", [r"\n", r"\t", r"\f"])
+def test_escaped_source_whitespace_uses_the_short_watchdog_window(escape):
+    guard = contract._RepeatedOutputWatchdog()
+    padding = escape * 320
+    with pytest.raises(contract.LlamaDegenerateOutputError, match="whitespace-only grammar slot"):
+        for offset in range(0, len(padding), 7):
+            guard.observe("data: " + contract.json.dumps({
+                "choices": [{"delta": {"content": padding[offset:offset + 7]}}],
+            }))
+
+
 def test_java_grammar_does_not_introduce_an_implicit_wall_clock_guard(monkeypatch):
     monkeypatch.delenv("MMM_LLAMA_COMPLETION_WALL_TIMEOUT_SECONDS", raising=False)
     monkeypatch.delenv("MMM_LLAMA_TOOL_COMPLETION_WALL_TIMEOUT_SECONDS", raising=False)

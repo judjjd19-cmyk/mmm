@@ -119,7 +119,9 @@ class _RepeatedOutputWatchdog:
         # Detect this non-progress separately from ordinary repeated source.
         if len(self._suffix) >= 512 and self._since_check >= 128:
             tail = self._suffix[-512:]
-            if not tail.replace("\\n", "").replace("\\r", "").strip():
+            for escape in ("\\n", "\\r", "\\t", "\\f"):
+                tail = tail.replace(escape, "")
+            if not tail.strip():
                 raise LlamaDegenerateOutputError(
                     "LLAMA_DEGENERATE_REPEATED_OUTPUT: whitespace-only "
                     "grammar slot across 512 output characters"

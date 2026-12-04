@@ -243,10 +243,12 @@ class LlamaCppAdapter(ModelAdapter):
             # the caller validates their original schema before publication.
             # Change sampling on the same schema once, never downgrade to
             # free text, generic JSON, an incomplete result or tool execution.
+            # Framed Java members instead recover once in their source author.
             metadata = dict(request.metadata) if isinstance(request.metadata, Mapping) else {}
             if (not request.tools and request.response_format == "json"
                     and isinstance(request.response_schema, Mapping)
                     and metadata.get("mmm_strict_structured_data") is True
+                    and metadata.get("mmm_source_implementation") is not True
                     and isinstance(metadata.get("mmm_data_page"), str)
                     and metadata["mmm_data_page"]
                     and not metadata.get("mmm_data_page_repetition_recovery")

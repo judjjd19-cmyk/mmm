@@ -339,3 +339,76 @@ def test_scoped_member_uses_java_fragment_grammar_on_the_production_wire(monkeyp
     assert author_scoped_source_body(
         router, [], data_name="values", frame=frame, require_effect=False,
     ) == "private static final java.util.List<Integer> values = java.util.List.of(1, 2);"
+
+
+@pytest.mark.parametrize("stop, diagnostic, recovered", [
+    ("repetition", "MEMBER_DECODE_REPEATED", True),
+    ("length", "INCOMPLETE_MEMBER_OUTPUT", True),
+    ("repetition", "MEMBER_DECODE_REPEATED", False),
+])
+def test_scoped_member_uses_bounded_json_for_its_only_decode_recovery(
+    monkeypatch, stop, diagnostic, recovered,
+):
+    from types import SimpleNamespace
+
+    from minecraft_mod_ai import llama_lora_runtime, llama_stream_efficiency_contract
+    from minecraft_mod_ai.host_java_member_escalation import author_scoped_source_body
+    from minecraft_mod_ai.llama_completion_liveness_contract import LlamaDegenerateOutputError
+    from minecraft_mod_ai.llama_finish_reason_contract import (
+        LlamaCompletionBoundaryError, OUTPUT_EXHAUSTED,
+    )
+    from minecraft_mod_ai.model_adapters.base import ModelBackendError
+
+    adapter = LlamaCppAdapter(AdapterConfig(
+        role="coder", adapter="llama_cpp", model_id="MiMo",
+        max_new_tokens=8192, max_context=32768,
+        extra={"runtime_contract": "mimo", "dynamic_output_budget": True},
+    ))
+    monkeypatch.setattr(adapter, "_server_url", lambda _request: "http://local/v1")
+    monkeypatch.setattr(llama_exact_context, "live_context_accounting",
+                        lambda *_: SimpleNamespace(remaining_tokens=30_000))
+    monkeypatch.setattr(llama_lora_runtime, "apply_request_lora", lambda *_: None)
+    monkeypatch.setattr(llama_stream_efficiency_contract, "_report_server_connection", lambda *_: None)
+    calls = []
+
+    def completion(_url, payload):
+        calls.append(payload)
+        if len(calls) == 1:
+            assert "grammar" in payload
+            if stop == "repetition":
+                raise LlamaDegenerateOutputError(
+                    "LLAMA_DEGENERATE_REPEATED_OUTPUT: whitespace-only grammar slot"
+                )
+            raise LlamaCompletionBoundaryError(
+                "bounded output exhausted", kind=OUTPUT_EXHAUSTED,
+                partial_message={"content": '{"implementation":"return 0;'},
+            )
+        assert "grammar" not in payload
+        assert payload["response_format"] == {"type": "json_object"}
+        schema = payload["json_schema"]
+        assert schema["required"] == ["implementation"]
+        assert schema["additionalProperties"] is False
+        assert schema["properties"]["implementation"]["maxLength"] == 8000
+        assert 0 < payload["max_tokens"] <= calls[0]["max_tokens"]
+        assert not payload.get("tools")
+        repairs = [json.loads(row["content"]) for row in payload["messages"]
+                   if row["role"] == "user" and row["content"].startswith('{"diagnostic"')]
+        assert len(repairs) == 1
+        assert diagnostic in repairs[0]["diagnostic"]
+        assert repairs[0]["previous_implementation"] is None
+        if not recovered:
+            raise LlamaDegenerateOutputError("second decoder loop")
+        return {"content": '{"implementation":"return 7;"}'}
+
+    monkeypatch.setattr(llama_cpp_adapter, "_completion_message", completion)
+    frame = {"kind": "method", "prefix": "private int value() {\n", "suffix": "\n}"}
+    if recovered:
+        assert author_scoped_source_body(
+            DataRouter(adapter), [], data_name="value", frame=frame, require_effect=False,
+        ) == "private int value() {\nreturn 7;\n}"
+    else:
+        with pytest.raises(ModelBackendError, match="second decoder loop"):
+            author_scoped_source_body(
+                DataRouter(adapter), [], data_name="value", frame=frame, require_effect=False,
+            )
+    assert len(calls) == 2

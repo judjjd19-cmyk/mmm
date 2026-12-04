@@ -403,6 +403,7 @@ def author_scoped_source_body(router, messages, *, data_name, frame, require_eff
     from .construction_java_context import _java_payloads, scoped_java_member_messages
     from .llama_finish_reason_contract import OUTPUT_EXHAUSTED, completion_boundary_kind
     from .model_adapters.base import ModelBackendError
+    from .model_adapters.llama_cpp_adapter import _is_degenerate_decode_error
     from .structured_output import StructuredOutputValidationError
 
     field = frame.get("kind") == "field"
@@ -487,11 +488,12 @@ def author_scoped_source_body(router, messages, *, data_name, frame, require_eff
         return frame["prefix"] + response["implementation"] + frame["suffix"]
 
     def infer(backend):
-        def generate(prompt, suffix):
-            # ModelRouter applies the native Java fragment grammar on llama.cpp.
-            # Other routers still use the same schema and host parser.
-            kwargs = {"java_source_frame": frame} if getattr(
-                backend, "supports_java_source_frame", False) is True else {}
+        def generate(prompt, suffix, *, native_grammar=True):
+            kwargs = {}
+            if getattr(backend, "supports_java_source_frame", False) is True:
+                kwargs["java_source_frame"] = frame if native_grammar else {
+                    **frame, "native_grammar": False,
+                }
             return backend.generate_structured_data(
                 "coder", prompt, data_name=data_name + suffix, parameters=schema, **kwargs)
 
@@ -507,12 +509,18 @@ def author_scoped_source_body(router, messages, *, data_name, frame, require_eff
                 f"single implementation field (maximum {schema['properties']['implementation']['maxLength']} characters)."
             )
         except ModelBackendError as exc:
-            if completion_boundary_kind(exc) != OUTPUT_EXHAUSTED:
+            if completion_boundary_kind(exc) == OUTPUT_EXHAUSTED:
+                diagnostic = (
+                    "INCOMPLETE_MEMBER_OUTPUT: the decoder exhausted its output budget. "
+                    "Use one compact implementation of the fixed member using the existing fields and methods."
+                )
+            elif _is_degenerate_decode_error(exc):
+                diagnostic = (
+                    "MEMBER_DECODE_REPEATED: the decoder repeated content without completing this member. "
+                    "Write the necessary executable expression or statements once."
+                )
+            else:
                 raise
-            diagnostic = (
-                "INCOMPLETE_MEMBER_OUTPUT: the decoder exhausted its output budget. "
-                "Use one compact implementation of the fixed member using the existing fields and methods."
-            )
         except json.JSONDecodeError:
             diagnostic = "INVALID_MEMBER_JSON: return a complete JSON object with one implementation string."
         except ValueError as exc:
@@ -526,7 +534,7 @@ def author_scoped_source_body(router, messages, *, data_name, frame, require_eff
                 "Use the recorded owner and signature of each callable dependency."
             ),
         }, ensure_ascii=False, default=str)}
-        raw = generate([*scoped, correction], "_body_correction")
+        raw = generate([*scoped, correction], "_body_correction", native_grammar=False)
         return raw, validate(raw)
 
     if isinstance(router, JournaledConstructionRouter):
