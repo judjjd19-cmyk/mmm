@@ -163,17 +163,18 @@ def test_source_owner_allows_local_setup_but_requires_effect_for_completion():
             if data_name == "construction_operation_next":
                 slot = prompt["slot_context"]["node_id"]
                 self.selected += 1
-                if self.selected == 1:
-                    assert Draft202012Validator(parameters).is_valid({
-                        "action": "declare", "node_id": slot, "purpose": "Declare an available set",
-                    })
-                    if self.selected == 1:
-                        assert not Draft202012Validator(parameters).is_valid({
-                            "action": "complete", "purpose": "No effect yet",
-                        })
-                    return {"action": "call", "node_id": slot, "purpose": "Register the delivery"}
-                assert self.selected == 2
-                return {"action": "complete", "purpose": "Delivery registration is connected"}
+                assert self.selected == 1, "Review the bound effect before asking for another operation"
+                assert Draft202012Validator(parameters).is_valid({
+                    "action": "declare", "node_id": slot, "purpose": "Declare an available set",
+                })
+                assert not Draft202012Validator(parameters).is_valid({
+                    "action": "complete", "purpose": "No effect yet",
+                })
+                return {"action": "call", "node_id": slot, "purpose": "Register the delivery"}
+            if data_name == "construction_source_effect_coverage":
+                assert prompt["checked_member"].count("example.Delivery.register();") == 1
+                assert not Draft202012Validator(parameters).is_valid({"action": "call"})
+                return {"action": "complete"}
             assert data_name == "construction_operation_bind"
             register = next(branch["properties"]["symbol_ref"]["const"]
                             for branch in parameters["oneOf"]
@@ -189,7 +190,7 @@ def test_source_owner_allows_local_setup_but_requires_effect_for_completion():
     result = compiler.author(router, [], data_name="delivery", owner="Publisher", frame=frame,
                              purpose="Register the delivery", require_effect=True)
     assert result.count("example.Delivery.register();") == 1
-    assert router.selected == 2
+    assert router.selected == 1
 
 
 def test_source_owner_can_use_the_same_api_for_distinct_inputs():
@@ -207,10 +208,16 @@ def test_source_owner_can_use_the_same_api_for_distinct_inputs():
             prompt = json.loads(messages[-1]["content"])
             if data_name == "construction_operation_next":
                 self.effect += 1
-                if self.effect == 3:
-                    return {"action": "complete", "purpose": "Both inputs are registered"}
+                assert self.effect <= 2
+                if self.effect == 2:
+                    assert prompt["slot_context"]["local_purpose"] == "Register the second name"
                 return {"action": "call", "node_id": prompt["slot_context"]["node_id"],
                         "purpose": "Register the delivery"}
+            if data_name == "construction_source_effect_coverage":
+                assert "example.Delivery.register(first);" in prompt["checked_member"]
+                if "example.Delivery.register(second);" in prompt["checked_member"]:
+                    return {"action": "complete"}
+                return {"action": "extend", "purpose": "Register the second name"}
             if data_name == "construction_operation_bind":
                 symbol = next(branch["properties"]["symbol_ref"]["const"]
                               for branch in parameters["oneOf"] if "symbol_ref" in branch["properties"]
@@ -676,11 +683,13 @@ def test_source_owner_can_repeat_zero_argument_effect_when_required():
             prompt = json.loads(messages[-1]["content"])
             if data_name == "construction_operation_next":
                 self.effects += 1
-                assert self.effects <= 3, "valid repeated effect did not complete"
-                if self.effects == 3:
-                    return {"action": "complete", "purpose": "Publish twice"}
+                assert self.effects <= 2, "valid repeated effect did not complete"
                 return {"action": "call", "node_id": prompt["slot_context"]["node_id"],
                         "purpose": "Publish step " + str(self.effects)}
+            if data_name == "construction_source_effect_coverage":
+                if prompt["checked_member"].count("example.Delivery.publish();") == 1:
+                    return {"action": "extend", "purpose": "Publish once more to fulfill the requested count"}
+                return {"action": "complete"}
             assert data_name == "construction_operation_bind"
             symbol = next(branch["properties"]["symbol_ref"]["const"]
                           for branch in parameters["oneOf"]
@@ -716,16 +725,20 @@ def test_source_owner_repairs_repeated_call_after_failed_effect_proof():
             prompt = json.loads(messages[-1]["content"])
             if data_name == "construction_operation_next":
                 self.selections += 1
-                assert self.selections <= 5, "failed effect caused unbounded graph growth"
-                if self.selections in {2, 5}:
-                    return {"action": "complete", "purpose": "Publish the source effect"}
+                assert self.selections <= 3, "failed effect caused unbounded graph growth"
+                if self.selections == 2:
+                    assert "JAVA_MEMBER_RECOVERY_EFFECT_REQUIRED" in prompt["body_progress"]["source_effect_diagnostic"]
                 slot = prompt["slot_context"]["node_id"]
-                if self.selections == 4:
+                if self.selections == 3:
                     assert slot == "operation_0", "repair must target the original root"
                 return {"action": "call", "node_id": slot,
-                        "purpose": "Publish the source effect" if self.selections == 4 else "Advance"}
+                        "purpose": "Publish the source effect" if self.selections == 3 else "Advance"}
+            if data_name == "construction_source_effect_coverage":
+                assert "example.Delivery.publish();" in prompt["checked_member"]
+                assert "example.Delivery.advance();" not in prompt["checked_member"]
+                return {"action": "complete"}
             assert data_name == "construction_operation_bind"
-            method = "publish" if self.selections == 4 else "advance"
+            method = "publish" if self.selections == 3 else "advance"
             symbol = next(branch["properties"]["symbol_ref"]["const"]
                           for branch in parameters["oneOf"]
                           if "#" + method + "(" in branch["properties"].get("symbol_ref", {}).get("const", ""))
@@ -741,6 +754,6 @@ def test_source_owner_repairs_repeated_call_after_failed_effect_proof():
     router = Router()
     result = compiler.author(router, [], data_name="repair_repeat", owner="Publisher",
                              frame=frame, purpose="Publish the source effect", require_effect=True)
-    assert router.selections == 5
+    assert router.selections == 3
     assert result.count("example.Delivery.publish();") == 1
     assert "example.Delivery.advance();" not in result

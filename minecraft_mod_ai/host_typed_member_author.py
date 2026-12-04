@@ -589,7 +589,7 @@ class HostTypedMemberCompiler:
                 return source
             def validate_completion(nodes):
                 try:
-                    validate({"nodes": list(nodes)})
+                    return validate({"nodes": list(nodes)})
                 except ValueError as exc:
                     raise ValueError("CONSTRUCTION_TYPED_MEMBER_CONTRACT: " + str(exc)) from exc
             schema = {"type": "object", "properties": {"nodes": {"type": "array", "items": {"type": "object"}}},

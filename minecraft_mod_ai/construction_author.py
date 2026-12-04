@@ -10,6 +10,7 @@ from .construction_state import (ConstructionState, STATE_INSTRUCTION, PAGE_SIZE
 
 TEXT = {'type': 'string', 'maxLength': 240}
 ID = {'type': 'string', 'maxLength': 240, 'minLength': 1}
+_MISSING_SOURCE_EFFECT = 'CONSTRUCTION_TYPED_MEMBER_CONTRACT: JAVA_MEMBER_RECOVERY_EFFECT_REQUIRED'
 
 def obj(properties, required=None):
     return {'type': 'object', 'properties': properties, 'required': list(properties) if required is None else required, 'additionalProperties': False}
@@ -386,6 +387,8 @@ def author_task_operations(router, task, context):
             'Bind intermediate values to the operations that use them. An ordered block may contain local '
             'declarations needed by its effect; a detached variable or allocation cannot fulfill the obligation.')
     steps = 0
+    reviewed_effect_graph = None
+    source_effect_diagnostic = None
     while True:
         steps += 1
         if context.get("operation_step_budget") is not None and steps > context["operation_step_budget"]:
@@ -451,6 +454,41 @@ def author_task_operations(router, task, context):
         can_complete = bool(nodes) and not pending and not repair_id and observation.get('status') != 'rejected' \
                        and (callable(completion_validator) or not task.behavior_id
                             or _has_observable_effect(nodes, task.owner_symbol))
+        if can_complete and operation_scope == 'source_effect' and callable(completion_validator):
+            current_graph = graph_digest(nodes)
+            if reviewed_effect_graph != current_graph:
+                try:
+                    validator.validate(nodes, partial=False)
+                    candidate = completion_validator(tuple(nodes))
+                except ValueError as error:
+                    if str(error) != _MISSING_SOURCE_EFFECT:
+                        reject_candidate(error, phase='complete')
+                        continue
+                    # Valid setup alone is a prefix of the method. Preserve
+                    # its locals for subsequent operations that publish them.
+                    source_effect_diagnostic = str(error)
+                else:
+                    source_effect_diagnostic = None
+                    decision = ask(router, 'construction_source_effect_coverage', {
+                        'source_duty': task.intent,
+                        'source_contract': authoring_contract.get('original_member_contract', {}),
+                        'checked_member': candidate,
+                    }, {'oneOf': [
+                        obj({'action': {'const': 'complete'}}),
+                        obj({'action': {'const': 'extend'}, 'purpose': ID}),
+                    ]}, (
+                        'Review the existing member against the exact source duty. Choose complete when '
+                        'it already implements the whole duty. Count the calls and writes already present. '
+                        'Choose extend only for specific work that is still missing and describe just '
+                        'that work in purpose. Do not propose another copy of an already fulfilled effect.'
+                    ))
+                    if decision['action'] == 'complete':
+                        checkpoint_graph('validated')
+                        return tuple(nodes)
+                    state.selection_goal['purpose'] = decision['purpose']
+                    save_author()
+                reviewed_effect_graph = current_graph
+            can_complete = False
         schema = operation_next_schema(state, nodes=working_nodes, declaration=declaration,
             can_complete=can_complete, operation_scope=operation_scope,
             context_branches=operation_context_branches(state, nodes=nodes,
@@ -471,6 +509,8 @@ def author_task_operations(router, task, context):
                      'pinned_source_read': bool(base['port_source_ref'] in read_sources)})}
         payload['slot_context'] = slot_context(state, working_nodes, declaration, contracts)
         payload['body_progress'] = body_progress(state, nodes, validation, can_complete=can_complete)
+        if source_effect_diagnostic:
+            payload['body_progress']['source_effect_diagnostic'] = source_effect_diagnostic
         payload['provisional_parent_strategies'] = dependency_revision_choices(state, nodes, operation_scope=operation_scope)
         if operation_scope != 'single_value':
             payload['shared_input_resolution'] = shared_input_choices(state, nodes, declaration)
@@ -592,11 +632,10 @@ def author_task_operations(router, task, context):
         # root instead of accepting a new ID and erasing the failed proof.
         # Do not deduplicate calls in a graph that has not failed this proof:
         # repeated effects can be explicitly required.
-        if (operation_scope == 'source_effect' and not repair_id and not pending
-                and observation.get('status') == 'rejected'
-                and observation.get('phase') == 'complete'
-                and observation.get('diagnostic') ==
-                    'CONSTRUCTION_TYPED_MEMBER_CONTRACT: JAVA_MEMBER_RECOVERY_EFFECT_REQUIRED'
+        failed_effect_proof = source_effect_diagnostic == _MISSING_SOURCE_EFFECT or (
+            observation.get('status') == 'rejected' and observation.get('phase') == 'complete'
+            and observation.get('diagnostic') == _MISSING_SOURCE_EFFECT)
+        if (operation_scope == 'source_effect' and not repair_id and not pending and failed_effect_proof
                 and row['op'] == 'call' and row['typed_result'] == 'void'
                 and not row['input_refs'] and not bound_inputs):
             prior = next((node for node in reversed(nodes)

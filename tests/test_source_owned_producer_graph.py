@@ -176,13 +176,38 @@ def test_materialized_immutable_data_does_not_invent_a_source_producer_type():
     assert "host_source_producer_link" not in units[0]
 
 
-def test_first_pass_emits_checked_producer_owner_before_lifecycle_links(tmp_path, monkeypatch):
+@pytest.mark.parametrize("has_helpers", [False, True])
+def test_first_pass_emits_checked_producer_owner_before_lifecycle_links(tmp_path, monkeypatch, has_helpers):
     """Exercise the actual generator, not merely a hand-assembled AST receipt."""
     import re
     from minecraft_mod_ai.first_pass_java_source import compose_first_pass_java
     from minecraft_mod_ai.java_region_parser import _parse
 
     records = _records()
+    declared_helpers = []
+    if has_helpers:
+        from minecraft_mod_ai.source_owned_producers import merge_source_owner_auxiliaries
+
+        def effect_evidence(context, router, atoms, **kwargs):
+            return {atom["atomic_ref"]: {
+                "target_api": [{"kind": "METHOD", "owner": "example.client.ExternalSource",
+                                "name": "put", "parameters": ["java.lang.String", "int"],
+                                "return_type": "void", "static": True}],
+                "class_members": [], "typed_input_producers": [],
+            } for atom in atoms}
+        monkeypatch.setattr("minecraft_mod_ai.construction_file_author.source_atom_api_catalogue", effect_evidence)
+
+        def declare_helpers(router, unit, base, *, authored_atoms, **kwargs):
+            for index, atom in enumerate(authored_atoms):
+                declared_helpers.append({
+                    "name": f"applyPart{index}", "purpose": atom["responsibility"],
+                    "visibility": "private", "static": True, "return_type": "void",
+                    "parameters": [], "throws": [], "annotations": [], "type_parameters": "",
+                })
+            return merge_source_owner_auxiliaries(unit, base, {"fields": [], "methods": declared_helpers})
+        monkeypatch.setattr("minecraft_mod_ai.source_owner_declaration_author.author_source_owner_declarations",
+                            declare_helpers)
+
     class BoundedRouter:
         def __init__(self):
             self.actions = []
@@ -190,8 +215,9 @@ def test_first_pass_emits_checked_producer_owner_before_lifecycle_links(tmp_path
         def generate_structured_data(self, role, messages, *, data_name, parameters):
             self.actions.append(data_name)
             if data_name.startswith("source_dependency_mode_"):
-                assert "native_operation" in parameters["properties"]["mode"]["enum"]
-                return {"mode": "native_operation"}
+                mode = "authored_operation" if has_helpers else "native_operation"
+                assert mode in parameters["properties"]["mode"]["enum"]
+                return {"mode": mode}
             if data_name.startswith("submit_java_declaration_"):
                 properties = parameters["properties"]
                 if "count" in properties:
@@ -204,11 +230,21 @@ def test_first_pass_emits_checked_producer_owner_before_lifecycle_links(tmp_path
                     "constructors": [],
                 }
                 return {field: values[field] for field in properties}
-            if data_name.startswith("submit_java_implementation_") and data_name.endswith("_body"):
-                part = re.search(r"_method_(\d+)_body$", data_name)
-                assert part is not None
-                assert list(parameters["properties"]) == ["implementation"]
-                return {"implementation": 'ExternalSource.put("bound", ' + part.group(1) + ');'}
+            if has_helpers and data_name.endswith("_body"):
+                request = next(json.loads(message["content"]) for message in reversed(messages)
+                               if message["role"] == "user" and '"host_signature"' in message["content"])
+                assert request["member_role"] == "source_owned_auxiliary"
+                index = next(i for i, helper in enumerate(declared_helpers)
+                             if helper["name"] + "(" in request["host_signature"])
+                return {"implementation": f'ExternalSource.put("bound", {index});'}
+            if has_helpers and data_name.endswith("_effect_helper_calls"):
+                request = json.loads(messages[-1]["content"])
+                matched = [row["index"] for row in request["candidates"]
+                           if row["purpose"] == request["source_duty"]]
+                assert len(matched) == 1
+                return {"calls": matched}
+            if "correction" in data_name:
+                raise AssertionError(json.loads(messages[-1]["content"])["diagnostic"])
             raise AssertionError("unexpected data action: " + data_name)
 
         def generate_java_source(self, *args, **kwargs):
@@ -249,8 +285,11 @@ def test_first_pass_emits_checked_producer_owner_before_lifecycle_links(tmp_path
     receipt = verify_source_platform_source(source, spec)
     assert all(row["producer_owner"] == owner for row in receipt["records"])
     assert all(row["producer_body_checked"] for row in receipt["records"])
-    assert len([action for action in router.actions
-                if action.startswith("submit_java_implementation_") and action.endswith("_body")]) == 3
+    expected_route = "effect_helper_calls" if has_helpers else "typed_graph"
+    assert len([action for action in router.actions if re.fullmatch(
+        rf"submit_java_implementation_\d+_method_\d+_{expected_route}", action)]) == 3
+    if has_helpers:
+        assert all(f"applyPart{index}();" in source for index in range(3))
     # Other legitimate Java owners may still request helper methods.
     # The source producer's zero-cardinality ABI is tested independently below.
 
@@ -286,6 +325,64 @@ def test_first_pass_emits_checked_producer_owner_before_lifecycle_links(tmp_path
             capture_output=True, text=True, timeout=30,
         )
         assert compiled.returncode == 0, compiled.stderr
+
+
+@pytest.mark.parametrize("context_full", [False, True])
+def test_source_effect_binding_uses_completed_effects_and_journals_the_call_list(tmp_path, context_full):
+    from minecraft_mod_ai.construction_journal import JournaledConstructionRouter
+    from minecraft_mod_ai.llama_finish_reason_contract import CONTEXT_PRESSURE, LlamaCompletionBoundaryError
+    from minecraft_mod_ai.source_owned_producers import bind_source_effect_helpers
+
+    frame = {
+        "kind": "method", "prefix": "private static void produce() {\n", "suffix": "\n}",
+        "host_source_producer_owner": "Publisher", "host_single_source_record": "resources[0]#part0",
+        "host_source_owner_fields": ["published"],
+        "host_completed_owner_auxiliaries": [
+            "private static void noChange() { return; }",
+            "private static void applyWithInput(int value) { published = value; }",
+            "private static void prepare() { published = 1; }",
+            "private static void apply() { published = 7; }",
+        ],
+    }
+    spec = {"language": "java", "target_path": "src/main/java/example/Main.java"}
+    context = {"target": {"minecraft": "26.2"}, "prerequisite_hashes": {}}
+    calls = []
+
+    class Router:
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            calls.append(data_name)
+            assert data_name == "produce_effect_helper_calls"
+            assert list(parameters["properties"]) == ["calls"]
+            request = json.loads(messages[-1]["content"])
+            assert request["atomic_ref"] == frame["host_single_source_record"]
+            assert [row["call"] for row in request["candidates"]] == ["prepare()", "apply()"]
+            assert "published = 7" in request["candidates"][1]["implementation"]
+            if context_full:
+                raise LlamaCompletionBoundaryError("Helper prompt exceeds the context", kind=CONTEXT_PRESSURE)
+            return {"calls": [0, 1]}
+
+    for _ in range(2):
+        journal = JournaledConstructionRouter(Router(), tmp_path, spec, context)
+        result = bind_source_effect_helpers(journal, frame=frame, purpose="Apply the published state",
+                                            declarations=[], data_name="produce")
+        if context_full:
+            assert result is None
+            assert json.loads(journal.rows[0]["response_json"]) == {"calls": []}
+        else:
+            assert result == frame["prefix"] + "prepare();\napply();" + frame["suffix"]
+            assert json.loads(journal.rows[0]["response_json"]) == {"calls": [0, 1]}
+    assert calls == ["produce_effect_helper_calls"]
+
+
+def test_source_effect_binding_cannot_bypass_an_approved_input_reader():
+    from minecraft_mod_ai.source_owned_producers import bind_source_effect_helpers
+
+    frame = {
+        "host_source_producer_owner": "Publisher", "host_required_source_readers": [{"name": "read"}],
+        "host_completed_owner_auxiliaries": ["private static void apply() { published = 7; }"],
+    }
+    assert bind_source_effect_helpers(None, frame=frame, purpose="Publish a reader's value",
+                                      declarations=[], data_name="produce") is None
 
 
 def test_client_source_work_must_reach_its_real_producer_from_client_lifecycle():

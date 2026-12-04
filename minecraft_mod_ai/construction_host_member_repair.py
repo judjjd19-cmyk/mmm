@@ -294,6 +294,7 @@ def repair_compiler_member(router, source: str, diagnostic: str, *,
             "source_platform_record": selected["source_platform_record"],
             "source_platform_record_ref": atom["atomic_ref"],
             "source_platform_atomic": atom,
+            "member_role": "source_owned_producer",
             "source_platform_producer_owner": expected_owner,
             "host_signature": original.split("{", 1)[0].strip(),
             "declared_member_api": members,
@@ -302,12 +303,14 @@ def repair_compiler_member(router, source: str, diagnostic: str, *,
             "inspected_target_api": atom_evidence,
             "materialized_prerequisite_api": list(prerequisite_api),
         }, ensure_ascii=False, default=str)}]
-        # Re-author this one body from the actual javac diagnostic, not the
-        # same erased-descriptor operation graph that produced the error.
-        from .host_java_member_escalation import author_scoped_source_body
-        revised = author_scoped_source_body(
-            router, scoped, data_name=f"repair_source_producer_{attempt}_{member_name}",
-            frame=frame, require_effect=True)
+        action = f"repair_source_producer_{attempt}_{member_name}"
+        if frame.get("host_source_storage") is not None:
+            from .host_java_member_escalation import author_scoped_source_body
+            revised = author_scoped_source_body(
+                router, scoped, data_name=action, frame=frame, require_effect=True)
+        else:
+            revised = reauthor(scoped, data_name=action, frame=frame,
+                              purpose=atom["responsibility"], require_effect=True)
         from .java_region_parser import class_body_token_identity
         if class_body_token_identity(revised) == class_body_token_identity(original):
             raise SourceDependencyFailure("SOURCE_MEMBER_RECOVERY_NO_PROGRESS",

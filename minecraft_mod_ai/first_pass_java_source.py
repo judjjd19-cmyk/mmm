@@ -1985,12 +1985,23 @@ def compose_first_pass_java(
                 **({"source_operation_work": atom_evidence["source_operation_work"]}
                    if "source_operation_work" in atom_evidence else {}),
             }
-            from .host_java_member_escalation import author_scoped_source_body
-            parts["source"] = author_scoped_source_body(
-                router, [{"role": "user", "content": json.dumps(
-                    current, ensure_ascii=False, default=str)}],
-                data_name=action, frame=frame, require_effect=True,
-            )
+            prompt = [{"role": "user", "content": json.dumps(
+                current, ensure_ascii=False, default=str)}]
+            if frame.get("host_source_storage") is not None:
+                # Storage transformations have a separate, exact output-ABI
+                # proof, including the writes and the approved consumer reads.
+                from .host_java_member_escalation import author_scoped_source_body
+                parts["source"] = author_scoped_source_body(
+                    router, prompt, data_name=action, frame=frame, require_effect=True)
+            else:
+                from .source_owned_producers import bind_source_effect_helpers
+                parts["source"] = bind_source_effect_helpers(
+                    router, frame=frame, purpose=producer_atom["responsibility"],
+                    declarations=signature_index, data_name=action)
+                if parts["source"] is None:
+                    parts["source"] = author_member(
+                        prompt, action=action, frame=frame, owner=owner,
+                        purpose=producer_atom["responsibility"], require_effect=True)
             return
         if host_mode and host_unit.get("host_source_runtime_binding"):
             from .source_runtime_reuse import forward_expression
