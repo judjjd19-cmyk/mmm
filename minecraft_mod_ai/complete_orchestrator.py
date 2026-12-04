@@ -567,7 +567,8 @@ class CompleteProductionOrchestrator:
             from .generation_source_recovery import source_recovery_node_epochs
             candidate = (
                 verified_partial_artifact(run_root, mod_id=spec.mod_id,
-                    node_recovery_epochs=source_recovery_node_epochs(ledger))
+                    node_recovery_epochs=source_recovery_node_epochs(ledger),
+                    work_graph_hash=work_plan.graph_hash)
                 if not options.source_only else None
             )
             # Incomplete source is still a reproducible result. Package it
@@ -2026,6 +2027,7 @@ class CompleteProductionOrchestrator:
                     project_root=project_root, run_root=run_root, mod_id=spec.mod_id,
                     persistent_dir=persistent_progressive_dir,
                     node_recovery_epochs=source_recovery_node_epochs(ledger),
+                    work_graph_hash=work_plan.graph_hash,
                 )
             except (OSError, ValueError) as exc:
                 # An optional intermediate artifact manager cannot prevent

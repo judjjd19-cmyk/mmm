@@ -23,6 +23,7 @@ from .progressive_builds import (
 
 def verified_partial_artifact(
     run_root: str | Path, *, mod_id: str, excluded_nodes=(), node_recovery_epochs=None,
+    work_graph_hash: str | None = None,
 ) -> dict[str, Any] | None:
     root = Path(run_root).expanduser().resolve() / "progressive-builds"
     manifest = root / "index.json"
@@ -52,7 +53,8 @@ def verified_partial_artifact(
                     )):
                 continue
             if (excluded.intersection(row["completed_generation_nodes"])
-                    or not candidate_matches_node_epochs(row, node_recovery_epochs or {})):
+                    or not candidate_matches_node_epochs(row, node_recovery_epochs or {},
+                                                         work_graph_hash=work_graph_hash)):
                 continue
             try:
                 path = _unaliased_file_within(

@@ -350,11 +350,7 @@ def validate_complete_source_member(raw: Any, frame: Mapping[str, Any],
             body, source_connection=bool(frame.get("host_single_source_record")),
             owned_fields=frame.get("host_source_owner_fields", ()),
             owned_method_effect=frame_source_owner_effect(frame)):
-        raise ValueError(
-            "JAVA_MEMBER_RECOVERY_EFFECT_REQUIRED: publish the result of this member's "
-            "declared duty through its owned state or the verified operation for that duty. "
-            "A local calculation or a return with no publication leaves the duty incomplete."
-        )
+        raise ValueError("JAVA_MEMBER_RECOVERY_EFFECT_REQUIRED")
     if frame.get("host_source_storage") is not None:
         from .source_producer_abi import verify_storage_write
         verify_storage_write(body, frame["host_source_storage"],
@@ -550,6 +546,12 @@ def author_scoped_source_body(router, messages, *, data_name, frame, require_eff
                 if raw is None or body_repaired:
                     raise
                 diagnostic = str(exc)
+                if diagnostic == "JAVA_MEMBER_RECOVERY_EFFECT_REQUIRED":
+                    diagnostic += (
+                        ": publish the result of this member's declared duty through its owned "
+                        "state or the verified operation for that duty. A local calculation "
+                        "or a return with no publication leaves the duty incomplete."
+                    )
                 body_repaired = True
                 next_suffix = "_body_validation_correction"
 

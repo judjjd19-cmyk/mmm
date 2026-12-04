@@ -172,7 +172,8 @@ def test_recovery_epoch_excludes_stale_candidate(tmp_path):
     candidate = _candidate(run, marker="partial")
     index = run / "progressive-builds/index.json"
     status = json.loads(index.read_text(encoding="utf-8"))
-    status["candidates"][0].update(completed_generation_nodes=["producer"], runtime_verified=False)
+    status["candidates"][0].update(completed_generation_nodes=["producer"],
+                                   runtime_verified=False, work_graph_hash="graph")
     index.write_text(json.dumps(status), encoding="utf-8")
     ledger = run / ".minecraft_ai/work-ledger.sqlite3"
     ledger.parent.mkdir()
@@ -188,6 +189,38 @@ def test_recovery_epoch_excludes_stale_candidate(tmp_path):
     status["candidates"][0]["node_recovery_epochs"] = _epochs_from_attempts(history)
     index.write_text(json.dumps(status), encoding="utf-8")
     assert _latest_progressive_candidate(run) == candidate.resolve()
+
+
+def test_resumed_graph_rejects_jars_from_an_earlier_implementation(tmp_path):
+    from dataclasses import replace
+    from minecraft_mod_ai.colab_run_modes import _latest_progressive_candidate
+    from minecraft_mod_ai.partial_artifact_contract import verified_partial_artifact
+    from minecraft_mod_ai.work_graph import DurableWorkLedger, WorkGraphPlan, WorkNode
+
+    jar = _candidate(tmp_path, marker="fixture")
+    index = tmp_path / "progressive-builds/index.json"
+    status = json.loads(index.read_text(encoding="utf-8"))
+    status["candidates"][0].update(
+        completed_generation_nodes=["producer"], runtime_verified=False,
+        work_graph_hash="old-graph", build_input_manifest_sha256="sha256:" + "b" * 64,
+    )
+    index.write_text(json.dumps(status), encoding="utf-8")
+    producer = WorkNode("producer", "generate:content", "old-input", (), {})
+    old = WorkGraphPlan("mmm/production-work-graph-v1", "approval", "old-graph", 1, (producer,))
+    ledger = DurableWorkLedger(tmp_path / ".minecraft_ai/work-ledger.sqlite3", proposal_hash="approval")
+    ledger.sync_plan(old)
+    ledger.begin("producer")
+    ledger.succeed("producer", {"status": "SUCCEEDED"})
+    assert _latest_progressive_candidate(tmp_path) == jar.resolve()
+    assert verified_partial_artifact(tmp_path, mod_id="fixture", work_graph_hash=old.graph_hash)
+
+    current = replace(old, graph_hash="new-graph", nodes=(replace(producer, input_hash="new-input"),))
+    ledger.sync_plan(current)
+    ledger.begin("producer")
+    ledger.succeed("producer", {"status": "SUCCEEDED"})
+    assert _latest_progressive_candidate(tmp_path) is None
+    assert verified_partial_artifact(tmp_path, mod_id="fixture", work_graph_hash=current.graph_hash) is None
+    assert jar.is_file()
 
 
 def test_partial_source_result_saves_real_sources_without_old_jar(tmp_path):

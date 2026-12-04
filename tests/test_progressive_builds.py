@@ -81,9 +81,11 @@ class ProgressiveBuildTests(unittest.TestCase):
             project = root / "project"
             project.mkdir()
             (project / "a.java").write_text("feature", encoding="utf-8")
+            graph_hash = "sha256:" + "a" * 64
             with patch.object(progressive_builds, "GradleRunner", _fake_runner):
                 manager = progressive_builds.ProgressiveBuildManager(
                     project_root=project, run_root=root, mod_id="testmod",
+                    work_graph_hash=graph_hash,
                 )
                 self.assertTrue(manager.offer(("feature-a",)))
                 result = manager._future.result(timeout=10)
@@ -93,14 +95,24 @@ class ProgressiveBuildTests(unittest.TestCase):
                 raw = json.loads(index_path.read_text(encoding="utf-8"))
                 self.assertEqual(raw["latest_verified_build_only_jar"], result["jar_path"])
                 self.assertEqual(len(raw["candidates"]), 1)
+                self.assertEqual(raw["candidates"][0]["work_graph_hash"], graph_hash)
                 # The coordinator has not called poll() yet: restore must
                 # already find the JAR after an unexpected model-side stop.
                 resumed = progressive_builds.ProgressiveBuildManager(
                     project_root=project, run_root=root, mod_id="testmod",
+                    work_graph_hash=graph_hash,
                 )
                 self.assertEqual(resumed.best_jar, result["jar_path"])
                 resumed.close()
                 manager.close()
+                changed = progressive_builds.ProgressiveBuildManager(
+                    project_root=project, run_root=root, mod_id="testmod",
+                    work_graph_hash="sha256:" + "b" * 64,
+                )
+                self.assertIsNone(changed.best_jar)
+                changed.close(completed_nodes=("feature-a",))
+                self.assertTrue(Path(changed.best_jar).name.startswith("candidate-0002-"))
+                self.assertTrue(Path(result["jar_path"]).is_file())
 
     def test_fake_gradle_pass_without_input_identity_is_rejected(self):
         def invalid_runner(*args, **kwargs):

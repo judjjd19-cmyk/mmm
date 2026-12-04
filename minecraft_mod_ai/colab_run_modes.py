@@ -81,6 +81,7 @@ def _latest_progressive_candidate(run_root: Path) -> Path | None:
             return None
         epochs = {}
         accepted = None
+        work_graph_hash = None
         if ledger.is_file():
             if ledger.is_symlink():
                 return None
@@ -93,11 +94,12 @@ def _latest_progressive_candidate(run_root: Path) -> Path | None:
                 graph = db.execute("SELECT value FROM metadata WHERE key='graph_hash'").fetchone()
                 if not graph or not graph[0]:
                     return None
+                work_graph_hash = graph[0]
                 saved = db.execute("SELECT value FROM metadata WHERE key=?",
-                                   (_META + ":" + graph[0],)).fetchone()
+                                   (_META + ":" + work_graph_hash,)).fetchone()
                 if saved:
                     history = json.loads(saved[0])
-                    if history.get("graph_hash") != graph[0]:
+                    if history.get("graph_hash") != work_graph_hash:
                         return None
                     epochs = _epochs_from_attempts(history["attempts"])
                 accepted = {row[0] for row in db.execute(
@@ -107,7 +109,7 @@ def _latest_progressive_candidate(run_root: Path) -> Path | None:
             if not isinstance(row, dict) or row.get("status") != "BUILD_ONLY":
                 continue
             if accepted is not None:
-                if (not candidate_matches_node_epochs(row, epochs)
+                if (not candidate_matches_node_epochs(row, epochs, work_graph_hash=work_graph_hash)
                         or not set(row["completed_generation_nodes"]) <= accepted
                         or row.get("runtime_verified") is not False):
                     continue

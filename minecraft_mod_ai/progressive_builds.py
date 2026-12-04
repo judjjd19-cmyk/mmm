@@ -290,7 +290,10 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def candidate_matches_node_epochs(row, current_epochs):
+def candidate_matches_node_epochs(row, current_epochs, *, work_graph_hash=None):
+    """Check the candidate's graph and the recovery history of its built nodes."""
+    if work_graph_hash is not None and row.get("work_graph_hash") != work_graph_hash:
+        return False
     nodes = row.get("completed_generation_nodes")
     recorded = row.get("node_recovery_epochs", {})
     if (not isinstance(nodes, list) or not nodes
@@ -335,6 +338,7 @@ def _compile_candidate(
     previous_receipts: tuple[dict, ...] = (),
     persistent_dir: Path | None = None,
     node_recovery_epochs: Mapping[str, str] | None = None,
+    work_graph_hash: str | None = None,
 ) -> dict:
     epochs = {node: node_recovery_epochs[node] for node in node_ids
               if node_recovery_epochs and node in node_recovery_epochs}
@@ -343,6 +347,7 @@ def _compile_candidate(
         "status": "FAILED", "build_only": True,
         "index": index, "completed_generation_nodes": list(node_ids),
         "node_recovery_epochs": epochs,
+        "work_graph_hash": work_graph_hash,
         "runtime_verified": False,
     }
     try:
@@ -432,6 +437,7 @@ def _compile_candidate(
                     "index": index,
                     "completed_generation_nodes": list(node_ids),
                     "node_recovery_epochs": epochs,
+                    "work_graph_hash": work_graph_hash,
                     "runtime_verified": False,
                 })
                 receipt["persistent_jar_path"] = str(persisted)
@@ -480,8 +486,10 @@ class ProgressiveBuildManager:
     """
 
     def __init__(self, *, project_root: Path, run_root: Path, mod_id: str,
-                 persistent_dir: Path | None = None, node_recovery_epochs=None):
+                 persistent_dir: Path | None = None, node_recovery_epochs=None,
+                 work_graph_hash: str | None = None):
         self.node_recovery_epochs = dict(node_recovery_epochs or {})
+        self.work_graph_hash = work_graph_hash
         self.project_root = Path(project_root).resolve()
         self.output_dir = Path(run_root).resolve() / "progressive-builds"
         self.output_dir.mkdir(parents=True, exist_ok=True)
@@ -515,7 +523,8 @@ class ProgressiveBuildManager:
                     or record.get("schema") != "mmm/progressive-persistent-build-v1"
                     or record.get("status") != "BUILD_ONLY"
                     or record.get("runtime_verified") is not False
-                    or not candidate_matches_node_epochs(record, self.node_recovery_epochs)):
+                    or not candidate_matches_node_epochs(record, self.node_recovery_epochs,
+                                                         work_graph_hash=self.work_graph_hash)):
                 return
             digest = record.get("jar_sha256")
             if (not isinstance(digest, str) or len(digest) != 64
@@ -558,6 +567,7 @@ class ProgressiveBuildManager:
                 "build_input_manifest_sha256": source_manifest,
                 "completed_generation_nodes": nodes,
                 "node_recovery_epochs": record.get("node_recovery_epochs", {}),
+                "work_graph_hash": self.work_graph_hash,
                 "persistent_jar_path": str(original),
                 "persistent_status": "PASS",
                 "source": "PERSISTENT_RECOVERY", "runtime_verified": False,
@@ -589,6 +599,8 @@ class ProgressiveBuildManager:
                 if not isinstance(row, dict) or type(row.get("index")) is not int:
                     continue
                 self._number = max(self._number, row["index"])
+                if self.work_graph_hash is not None and row.get("work_graph_hash") != self.work_graph_hash:
+                    continue
                 if row.get("status") == "BUILD_ONLY":
                     if (row.get("runtime_verified") is not False
                             or not candidate_matches_node_epochs(row, self.node_recovery_epochs)):
@@ -684,7 +696,7 @@ class ProgressiveBuildManager:
         self._future = self._pool.submit(
             _compile_candidate, snapshot, self.output_dir, self._number, nodes,
             self.mod_id, tuple(self._receipts), self.persistent_dir,
-            self.node_recovery_epochs,
+            self.node_recovery_epochs, self.work_graph_hash,
         )
         print("PROGRESSIVE_BUILD_STARTED: " + json.dumps({
             "index": self._number, "completed_generation_nodes": list(nodes),
