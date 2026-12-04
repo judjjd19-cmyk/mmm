@@ -146,11 +146,9 @@ def _unwrap_exact_source_member(raw: Any, frame: Mapping[str, Any]) -> Any:
     """Canonicalize only an AST-identical host signature emitted as a body.
 
     Some small coders repeat the supplied method declaration even with a
-    body-only response schema. Accept the *interior* only if the one declared
-    Java method has the exact host-owned signature and no sibling declarations
-    or other tokens. A single stray closing brace may also be removed, but
-    only when the resulting AST proves the same exact signature. Never guess
-    or repair the semantics of the implementation itself.
+    body-only response schema. Accept the interior of exactly one method with
+    the host-owned signature. Any sibling must correspond to an existing
+    host field or helper. Its authored implementation is never used.
     """
     if not isinstance(raw, Mapping) or frame.get("kind") != "method":
         return raw
@@ -164,22 +162,28 @@ def _unwrap_exact_source_member(raw: Any, frame: Mapping[str, Any]) -> Any:
     from .first_pass_java_declarations import validate_source_frame
     import re
 
-    def sole_member(source):
+    def declaration_block(source):
         parsed, tree = _parse("class MmmMemberFrame {\n" + source + "\n}")
         classes = [node for node in tree.named_children
-                   if node.type == "class_declaration"]
-        if len(classes) != 1:
-            return None
-        content = classes[0].child_by_field_name("body")
-        members = [node for node in content.named_children
                    if node.type not in {"line_comment", "block_comment"}]
-        if len(members) != 1 or members[0].type != "method_declaration":
+        if len(classes) != 1 or classes[0].type != "class_declaration":
+            return parsed, []
+        content = classes[0].child_by_field_name("body")
+        return parsed, [node for node in content.named_children
+                        if node.type not in {"line_comment", "block_comment"}]
+
+    def method_shape(parsed, node):
+        if node.type != "method_declaration":
             return None
-        implementation = members[0].child_by_field_name("body")
+        implementation = node.child_by_field_name("body")
         if implementation is None:
             return None
-        head = parsed[members[0].start_byte:implementation.start_byte].decode("utf-8")
+        head = parsed[node.start_byte:implementation.start_byte].decode("utf-8")
         return re.sub(r"\s+", "", head), _text(parsed, implementation)[1:-1]
+
+    def sole_member(source):
+        parsed, members = declaration_block(source)
+        return method_shape(parsed, members[0]) if len(members) == 1 else None
 
     try:
         expected = sole_member(prefix + suffix)
@@ -210,13 +214,37 @@ def _unwrap_exact_source_member(raw: Any, frame: Mapping[str, Any]) -> Any:
     repaired = _complete_missing_punctuation(body, frame)
     if repaired != body and fits(repaired):
         return {**raw, "implementation": repaired}
+
+    known_methods = set()
+    known_fields = set()
+    for source in frame.get("host_completed_owner_auxiliaries", ()):
+        member = sole_member(source)
+        if member is not None:
+            known_methods.add(member[0])
+    for source in frame.get("host_completed_owner_fields", ()):
+        parsed, members = declaration_block(source)
+        if len(members) == 1 and members[0].type == "field_declaration":
+            known_fields.add(_text(parsed, members[0]))
+
     for candidate in alternatives:
         try:
-            member = sole_member(candidate)
+            parsed, members = declaration_block(candidate)
         except JavaRegionParseError:
             continue
-        if member is not None and member[0] == expected[0]:
-            return {**raw, "implementation": member[1]}
+        matched = []
+        for node in members:
+            member = method_shape(parsed, node)
+            if member is not None and member[0] == expected[0]:
+                matched.append(member[1])
+            elif member is not None and member[0] in known_methods:
+                continue
+            elif node.type == "field_declaration" and _text(parsed, node) in known_fields:
+                continue
+            else:
+                break
+        else:
+            if len(matched) == 1:
+                return {**raw, "implementation": matched[0]}
     # A decoder can emit valid preparation statements followed by a repeated
     # copy of the current signature. The host already owns that declaration.
     # Remove just the redundant header; keep the original block, order and
@@ -437,11 +465,14 @@ def author_scoped_source_body(router, messages, *, data_name, frame, require_eff
 
     field = frame.get("kind") == "field"
     producer_instruction = ""
-    if require_effect and frame.get("host_source_producer_owner"):
+    source_producer = require_effect and bool(frame.get("host_source_producer_owner"))
+    if source_producer:
         producer_instruction = (
             "Use materialized prerequisite fields as inputs. Implement the current source "
             "obligation by storing or publishing its result through the declared owner. "
-            "Use the declared owner and field names. Local preparation alone leaves no usable output. "
+            "Use the declared owner and field names. These fields and helper methods are "
+            "already defined. Use their values or call the appropriate existing helpers. "
+            "Local preparation alone leaves no usable output. "
         )
     instruction = {
         "role": "system",
@@ -588,6 +619,11 @@ def author_scoped_source_body(router, messages, *, data_name, frame, require_eff
                         "implement the current duty as executable statements "
                         "without dropping its effects."
                     )
+                    if source_producer:
+                        # Preserve the rejected class in diagnostics. Feeding
+                        # it to the coder makes it continue editing that class.
+                        raw = None
+                        prompt = scoped
                 if diagnostic == "JAVA_MEMBER_RECOVERY_EFFECT_REQUIRED":
                     diagnostic += (
                         ": publish the result of this member's declared duty through its owned "

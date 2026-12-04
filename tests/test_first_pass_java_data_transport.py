@@ -548,3 +548,72 @@ def test_scoped_member_parser_failure_records_source_and_corrects_scope(monkeypa
     assert source == frame["prefix"] + invalid + frame["suffix"]
     assert json.loads(exc.failed_response) == {"implementation": invalid}
     assert metadata["phase"] == "_body"
+
+
+def test_scoped_producer_recovers_exact_root_and_uses_materialized_helper():
+    from minecraft_mod_ai.host_java_member_escalation import author_scoped_source_body
+
+    frame = {
+        "kind": "method", "prefix": "private static void produce() {\n", "suffix": "\n}",
+        "host_source_producer_owner": "Publisher", "host_single_source_record": "resources[0]",
+        "host_source_owner_fields": ["published"],
+        "host_completed_owner_fields": ["private static int published = 0;"],
+        "host_completed_owner_auxiliaries": ["private static void publish() { published = 7; }"],
+    }
+    body = ("private static int published = 0;\n"
+            "private static void produce () { publish(); }\n"
+            "private static void publish() { return; }")
+
+    class Router:
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            assert data_name == "publish_body"
+            return {"implementation": body}
+
+    assert author_scoped_source_body(Router(), [], data_name="publish", frame=frame) == (
+        frame["prefix"] + " publish(); " + frame["suffix"])
+
+
+@pytest.mark.parametrize("leaked", [
+    "static { publish(); }\nprivate static void produce() { publish(); }",
+    "private static void unknown() {}\nprivate static void produce() { publish(); }",
+])
+def test_scoped_producer_regenerates_without_copying_rejected_class(monkeypatch, leaked):
+    from minecraft_mod_ai import construction_source_repair
+    from minecraft_mod_ai.host_java_member_escalation import author_scoped_source_body
+
+    frame = {
+        "kind": "method", "prefix": "private static void produce() {\n", "suffix": "\n}",
+        "host_source_producer_owner": "Publisher", "host_single_source_record": "resources[0]",
+        "host_source_owner_fields": ["published"],
+        "host_completed_owner_auxiliaries": ["private static void publish() { published = 7; }"],
+    }
+    recorded = []
+    monkeypatch.setattr(construction_source_repair, "preserve_failed_java",
+                        lambda exc, candidate, **kwargs: recorded.append(exc.failed_response))
+
+    class Router:
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            if data_name == "publish_body":
+                return {"implementation": leaked}
+            correction = json.loads(messages[-1]["content"])
+            assert "A method declaration is not a Java statement" in correction["diagnostic"]
+            assert correction["previous_implementation"] is None
+            return {"implementation": "publish();"}
+
+    assert author_scoped_source_body(Router(), [], data_name="publish", frame=frame) == (
+        frame["prefix"] + "publish();" + frame["suffix"])
+    assert [json.loads(response) for response in recorded] == [{"implementation": leaked}]
+
+
+def test_scoped_producer_rejects_empty_root_even_if_sibling_has_an_effect():
+    from minecraft_mod_ai.host_java_member_escalation import validate_complete_source_member
+
+    frame = {
+        "kind": "method", "prefix": "private static void produce() {\n", "suffix": "\n}",
+        "host_source_producer_owner": "Publisher", "host_single_source_record": "resources[0]",
+        "host_source_owner_fields": ["published"],
+        "host_completed_owner_auxiliaries": ["private static void publish() { published = 7; }"],
+    }
+    body = "private static void produce() {}\nprivate static void publish() { published = 7; }"
+    with pytest.raises(ValueError, match="^JAVA_MEMBER_RECOVERY_EFFECT_REQUIRED$"):
+        validate_complete_source_member({"implementation": body}, frame, True)

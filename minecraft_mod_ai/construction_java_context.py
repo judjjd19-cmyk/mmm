@@ -403,7 +403,9 @@ def scoped_java_member_messages(
                 })
             evidence["class_members"] = [{**entry, "members": list(entry["members"].values())}
                                          for entry in classes.values()]
-            if frame.get("host_source_auxiliary") and not frame.get("host_source_sync_callback"):
+            if (not frame.get("host_source_sync_callback")
+                    and (frame.get("host_source_auxiliary")
+                         or current.get("member_role") == "source_owned_producer")):
                 from .java_authoring_api import compact_auxiliary_interfaces
                 task["inspected_target_api"] = compact_auxiliary_interfaces(
                     evidence, signature=str(frame.get("prefix", "")),

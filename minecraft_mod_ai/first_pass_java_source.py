@@ -1897,6 +1897,8 @@ def compose_first_pass_java(
             owner_parts = next(parts for unit, parts in declarations if unit["name"] == owner)
             frame["host_source_owner_fields"] = [
                 child["name"] for child in owner_parts["fields"] if child.get("static")]
+            frame["host_completed_owner_fields"] = [
+                child["source"] for child in owner_parts["fields"] if "source" in child]
             frame["host_completed_owner_auxiliaries"] = [
                 child["source"] for child in owner_parts["methods"]
                 if child.get("host_source_auxiliary") and not child.get("host_source_sync_callback")
