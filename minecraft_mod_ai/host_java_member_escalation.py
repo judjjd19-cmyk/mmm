@@ -26,6 +26,7 @@ def validate_inspected_native_calls(source: str, evidence: Sequence[Mapping]) ->
     from .java_region_parser import _parse, _text
 
     methods: dict[tuple[str, str], set[int]] = defaultdict(set)
+    signatures: dict[tuple[str, str], set[str]] = defaultdict(set)
     variable_arity: dict[tuple[str, str], set[int]] = defaultdict(set)
     aliases: dict[str, set[str]] = defaultdict(set)
     for method in evidence or ():
@@ -42,6 +43,11 @@ def validate_inspected_native_calls(source: str, evidence: Sequence[Mapping]) ->
         methods[key].add(len(parameters))
         if method.get("varargs") is True and parameters:
             variable_arity[key].add(len(parameters) - 1)
+        if all(isinstance(parameter, str) for parameter in parameters):
+            types = list(parameters)
+            if method.get("varargs") is True and types:
+                types[-1] = types[-1].removesuffix("[]") + "..."
+            signatures[key].add(f"{owner}.{name}({', '.join(types)})")
         aliases[owner.rsplit(".", 1)[-1]].add(owner)
         # A complete target index may have several classes sharing a simple
         # name. A ranked subset is not authority to resolve that ambiguity.
@@ -50,6 +56,7 @@ def validate_inspected_native_calls(source: str, evidence: Sequence[Mapping]) ->
     if not methods:
         return
 
+    owners = {key[0] for key in methods}
     raw, root = _parse("class MmmInspectedNativeFrame {\n" + source + "\n}")
     stack = [root]
     while stack:
@@ -60,19 +67,21 @@ def validate_inspected_native_calls(source: str, evidence: Sequence[Mapping]) ->
             arguments = node.child_by_field_name("arguments")
             if receiver is not None and name is not None:
                 owner = _text(raw, receiver)
-                if owner not in {key[0] for key in methods}:
+                if owner not in owners:
                     matching = aliases.get(owner, ())
                     owner = next(iter(matching)) if len(matching) == 1 else ""
                 key = (owner, _text(raw, name))
                 allowed = methods.get(key)
                 if allowed is not None:
-                    actual = len(arguments.named_children) if arguments else 0
+                    actual = sum(child.type not in {"line_comment", "block_comment"}
+                                 for child in arguments.named_children) if arguments else 0
                     if actual not in allowed and not any(
                             actual >= minimum for minimum in variable_arity.get(key, ())):
+                        overloads = ", ".join(sorted(signatures.get(key, ())))
                         raise ValueError(
                             "SOURCE_NATIVE_API_ARITY_MISMATCH: "
-                            + owner + "." + _text(raw, name)
-                            + f" got {actual}, inspected {sorted(allowed)}"
+                            + f"{owner}.{key[1]} got {actual}, inspected {sorted(allowed)}"
+                            + (f"; callable signatures: {overloads}" if overloads else "")
                         )
         stack.extend(node.named_children)
 
@@ -341,7 +350,11 @@ def validate_complete_source_member(raw: Any, frame: Mapping[str, Any],
             body, source_connection=bool(frame.get("host_single_source_record")),
             owned_fields=frame.get("host_source_owner_fields", ()),
             owned_method_effect=frame_source_owner_effect(frame)):
-        raise ValueError("JAVA_MEMBER_RECOVERY_EFFECT_REQUIRED")
+        raise ValueError(
+            "JAVA_MEMBER_RECOVERY_EFFECT_REQUIRED: publish the result of this member's "
+            "declared duty through its owned state or the verified operation for that duty. "
+            "A local calculation or a return with no publication leaves the duty incomplete."
+        )
     if frame.get("host_source_storage") is not None:
         from .source_producer_abi import verify_storage_write
         verify_storage_write(body, frame["host_source_storage"],
@@ -488,54 +501,71 @@ def author_scoped_source_body(router, messages, *, data_name, frame, require_eff
         return frame["prefix"] + response["implementation"] + frame["suffix"]
 
     def infer(backend):
-        def generate(prompt, suffix, *, native_grammar=True):
+        def generate(prompt, suffix):
             kwargs = {}
             if getattr(backend, "supports_java_source_frame", False) is True:
-                kwargs["java_source_frame"] = frame if native_grammar else {
-                    **frame, "native_grammar": False,
+                kwargs["java_source_frame"] = frame if suffix == "_body" else {
+                    **frame, "correction": True,
                 }
             return backend.generate_structured_data(
                 "coder", prompt, data_name=data_name + suffix, parameters=schema, **kwargs)
 
-        raw = None
-        try:
-            raw = generate(scoped, "_body")
-            return raw, validate(raw)
-        except StructuredOutputValidationError:
-            # Schema diagnostics can embed the entire rejected class. Keep its
-            # original bytes in the trace and leave that class out of the retry.
-            diagnostic = (
-                "INVALID_MEMBER_ENVELOPE: the previous response did not fit the "
-                f"single implementation field (maximum {schema['properties']['implementation']['maxLength']} characters)."
-            )
-        except ModelBackendError as exc:
-            if completion_boundary_kind(exc) == OUTPUT_EXHAUSTED:
-                diagnostic = (
-                    "INCOMPLETE_MEMBER_OUTPUT: the decoder exhausted its output budget. "
-                    "Use one compact implementation of the fixed member using the existing fields and methods."
-                )
-            elif _is_degenerate_decode_error(exc):
-                diagnostic = (
-                    "MEMBER_DECODE_REPEATED: the decoder repeated content without completing this member. "
-                    "Write the necessary executable expression or statements once."
-                )
-            else:
-                raise
-        except json.JSONDecodeError:
-            diagnostic = "INVALID_MEMBER_JSON: return a complete JSON object with one implementation string."
-        except ValueError as exc:
-            diagnostic = str(exc)
-        correction = {"role": "user", "content": json.dumps({
-            "diagnostic": diagnostic,
-            "previous_implementation": raw,
-            "immutable_signature": frame["prefix"],
-            "instruction": (
-                "Correct the body of this exact member. Preserve its behavior. "
-                "Use the recorded owner and signature of each callable dependency."
-            ),
-        }, ensure_ascii=False, default=str)}
-        raw = generate([*scoped, correction], "_body_correction", native_grammar=False)
-        return raw, validate(raw)
+        prompt = scoped
+        suffix = "_body"
+        decode_recovered = False
+        body_repaired = False
+        while True:
+            raw = None
+            try:
+                raw = generate(prompt, suffix)
+                return raw, validate(raw)
+            except (StructuredOutputValidationError, ModelBackendError, json.JSONDecodeError) as exc:
+                if decode_recovered:
+                    raise
+                if isinstance(exc, StructuredOutputValidationError):
+                    # Schema errors can quote the entire rejected response.
+                    diagnostic = (
+                        "INVALID_MEMBER_ENVELOPE: the previous response did not fit the "
+                        "single implementation field "
+                        f"(maximum {schema['properties']['implementation']['maxLength']} characters)."
+                    )
+                elif isinstance(exc, json.JSONDecodeError):
+                    diagnostic = "INVALID_MEMBER_JSON: return a complete JSON object with one implementation string."
+                elif completion_boundary_kind(exc) == OUTPUT_EXHAUSTED:
+                    diagnostic = (
+                        "INCOMPLETE_MEMBER_OUTPUT: the decoder exhausted its output budget. "
+                        "Use one compact implementation with the existing fields and methods."
+                    )
+                elif _is_degenerate_decode_error(exc):
+                    diagnostic = (
+                        "MEMBER_DECODE_REPEATED: the decoder repeated content without completing this member. "
+                        "Write the necessary executable expression or statements once."
+                    )
+                else:
+                    raise
+                raw = None
+                decode_recovered = True
+                next_suffix = "_body_decode_recovery"
+            except ValueError as exc:
+                if raw is None or body_repaired:
+                    raise
+                diagnostic = str(exc)
+                body_repaired = True
+                next_suffix = "_body_validation_correction"
+
+            # A broken decode and a complete but invalid Java body get one
+            # attempt each. Only the accepted body becomes a journal entry.
+            prompt = [*prompt, {"role": "user", "content": json.dumps({
+                "diagnostic": diagnostic,
+                "previous_implementation": raw,
+                "immutable_signature": frame["prefix"],
+                "instruction": (
+                    "Implement the original duty with the recorded owners and callable signatures. "
+                    + ("Return only the field initializer expression." if field else
+                       "Return only executable Java statements inside the fixed member braces.")
+                ),
+            }, ensure_ascii=False, default=str)}]
+            suffix = "_body_correction" if suffix == "_body" else next_suffix
 
     if isinstance(router, JournaledConstructionRouter):
         return router.generate_validated_structured_data(

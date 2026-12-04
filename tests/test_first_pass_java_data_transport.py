@@ -341,13 +341,14 @@ def test_scoped_member_uses_java_fragment_grammar_on_the_production_wire(monkeyp
     ) == "private static final java.util.List<Integer> values = java.util.List.of(1, 2);"
 
 
+@pytest.mark.parametrize("kind", ["field", "method"])
 @pytest.mark.parametrize("stop, diagnostic, recovered", [
     ("repetition", "MEMBER_DECODE_REPEATED", True),
     ("length", "INCOMPLETE_MEMBER_OUTPUT", True),
     ("repetition", "MEMBER_DECODE_REPEATED", False),
 ])
 def test_scoped_member_uses_bounded_json_for_its_only_decode_recovery(
-    monkeypatch, stop, diagnostic, recovered,
+    monkeypatch, kind, stop, diagnostic, recovered,
 ):
     from types import SimpleNamespace
 
@@ -370,11 +371,18 @@ def test_scoped_member_uses_bounded_json_for_its_only_decode_recovery(
     monkeypatch.setattr(llama_lora_runtime, "apply_request_lora", lambda *_: None)
     monkeypatch.setattr(llama_stream_efficiency_contract, "_report_server_connection", lambda *_: None)
     calls = []
+    prefix, implementation, suffix = (
+        ("private int value = ", "7", ";") if kind == "field"
+        else ("private int value() {\n", "return 7;", "\n}")
+    )
 
     def completion(_url, payload):
         calls.append(payload)
         if len(calls) == 1:
-            assert "grammar" in payload
+            assert ("grammar" in payload) == (kind == "field")
+            if kind == "method":
+                assert payload["json_schema"]["properties"]["implementation"]["maxLength"] == 8000
+                assert payload["temperature"] == 0.0
             if stop == "repetition":
                 raise LlamaDegenerateOutputError(
                     "LLAMA_DEGENERATE_REPEATED_OUTPUT: whitespace-only grammar slot"
@@ -398,17 +406,96 @@ def test_scoped_member_uses_bounded_json_for_its_only_decode_recovery(
         assert repairs[0]["previous_implementation"] is None
         if not recovered:
             raise LlamaDegenerateOutputError("second decoder loop")
-        return {"content": '{"implementation":"return 7;"}'}
+        return {"content": json.dumps({"implementation": implementation})}
 
     monkeypatch.setattr(llama_cpp_adapter, "_completion_message", completion)
-    frame = {"kind": "method", "prefix": "private int value() {\n", "suffix": "\n}"}
+    frame = {"kind": kind, "prefix": prefix, "suffix": suffix}
     if recovered:
         assert author_scoped_source_body(
             DataRouter(adapter), [], data_name="value", frame=frame, require_effect=False,
-        ) == "private int value() {\nreturn 7;\n}"
+        ) == prefix + implementation + suffix
     else:
         with pytest.raises(ModelBackendError, match="second decoder loop"):
             author_scoped_source_body(
                 DataRouter(adapter), [], data_name="value", frame=frame, require_effect=False,
             )
     assert len(calls) == 2
+
+
+@pytest.mark.parametrize("bad_body, reason, accepted_body", [
+    ('net.minecraft.world.item.crafting.RecipeType.register("demo:crop", null);',
+     "RecipeType.register(java.lang.String)",
+     'net.minecraft.world.item.crafting.RecipeType.register("demo:crop");'),
+    ("return;", "JAVA_MEMBER_RECOVERY_EFFECT_REQUIRED", "published = 7;"),
+    ("int local = 1;\nprivate static void obsolete() { published = 7; }",
+     "expected", "int local = 1;\npublished = local;"),
+    ("return;", "JAVA_MEMBER_RECOVERY_EFFECT_REQUIRED", None),
+])
+def test_scoped_member_repairs_java_rejected_after_decode_recovery(
+    monkeypatch, tmp_path, bad_body, reason, accepted_body,
+):
+    from minecraft_mod_ai.construction_journal import JournaledConstructionRouter
+    from minecraft_mod_ai.host_java_member_escalation import author_scoped_source_body
+    from minecraft_mod_ai.llama_completion_liveness_contract import LlamaDegenerateOutputError
+
+    adapter = LlamaCppAdapter(AdapterConfig(
+        role="coder", adapter="llama_cpp", model_id="MiMo",
+        max_new_tokens=8192, max_context=32768,
+        extra={"runtime_contract": "mimo", "dynamic_output_budget": True},
+    ))
+    monkeypatch.setattr(adapter, "_server_url", lambda _request: "http://local/v1")
+    monkeypatch.setattr(llama_exact_context, "capacity_safe_payload",
+                        lambda _url, payload, **_kwargs: dict(payload))
+    frame = {
+        "kind": "method", "prefix": "private static void publish() {\n", "suffix": "\n}",
+        "host_single_source_record": "resources[0]", "host_source_owner_fields": ["published"],
+        "host_inspected_source_api": [{
+            "kind": "METHOD", "owner": "net.minecraft.world.item.crafting.RecipeType",
+            "name": "register", "parameters": ["java.lang.String"], "static": True,
+        }],
+    }
+    spec = {"language": "java", "target_path": "src/main/java/demo/Producer.java"}
+    context = {"target": {"minecraft": "26.2"}, "prerequisite_hashes": {}}
+    calls = []
+
+    def completion(_url, payload):
+        calls.append(payload)
+        if len(calls) == 1:
+            raise LlamaDegenerateOutputError("LLAMA_DEGENERATE_REPEATED_OUTPUT")
+        if len(calls) == 2:
+            return {"content": json.dumps({"implementation": bad_body})}
+        assert len(calls) == 3
+        assert "grammar" not in payload
+        assert payload["json_schema"]["required"] == ["implementation"]
+        correction = json.loads(next(row["content"] for row in reversed(payload["messages"])
+                                     if row["role"] == "user"))
+        assert reason in correction["diagnostic"]
+        assert correction["immutable_signature"] == frame["prefix"]
+        assert correction["previous_implementation"] == {"implementation": bad_body}
+        return {"content": json.dumps({"implementation": accepted_body or bad_body})}
+
+    monkeypatch.setattr(llama_cpp_adapter, "_completion_message", completion)
+    if accepted_body is None:
+        journal = JournaledConstructionRouter(DataRouter(adapter), tmp_path, spec, context)
+        with pytest.raises(ValueError, match=reason):
+            author_scoped_source_body(journal, [], data_name="publish", frame=frame)
+        assert not journal.rows
+        assert len(calls) == 3
+        return
+    for _ in range(2):  # the second author starts from the published journal
+        journal = JournaledConstructionRouter(DataRouter(adapter), tmp_path, spec, context)
+        result = author_scoped_source_body(journal, [], data_name="publish", frame=frame)
+        assert result == frame["prefix"] + accepted_body + frame["suffix"]
+        assert len(journal.rows) == 1
+        assert json.loads(journal.rows[0]["response_json"]) == {"implementation": accepted_body}
+        assert len(calls) == 3
+
+
+def test_scoped_member_native_call_ignores_argument_comments():
+    from minecraft_mod_ai.host_java_member_escalation import validate_inspected_native_calls
+
+    owner = "net.minecraft.world.item.crafting.RecipeType"
+    validate_inspected_native_calls(f'void source() {{ {owner}.register(/* id */ "demo:crop"); }}', [{
+        "kind": "METHOD", "owner": owner, "name": "register",
+        "parameters": ["java.lang.String"], "static": True,
+    }])

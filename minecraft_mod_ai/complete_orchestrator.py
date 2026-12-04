@@ -3648,7 +3648,7 @@ class CompleteProductionOrchestrator:
                 raise CompleteProductionError('Run path escaped the workspace.') from exc
             ledger_path = root / '.minecraft_ai/work-ledger.sqlite3'
             if root.exists():
-                if revision == 1 and resume and ledger_path.is_file() and (not ledger_path.is_symlink()):
+                if resume and ledger_path.is_file() and (not ledger_path.is_symlink()):
                     try:
                         ledger = DurableWorkLedger(ledger_path, proposal_hash=plan.proposal_hash, graph_hash=plan.graph_hash)
                         ledger.sync_plan(plan)
@@ -3656,16 +3656,8 @@ class CompleteProductionOrchestrator:
                         if 'different approved proposal' not in str(exc):
                             raise CompleteProductionError(f'Existing run ledger is invalid: {exc}') from exc
                     else:
-                        # A new explicit execute(resume=True) may retry stopped
-                        # generation tasks once. Within one execution the scheduler
-                        # never loops on the same failing work. All successful
-                        # independent nodes and per-member author checkpoints survive.
-                        for planned_node in plan.nodes:
-                            if not planned_node.stage.startswith('generate:'):
-                                continue
-                            previous = ledger.task(planned_node.node_id)
-                            if previous['state'] == 'failed':
-                                ledger.retry(planned_node.node_id)
+                        # Every revision is an independent approved run. The
+                        # generation scheduler requeues its stopped work once.
                         self._write_work_graph_summary(root, plan)
                         return (root, ledger, True)
                 revision += 1

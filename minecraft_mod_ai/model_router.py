@@ -397,15 +397,17 @@ class ModelRouter:
         source_metadata = {}
         if java_source_frame is not None and getattr(config, "adapter", "") == "llama_cpp":
             source_metadata["mmm_source_implementation"] = True
-            if java_source_frame.get("native_grammar", True):
+            if java_source_frame.get("correction") is True:
+                source_metadata["mmm_data_page_repetition_recovery"] = True
+            elif java_source_frame.get("kind") == "field":
+                # An initializer is one expression. Blocks can drive the
+                # Java grammar into repeating statements or whitespace, so
+                # their first response uses the bounded JSON schema as well.
                 source_metadata["mmm_source_declaration_frame"] = {
                     "kind": java_source_frame["kind"],
                     **({"empty_value": java_source_frame["empty_value"]}
                        if "empty_value" in java_source_frame else {}),
                 }
-            else:
-                # The member owner supplies one correction on the bounded schema.
-                source_metadata["mmm_data_page_repetition_recovery"] = True
         from .generation_output_budget import structured_response_token_reserve
         from .model_output_atomicity_contract import (
             effective_model_transport_schema,
