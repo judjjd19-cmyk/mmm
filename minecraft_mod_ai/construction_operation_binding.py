@@ -9,7 +9,7 @@ from .construction_operation_choices import (operation_context_branches, MAX_OPE
                                            dependency_revision_schema, dependency_revision_choices)
 from .construction_state import symbol_record, RECENT_SIZE, RESELECTABLE_OPERATIONS
 from .java_operation_ir import (EXPRESSIONS, LEAVES, NON_NULL_LITERAL_TYPES, STATEMENTS,
-                                is_null_literal, parameter_types)
+                                is_null_literal, operation_input_mode, parameter_types)
 from .construction_shared_inputs import input_use_count, VALUE_READS
 from .construction_operation_contracts import named_values, pending_input_contracts, result_fits
 from .construction_operation_context import (API_KINDS, api_input_slots, api_use_claim,
@@ -18,7 +18,7 @@ from .construction_api_admission import api_semantic_admissible
 
 TYPE_BOUND_OPERATIONS = frozenset({'declare', 'literal', 'cast', 'ternary', 'array_get', 'new_array'})
 SYMBOL_BOUND_OPERATIONS = frozenset(API_KINDS) | TYPE_BOUND_OPERATIONS | {
-    'lambda', 'instanceof', 'foreach', 'switch', 'try',
+    'lambda', 'instanceof', 'foreach', 'try',
 }
 
 
@@ -148,7 +148,7 @@ def type_binding_branches(state, types, requirements, op):
     return branches
 
 
-def _bind_api_operands(router, state, current, goal, nodes, slots, save_author):
+def _bind_operands(router, state, current, goal, nodes, slots, save_author, *, control=False):
     declaration = current['declaration']
     slot_id = goal['node_id']
     blocked = forbidden_input_references(nodes, slot_id, declaration=declaration, symbols=state.symbols)
@@ -158,7 +158,7 @@ def _bind_api_operands(router, state, current, goal, nodes, slots, save_author):
     values = named_values(nodes, declaration, state.symbols, node_id=slot_id)
     if not declaration.get('static') and goal['action'] != 'constructor_call':
         values['this'] = [('this', state.owner)]
-    draft = state.operation_draft.setdefault('api_operands', {})
+    draft = state.operation_draft.setdefault('control_operands' if control else 'api_operands', {})
     refs, leaves = [], []
     for slot in slots:
         position = str(slot['input_index'])
@@ -167,23 +167,26 @@ def _bind_api_operands(router, state, current, goal, nodes, slots, save_author):
             node_id += '_'
         reserved.add(node_id)
         needs_instance = slot['role'] == 'receiver' or slot.get('enclosing_instance')
-        expected = slot['expected_type']
+        requirement = {**slot, 'mode': operation_input_mode(goal['action'], slot['input_index'])}
+        operations = EXPRESSIONS if requirement['mode'] == 'expression' else STATEMENTS
         choices = {'compose': {'source': 'compose', 'node_id': node_id}}
         for node in nodes:
             key = node['node_id']
-            if (key not in blocked and node['op'] in EXPRESSIONS
-                    and state.evidence_index.assignable(node['typed_result'], expected)
+            if (key not in blocked and node['op'] in operations
+                    and result_fits(node['typed_result'], (requirement,), state.evidence_index)
                     and not (needs_instance and is_null_literal(node, by_id))):
                 choices['node:' + key] = {
                     'source': 'graph', 'node_id': key, 'type': node['typed_result'],
                     'purpose': state.node_purposes.get(key, ''),
+                    **({'operation': node['op']} if control else {}),
                 }
-        for kind, names in values.items():
-            for name, type_ in names:
-                if state.evidence_index.assignable(type_, expected):
-                    choices[kind + ':' + name] = {
-                        'source': kind, 'name': name, 'type': type_, 'node_id': node_id,
-                    }
+        if requirement['mode'] == 'expression':
+            for kind, names in values.items():
+                for name, type_ in names:
+                    if result_fits(type_, (requirement,), state.evidence_index):
+                        choices[kind + ':' + name] = {
+                            'source': kind, 'name': name, 'type': type_, 'node_id': node_id,
+                        }
         required_parameter = slot.get('host_required_parameter')
         if required_parameter:
             required = 'parameter:' + required_parameter
@@ -197,15 +200,21 @@ def _bind_api_operands(router, state, current, goal, nodes, slots, save_author):
                 # The API and use were already selected. Repeating the
                 # retrieval and graph history consumes the local model's slot.
                 construction = current['construction_state']
-                result = ask(router, 'construction_operation_api_operand', {
+                context = ({'control_operation': goal['action']} if control else {
+                    'selected_api': current['selected_api'],
+                    'intended_contribution': current['api_use_claim']['intended_contribution'],
+                })
+                action = 'construction_control_operand' if control else 'construction_operation_api_operand'
+                result = ask(router, action, {
                     'construction_state': {key: construction[key] for key in ('phase', 'revision', 'graph')},
                     'task_intent': current['required_task']['intent'],
                     'operation_goal': goal,
-                    'selected_api': current['selected_api'],
-                    'intended_contribution': current['api_use_claim']['intended_contribution'],
-                    'signature_inputs': [slot],
+                    **context,
+                    'signature_inputs': [requirement if control else slot],
                     'operand_choices': choices,
                 }, obj({'value_ref': {'enum': list(choices)}}),
+                    'Bind this exact operand to an available implementation that serves its purpose. '
+                    'Choose compose if the position requires a new expression or statement.' if control else
                     'Bind this exact receiver or argument to an available value that serves its purpose. '
                     'Choose compose if a separate typed expression is required.')
                 selected = result['value_ref']
@@ -216,12 +225,45 @@ def _bind_api_operands(router, state, current, goal, nodes, slots, save_author):
         refs.append(ref)
         if binding['source'] == 'graph' and by_id[ref]['op'] not in LEAVES:
             blocked.add(ref)
+        if control and binding['source'] == 'compose':
+            state.remember_node_purpose(ref, slot['value_purpose'])
         if binding['source'] in values:
             leaves.append({
                 'node_id': ref, 'op': binding['source'], 'typed_result': binding['type'],
                 'input_refs': [], 'attributes': {} if binding['source'] == 'this' else {'name': binding['name']},
             })
     return refs, leaves
+
+
+def _block_operand_plan(router, state, current, goal, save_author, *, minimum, remaining_steps):
+    from .execution_contract_policy import DEFAULT_ATOMIC_SCHEMA_LIMITS
+
+    draft = state.operation_draft
+    context = {'block_purpose': goal['purpose'], 'task_intent': current['required_task']['intent'],
+               'enclosing_slot': current['slot_context']}
+    if 'block_size' not in draft:
+        count = {'type': 'integer', 'minimum': minimum}
+        if remaining_steps is not None:
+            count['maximum'] = max(minimum, remaining_steps)
+        decision = ask(router, 'construction_block_size', context, obj({'count': count}),
+                       'Count the distinct statements needed inside this block. Count a control statement '
+                       'as one statement and leave its operands to the control author.')
+        draft['block_size'] = decision['count']
+        save_author()
+    purposes = draft.setdefault('statement_purposes', [])
+    while len(purposes) < draft['block_size']:
+        amount = min(DEFAULT_ATOMIC_SCHEMA_LIMITS.max_array_items, draft['block_size'] - len(purposes))
+        decision = ask(router, 'construction_block_statement_page', {
+            **context, 'statement_count': draft['block_size'], 'first_position': len(purposes),
+            'previous_purposes': purposes[-RECENT_SIZE:],
+        }, obj({'purposes': {'type': 'array', 'items': ID, 'minItems': amount, 'maxItems': amount}}),
+            'Describe each requested statement in execution order. Give each position one concrete '
+            'purpose within the block. The host allocates node identities. Keep one structured '
+            'operation per purpose and distinguish it from earlier positions.')
+        purposes.extend(decision['purposes'])
+        save_author()
+    return [{'input_index': index, 'role': 'block_statement', 'value_purpose': purpose}
+            for index, purpose in enumerate(purposes)]
 
 
 def _has_host_receiver(state, nodes, declaration, slot_id):
@@ -254,7 +296,7 @@ def _has_host_receiver(state, nodes, declaration, slot_id):
 
 
 def bind_operation(router, state, *, goal, payload, nodes, source_units, pinned_source,
-                   read_lookup, instruction, save_author, operation_scope='member'):
+                   read_lookup, instruction, save_author, operation_scope='member', remaining_steps=None):
     op = goal['action']
     if input_use_count(nodes, goal['node_id']) > 1 and op not in VALUE_READS:
         # A stale operation draft cannot bypass the current slot's shape.
@@ -512,7 +554,7 @@ def bind_operation(router, state, *, goal, payload, nodes, source_units, pinned_
             slots[-1]['host_required_parameter'] = row['host_state_context_parameter']
         current['api_use_claim'] = api_use_claim(op, choice, author=draft.get('binding_author', 'model'))
         focus_selected_api_memory(state, key)
-        refs, leaves = _bind_api_operands(router, state, current, goal, nodes, slots, save_author)
+        refs, leaves = _bind_operands(router, state, current, goal, nodes, slots, save_author)
         attrs = {'symbol_ref': key}
         result = row['return_type']
         if op == 'constructor_call':
@@ -522,6 +564,13 @@ def bind_operation(router, state, *, goal, payload, nodes, source_units, pinned_
             result = row['owner']
         return {'node_id': goal['node_id'], 'input_refs': refs, 'typed_result': result,
                 'attributes': attrs, 'bound_inputs': leaves}
+    elif op == 'block':
+        minimum = int(bool(state.operation_rejections or (operation_scope == 'source_effect' and not requirements)))
+        slots = _block_operand_plan(router, state, current, goal, save_author,
+                                    minimum=minimum, remaining_steps=remaining_steps)
+        refs, leaves = _bind_operands(router, state, current, goal, nodes, slots, save_author, control=True)
+        return {'node_id': goal['node_id'], 'input_refs': refs, 'typed_result': 'void',
+                'attributes': {}, 'bound_inputs': leaves}
     else:
         schema = operation_schema(op, node_ids=(row['node_id'] for row in nodes))
         schema['properties']['node_id'] = {'const': goal['node_id']}
@@ -720,36 +769,37 @@ def bind_operation(router, state, *, goal, payload, nodes, source_units, pinned_
                     catches.append({'name': catch['name'], 'type_ref': catch['type_ref']})
                     save_author()
                 control_attributes = {'catches': catches, 'finally': draft['finally']}
-            schema['properties']['attributes'] = {'const': control_attributes}
-            count = (1 + len(control_attributes['cases']) if op == 'switch' else
-                     1 + len(control_attributes['catches']) + bool(control_attributes['finally']))
-            arities[op] = (count, count)
-            current['control_structure'] = control_attributes
+            if op == 'switch':
+                slots = [{'input_index': 0, 'role': 'selector',
+                          'allowed_types': [selector],
+                          'value_purpose': ('Read the value that selects a branch for ' + goal['purpose'])[:240]}]
+                for index, label in enumerate(labels, 1):
+                    description = 'default branch' if label['kind'] == 'default' else f"case {label['value']!r}"
+                    slots.append({'input_index': index, 'role': 'case_body',
+                                  'case_label': label,
+                                  'value_purpose': (f'Implement {description} for ' + goal['purpose'])[:240]})
+            else:
+                bodies = [('try_body', 'Execute the guarded body', {})]
+                bodies.extend(('catch_body', f"Handle {handler['type_ref']}", {'catch': handler})
+                              for handler in catches)
+                if control_attributes['finally']:
+                    bodies.append(('finally_body', 'Execute cleanup on exit', {}))
+                slots = [{'input_index': index, 'role': role,
+                          'value_purpose': (description + ' for ' + goal['purpose'])[:240], **details}
+                         for index, (role, description, details) in enumerate(bodies)]
+            refs, leaves = _bind_operands(router, state, current, goal, nodes, slots, save_author, control=True)
+            return {'node_id': goal['node_id'], 'input_refs': refs, 'typed_result': 'void',
+                    'attributes': control_attributes, 'bound_inputs': leaves}
         if op in arities:
             minimum, maximum = arities[op]
             for branch in schema.get('oneOf', [schema]):
                 branch['properties']['input_refs'].update(minItems=minimum, maxItems=maximum)
-        if op == 'block' or (op == 'new_array' and not choice['sized']):
+        if op == 'new_array' and not choice['sized']:
             from .construction_sequence import sequence_item
             references = draft.setdefault('input_refs', [])
-            if op == 'block':
-                if len(references) != len(set(references)):
-                    references.clear()
-                    draft.pop('inputs_finished', None)
-                    save_author()
-                other_inputs = {ref for node in nodes if node['node_id'] != goal['node_id']
-                                for ref in node['input_refs']}
-                non_statements = {node['node_id'] for node in nodes if node['op'] not in STATEMENTS}
-                blocked = forbidden_input_references(nodes, goal['node_id'],
-                    declaration=payload['declaration'], symbols=state.symbols) | other_inputs | non_statements
             while not draft.get('inputs_finished'):
-                reference_schema = (string_excluding(blocked | set(references), alphabet=NODE_ID_ALPHABET)
-                                    if op == 'block' else schema['properties']['input_refs']['items'])
-                actions = {'input': {'node_ref': reference_schema, 'purpose': ID}}
-                needs_statement = op == 'block' and (
-                    state.operation_rejections or (operation_scope == 'source_effect' and not requirements))
-                if references or not needs_statement:
-                    actions['finish_inputs'] = {}
+                actions = {'input': {'node_ref': schema['properties']['input_refs']['items'], 'purpose': ID},
+                           'finish_inputs': {}}
                 reference = sequence_item(router, state, 'construction_' + op + '_input_next',
                     {**current, 'input_count': len(references), 'recent_input_refs': references[-RECENT_SIZE:]},
                     actions, references, nodes=nodes, source_units=source_units, pinned_source=pinned_source,

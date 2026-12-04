@@ -108,7 +108,7 @@ def test_static_callback_connects_the_inspected_receiver_and_argument():
     assert "return __mmmTypedEffectApplied;" in result
 
 
-def test_block_does_not_offer_an_unresolved_statement_twice():
+def test_block_plans_typed_statements_with_host_allocated_references():
     class Router:
         step = 0
 
@@ -116,21 +116,25 @@ def test_block_does_not_offer_an_unresolved_statement_twice():
             prompt = json.loads(messages[-1]["content"])
             if data_name == "construction_operation_next":
                 self.step += 1
+                if self.step == 2:
+                    assert prompt["slot_context"]["node_id"].startswith("operand_")
+                    assert prompt["slot_context"]["local_purpose"] == "Publish the event using its registered sink"
+                    assert not Draft202012Validator(parameters).is_valid({
+                        "action": "literal", "node_id": prompt["slot_context"]["node_id"], "purpose": "7",
+                    })
                 if self.step <= 2:
                     return {"action": "block" if self.step == 1 else "call",
                             "node_id": prompt["slot_context"]["node_id"], "purpose": "Publish an event"}
                 return {"action": "complete", "purpose": "Published the event"}
             if data_name == "construction_operation_bind":
                 return {"action": "write"}
-            if data_name == "construction_operation_block":
-                return {"node_id": "operation_0", "input_refs": ["statement"],
-                        "typed_result": "void", "attributes": {}}
-            assert data_name == "construction_block_input_next"
-            step = {"action": "input", "node_ref": "statement", "purpose": "Publish an event"}
-            if prompt["input_count"] == 0:
-                return step
-            assert not Draft202012Validator(parameters).is_valid(step)
-            return {"action": "finish_inputs"}
+            if data_name == "construction_block_size":
+                return {"count": 1}
+            assert data_name == "construction_block_statement_page"
+            assert not Draft202012Validator(parameters).is_valid({
+                "purposes": ["Publish again", "Invent another node"],
+            })
+            return {"purposes": ["Publish the event using its registered sink"]}
 
     compiler = HostTypedMemberCompiler({"java.lang.Object": cls("java.lang.Object")},
                                        outer_owner="example.Host", target_path="src/main/java/example/Host.java")
@@ -294,6 +298,32 @@ def test_partial_graph_checks_known_receivers_with_an_open_argument(
         JavaOperations(task, graph, symbols, partial=True)
 
 
+@pytest.mark.parametrize(("child", "refs", "diagnostic"), [
+    (node("value", "declare", "int", name="season"), ["value", "pending_case"],
+     "CONSTRUCTION_EXPRESSION_REQUIRED: value"),
+    (node("value", "literal", "int", value=7), ["pending_selector", "value"],
+     "CONSTRUCTION_STATEMENT_REQUIRED: value"),
+    (node("value", "literal", "short", value=7), ["value", "pending_case"],
+     "CONSTRUCTION_SWITCH_TYPE"),
+])
+def test_partial_switch_validates_an_existing_operand_before_accepting_the_other_hole(child, refs, diagnostic):
+    from minecraft_mod_ai.construction_task import ConstructionTask
+    from minecraft_mod_ai.java_operation_ir import JavaOperations
+
+    target, owner, member = "src/main/java/example/Host.java", "example.Host", "example.Host#produce()"
+    symbols = {owner: cls(owner), member: {
+        "kind": "METHOD", "owner": owner, "name": "produce",
+        "static": True, "return_type": "void", "parameters": [],
+    }}
+    task = ConstructionTask("switch", ("source",), "logic", "Dispatch the registered season",
+                            target_path=target, owner_symbol=member, output_symbols=(member,),
+                            allowed_writes=(target,))
+    switch = node("dispatch", "switch", "void", refs, selector_type="int", cases=[{"kind": "default"}])
+    with pytest.raises(ValueError, match=diagnostic) as caught:
+        JavaOperations(task, [child, switch], symbols, partial=True)
+    assert caught.value.node_id == "dispatch"
+
+
 def test_member_compiler_renders_typed_graph_without_raw_java(monkeypatch):
     from minecraft_mod_ai import construction_author
     calls = []
@@ -332,13 +362,9 @@ def test_member_compiler_authors_switch_after_reading_declarations(monkeypatch, 
         ("construction_switch_label_next", {"action": "value_label", "value": label}),
         ("construction_switch_label_next", {"action": "default_label"}),
         ("construction_switch_label_next", {"action": "finish_labels"}),
-        ("construction_operation_switch", {"node_id": "operation_0", "typed_result": "void",
-            "input_refs": ["code", "match_result", "fallback_result"],
-            "attributes": {"selector_type": selector_type, "cases": [
-                {"kind": "value", "value": label}, {"kind": "default"}]}}),
+        ("construction_control_operand", {"value_ref": "parameter:code"}),
     ])
     for node_id, op, type_, refs, attrs in (
-        ("code", "parameter", selector_type, [], {"name": "code"}),
         ("match_result", "return", "void", ["matched"], {}),
         ("fallback_result", "return", "void", ["fallback"], {}),
         ("matched", "parameter", "int", [], {"name": "matched"}),
@@ -356,6 +382,14 @@ def test_member_compiler_authors_switch_after_reading_declarations(monkeypatch, 
         def generate(self, request):
             expected, choice = decisions.popleft()
             assert request.metadata["mmm_data_page"] == expected
+            if choice.get("node_id") in {"match_result", "fallback_result"}:
+                user = next(message["content"] for message in reversed(request.messages)
+                            if message["role"] == "user")
+                slot = json.loads(user)["slot_context"]
+                assert slot["node_id"].startswith("operand_")
+                assert slot["consumers"][0]["case_label"] == (
+                    {"kind": "value", "value": label} if choice["node_id"] == "match_result" else {"kind": "default"})
+                choice = {**choice, "node_id": slot["node_id"]}
             return json.dumps(choice)
 
     router = ModelRouter(profile="t4_local")

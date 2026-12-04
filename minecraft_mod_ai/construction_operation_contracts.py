@@ -1,6 +1,6 @@
 """Mechanical input obligations derived from the accepted partial operation graph."""
 from __future__ import annotations
-from .java_operation_ir import API_KINDS, api_input_slots
+from .java_operation_ir import API_KINDS, FOR_HEADER_OPERATIONS, api_input_slots, operation_input_mode
 
 
 def result_fits(type_, consumers, evidence_index):
@@ -67,17 +67,13 @@ def pending_input_contracts(nodes, declaration, symbols, *, replacing=None):
         if node['node_id'] == replacing:
             continue
         op, refs, attrs = node['op'], node['input_refs'], node['attributes']
-        expression_indices = {
-            'if': {0}, 'while': {0}, 'do_while': {0}, 'for': {1}, 'foreach': {0},
-            'switch': {0}, 'synchronized': {0}, 'lambda': set(), 'block': set(), 'try': set(),
-        }.get(op, set(range(len(refs))))
         api_slots = (api_input_slots(op, symbols[attrs['symbol_ref']], declaration['owner'], symbols)
                      if op in API_KINDS else ())
         for index, ref in enumerate(refs):
             if ref in by_id:
                 continue
             row = {'consumer': node['node_id'], 'operation': op, 'input_index': index,
-                   'mode': 'expression' if index in expression_indices else 'statement'}
+                   'mode': operation_input_mode(op, index)}
             if index < len(api_slots):
                 slot = api_slots[index]
                 row['expected_type'] = slot['expected_type']
@@ -107,9 +103,11 @@ def pending_input_contracts(nodes, declaration, symbols, *, replacing=None):
                 row['required_shape'] = 'array'
             elif op == 'switch' and index == 0:
                 row['allowed_types'] = [attrs['selector_type']]
+            elif op == 'switch' and index <= len(attrs['cases']):
+                row['case_label'] = attrs['cases'][index - 1]
             elif op == 'throw':
                 row['expected_type'] = 'java.lang.Throwable'
-            elif op == 'for' and index in {0, 2}:
-                row['allowed_operations'] = ['declare', 'assign', 'call', 'new'] if index == 0 else ['assign', 'call', 'new']
+            elif op == 'for' and index in FOR_HEADER_OPERATIONS:
+                row['allowed_operations'] = list(FOR_HEADER_OPERATIONS[index])
             result.setdefault(ref, []).append(row)
     return result

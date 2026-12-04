@@ -32,6 +32,9 @@ EXPRESSIONS = frozenset({"literal", "parameter", "local", "this", "field", "call
     "unary", "assign", "cast", "instanceof", "array_get", "array_length", "new_array", "ternary", "lambda"})
 STATEMENTS = frozenset(set(ATTRIBUTES) - EXPRESSIONS) | {"call", "new", "assign"}
 LEAVES = frozenset({"literal", "parameter", "local", "this"})
+_STATEMENT_ONLY_INPUTS = frozenset({"block", "lambda", "try"})
+_CONTROL_WITH_VALUE = frozenset({"if", "while", "do_while", "foreach", "switch", "synchronized"})
+FOR_HEADER_OPERATIONS = {0: ("declare", "assign", "call", "new"), 2: ("assign", "call", "new")}
 API_KINDS = {"call": "METHOD", "new": "CONSTRUCTOR", "field": "FIELD",
              "constructor_call": "CONSTRUCTOR"}
 REQUIRED = {op: fields - {"final", "sized", "operator", "catches", "finally"} for op, fields in ATTRIBUTES.items()}
@@ -42,6 +45,12 @@ WIDENING = {"byte": {"short", "int", "long", "float", "double"}, "short": {"int"
 BOXING = {"boolean": "java.lang.Boolean", "byte": "java.lang.Byte", "short": "java.lang.Short",
     "int": "java.lang.Integer", "long": "java.lang.Long", "char": "java.lang.Character",
     "float": "java.lang.Float", "double": "java.lang.Double"}
+
+
+def operation_input_mode(op, index):
+    if op in _STATEMENT_ONLY_INPUTS or (op in _CONTROL_WITH_VALUE and index > 0) or (op == "for" and index != 1):
+        return "statement"
+    return "expression"
 
 
 def identifier(value):
@@ -220,16 +229,18 @@ class JavaOperations:
                 self.types[key] = actual
             else:
                 node = self.nodes[key]
-                if node['op'] in API_KINDS:
-                    # An open sibling is no reason to admit an incompatible
-                    # receiver or argument whose operand is already known.
-                    try:
+                # Open siblings defer their own checks. Other known children
+                # still need to satisfy the parent's input contract.
+                try:
+                    if node['op'] in API_KINDS:
                         self._check_invocation(node, [
                             self.nodes[ref]['typed_result'] if ref in self.nodes else None
                             for ref in node['input_refs']
                         ])
-                    except ValueError as error:
-                        raise JavaOperationError(str(error), key) from error
+                    else:
+                        self._check_operand_modes(node)
+                except ValueError as error:
+                    raise JavaOperationError(str(error), key) from error
                 deferred.append(key)
             self.order.append(key)
             for user in users[key]:
@@ -614,6 +625,23 @@ class JavaOperations:
                 raise ValueError('CONSTRUCTION_NULL_RECEIVER')
         return row
 
+    def _check_operand_modes(self, node):
+        op = node["op"]
+        for index, ref in enumerate(node["input_refs"]):
+            child = self.nodes.get(ref)
+            if child is None:
+                continue
+            if operation_input_mode(op, index) == "expression":
+                self.require_expression(ref)
+                if child["typed_result"] == "void":
+                    raise ValueError("CONSTRUCTION_EXPRESSION_VOID")
+                if op == "switch" and child["typed_result"] != node["attributes"]["selector_type"]:
+                    raise ValueError("CONSTRUCTION_SWITCH_TYPE")
+            else:
+                self.require_statement(ref)
+                if op == "for" and index in FOR_HEADER_OPERATIONS and child["op"] not in FOR_HEADER_OPERATIONS[index]:
+                    raise ValueError("CONSTRUCTION_FOR_HEADER")
+
     def infer(self, n):
         op, attrs, refs = n["op"], n["attributes"], n["input_refs"]
         types = [self.types[r] for r in refs]
@@ -626,27 +654,7 @@ class JavaOperations:
                 return 'void'
             return row["owner"] if op == "new" else self.type_name(row["return_type"])
         claimed = self.type_name(n["typed_result"])
-        expression_indices = {
-            "literal": (), "parameter": (), "local": (), "this": (), "declare": range(len(refs)),
-            "binary": range(len(refs)), "unary": range(len(refs)), "assign": range(len(refs)),
-            "cast": range(len(refs)), "instanceof": range(len(refs)), "array_get": range(len(refs)),
-            "array_length": range(len(refs)), "new_array": range(len(refs)), "ternary": range(len(refs)),
-            "return": range(len(refs)), "throw": range(len(refs)), "if": (0,), "while": (0,),
-            "do_while": (0,), "for": (1,), "foreach": (0,), "switch": (0,), "synchronized": (0,),
-            "lambda": (), "block": (), "try": (), "break": (), "continue": ()}
-        for index in expression_indices[op]:
-            if index < len(refs):
-                self.require_expression(refs[index])
-                if types[index] == "void":
-                    raise ValueError("CONSTRUCTION_EXPRESSION_VOID")
-        if op in {"if", "while", "do_while", "foreach", "switch", "synchronized", "lambda", "block", "try"}:
-            for index, ref in enumerate(refs):
-                if index not in expression_indices[op]:
-                    self.require_statement(ref)
-        if op == "for" and len(refs) == 4:
-            if self.nodes[refs[0]]["op"] not in {"declare", "assign", "call", "new"} or self.nodes[refs[2]]["op"] not in {"assign", "call", "new"}:
-                raise ValueError("CONSTRUCTION_FOR_HEADER")
-            self.require_statement(refs[3])
+        self._check_operand_modes(n)
         if op == "literal":
             self.arity(n, 0)
             java_literal(attrs["value"], claimed)

@@ -591,10 +591,11 @@ def author_task_operations(router, task, context):
         if choice['node_id'] != repair_id and (choice['node_id'] in by_id or (pending and choice['node_id'] not in pending)):
             raise ValueError('CONSTRUCTION_OPERATION_GOAL_NODE_INVALID')
         try:
+            step_budget = context.get('operation_step_budget')
             row = bind_operation(router, state, goal=choice, payload=payload, nodes=working_nodes,
                 source_units=source_units, pinned_source=base['port_source_ref'],
                 read_lookup=read_lookup, instruction=instruction, save_author=save_author,
-                operation_scope=operation_scope)
+                operation_scope=operation_scope, remaining_steps=step_budget - steps if step_budget is not None else None)
         except ValueError as error:
             if not str(error).startswith(('CONSTRUCTION_OPERATION_NAMED_VALUE_MISSING',
                                           'CONSTRUCTION_OPERATION_EVIDENCE_MISSING')):
