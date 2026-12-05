@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter
-from .java_operation_ir import parameter_records
+from .java_operation_ir import JavaOperationError, parameter_records
 
 
 def lexical_sites(nodes, declaration, symbols, *, slot=None):
@@ -46,7 +46,7 @@ def lexical_sites(nodes, declaration, symbols, *, slot=None):
                 if name in env:
                     type_, kind, assigned, binding, final, depth = env[name]
                     if final and (assigned or loops > depth):
-                        raise ValueError('CONSTRUCTION_FINAL_ASSIGNMENT')
+                        raise JavaOperationError('CONSTRUCTION_FINAL_ASSIGNMENT', key)
                     env[name] = (type_, kind, True, binding, final, depth)
                     effects['mutations'][binding] += 2 if loops else 1
             continue
@@ -140,16 +140,19 @@ def _capture_mutable(binding, effects):
     return bool(count and (binding in effects['initialized'] or count > 1))
 
 
-def names_at_slot(nodes, declaration, symbols, slot):
+def names_at_slot(nodes, declaration, symbols, slot, *, assignment_operator=None):
     visible = None
     sites = [row for row in lexical_sites(nodes, declaration, symbols, slot=slot) if row[0] == slot]
     for key, env, writing, context in sites:
         if key != slot:
             continue
+        assigning = writing or assignment_operator is not None
         bindings = {(name, type_, kind, identity)
                     for name, (type_, kind, assigned, identity, final, depth) in env.items()
-                    if (assigned or writing)
-                    and not (writing and final and (assigned or context['loops'] > depth))
+                    if (assigned or writing or assignment_operator == '=')
+                    and not (assigning and final and (assigned or context['loops'] > depth))
+                    and not (assignment_operator is not None and
+                             (kind != 'local' or identity in context['captures']))
                     and not (identity in context['captures'] and _capture_mutable(identity, context['effects']))}
         visible = bindings if visible is None else visible & bindings
     result = {'parameter': [], 'local': []}
@@ -192,5 +195,4 @@ def check_partial_names(nodes, declaration, symbols):
                 check_name_use(node, env, writing)
                 check_control_scope(node, context)
             except ValueError as error:
-                from .java_operation_ir import JavaOperationError
                 raise JavaOperationError(str(error), key) from error

@@ -35,7 +35,7 @@ def ask(router, name, payload, schema, instruction):
         'lookups_since_progress': state.get('lookups_since_progress'),
         'choice': {key: decision[key] for key in
                    ('action', 'complete', 'query', 'offset', 'name', 'symbol_ref', 'type_ref', 'base_type',
-                    'node_ref', 'value_ref',
+                    'node_ref', 'value_ref', 'input_index', 'target_type', 'operator',
                     'port', 'behavior_id', 'node_id', 'purpose', 'intended_contribution', 'input_purposes',
                     'selector_type', 'value_case_count', 'default_case', 'has_else')
                    if key in decision},
@@ -130,7 +130,7 @@ def author_task_operations(router, task, context):
         return tuple(nodes)
     from .construction_feedback import (
         graph_digest, replace_node, rejection, admission, value_revision_target,
-        unresolved_api_cycle_parent, repeated_source_call,
+        unresolved_api_cycle_parent, repeated_source_call, operation_identity,
     )
     validator = JavaOperations(task, (), symbols, partial=True)
     validation = validator.validate(nodes)
@@ -195,6 +195,8 @@ def author_task_operations(router, task, context):
         if not set(state.symbol_rejections) <= (by_id.keys() | referenced | {
                 (state.selection_goal or {}).get('node_id')}):
             raise ValueError('CONSTRUCTION_AUTHOR_STATE_INVALID')
+        if not set(state.operand_revisions) <= (set(validation.deferred_node_ids) | set(pending)):
+            raise ValueError('CONSTRUCTION_AUTHOR_STATE_INVALID')
         if any(key not in by_id or claim['operation'] != by_id[key]['op']
                or claim['symbol_ref'] != by_id[key]['attributes'].get('symbol_ref')
                or len(claim['input_purposes']) != len(by_id[key]['input_refs'])
@@ -254,7 +256,8 @@ def author_task_operations(router, task, context):
             previous = state.selection_goal or {}
             revision = previous if previous.get('node_id') == target and previous.get('revising') else {}
             state.selection_goal = {**revision, 'node_id': target,
-                'purpose': state.node_purposes.get(target, task.intent), 'excluded_operations': []}
+                'purpose': revision.get('purpose', state.node_purposes.get(target, task.intent)),
+                'excluded_operations': []}
         elif candidate is None:
             state.selection_goal = None
         elif state.selection_goal is not None and target != old_slot:
@@ -268,8 +271,17 @@ def author_task_operations(router, task, context):
     def checkpoint_graph(stage, expected=None):
         context['checkpoint_transaction'](task, tuple(nodes), stage, state.export(), expected)
 
+    def check_candidate(candidate_nodes):
+        checked = validator.validate(candidate_nodes)
+        ready = set(checked.validated_node_ids)
+        for key in ready & state.operand_revisions.keys():
+            if operation_identity(checked.nodes, key) == state.operand_revisions[key]['identity']:
+                from .java_operation_ir import JavaOperationError
+                raise JavaOperationError('CONSTRUCTION_REVISION_NO_PROGRESS: ' + key, key)
+        return checked
+
     def accept_graph(candidate_nodes, checked, *, node_id, purposes, expected=None,
-                     changed=(), initializer=None, api_use=None):
+                     changed=(), initializer=None, api_use=None, operand_revisions=None):
         nonlocal nodes, by_id, referenced, pending, roots, validation, stage
         previous_ids = set(by_id)
         for key, purpose in purposes.items():
@@ -284,6 +296,9 @@ def author_task_operations(router, task, context):
         if api_use is not None:
             state.node_api_uses[node_id] = api_use
         state.symbol_rejections = {key: rows for key, rows in state.symbol_rejections.items() if key in live}
+        outstanding = set(checked.deferred_node_ids) | set(pending)
+        state.operand_revisions = {key: baseline for key, baseline in
+            {**state.operand_revisions, **(operand_revisions or {})}.items() if key in outstanding}
         state.advance(preserve_symbols=True)
         state.revision = len(nodes)
         if initializer:
@@ -311,10 +326,14 @@ def author_task_operations(router, task, context):
         if choice['action'] == 'reconsider_parent' and key not in {
                 row['node_id'] for row in dependency_revision_choices(state, nodes, operation_scope=operation_scope)}:
             raise ValueError('CONSTRUCTION_REVISION_TARGET_INVALID')
-        purpose = state.node_purposes.get(key, choice.get('purpose', task.intent))
+        purpose = choice.get('purpose') or state.node_purposes.get(key, task.intent)
         api = by_id[key]['attributes'].get('symbol_ref')
-        reason = choice.get('reason', choice.get('purpose', ''))
-        if choice['action'] == 'reconsider_parent':
+        reason = choice.get('problem') or choice.get('reason') or purpose
+        if choice['action'] in {'replace_wrong_root', 'revise_root_inputs'}:
+            # Earlier choices concerned other operands or a previous goal.
+            # The checked-source review starts a new correction at this root.
+            state.symbol_rejections.pop(key, None)
+        if choice['action'] in {'reconsider_parent', 'replace_wrong_root'}:
             # Inherited aliases are the same API strategy, not independent
             # alternatives. Exclude the inspected alias and its declaration.
             if api in symbols:
@@ -325,6 +344,8 @@ def author_task_operations(router, task, context):
                                 'revising': True,
                                 'revision_reason': reason,
                                 'rejected_symbol_refs': rejected}
+        if choice['action'] == 'revise_root_inputs':
+            state.selection_goal['retained_api'] = api
         state.reconsider_operation()
         state.operation_rejections = {}
         print('CONSTRUCTION STRATEGY RECONSIDER: ' + json.dumps({
@@ -483,6 +504,11 @@ def author_task_operations(router, task, context):
                     if call_roots:
                         coverage_actions.append(obj({'action': {'const': 'repeat'},
                                                      'node_ref': {'enum': call_roots}, 'purpose': ID}))
+                    input_roots = [key for key in call_roots if by_id[key]['input_refs']]
+                    if input_roots:
+                        coverage_actions.append(obj({'action': {'const': 'revise_root_inputs'},
+                                                     'node_ref': {'enum': input_roots}, 'problem': ID,
+                                                     'purpose': ID}))
                     decision = ask(router, 'construction_source_effect_coverage', {
                         'source_duty': task.intent,
                         'source_contract': authoring_contract.get('original_member_contract', {}),
@@ -493,8 +519,9 @@ def author_task_operations(router, task, context):
                         'as work even when a later call consumes its result. Preserve each existing root '
                         'that implements a required step. Choose complete only when all duties are met. '
                         'Choose append_missing when a distinct required step is absent. Choose '
-                        'replace_wrong_root only when an existing root does something incorrect. State '
-                        'the concrete error in problem and provide the replacement purpose. Choose '
+                        'replace_wrong_root when the operation or API itself is wrong. Choose '
+                        'revise_root_inputs when its API is right and an input must change. State '
+                        'the concrete error in problem and provide the correction purpose. Choose '
                         'repeat and the exact call only when the duty explicitly needs that same invocation '
                         'with the same values again. Describe the remaining work in purpose using the '
                         'recorded duties and existing signatures.'
@@ -503,12 +530,9 @@ def author_task_operations(router, task, context):
                         checkpoint_graph('validated')
                         return tuple(nodes)
                     authorized_repeat = decision.get('node_ref') if decision['action'] == 'repeat' else None
-                    if decision['action'] == 'replace_wrong_root':
-                        reconsider_node({'action': 'revise_node', 'node_ref': decision['node_ref'],
-                                         'purpose': decision['purpose'], 'reason': decision['problem']})
-                        state.selection_goal['purpose'] = decision['purpose']
+                    if decision['action'] in {'replace_wrong_root', 'revise_root_inputs'}:
+                        reconsider_node(decision)
                         reviewed_effect_graph = current_graph
-                        save_author()
                         continue
                     state.selection_goal['purpose'] = decision['purpose']
                     save_author()
@@ -539,7 +563,10 @@ def author_task_operations(router, task, context):
         payload['provisional_parent_strategies'] = dependency_revision_choices(state, nodes, operation_scope=operation_scope)
         if operation_scope != 'single_value':
             payload['shared_input_resolution'] = shared_input_choices(state, nodes, declaration)
-        payload['named_values'] = named_values(working_nodes, declaration, symbols, node_id=slot)
+        write_operator = next((row['write_operator'] for row in contracts.get(slot, ())
+                               if 'write_operator' in row), None)
+        payload['named_values'] = named_values(working_nodes, declaration, symbols, node_id=slot,
+                                                assignment_operator=write_operator)
         # A uniquely typed, source-backed static field is a mechanical
         # dependency decision, not an open-ended coding question.
         from .construction_static_providers import preferred_static_field
@@ -551,6 +578,8 @@ def author_task_operations(router, task, context):
         direct = ({'action': 'field', 'node_id': slot,
                    'purpose': state.selection_goal['purpose']}
                   if preferred and 'field' in actions and not repair_id else None)
+        if state.selection_goal.get('retained_api') and 'call' in actions:
+            direct = {'action': 'call', 'node_id': slot, 'purpose': state.selection_goal['purpose']}
         choice = state.operation_goal or direct or ask(
             router, 'construction_operation_next', payload, schema, instruction)
         action = choice['action']
@@ -572,7 +601,7 @@ def author_task_operations(router, task, context):
             try:
                 candidate_nodes, binding = bind_shared_input(nodes, slot, choice['type_ref'],
                                                            choice['placement_ref'], declaration)
-                checked = validator.validate(candidate_nodes)
+                checked = check_candidate(candidate_nodes)
             except ValueError as error:
                 reject_candidate(error, candidate={'node_id': slot, 'op': 'local',
                     'input_refs': [], 'typed_result': choice['type_ref'], 'attributes': {}})
@@ -612,6 +641,8 @@ def author_task_operations(router, task, context):
                 'node_id': slot, 'operation': action,
                 'reason': 'legacy_or_exhausted_preselection_navigation',
             }, ensure_ascii=False), flush=True)
+        if (state.selection_goal or {}).get('revising'):
+            choice = {**choice, 'purpose': state.selection_goal['purpose']}
         state.operation_goal = dict(choice)
         if choice['node_id'] != repair_id and (choice['node_id'] in by_id or (pending and choice['node_id'] not in pending)):
             raise ValueError('CONSTRUCTION_OPERATION_GOAL_NODE_INVALID')
@@ -652,6 +683,7 @@ def author_task_operations(router, task, context):
             continue
         row['op'] = action
         bound_inputs = row.pop('bound_inputs', ())
+        operand_revisions = row.pop('operand_revisions', None)
         # A completed source graph can be type-correct yet lack any reachable
         # observable effect. Appending the identical independent void call
         # cannot satisfy that structural diagnostic. Repair the real prior
@@ -680,7 +712,12 @@ def author_task_operations(router, task, context):
         try:
             candidate_nodes = replace_node(nodes, row) if repair_id else (*nodes, row)
             candidate_nodes = (*candidate_nodes, *bound_inputs)
-            candidate_validation = validator.validate(candidate_nodes)
+            candidate_validation = check_candidate(candidate_nodes)
+            if (repair_id and repair_id in validation.validated_node_ids
+                    and repair_id in candidate_validation.validated_node_ids
+                    and operation_identity(validation.nodes, repair_id)
+                    == operation_identity(candidate_validation.nodes, repair_id)):
+                raise ValueError('CONSTRUCTION_REVISION_NO_PROGRESS: ' + repair_id)
         except ValueError as error:
             reject_candidate(error, candidate=row)
             continue
@@ -721,7 +758,8 @@ def author_task_operations(router, task, context):
                     'behavior_verified': False,
                 }, ensure_ascii=False), flush=True)
                 continue
-        responsibility = state.node_purposes.get(row['node_id'], choice['purpose'])
+        responsibility = (choice['purpose'] if repair_id else
+                          state.node_purposes.get(row['node_id'], choice['purpose']))
         purposes = {row['node_id']: responsibility}
         api_use = None
         if action in API_KINDS:
@@ -732,5 +770,5 @@ def author_task_operations(router, task, context):
                     purposes[reference] = value_purpose
         accept_graph(candidate_nodes, candidate_validation, node_id=row['node_id'],
                      purposes=purposes, api_use=api_use,
-                     expected=graph_digest(nodes) if repair_id else None,
+                     expected=graph_digest(nodes) if repair_id else None, operand_revisions=operand_revisions,
                      changed={repair_id} if repair_id else ())

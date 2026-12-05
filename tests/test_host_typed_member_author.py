@@ -374,27 +374,31 @@ def test_partial_switch_validates_an_existing_operand_before_accepting_the_other
 
 
 @pytest.mark.parametrize("missing_argument", [0, 1, 2])
-def test_native_registration_requires_actual_registry_key_and_value(missing_argument):
+@pytest.mark.parametrize("writable", [False, True], ids=["static-registry", "writable-registry"])
+def test_native_registration_requires_actual_registry_key_and_value(missing_argument, writable):
     from minecraft_mod_ai.construction_operation_contracts import pending_input_contracts
     from minecraft_mod_ai.construction_task import ConstructionTask
     from minecraft_mod_ai.java_operation_ir import JavaOperations
 
     target, host = "src/main/java/example/Host.java", "example.Host"
-    registry, string, obj_type = "net.minecraft.core.Registry", "java.lang.String", "java.lang.Object"
-    arguments = [registry, string, obj_type]
+    registry = "net.minecraft.core.WritableRegistry" if writable else "net.minecraft.core.Registry"
+    string, obj_type = "java.lang.String", "java.lang.Object"
+    arguments = (["net.minecraft.resources.ResourceKey", obj_type, "net.minecraft.core.RegistrationInfo"]
+                 if writable else [registry, string, obj_type])
     member, register = host + "#publish()", registry + "#register"
-    symbols = {name: cls(name) for name in [host, *arguments]}
+    symbols = {name: cls(name) for name in [host, registry, *arguments]}
     symbols[member] = {"kind": "METHOD", "owner": host, "name": "publish", "static": True,
                        "return_type": "void", "parameters": []}
-    symbols[register] = {"kind": "METHOD", "owner": registry, "name": "register", "access": 9,
-                         "static": True, "return_type": obj_type, "parameters": arguments}
+    symbols[register] = {"kind": "METHOD", "owner": registry, "name": "register", "access": 1 if writable else 9,
+                         "static": not writable, "return_type": obj_type, "parameters": arguments}
     task = ConstructionTask("registry", ("source",), "logic", "Register the supplied value",
                             target_path=target, owner_symbol=member, output_symbols=(member,),
                             allowed_writes=(target,))
-    call = node("effect", "call", obj_type, ["registry", "key", "value"], symbol_ref=register)
+    refs = (["receiver"] if writable else []) + ["first", "second", "third"]
+    call = node("effect", "call", obj_type, refs, symbol_ref=register)
     assert all(rows[0]["requires_instance"] for rows in pending_input_contracts(
         [call], symbols[member], symbols).values())
-    null = node(call["input_refs"][missing_argument], "literal", arguments[missing_argument], value=None)
+    null = node(refs[missing_argument + int(writable)], "literal", arguments[missing_argument], value=None)
     with pytest.raises(ValueError, match=f"CONSTRUCTION_NULL_ARGUMENT: {missing_argument}$"):
         JavaOperations(task, [null, call], symbols, partial=True)
 
@@ -907,3 +911,157 @@ def test_source_owner_repairs_repeated_call_after_failed_effect_proof():
     assert router.selections == 3
     assert result.count("example.Delivery.publish();") == 1
     assert "example.Delivery.advance();" not in result
+
+
+@pytest.mark.parametrize("repair", ["wrong-api", "wrong-argument", "duplicate-call"])
+def test_source_review_can_replace_the_rejected_choice(repair):
+    from minecraft_mod_ai.host_prerequisite_api import java_api_declarations
+    from minecraft_mod_ai.model_output_atomicity_contract import assert_atomic_model_schema
+
+    replace_api = repair == "wrong-api"
+    registry_sources = [java_api_declarations(
+        f"package example; public class {owner} {{ private static String registered; "
+        f"public static void {action}(String id) {{ registered = id; }} }}",
+        path=f"src/main/java/example/{owner}.java")
+        for owner, action in [("RecipeTypes", "store"), ("CropRegistry", "publish")]]
+    original, corrected = "seasonal_recipe", "seasonal_crop_harvest_recipe"
+
+    class Router:
+        reviews = 0
+        rejected_option = False
+        revising = False
+
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            prompt = json.loads(messages[-1]["content"])
+            if data_name == "construction_operation_next":
+                slot = prompt["slot_context"]["node_id"]
+                observation = prompt.get("operation_observation") or {}
+                if not self.revising and observation.get("diagnostic", "").startswith("CONSTRUCTION_SOURCE_CALL_REPEATED"):
+                    self.revising = True
+                    return {"action": "revise_node", "node_ref": "operation_0", "purpose": "Use the distinct crop ID"}
+                return {"action": "call" if slot.startswith("operation_") else "literal", "node_id": slot,
+                        "purpose": "Publish the ingredient mapping" if self.reviews else "Record the recipe"}
+            if data_name == "construction_operation_bind":
+                candidates = {ref.split("#")[1].split("(")[0]: ref for branch in parameters["oneOf"]
+                              if (ref := branch["properties"].get("symbol_ref", {}).get("const"))}
+                if not self.reviews and replace_api and not self.rejected_option:
+                    self.rejected_option = True
+                    return {"action": "reject_api", "symbol_ref": candidates["publish"],
+                            "reason": "The original recipe is being recorded, not published"}
+                if self.reviews and replace_api:
+                    assert "store" not in candidates
+                    assert prompt["operation_goal"]["purpose"] == "Publish the required ingredient mapping"
+                return {"action": "api", "symbol_ref": candidates["publish" if self.reviews and replace_api else "store"],
+                        "intended_contribution": "Store the selected ID", "input_purposes": ["Exact recipe ID"]}
+            if data_name == "construction_operation_api_operand":
+                if self.reviews and not replace_api:
+                    if repair == "duplicate-call" and not self.revising:
+                        return {"value_ref": next(key for key in prompt["operand_choices"] if key.startswith("node:"))}
+                    assert all(value.get("source") != "graph" for value in prompt["operand_choices"].values())
+                return {"value_ref": "compose"}
+            if data_name == "construction_operation_literal":
+                slot = prompt["operation_goal"]["node_id"]
+                row = {"node_id": slot, "typed_result": "java.lang.String", "input_refs": [],
+                       "attributes": {"value": original}}
+                if self.reviews and not replace_api:
+                    assert_atomic_model_schema(parameters, surface=data_name)
+                    assert not Draft202012Validator(parameters).is_valid(row)
+                if self.reviews:
+                    row["attributes"]["value"] = corrected
+                return row
+            assert data_name == "construction_source_effect_coverage"
+            self.reviews += 1
+            if self.reviews == 1:
+                if repair == "duplicate-call":
+                    return {"action": "append_missing", "purpose": "Register the other crop ID"}
+                return {"action": "replace_wrong_root" if replace_api else "revise_root_inputs",
+                        "node_ref": "operation_0", "problem": "Wrong API" if replace_api else "Wrong recipe ID",
+                        "purpose": "Publish the required ingredient mapping"}
+            assert self.reviews == 2
+            return {"action": "complete"}
+
+    compiler = HostTypedMemberCompiler({name: cls(name) for name in ("java.lang.Object", "java.lang.String")},
+        outer_owner="example.Host", target_path="src/main/java/example/Host.java", prerequisites=registry_sources)
+    frame = {"kind": "method", "prefix": "private static void produce() {\n", "suffix": "\n}",
+             "host_single_source_record": "source[0]", "host_source_producer_owner": "Publisher",
+             "host_verified_prerequisite_api": registry_sources}
+    result = compiler.author(Router(), [], data_name="repair_choice", owner="Publisher", frame=frame,
+                             purpose="Publish the required ingredient mapping", require_effect=True)
+    expected = "CropRegistry.publish" if replace_api else "RecipeTypes.store"
+    assert f'example.{expected}("{corrected}");' in result
+    assert f'"{original}"' not in result
+
+
+def test_assignment_target_is_checked_while_the_value_is_open():
+    from minecraft_mod_ai.java_operation_ir import JavaOperationError, JavaOperations
+
+    owner, method = "example.Host", "example.Host#run()"
+    symbols = {owner: cls(owner), method: {"kind": "METHOD", "owner": owner, "name": "run",
+                                          "return_type": "void", "static": True, "parameters": []}}
+    target = {"node_id": "constant", "op": "literal", "typed_result": "int", "input_refs": [],
+              "attributes": {"value": 12}}
+    assignment = {"node_id": "winter", "op": "assign", "typed_result": "int",
+                  "input_refs": ["constant", "pending_value"], "attributes": {"operator": "="}}
+    with pytest.raises(JavaOperationError, match="CONSTRUCTION_ASSIGNMENT_TARGET") as caught:
+        task = SimpleNamespace(owner_symbol=method, target_path="src/main/java/example/Host.java")
+        JavaOperations(task, [assignment, target], symbols, partial=True)
+    assert caught.value.node_id == "winter"
+
+
+@pytest.mark.parametrize("operator", ["=", "+="])
+def test_assignment_binds_writable_local_and_compatible_value(operator):
+    from minecraft_mod_ai.model_output_atomicity_contract import assert_atomic_model_schema
+
+    frame = {"kind": "method", "prefix": "public static int update(int amount, long wide) {\n", "suffix": "\n}"}
+
+    class Router:
+        saw_target = False
+        saw_value = False
+
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            prompt = json.loads(messages[-1]["content"])
+            if data_name == "construction_operation_next":
+                slot = prompt["slot_context"]["node_id"]
+                if slot == "operation_0":
+                    return {"action": "declare", "node_id": slot, "purpose": "Declare the season result"}
+                if slot == "seed":
+                    return {"action": "parameter", "node_id": slot, "purpose": "Use the input amount"}
+                if slot == "operation_2":
+                    return {"action": "assign", "node_id": slot, "purpose": "Write the winter result"}
+                if slot == "operation_5":
+                    return {"action": "return", "node_id": slot, "purpose": "Return the updated result"}
+                return {"action": "complete", "purpose": "The method returns its assigned value"}
+            if data_name == "construction_operation_bind":
+                if prompt["operation_goal"]["action"] == "declare":
+                    return {"action": "write_type", "base_type": "int", "array_dimensions": 0}
+                return {"action": "write"}
+            if data_name == "construction_operation_declare":
+                return {"node_id": "operation_0", "typed_result": "int", "input_refs": ["seed"],
+                        "attributes": {"name": "result"}}
+            if data_name == "construction_operation_parameter":
+                return {"node_id": "seed", "typed_result": "int", "input_refs": [],
+                        "attributes": {"name": "amount"}}
+            if data_name == "construction_assignment_shape":
+                assert_atomic_model_schema(parameters, surface=data_name)
+                return {"target_type": "int", "operator": operator}
+            if data_name == "construction_control_operand":
+                choices = prompt["operand_choices"]
+                if prompt["signature_inputs"][0]["role"] == "assignment_target":
+                    self.saw_target = True
+                    assert set(choices) == {"compose", "local:result"}
+                    return {"value_ref": "local:result"}
+                self.saw_value = True
+                assert ("parameter:wide" in choices) is (operator == "+=")
+                return {"value_ref": "parameter:amount"}
+            assert data_name == "construction_operation_return"
+            result = next(choice for choice in prompt["recent_nodes"] if choice["op"] == "local")
+            return {"node_id": "operation_5", "typed_result": "void", "input_refs": [result["node_id"]],
+                    "attributes": {}}
+
+    compiler = HostTypedMemberCompiler({"java.lang.Object": cls("java.lang.Object")},
+        outer_owner="example.Host", target_path="src/main/java/example/Host.java")
+    router = Router()
+    result = compiler.author(router, [], data_name="write_season", owner="Host", frame=frame,
+                             purpose="Assign a checked result, then return it")
+    assert router.saw_target and router.saw_value
+    assert f"result {operator} amount;" in result and "return result;" in result

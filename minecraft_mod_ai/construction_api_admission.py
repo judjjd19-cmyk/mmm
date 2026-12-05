@@ -9,6 +9,8 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping, Sequence
 
+from .java_operation_ir import MINECRAFT_WRITABLE_REGISTRIES
+
 # Only task verbs whose *callable* intent is reasonably unambiguous. Ordinary
 # methods such as get/set and intermediate value producers remain type-driven.
 _ACTIONS = {
@@ -100,8 +102,9 @@ def _registration_owner_matches(purpose: str, row: Mapping[str, object]) -> bool
     requested = {domain for domain, aliases in _DOMAINS.items() if words & aliases}
     if not requested:
         return True
-    owner = str(row.get("owner") or "").rsplit(".", 1)[-1].rsplit("$", 1)[-1]
-    if owner.casefold() in _GENERIC_REGISTRY_OWNERS:
+    qualified_owner = str(row.get("owner") or "")
+    owner = qualified_owner.rsplit(".", 1)[-1].rsplit("$", 1)[-1]
+    if qualified_owner in MINECRAFT_WRITABLE_REGISTRIES or owner.casefold() in _GENERIC_REGISTRY_OWNERS:
         return True
     owner_terms = set(_words(owner))
     owner_domains = {domain for domain, aliases in _DOMAINS.items()

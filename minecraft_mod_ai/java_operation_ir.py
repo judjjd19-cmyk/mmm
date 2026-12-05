@@ -35,8 +35,11 @@ LEAVES = frozenset({"literal", "parameter", "local", "this"})
 _STATEMENT_ONLY_INPUTS = frozenset({"block", "lambda", "try"})
 _CONTROL_WITH_VALUE = frozenset({"if", "while", "do_while", "foreach", "switch", "synchronized"})
 FOR_HEADER_OPERATIONS = {0: ("declare", "assign", "call", "new"), 2: ("assign", "call", "new")}
+ASSIGNMENT_TARGETS = ("local", "field", "array_get")
+ASSIGNMENT_OPERATORS = ("=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=", ">>>=")
 API_KINDS = {"call": "METHOD", "new": "CONSTRUCTOR", "field": "FIELD",
              "constructor_call": "CONSTRUCTOR"}
+MINECRAFT_WRITABLE_REGISTRIES = frozenset({'net.minecraft.core.WritableRegistry', 'net.minecraft.core.MappedRegistry'})
 REQUIRED = {op: fields - {"final", "sized", "operator", "catches", "finally"} for op, fields in ATTRIBUTES.items()}
 REQUIRED.update(binary={"operator"}, unary={"operator"})
 WIDENING = {"byte": {"short", "int", "long", "float", "double"}, "short": {"int", "long", "float", "double"},
@@ -51,6 +54,21 @@ def operation_input_mode(op, index):
     if op in _STATEMENT_ONLY_INPUTS or (op in _CONTROL_WITH_VALUE and index > 0) or (op == "for" and index != 1):
         return "statement"
     return "expression"
+
+
+def assignment_value_fits(assignable, target, value, operator):
+    if operator == "=":
+        return assignable(value, target)
+    if operator == "+=" and target == "java.lang.String":
+        return value != "void"
+    if operator in {"&=", "|=", "^="} and target == value == "boolean":
+        return True
+    numeric = INTEGRAL if operator in {"&=", "|=", "^=", "<<=", ">>=", ">>>="} else NUMERIC
+    return target in numeric and value in numeric
+
+
+def is_final_field(field):
+    return bool(field.get('final') or field.get('access', 0) & 0x10)
 
 
 def identifier(value):
@@ -94,11 +112,16 @@ def api_input_slots(op, row, owner, symbols):
             receiver = owner
         slots.append({'input_index': 0, 'role': 'receiver', 'expected_type': receiver})
     enclosing = bool(op in {'new', 'constructor_call'} and row.get('enclosing_instance_type'))
-    # The official registration methods dereference the registry and require
-    # a non-null key and value. An erased JVM signature omits these facts.
-    registry_write = (op == 'call' and row.get('static') and row['owner'] == 'net.minecraft.core.Registry'
-                      and row['name'] in {'register', 'registerForHolder'}
-                      and len(types) == 3 and types[0] == row['owner'])
+    # The official registration methods dereference the receiver, and the
+    # writable registry also reads RegistrationInfo.lifecycle() on every write.
+    static_registry_write = (row.get('static') and row['owner'] == 'net.minecraft.core.Registry'
+                             and row['name'] in {'register', 'registerForHolder'}
+                             and len(types) == 3 and types[0] == row['owner'])
+    instance_registry_write = (not row.get('static') and row['owner'] in MINECRAFT_WRITABLE_REGISTRIES
+                               and row['name'] == 'register' and list(types) == [
+                                   'net.minecraft.resources.ResourceKey', 'java.lang.Object',
+                                   'net.minecraft.core.RegistrationInfo'])
+    registry_write = op == 'call' and (static_registry_write or instance_registry_write)
     for index, type_ in enumerate(types):
         slot = {'input_index': len(slots), 'role': 'argument',
                 'argument_index': index, 'expected_type': type_}
@@ -305,6 +328,10 @@ class JavaOperations:
             raise ValueError("CONSTRUCTION_NODE_REFERENCE_MISSING")
         if op == 'block' and len(n['input_refs']) != len(set(n['input_refs'])):
             raise ValueError('CONSTRUCTION_BLOCK_STATEMENT_REUSED')
+        if op == 'assign':
+            self.arity(n, 2)
+            if attrs.get('operator', '=') not in ASSIGNMENT_OPERATORS:
+                raise ValueError('CONSTRUCTION_ASSIGNMENT_OPERATOR')
         self.type_name(n["typed_result"])
         if op in {"declare", "foreach"}:
             self.locals[identifier(attrs["name"])].add(self.nonvoid(attrs.get("element_type", n["typed_result"])))
@@ -640,6 +667,18 @@ class JavaOperations:
             child = self.nodes.get(ref)
             if child is None:
                 continue
+            if op == 'assign':
+                target_type = node['typed_result']
+                if index == 0:
+                    if child['op'] not in ASSIGNMENT_TARGETS:
+                        raise ValueError('CONSTRUCTION_ASSIGNMENT_TARGET')
+                    if child['op'] == 'field' and is_final_field(self.symbol(child['attributes']['symbol_ref'])):
+                        raise ValueError('CONSTRUCTION_FINAL_ASSIGNMENT')
+                    if child['typed_result'] != target_type:
+                        raise ValueError('CONSTRUCTION_ASSIGNMENT_TYPE')
+                elif not assignment_value_fits(self.assignable, target_type, child['typed_result'],
+                                               node['attributes'].get('operator', '=')):
+                    raise ValueError('CONSTRUCTION_ASSIGNMENT_TYPE')
             if operation_input_mode(op, index) == "expression":
                 self.require_expression(ref)
                 if child["typed_result"] == "void":
@@ -732,25 +771,6 @@ class JavaOperations:
                 return "int" if types[0] in {"byte", "short", "char"} else types[0]
             raise ValueError("CONSTRUCTION_UNARY_TYPE")
         if op == "assign":
-            self.arity(n, 2)
-            if self.nodes[refs[0]]["op"] not in {"local", "field", "array_get"}:
-                raise ValueError("CONSTRUCTION_ASSIGNMENT_TARGET")
-            operator = attrs.get("operator", "=")
-            if operator not in {"=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=", ">>>="}:
-                raise ValueError("CONSTRUCTION_ASSIGNMENT_OPERATOR")
-            if operator == "=" and not self.assignable(types[1], types[0]):
-                raise ValueError("CONSTRUCTION_ASSIGNMENT_TYPE")
-            if operator != "=":
-                binary_op = operator[:-1]
-                valid = (binary_op == "+" and types[0] == "java.lang.String" or binary_op in {"&", "|", "^"} and types == ["boolean", "boolean"] or
-                    all(t in (INTEGRAL if binary_op in {"&", "|", "^", "<<", ">>", ">>>"} else NUMERIC) for t in types))
-                if not valid:
-                    raise ValueError("CONSTRUCTION_ASSIGNMENT_TYPE")
-            target = self.nodes[refs[0]]
-            if target["op"] == "field":
-                field = self.symbol(target["attributes"]["symbol_ref"])
-                if field.get("final") or field.get("access", 0) & 0x10:
-                    raise ValueError("CONSTRUCTION_FINAL_ASSIGNMENT")
             return types[0]
         if op in {"cast", "instanceof"}:
             self.arity(n, 1)

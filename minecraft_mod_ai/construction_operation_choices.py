@@ -66,8 +66,11 @@ def operation_next_schema(state, *, nodes, declaration, can_complete, context_br
             row['op'] == 'constructor_call'
             and row['node_id'] != (state.selection_goal or {}).get('node_id') for row in nodes):
         actions.discard('constructor_call')
+    slot = (state.selection_goal or {}).get('node_id')
+    pending = pending_input_contracts(nodes, declaration, state.symbols, replacing=slot)
+    write_operator = next((row['write_operator'] for row in pending.get(slot, ()) if 'write_operator' in row), None)
     values = named_values(nodes, declaration, state.symbols,
-                         node_id=state.selection_goal['node_id'] if state.selection_goal else None)
+                         node_id=slot, assignment_operator=write_operator)
     if not values['parameter']:
         actions.discard('parameter')
     if not values['local']:
@@ -83,12 +86,9 @@ def operation_next_schema(state, *, nodes, declaration, can_complete, context_br
             actions.discard('continue')
         if not contexts or not all(context['loops'] or context['switches'] for context in contexts):
             actions.discard('break')
-    pending = pending_input_contracts(nodes, declaration, state.symbols,
-                                     replacing=(state.selection_goal or {}).get('node_id'))
     branches = dependency_revision_schema(state, nodes, operation_scope=operation_scope)
     if state.selection_goal is None:
         raise ValueError('CONSTRUCTION_SELECTION_GOAL_REQUIRED')
-    slot = state.selection_goal['node_id']
     shared = shared_input_choices(state, nodes, declaration)
     if input_use_count(nodes, slot) > 1:
         # Revisions of an existing shared leaf need the same shape constraint

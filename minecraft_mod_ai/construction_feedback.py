@@ -12,6 +12,26 @@ def graph_digest(nodes):
         separators=(',', ':'), allow_nan=False).encode()).hexdigest()
 
 
+def operation_identity(nodes, key, known=None):
+    """Compare actual operations and operands independently of node IDs."""
+    identities = {} if known is None else known
+    pending = [(key, False)]
+    while pending:
+        current, children_ready = pending.pop()
+        if current in identities:
+            continue
+        row = nodes.get(current)
+        if row is None:
+            identities[current] = graph_digest(['missing', current])
+        elif children_ready or not row['input_refs']:
+            identities[current] = graph_digest([row['op'], row['typed_result'], row['attributes'],
+                                                [identities[ref] for ref in row['input_refs']]])
+        else:
+            pending.append((current, True))
+            pending.extend((ref, False) for ref in row['input_refs'] if ref not in identities)
+    return identities[key]
+
+
 def repeated_source_call(checked, roots, previously_validated, *, authorized_repeat=None):
     """Identify a newly resolved adjacent call whose actual inputs are unchanged."""
     ready = set(checked.validated_node_ids)
@@ -20,15 +40,10 @@ def repeated_source_call(checked, roots, previously_validated, *, authorized_rep
              if prior in ready and current in new_calls and prior != authorized_repeat
              and checked.nodes[prior]['op'] == checked.nodes[current]['op'] == 'call'
              and checked.nodes[prior]['attributes'] == checked.nodes[current]['attributes']]
-    if not pairs:
-        return None
     identities = {}
-    for key in checked.order:
-        if key in ready:
-            row = checked.nodes[key]
-            identities[key] = graph_digest([row['op'], row['typed_result'], row['attributes'],
-                                            [identities[ref] for ref in row['input_refs']]])
-    return next((current for prior, current in pairs if identities[prior] == identities[current]), None)
+    return next((current for prior, current in pairs
+                 if operation_identity(checked.nodes, prior, identities)
+                 == operation_identity(checked.nodes, current, identities)), None)
 
 
 def consumer_ancestors(nodes, node_id):

@@ -1,6 +1,7 @@
 """Mechanical input obligations derived from the accepted partial operation graph."""
 from __future__ import annotations
-from .java_operation_ir import API_KINDS, FOR_HEADER_OPERATIONS, PRIMITIVES, api_input_slots, operation_input_mode
+from .java_operation_ir import (API_KINDS, ASSIGNMENT_TARGETS, FOR_HEADER_OPERATIONS, PRIMITIVES,
+                                api_input_slots, assignment_value_fits, operation_input_mode)
 
 
 def result_fits(type_, consumers, evidence_index):
@@ -12,6 +13,9 @@ def result_fits(type_, consumers, evidence_index):
         if row.get('expected_types') and not all(evidence_index.assignable(type_, value) for value in row['expected_types']):
             return False
         if row.get('allowed_types') and type_ not in row['allowed_types']:
+            return False
+        if row.get('assignment_target_type') and not assignment_value_fits(
+                evidence_index.assignable, row['assignment_target_type'], type_, row['operator']):
             return False
         if row.get('required_shape') == 'array' and not type_.endswith('[]'):
             return False
@@ -27,14 +31,14 @@ def result_fits(type_, consumers, evidence_index):
     return True
 
 
-def named_values(nodes, declaration, symbols, *, node_id=None):
+def named_values(nodes, declaration, symbols, *, node_id=None, assignment_operator=None):
     from .construction_lexical import names_at_slot
     # A new root follows preceding roots. An input slot has only the names
     # visible in all its actual lexical contexts, never sibling callback names.
     slot = node_id if node_id is not None else '__construction_next_root__'
     while node_id is None and any(node['node_id'] == slot or slot in node['input_refs'] for node in nodes):
         slot += '_'
-    return names_at_slot(nodes, declaration, symbols, slot)
+    return names_at_slot(nodes, declaration, symbols, slot, assignment_operator=assignment_operator)
 
 
 def pending_input_contracts(nodes, declaration, symbols, *, replacing=None):
@@ -82,7 +86,14 @@ def pending_input_contracts(nodes, declaration, symbols, *, replacing=None):
                 if slot['role'] == 'receiver' or slot.get('enclosing_instance') or slot.get('requires_instance'):
                     row['requires_instance'] = True
             elif op == 'assign' and index == 0:
-                row['allowed_operations'] = ['local', 'field', 'array_get']
+                row.update(allowed_operations=list(ASSIGNMENT_TARGETS), allowed_types=[node['typed_result']],
+                           write_operator=attrs.get('operator', '='))
+            elif op == 'assign':
+                operator = attrs.get('operator', '=')
+                if operator == '=':
+                    row['expected_type'] = node['typed_result']
+                else:
+                    row.update(assignment_target_type=node['typed_result'], operator=operator)
             elif op == 'declare':
                 row['expected_type'] = node['typed_result']
             elif (op in {'if', 'while', 'do_while', 'ternary'} and index == 0) or (op == 'for' and index == 1):

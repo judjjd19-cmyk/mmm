@@ -8,13 +8,15 @@ from .construction_declaration_choices import action_schema, choice_actions, typ
 from .construction_operation_choices import (operation_context_branches, MAX_OPERATION_EVIDENCE_READS,
                                            dependency_revision_schema, dependency_revision_choices)
 from .construction_state import symbol_record, RECENT_SIZE, RESELECTABLE_OPERATIONS
-from .java_operation_ir import (EXPRESSIONS, LEAVES, NON_NULL_LITERAL_TYPES, STATEMENTS,
-                                is_null_literal, operation_input_mode, parameter_types)
+from .java_operation_ir import (ASSIGNMENT_OPERATORS, EXPRESSIONS, LEAVES, NON_NULL_LITERAL_TYPES, STATEMENTS,
+                                assignment_value_fits, is_final_field, is_null_literal,
+                                operation_input_mode, parameter_types)
 from .construction_shared_inputs import input_use_count, VALUE_READS
 from .construction_operation_contracts import named_values, pending_input_contracts, result_fits
 from .construction_operation_context import (API_KINDS, api_input_slots, api_use_claim,
                                             focus_selected_api_memory)
 from .construction_api_admission import api_semantic_admissible
+from .construction_feedback import operation_identity
 
 TYPE_BOUND_OPERATIONS = frozenset({'declare', 'literal', 'cast', 'ternary', 'array_get', 'new_array'})
 SYMBOL_BOUND_OPERATIONS = frozenset(API_KINDS) | TYPE_BOUND_OPERATIONS | {
@@ -56,23 +58,27 @@ def _automatic_literal_type(op, requirements, branches):
 
 
 def _usable_api_candidate(key, row, *, op, kinds, current_member, rejected_symbols, state, fits,
-                          requirements=(), purpose="", missing_host_receiver=False):
+                          requirements=(), purpose="", missing_host_receiver=False, retained_api=None):
     # A declaration whose body is being authored is an obligation, not
     # existing implementation evidence. Keep sibling helpers available.
     if op == 'call' and (key == current_member or row.get('inherited_from') == current_member):
         return False
     if key in rejected_symbols or row.get('inherited_from') in rejected_symbols:
         return False
+    if retained_api and key != retained_api:
+        return False
+    if op == 'field' and is_final_field(row) and any('write_operator' in item for item in requirements):
+        return False
     if (missing_host_receiver and op in {'call', 'field'} and row['owner'] == state.owner
             and not row.get('static')):
         return False
     if op == 'call' and _requires_missing_self_receiver(row, requirements, state.evidence_index):
         return False
-    if not api_semantic_admissible(op, purpose, row, requirements):
+    if not retained_api and not api_semantic_admissible(op, purpose, row, requirements):
         return False
     return (row['kind'] in kinds
             and state.evidence_index.accessible(key, constructor=op == 'new')
-            and (op != 'call' or state.evidence_index.intent_compatible(key))
+            and (op != 'call' or retained_api or state.evidence_index.intent_compatible(key))
             and (op not in API_KINDS or fits(row['owner'] if op == 'new' else row['return_type'])))
 
 
@@ -157,7 +163,8 @@ def type_binding_branches(state, types, requirements, op):
     return branches
 
 
-def _bind_operands(router, state, current, goal, nodes, slots, save_author, *, control=False):
+def _bind_operands(router, state, current, goal, nodes, slots, save_author, *, control=False,
+                   previous_inputs=()):
     declaration = current['declaration']
     slot_id = goal['node_id']
     blocked = forbidden_input_references(nodes, slot_id, declaration=declaration, symbols=state.symbols)
@@ -168,6 +175,23 @@ def _bind_operands(router, state, current, goal, nodes, slots, save_author, *, c
     if not declaration.get('static') and goal['action'] != 'constructor_call':
         values['this'] = [('this', state.owner)]
     draft = state.operation_draft.setdefault('control_operands' if control else 'api_operands', {})
+    revision_index = None
+    revisions = {}
+    identities = {}
+    if previous_inputs:
+        alternatives = [slot for slot in slots if not slot.get('host_required_parameter')]
+        indices = [slot['input_index'] for slot in alternatives]
+        if indices:
+            revision_index = state.operation_draft.get('revision_input_index')
+            if revision_index not in indices:
+                revision_index = indices[0] if len(indices) == 1 else ask(router,
+                    'construction_revision_input', {'operation_goal': goal, 'signature_inputs': [
+                        {**slot, 'previous_input': by_id.get(previous_inputs[slot['input_index']])}
+                        for slot in alternatives]}, obj({'input_index': {'enum': indices}}),
+                    'Choose which operand must change to implement this correction. '
+                    'Retain the selected callable and other compatible operands.')['input_index']
+                state.operation_draft['revision_input_index'] = revision_index
+                save_author()
     refs, leaves = [], []
     for slot in slots:
         position = str(slot['input_index'])
@@ -180,21 +204,39 @@ def _bind_operands(router, state, current, goal, nodes, slots, save_author, *, c
         operations = EXPRESSIONS if requirement['mode'] == 'expression' else STATEMENTS
         if requirement.get('allowed_operations'):
             operations = operations.intersection(requirement['allowed_operations'])
+        operand_values = values
+        if 'write_operator' in requirement:
+            operand_values = named_values(nodes, declaration, state.symbols, node_id=slot_id,
+                                          assignment_operator=requirement['write_operator'])
         choices = {'compose': {'source': 'compose', 'node_id': node_id}}
+        previous_ref = previous_inputs[slot['input_index']] if slot['input_index'] == revision_index else None
+        previous = by_id.get(previous_ref)
+        previous_identity = operation_identity(by_id, previous_ref, identities) if previous is not None else None
         for node in nodes:
             key = node['node_id']
+            if 'write_operator' in requirement:
+                if (node['op'] == 'local' and (node['attributes']['name'], node['typed_result'])
+                        not in operand_values['local']):
+                    continue
+                if node['op'] == 'field' and is_final_field(state.symbols[node['attributes']['symbol_ref']]):
+                    continue
             if (key not in blocked and node['op'] in operations
                     and result_fits(node['typed_result'], (requirement,), state.evidence_index)
-                    and not (needs_instance and is_null_literal(node, by_id))):
+                    and not (needs_instance and is_null_literal(node, by_id))
+                    and (previous_identity is None or
+                         operation_identity(by_id, key, identities) != previous_identity)):
                 choices['node:' + key] = {
                     'source': 'graph', 'node_id': key, 'type': node['typed_result'],
                     'purpose': state.node_purposes.get(key, ''),
                     **({'operation': node['op']} if control else {}),
                 }
         if requirement['mode'] == 'expression':
-            for kind, names in values.items():
+            for kind, names in operand_values.items():
                 for name, type_ in names:
-                    if result_fits(type_, (requirement,), state.evidence_index):
+                    attrs = {} if kind == 'this' else {'name': name}
+                    same_leaf = (previous is not None and previous['op'] == kind
+                                 and previous['typed_result'] == type_ and previous['attributes'] == attrs)
+                    if kind in operations and not same_leaf and result_fits(type_, (requirement,), state.evidence_index):
                         choices[kind + ':' + name] = {
                             'source': kind, 'name': name, 'type': type_, 'node_id': node_id,
                         }
@@ -223,6 +265,7 @@ def _bind_operands(router, state, current, goal, nodes, slots, save_author, *, c
                     **context,
                     'signature_inputs': [requirement if control else slot],
                     'operand_choices': choices,
+                    **({'previous_operand': previous} if previous is not None else {}),
                 }, obj({'value_ref': {'enum': list(choices)}}),
                     'Bind this exact operand to an available implementation that serves its purpose. '
                     'Choose compose if the position requires a new expression or statement.' if control else
@@ -238,12 +281,15 @@ def _bind_operands(router, state, current, goal, nodes, slots, save_author, *, c
             blocked.add(ref)
         if control and binding['source'] == 'compose':
             state.remember_node_purpose(ref, slot['value_purpose'])
+        if binding['source'] == 'compose' and previous is not None:
+            revisions[ref] = {**{key: previous[key] for key in ('op', 'typed_result', 'attributes')},
+                              'identity': previous_identity}
         if binding['source'] in values:
             leaves.append({
                 'node_id': ref, 'op': binding['source'], 'typed_result': binding['type'],
                 'input_refs': [], 'attributes': {} if binding['source'] == 'this' else {'name': binding['name']},
             })
-    return refs, leaves
+    return refs, leaves, revisions
 
 
 def _block_operand_plan(router, state, current, goal, save_author, *, minimum, remaining_steps):
@@ -277,7 +323,7 @@ def _block_operand_plan(router, state, current, goal, save_author, *, minimum, r
             for index, purpose in enumerate(purposes)]
 
 
-def _bind_control(router, state, current, goal, nodes, *, result, attrs, roles, save_author):
+def _bind_structured_operands(router, state, current, goal, nodes, *, result, attrs, roles, save_author):
     # Use the same port contracts which expose unresolved operands after this
     # node is admitted, including boolean conditions and the for-loop header.
     placeholders = [f"{goal['node_id']}:{index}" for index in range(len(roles))]
@@ -287,9 +333,31 @@ def _bind_control(router, state, current, goal, nodes, *, result, attrs, roles, 
     slots = [{**contracts[key][0], 'role': role,
               'value_purpose': (f'Implement the {role.replace("_", " ")} for ' + goal['purpose'])[:240]}
              for key, role in zip(placeholders, roles, strict=True)]
-    refs, leaves = _bind_operands(router, state, current, goal, nodes, slots, save_author, control=True)
+    refs, leaves, _ = _bind_operands(router, state, current, goal, nodes, slots, save_author, control=True)
     return {'node_id': goal['node_id'], 'input_refs': refs, 'typed_result': result,
             'attributes': attrs, 'bound_inputs': leaves}
+
+
+def _exclude_literal(schema, previous):
+    """Project exact scalar exclusions through the native decoder's supported shapes."""
+    if 'anyOf' in schema:
+        choices = [option for child in schema['anyOf'] if (option := _exclude_literal(child, previous)) is not None]
+        return {'anyOf': choices} if len(choices) > 1 else choices[0]
+    kind = schema['type']
+    if kind == 'null':
+        return None if previous is None else schema
+    if previous is None:
+        return schema
+    if kind == 'integer':
+        from .construction_sequence import unused_integer_labels
+        return unused_integer_labels(schema['minimum'], schema['maximum'], [previous])
+    if kind == 'boolean':
+        return {'const': not previous}
+    if kind == 'string':
+        return {**schema, 'not': {'enum': [previous]}}
+    # Numeric JSON transport accepts equivalent decimal spellings. The typed
+    # graph check compares their decoded value when the revision is admitted.
+    return schema
 
 
 def _has_host_receiver(state, nodes, declaration, slot_id):
@@ -333,6 +401,12 @@ def bind_operation(router, state, *, goal, payload, nodes, source_units, pinned_
     current_member = payload['declaration']['symbol_id']
     rejected_symbols = set((state.selection_goal or {}).get('rejected_symbol_refs', ()))
     rejected_symbols.update(state.rejected_apis(goal['node_id']))
+    previous = next((node for node in nodes if node['node_id'] == goal['node_id']), None)
+    previous_api = previous['attributes'].get('symbol_ref') if previous is not None and previous['op'] == op else None
+    retained_api = (state.selection_goal or {}).get('retained_api') if op == 'call' else None
+    if previous_api in state.symbols and not previous['input_refs']:
+        # The same callable cannot change a zero-input operation.
+        rejected_symbols.add(previous_api)
 
     def fits(type_):
         return result_fits(type_, requirements, state.evidence_index)
@@ -344,7 +418,8 @@ def bind_operation(router, state, *, goal, payload, nodes, source_units, pinned_
     usable_api = partial(_usable_api_candidate, op=op, kinds=kinds,
                          current_member=current_member, rejected_symbols=rejected_symbols,
                          state=state, fits=fits, requirements=requirements,
-                         purpose=goal["purpose"], missing_host_receiver=missing_host_receiver)
+                         purpose=goal["purpose"], missing_host_receiver=missing_host_receiver,
+                         retained_api=retained_api)
 
     # Retrieval must describe the specific Java dependency, not the full game
     # story. Narrative terms such as "fight aliens / colonize planets" diluted
@@ -358,7 +433,7 @@ def bind_operation(router, state, *, goal, payload, nodes, source_units, pinned_
     ) if value))
     # A literal is a typed value, not an API lookup. The prior search paged
     # 33,169 unrelated classes before writing a java.lang.String literal.
-    resolve_symbols = op in SYMBOL_BOUND_OPERATIONS and op != 'literal'
+    resolve_symbols = op in SYMBOL_BOUND_OPERATIONS and op != 'literal' and not retained_api
     preferred_field = (state.selection_goal or {}).get('preferred_api') if op == 'field' else None
     if preferred_field in state.symbols:
         resolve_symbols = False
@@ -402,6 +477,8 @@ def bind_operation(router, state, *, goal, payload, nodes, source_units, pinned_
             visible[selected] = symbol_record(selected, state.symbols[selected])
         if preferred_field in state.symbols:
             visible[preferred_field] = symbol_record(preferred_field, state.symbols[preferred_field])
+        if retained_api in state.symbols:
+            visible[retained_api] = symbol_record(retained_api, state.symbols[retained_api])
         matches = [row for row in visible.values() if usable_api(row['symbol_id'], row)]
         if op in API_KINDS:
             local_keys = set(state.declaration_ids[-RECENT_SIZE:])
@@ -438,6 +515,8 @@ def bind_operation(router, state, *, goal, payload, nodes, source_units, pinned_
             # operation selector instead of reading 484,405 candidates forever.
             # The author checkpoints this rejection and tries another operation.
             return None
+        if retained_api and not matches:
+            return None
         branches = operation_context_branches(state, nodes=nodes, source_units=source_units,
                                              pinned_source=pinned_source,
                                              resolve_symbols=resolve_symbols)
@@ -457,10 +536,11 @@ def bind_operation(router, state, *, goal, payload, nodes, source_units, pinned_
                 branches[0:0] = api_branches
                 # Reject just the incompatible symbol; a different callable
                 # remains eligible for the same call/new/field operation.
-                branches.append(action_schema('reject_api', {
-                    'symbol_ref': {'enum': candidates},
-                    'reason': {'type': 'string', 'minLength': 1, 'maxLength': 240},
-                }))
+                if not retained_api:
+                    branches.append(action_schema('reject_api', {
+                        'symbol_ref': {'enum': candidates},
+                        'reason': {'type': 'string', 'minLength': 1, 'maxLength': 240},
+                    }))
         elif op == 'lambda':
             functional = [row['symbol_id'] for row in matches
                           if 'functional_parameters' in row and fits(row['symbol_id'])]
@@ -580,7 +660,8 @@ def bind_operation(router, state, *, goal, payload, nodes, source_units, pinned_
             slots[-1]['host_required_parameter'] = row['host_state_context_parameter']
         current['api_use_claim'] = api_use_claim(op, choice, author=draft.get('binding_author', 'model'))
         focus_selected_api_memory(state, key)
-        refs, leaves = _bind_operands(router, state, current, goal, nodes, slots, save_author)
+        refs, leaves, revisions = _bind_operands(router, state, current, goal, nodes, slots, save_author,
+            previous_inputs=previous['input_refs'] if previous_api == key else ())
         attrs = {'symbol_ref': key}
         result = row['return_type']
         if op == 'constructor_call':
@@ -589,12 +670,12 @@ def bind_operation(router, state, *, goal, payload, nodes, source_units, pinned_
         elif op == 'new':
             result = row['owner']
         return {'node_id': goal['node_id'], 'input_refs': refs, 'typed_result': result,
-                'attributes': attrs, 'bound_inputs': leaves}
+                'attributes': attrs, 'bound_inputs': leaves, 'operand_revisions': revisions}
     elif op == 'block':
         minimum = int(bool(state.operation_rejections or (operation_scope == 'source_effect' and not requirements)))
         slots = _block_operand_plan(router, state, current, goal, save_author,
                                     minimum=minimum, remaining_steps=remaining_steps)
-        refs, leaves = _bind_operands(router, state, current, goal, nodes, slots, save_author, control=True)
+        refs, leaves, _ = _bind_operands(router, state, current, goal, nodes, slots, save_author, control=True)
         return {'node_id': goal['node_id'], 'input_refs': refs, 'typed_result': 'void',
                 'attributes': {}, 'bound_inputs': leaves}
     else:
@@ -625,7 +706,6 @@ def bind_operation(router, state, *, goal, payload, nodes, source_units, pinned_
         operators = {
             'binary': ['==', '!=', '&&', '||', '+', '-', '*', '/', '%', '<', '>', '<=', '>=', '&', '|', '^', '<<', '>>', '>>>'],
             'unary': ['!', '+', '-', '~'],
-            'assign': ['=', '+=', '-=', '*=', '/=', '%=', '&=', '|=', '^=', '<<=', '>>=', '>>>='],
         }
         if op in operators:
             attrs['operator'] = {'enum': operators[op]}
@@ -661,18 +741,24 @@ def bind_operation(router, state, *, goal, payload, nodes, source_units, pinned_
         if op in {'literal', 'parameter', 'local', 'this', 'break', 'continue'}:
             schema['properties']['input_refs'].update(minItems=0, maxItems=0)
         if op in {'parameter', 'local'}:
-            values = named_values(nodes, payload['declaration'], state.symbols, node_id=goal['node_id'])[op]
+            write_operator = next((row['write_operator'] for row in requirements if 'write_operator' in row), None)
+            values = named_values(nodes, payload['declaration'], state.symbols, node_id=goal['node_id'],
+                                  assignment_operator=write_operator)[op]
             variants = []
             from copy import deepcopy
             for name, type_ in values:
                 if not fits(type_):
+                    continue
+                baseline = state.operand_revisions.get(goal['node_id']) or previous
+                if (baseline and baseline['op'] == op and baseline['typed_result'] == type_
+                        and baseline['attributes']['name'] == name):
                     continue
                 branch = deepcopy(schema)
                 branch['properties']['typed_result'] = {'const': type_}
                 branch['properties']['attributes']['properties']['name'] = {'const': name}
                 variants.append(branch)
             if not variants:
-                raise ValueError('CONSTRUCTION_OPERATION_NAMED_VALUE_MISSING: ' + op)
+                return None
             schema = {'oneOf': variants}
         if op == 'cast':
             from copy import deepcopy
@@ -713,11 +799,37 @@ def bind_operation(router, state, *, goal, payload, nodes, source_units, pinned_
                 elif type_ != 'void' and not needs_instance:
                     value = {'type': 'null'}
                 if value is not None:
+                    baseline = state.operand_revisions.get(goal['node_id']) or previous
+                    if baseline and baseline['op'] == op and (baseline['typed_result'] == type_
+                            or baseline['attributes']['value'] is None):
+                        value = _exclude_literal(value, baseline['attributes']['value'])
+                        if value is None:
+                            continue
                     branch = deepcopy(schema)
                     branch['properties']['typed_result'] = {'const': type_}
                     branch['properties']['attributes']['properties']['value'] = value
                     variants.append(branch)
+            if not variants:
+                return None
             schema = {'oneOf': variants}
+        if op == 'assign':
+            if 'assignment_shape' not in draft:
+                shapes = [obj({'target_type': {'const': type_}, 'operator': {'enum': [operator
+                    for operator in ASSIGNMENT_OPERATORS
+                    if assignment_value_fits(state.evidence_index.assignable, type_, type_, operator)]}})
+                    for type_ in result_types]
+                if not shapes:
+                    return None
+                draft['assignment_shape'] = ask(router, 'construction_assignment_shape', {
+                    'operation_goal': goal, 'visible_values': current.get('named_values', {}),
+                    'required_result': requirements,
+                }, {'oneOf': shapes}, 'Choose the type of the storage being written and its assignment operator. '
+                    'The host binds the writable destination and the value independently.')
+                save_author()
+            shape = draft['assignment_shape']
+            return _bind_structured_operands(router, state, current, goal, nodes, result=shape['target_type'],
+                attrs={'operator': shape['operator']}, roles=('assignment_target', 'assigned_value'),
+                save_author=save_author)
         if op in _CONTROL_ROLES:
             if 'control_shape' not in draft:
                 if op == 'if':
@@ -742,9 +854,9 @@ def bind_operation(router, state, *, goal, payload, nodes, source_units, pinned_
             if op == 'lambda':
                 result = schema['properties']['typed_result']['const']
                 shape = {'parameters': attrs['parameters']['const']}
-            return _bind_control(router, state, current, goal, nodes, result=result,
-                                 attrs=shape, roles=roles, save_author=save_author)
-        arities = {'binary': (2, 2), 'unary': (1, 1), 'assign': (2, 2), 'cast': (1, 1),
+            return _bind_structured_operands(router, state, current, goal, nodes, result=result,
+                                             attrs=shape, roles=roles, save_author=save_author)
+        arities = {'binary': (2, 2), 'unary': (1, 1), 'cast': (1, 1),
                    'instanceof': (1, 1), 'array_get': (2, 2), 'array_length': (1, 1),
                    'ternary': (3, 3), 'declare': (0, 1), 'return': (0, 1), 'throw': (1, 1)}
         if operation_scope == 'single_value':
@@ -848,7 +960,7 @@ def bind_operation(router, state, *, goal, payload, nodes, source_units, pinned_
                 slots = [{'input_index': index, 'role': role,
                           'value_purpose': (description + ' for ' + goal['purpose'])[:240], **details}
                          for index, (role, description, details) in enumerate(bodies)]
-            refs, leaves = _bind_operands(router, state, current, goal, nodes, slots, save_author, control=True)
+            refs, leaves, _ = _bind_operands(router, state, current, goal, nodes, slots, save_author, control=True)
             return {'node_id': goal['node_id'], 'input_refs': refs, 'typed_result': 'void',
                     'attributes': control_attributes, 'bound_inputs': leaves}
         if op in arities:
@@ -879,6 +991,7 @@ def bind_operation(router, state, *, goal, payload, nodes, source_units, pinned_
             schema['properties']['input_refs'] = {'const': references}
     return dict(ask(router, 'construction_operation_' + op,
         {**current, 'operation_context_phase': 'write',
+         'previous_operand': state.operand_revisions.get(goal['node_id']) or previous,
          **state.payload(choice_actions(schema, default_action='write_' + op),
             **{key: payload['construction_state'][key] for key in ('current_member', 'graph', 'sources')
                if key in payload['construction_state']})}, schema, instruction))

@@ -113,6 +113,13 @@ def test_register_requires_matching_registry_domain_not_just_name():
         "call", "Register a crafting recipe",
         row("net.minecraft.world.item.crafting.RecipeType", "register"))
 
+
+def test_generic_writable_registries_admit_a_domain_specific_registration():
+    purpose = "Register a seasonal recipe entry in the supplied registry"
+    for owner in ("net.minecraft.core.WritableRegistry", "net.minecraft.core.MappedRegistry"):
+        assert api_semantic_admissible("call", purpose, row(owner, "register"))
+    assert not api_semantic_admissible("call", purpose, row("example.WritableRegistry", "register"))
+
 def test_target_retrieval_excludes_client_only_and_internal_fabric_bytecode():
     from minecraft_mod_ai.construction_type_contracts import class_accessible
 

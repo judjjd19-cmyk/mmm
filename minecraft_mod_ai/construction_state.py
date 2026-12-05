@@ -156,6 +156,7 @@ class ConstructionState:
         self.symbol_rejections = {}
         self.node_purposes = {}
         self.node_api_uses = {}
+        self.operand_revisions = {}
         self.validation_observation = None
         from .construction_memory import ConstructionMemory
         self.memory = ConstructionMemory()
@@ -432,6 +433,7 @@ class ConstructionState:
                 'symbol_rejections': deepcopy(self.symbol_rejections),
                 'node_purposes': dict(self.node_purposes),
                 'node_api_uses': deepcopy(self.node_api_uses),
+                'operand_revisions': deepcopy(self.operand_revisions),
                 'validation_observation': deepcopy(self.validation_observation),
                 'memory': self.memory.export(),
                 'binding_lookups': [{'kind': 'bindings', 'query': query, 'offset': offset}
@@ -473,7 +475,7 @@ class ConstructionState:
             if (not isinstance(selection, dict) or not {'node_id', 'purpose'} <= set(selection)
                     or set(selection) - {'node_id', 'purpose', 'excluded_operations',
                                          'revising', 'revision_reason', 'rejected_symbol_refs',
-                                         'rejected_shared_bindings', 'preferred_api'}
+                                          'rejected_shared_bindings', 'preferred_api', 'retained_api'}
                     or not isinstance(selection.get('excluded_operations', []), list)
                     or any(not isinstance(action, str) or action not in OPERATIONS
                            for action in selection.get('excluded_operations', []))
@@ -485,7 +487,10 @@ class ConstructionState:
                     or any(not isinstance(key, str) or key not in self.symbols
                            for key in selection.get('rejected_symbol_refs', []))
                     or (not selection.get('revising') and
-                        (selection.get('revision_reason') or selection.get('rejected_symbol_refs')))
+                        (selection.get('revision_reason') or selection.get('rejected_symbol_refs')
+                         or 'retained_api' in selection))
+                    or ('retained_api' in selection and (not isinstance(selection['retained_api'], str)
+                        or self.symbols.get(selection['retained_api'], {}).get('kind') != 'METHOD'))
                     or not isinstance(selection.get('rejected_shared_bindings', []), list)
                     or any(not isinstance(row, dict) or set(row) != {'placement_ref', 'type_ref'}
                            or not isinstance(row['placement_ref'], str)
@@ -540,6 +545,15 @@ class ConstructionState:
                        for key, claim in api_uses.items())):
             raise ValueError('CONSTRUCTION_AUTHOR_STATE_INVALID')
         self.node_api_uses = deepcopy(api_uses)
+        operand_revisions = record.get('operand_revisions', {})
+        if (not isinstance(operand_revisions, dict) or any(
+                not isinstance(key, str) or not re.fullmatch(r'[A-Za-z0-9_.:-]{1,240}', key)
+                or not isinstance(row, dict) or set(row) != {'identity', 'op', 'typed_result', 'attributes'}
+                or not isinstance(row['identity'], str) or not re.fullmatch(r'[a-f0-9]{64}', row['identity'])
+                or row['op'] not in OPERATIONS or not isinstance(row['typed_result'], str)
+                or not isinstance(row['attributes'], dict) for key, row in operand_revisions.items())):
+            raise ValueError('CONSTRUCTION_AUTHOR_STATE_INVALID')
+        self.operand_revisions = deepcopy(operand_revisions)
         from .construction_feedback import validate_observation
         observation = record.get('validation_observation')
         validate_observation(observation)
