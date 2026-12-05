@@ -423,21 +423,24 @@ def _completion_exchange(
         and not bounded_native_field
     )
     if prepared.tools:
-        payload = capacity_safe_payload(
-            server_url,
-            _tool_server_payload(adapter, prepared),
-            structured_output=False,
-            use_full_context=use_full_context,
-            required_output_tokens=request_output_token_floor(prepared),
-        )
+        payload = _tool_server_payload(adapter, prepared)
     else:
-        payload = capacity_safe_payload(
-            server_url,
-            _server_payload(adapter, prepared),
-            structured_output=prepared.response_format == "json",
-            use_full_context=use_full_context,
-            required_output_tokens=request_output_token_floor(prepared),
-        )
+        payload = _server_payload(adapter, prepared)
+    reasoning_options = {}
+    reasoning_budget = payload.get("reasoning_budget_tokens", 0)
+    if schema_bounded_data and type(reasoning_budget) is int and reasoning_budget > 0:
+        # Allocate thinking separately from the existing bounded JSON answer.
+        answer_ceiling = int(payload["max_tokens"])
+        reasoning_options["reasoning_answer_reserve"] = answer_ceiling
+        payload["max_tokens"] = answer_ceiling + reasoning_budget + 1
+    payload = capacity_safe_payload(
+        server_url,
+        payload,
+        structured_output=prepared.response_format == "json" and not prepared.tools,
+        use_full_context=use_full_context,
+        required_output_tokens=request_output_token_floor(prepared),
+        **reasoning_options,
+    )
 
     from ..generation_output_budget import assert_request_output_capacity
 

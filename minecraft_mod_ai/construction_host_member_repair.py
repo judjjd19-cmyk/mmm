@@ -12,6 +12,7 @@ import re
 from .java_member_diagnostics import (
     _failing_member, _first_compiler_error, _host_declared_neighbor_signatures,
 )
+from .model_reasoning import repair_reasoning_scope
 
 
 
@@ -114,6 +115,7 @@ def _javac_constructor_repair(source: str, diagnostic: str, *, filename: str) ->
 
 
 
+@repair_reasoning_scope()
 def repair_compiler_member(router, source: str, diagnostic: str, *,
                            filename: str, target_path: str, symbols: dict,
                            owner: str, api_evidence: dict, attempt: int,

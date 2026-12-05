@@ -5,6 +5,7 @@ from copy import deepcopy
 from itertools import islice
 from .java_operation_ir import ATTRIBUTES, REQUIRED, JavaOperations
 from .fixed_template_generation import _validate_native_arguments
+from .model_reasoning import repair_reasoning_scope
 from .construction_state import (ConstructionState, STATE_INSTRUCTION, PAGE_SIZE,
                                  page_result, symbol_record)
 
@@ -21,11 +22,22 @@ def array(items, maximum=None):
 def ask(router, name, payload, schema, instruction):
     from .model_concurrency import raise_if_model_execution_cancelled
     raise_if_model_execution_cancelled()
-    if payload.get('construction_state', {}).get('phase') == 'operation_graph':
+    state = payload.get('construction_state', {})
+    selection = payload.get('selection_goal') or {}
+    observation = payload.get('operation_observation') or {}
+    repairing = bool(
+        observation.get('status') == 'rejected'
+        or selection.get('revising')
+        or selection.get('excluded_operations')
+        or state.get('symbol_rejections')
+    )
+    if state.get('phase') == 'operation_graph':
         from .construction_operation_context import focused_operation_payload
         payload = focused_operation_payload(payload)
     messages = [{'role': 'system', 'content': instruction}, {'role': 'user', 'content': json.dumps(payload, ensure_ascii=False)}]
-    decision = _validate_native_arguments(router.generate_structured_data('coder', messages, data_name=name, parameters=schema), schema)
+    with repair_reasoning_scope(repairing):
+        answer = router.generate_structured_data('coder', messages, data_name=name, parameters=schema)
+    decision = _validate_native_arguments(answer, schema)
     raise_if_model_execution_cancelled()
     state = payload.get('construction_state', {})
     print('CONSTRUCTION DECISION: ' + json.dumps({
@@ -648,10 +660,11 @@ def author_task_operations(router, task, context):
             raise ValueError('CONSTRUCTION_OPERATION_GOAL_NODE_INVALID')
         try:
             step_budget = context.get('operation_step_budget')
-            row = bind_operation(router, state, goal=choice, payload=payload, nodes=working_nodes,
-                source_units=source_units, pinned_source=base['port_source_ref'],
-                read_lookup=read_lookup, instruction=instruction, save_author=save_author,
-                operation_scope=operation_scope, remaining_steps=step_budget - steps if step_budget is not None else None)
+            with repair_reasoning_scope(bool(repair_id or state.selection_goal.get('revising'))):
+                row = bind_operation(router, state, goal=choice, payload=payload, nodes=working_nodes,
+                    source_units=source_units, pinned_source=base['port_source_ref'],
+                    read_lookup=read_lookup, instruction=instruction, save_author=save_author,
+                    operation_scope=operation_scope, remaining_steps=step_budget - steps if step_budget is not None else None)
         except ValueError as error:
             if not str(error).startswith(('CONSTRUCTION_OPERATION_NAMED_VALUE_MISSING',
                                           'CONSTRUCTION_OPERATION_EVIDENCE_MISSING')):

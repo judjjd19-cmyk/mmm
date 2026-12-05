@@ -28,6 +28,7 @@ _TOOL_SAFE_RUNTIME_ACTIVE = False
 _TOOL_SAFE_RUNTIME_KEY: str | None = None
 _INSTALLED = False
 _SAMPLING_MODES = frozenset({"general_thinking", "precise_coding", "non_thinking"})
+_QWEN4_REASONING_TOKENS = {"low": 512, "high": 2048, "xhigh": 4096}
 
 
 def _config_extra(config: Any) -> Mapping[str, Any]:
@@ -116,6 +117,58 @@ def _qwen_sampling_mode(role: object, request: Any) -> str | None:
     return "general_thinking"
 
 
+def _apply_qwen4_payload_policy(
+    payload: dict[str, Any], *, config: Any, request: Any, default_effort: str
+) -> dict[str, Any]:
+    """Use Qwen4 reasoning for reviewed work and keep its native output grammar."""
+    extra = _config_extra(config)
+    metadata = getattr(request, "metadata", {})
+    metadata = metadata if isinstance(metadata, Mapping) else {}
+    tools = bool(getattr(request, "tools", ()))
+    force_off = (
+        _force_non_thinking_replay(request)
+        or bool(payload.get("grammar"))
+        or isinstance(metadata.get("mmm_java_source_frame"), Mapping)
+    )
+    effort = default_effort
+    if force_off or not extra.get("agent_thinking"):
+        effort = "off"
+    elif effort != "off":
+        if metadata.get("mmm_repair_reasoning") is True:
+            effort = "xhigh"
+        elif _forced_tool_choice(getattr(request, "tool_choice", None)):
+            effort = "off"
+        elif getattr(request, "response_format", None) == "json" and not tools:
+            effort = "low"
+
+    thinking = effort != "off"
+    payload.pop("reasoning_effort", None)
+    payload.pop("reasoning_budget_tokens", None)
+    payload.pop("thinking_budget_tokens", None)
+    payload["chat_template_kwargs"] = {
+        "reasoning_effort": effort,
+        "enable_thinking": thinking,
+        "preserve_thinking": thinking or (tools and not force_off),
+    }
+    if thinking:
+        payload["reasoning_budget_tokens"] = _QWEN4_REASONING_TOKENS[effort]
+        # llama.cpp returns thinking separately from the JSON/assistant content.
+        payload["reasoning_format"] = "deepseek"
+    sampling = _sampling_profile(config, "general_thinking" if thinking else "non_thinking")
+    if sampling is not None:
+        payload.update(sampling)
+    return payload
+
+
+def _configured_reasoning_effort(extra: Mapping[str, Any], family: str, levels: tuple[str, ...]) -> str:
+    effort = str(extra.get("thinking_reasoning_effort", levels[0])).strip().casefold()
+    if effort not in levels:
+        raise ValueError(
+            f"{family} thinking_reasoning_effort must be one of " + ", ".join(levels)
+        )
+    return effort
+
+
 def _apply_family_payload_policy(
     payload: dict[str, Any],
     *,
@@ -128,6 +181,13 @@ def _apply_family_payload_policy(
     capabilities = qwen_family_capabilities(config, required=False)
     if capabilities is None:
         return payload
+    if capabilities.family == "qwen4":
+        default_effort = _configured_reasoning_effort(
+            _config_extra(config), capabilities.family, capabilities.reasoning_efforts
+        )
+        return _apply_qwen4_payload_policy(
+            payload, config=config, request=request, default_effort=default_effort
+        )
 
     mode = _qwen_sampling_mode(role, request)
     agent_request = _qwen_agent_request(request)
@@ -152,8 +212,6 @@ def _apply_family_payload_policy(
         # must not fall back to the model-default thinking template or it can consume
         # the entire decode allowance before emitting the required tool action.
         payload["chat_template_kwargs"] = capabilities.action_template_kwargs()
-        if capabilities.family == "qwen4" and tools and not force_non_thinking:
-            payload["chat_template_kwargs"]["preserve_thinking"] = True
     else:
         payload.pop("reasoning_effort", None)
         template_kwargs: dict[str, Any] = {"enable_thinking": True}
@@ -161,17 +219,9 @@ def _apply_family_payload_policy(
             template_kwargs["preserve_thinking"] = True
         allowed_efforts = capabilities.reasoning_efforts
         if allowed_efforts:
-            reasoning_effort = str(
-                extra.get("thinking_reasoning_effort", allowed_efforts[0])
-            ).strip().casefold()
-            if reasoning_effort not in allowed_efforts:
-                raise ValueError(
-                    f"{capabilities.family} thinking_reasoning_effort must be one of "
-                    + ", ".join(allowed_efforts)
-                )
-            template_kwargs["reasoning_effort"] = reasoning_effort
-            if reasoning_effort == "off":
-                template_kwargs.update(enable_thinking=False, preserve_thinking=False)
+            template_kwargs["reasoning_effort"] = _configured_reasoning_effort(
+                extra, capabilities.family, allowed_efforts
+            )
         payload["chat_template_kwargs"] = template_kwargs
 
     # Required tool calls have a stronger host-owned deterministic sampling
@@ -462,6 +512,9 @@ def install() -> None:
         def server_payload(adapter: Any, request: Any) -> dict[str, Any]:
             payload = current_payload(adapter, request)
             config = getattr(adapter, "config", None)
+            capabilities = qwen_family_capabilities(config, required=False)
+            if capabilities is not None and capabilities.family == "qwen4":
+                return payload
             return _apply_family_payload_policy(
                 payload,
                 config=config,
@@ -479,11 +532,12 @@ def install() -> None:
         @wraps(current_generate_turn)
         def generate_turn(self: Any, request: GenerationRequest) -> GenerationResponse:
             config = getattr(self, "config", None)
+            capabilities = qwen_family_capabilities(config, required=False)
+            if capabilities is not None and capabilities.family == "qwen4":
+                return current_generate_turn(self, request)
             qwen_agent = _agent_thinking_enabled(config) and _qwen_agent_request(request)
             tool_page = bool(getattr(request, "tools", ()) or ())
             action_page = tool_page or getattr(request, "response_format", None) == "json"
-            capabilities = qwen_family_capabilities(config, required=False)
-
             if capabilities is not None:
                 if tool_page:
                     _ensure_tool_safe_runtime(config, request)

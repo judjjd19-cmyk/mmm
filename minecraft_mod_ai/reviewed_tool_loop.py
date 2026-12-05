@@ -170,6 +170,8 @@ def generate_with_reviewed_tools(
         else True
     )
     force_evidence = False
+    qwen4 = qwen_family_name(config) == "qwen4"
+    repair_next = False
 
     for round_index in range(_agent_tool_round_limit()):
         active_tools, tool_choice, parallel = _reviewed_tool_frontier(
@@ -187,6 +189,7 @@ def generate_with_reviewed_tools(
             tools=active_tools,
             tool_choice=tool_choice,
             parallel_tool_calls=parallel,
+            metadata={**request.metadata, "mmm_repair_reasoning": True} if repair_next else request.metadata,
         )
         with router._generation_scope(config):
             turn = adapter.generate_turn(turn_request)
@@ -209,12 +212,19 @@ def generate_with_reviewed_tools(
             return str(turn.content or "")
 
         assistant = _assistant_message(turn)
-        if qwen_family_name(config) == "qwen4" and getattr(turn, "reasoning_content", ""):
+        if qwen4 and getattr(turn, "reasoning_content", ""):
             assistant["reasoning_content"] = turn.reasoning_content
         messages.append(assistant)
 
         def execute(call: Any) -> tuple[Any, Mapping[str, Any]]:
             name = str(getattr(call, "name", "") or "").strip()
+            if qwen4 and name == "__mmm_rejected_tool_call__":
+                return call, {
+                    "ok": False,
+                    "tool": call.arguments["original_tool"],
+                    "failure_code": call.arguments["failure_code"],
+                    "error": call.arguments["error"],
+                }
             if name not in visible_names:
                 return call, {
                     "ok": False,
@@ -275,8 +285,19 @@ def generate_with_reviewed_tools(
         )
         if terminal is not None:
             return terminal
+        repair_next = False
         for call, payload in executed:
             result = payload.get("result") if isinstance(payload, Mapping) else None
+            if qwen4 and (
+                call.name == "__mmm_rejected_tool_call__"
+                or (
+                    call.name in {"java_diagnostics", "jdt_diagnostics"}
+                    and isinstance(result, Mapping)
+                    and result.get("status") == "FAIL"
+                    and result.get("diagnostics")
+                )
+            ):
+                repair_next = True
             if bool(payload.get("ok")):
                 if (
                     call.name in _RAG_EVIDENCE_TOOLS

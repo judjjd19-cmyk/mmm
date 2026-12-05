@@ -128,6 +128,11 @@ class CompletionTrace:
                     payload = fields.get("payload", {})
                     summary["max_tokens"] = payload.get("max_tokens")
                     summary["constraint"] = self._constraint
+                    template = payload.get("chat_template_kwargs")
+                    if isinstance(template, Mapping) and "reasoning_effort" in template:
+                        summary["reasoning_effort"] = template["reasoning_effort"]
+                    if "reasoning_budget_tokens" in payload:
+                        summary["reasoning_budget_tokens"] = payload["reasoning_budget_tokens"]
                 if "status" in fields:
                     summary["status"] = fields["status"]
                 if "reason" in fields:

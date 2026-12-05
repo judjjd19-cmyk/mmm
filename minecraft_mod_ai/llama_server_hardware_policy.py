@@ -94,9 +94,9 @@ def _server_tool_choice(request: Any) -> str:
 
 
 def _enforce_required_tool_sampling(payload: dict[str, Any]) -> dict[str, Any]:
-    """Keep forced one-tool turns deterministic, non-thinking, and repetition-resistant."""
+    """Keep forced emission deterministic when no reasoning allowance was selected."""
 
-    if payload.get("tool_choice") != "required":
+    if payload.get("tool_choice") != "required" or "reasoning_budget_tokens" in payload:
         return payload
     payload["temperature"] = 0.0
     for key in (
@@ -260,6 +260,7 @@ def _server_payload(adapter: Any, request: Any) -> dict[str, Any]:
     if (
         isinstance(metadata, Mapping)
         and metadata.get("mmm_data_page_repetition_recovery") is True
+        and "reasoning_budget_tokens" not in payload
         and metadata.get("mmm_strict_structured_data") is True
         and isinstance(metadata.get("mmm_data_page"), str)
         and metadata["mmm_data_page"]
@@ -903,6 +904,10 @@ def install(autotune_module: Any) -> None:
 
         @wraps(current_generate)
         def strict_selected_server_generate(self: Any, request: Any) -> str:
+            from .qwen_family_capabilities import qwen_family_name
+
+            if qwen_family_name(self.config) == "qwen4":
+                return current_generate(self, request)
             _reject_tool_stream_request(self, request)
             explicit = os.environ.get("LLAMA_SERVER_URL", "").strip().rstrip("/")
             if not explicit:

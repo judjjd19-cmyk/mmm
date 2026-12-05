@@ -13,6 +13,7 @@ from .incremental_java_history import operation_view
 from .incremental_java_repair_slots import (replace_node, replace_declaration, revise_operation, create_helper,
                                           repair_related_declaration)
 from .java_member_diagnostics import _first_compiler_error
+from .model_reasoning import repair_reasoning_scope
 
 
 def _walk(nodes):
@@ -102,6 +103,7 @@ def _select_repair(builder, options):
     raise AssertionError("unreachable")
 
 
+@repair_reasoning_scope()
 def repair_incremental_program(router, source, diagnostic, *, program, spec, messages,
                                construction_context, behaviors):
     builder = IncrementalJavaBuilder(router, spec, messages, construction_context, behaviors, program=program)

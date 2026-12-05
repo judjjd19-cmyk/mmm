@@ -122,6 +122,12 @@ The model uses a 32K context with one slot, Flash Attention, Q8 KV cache, lazy
 PLE reads via mmap, and native GPU/CPU memory fitting. Speculative decoding is
 disabled. `fast_test` remains available for deterministic pipeline checks.
 
+Qwen4 uses `high` for open-ended analysis and reviewed tool conversations,
+`low` for bounded JSON pages, and `xhigh` for host-confirmed corrections.
+The same tool and JSON schemas still govern the final output. Explicit
+non-thinking requests and routine required tool emission use `off`.
+The token budget reserves room for the answer before allowing reasoning.
+
 The native CUDA llama-server is fetched from the GitLab CI Generic Package Registry. Google Drive output saving is optional and never used for CUDA or Gradle build dependency caches. Resumable model-generation work is independent of build binary distribution.
 
 `PERFORMANCE_MODE` defaults to `Auto`. On a cold or cache-invalid run, the engine measures the live CPU, system RAM, and GPU budget, probes one, two, and—when feasible—four shared llama-server slots, and keeps the best deterministic candidate that clears the minimum-gain gate; an exactly matching cached decision is reused. `Latency` favors one request at a time; `Throughput` favors concurrent independent planning and implementation pages. All slots share one resident model, and each batch is merged and validated deterministically. Large projects remain paginated instead of using an unbounded single model response.

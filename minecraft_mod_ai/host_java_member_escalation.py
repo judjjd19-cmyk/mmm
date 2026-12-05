@@ -6,6 +6,8 @@ from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from .model_reasoning import repair_reasoning_scope
+
 _MEMBER_SCHEMA = {
     "type": "object",
     "properties": {
@@ -553,6 +555,7 @@ def author_scoped_source_body(router, messages, *, data_name, frame, require_eff
             if getattr(backend, "supports_java_source_frame", False) is True:
                 kwargs["java_source_frame"] = frame if suffix == "_body" else {
                     **frame, "correction": True,
+                    **({"decode_recovery": True} if retrying_decode else {}),
                 }
             return backend.generate_structured_data(
                 "coder", prompt, data_name=data_name + suffix, parameters=schema, **kwargs)
@@ -560,11 +563,13 @@ def author_scoped_source_body(router, messages, *, data_name, frame, require_eff
         prompt = scoped
         suffix = "_body"
         decode_recovered = False
+        retrying_decode = False
         body_repaired = False
         while True:
             raw = None
             try:
-                raw = generate(prompt, suffix)
+                with repair_reasoning_scope(body_repaired):
+                    raw = generate(prompt, suffix)
                 return raw, validate(raw)
             except (StructuredOutputValidationError, ModelBackendError, json.JSONDecodeError) as exc:
                 if decode_recovered:
@@ -592,6 +597,7 @@ def author_scoped_source_body(router, messages, *, data_name, frame, require_eff
                     raise
                 raw = None
                 decode_recovered = True
+                retrying_decode = True
                 next_suffix = "_body_decode_recovery"
             except ValueError as exc:
                 from .java_region_parser import JavaRegionParseError
@@ -631,6 +637,7 @@ def author_scoped_source_body(router, messages, *, data_name, frame, require_eff
                         "or a return with no publication leaves the duty incomplete."
                     )
                 body_repaired = True
+                retrying_decode = False
                 next_suffix = "_body_validation_correction"
 
             # A broken decode and a complete but invalid Java body get one

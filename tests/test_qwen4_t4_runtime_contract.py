@@ -8,14 +8,18 @@ from types import SimpleNamespace
 import pytest
 
 from minecraft_mod_ai import (
+    llama_exact_context,
     llama_multimodal_contract,
     llama_server_autotune as autotune,
     llama_server_hardware_policy as hardware,
     runtime_memory_watchdog,
 )
+from minecraft_mod_ai.construction_author import ask
+from minecraft_mod_ai.model_adapters import llama_cpp_adapter
 from minecraft_mod_ai.model_adapters.base import GenerationRequest, GenerationResponse
 from minecraft_mod_ai.model_adapters.llama_cpp_adapter import _native_tool_generation_response
 from minecraft_mod_ai.model_registry import ModelRegistry
+from minecraft_mod_ai.model_router import ModelRouter
 from minecraft_mod_ai.reviewed_tool_loop import generate_with_reviewed_tools
 
 
@@ -124,7 +128,7 @@ def test_qwen4_uses_native_reasoning_levels(effort) -> None:
     }
 
 
-def test_qwen4_structured_decode_uses_schema_and_disables_thinking() -> None:
+def test_qwen4_bounded_data_keeps_the_projected_schema_with_low_reasoning() -> None:
     config = ModelRegistry().role("t4_local", "coder")
     schema = {
         "type": "object",
@@ -140,8 +144,103 @@ def test_qwen4_structured_decode_uses_schema_and_disables_thinking() -> None:
     assert wire_schema["properties"]["slots"]["type"] == "string"
     assert wire_schema["properties"]["slots"]["pattern"]
     assert request.response_schema["properties"]["slots"] == {"type": "integer", "minimum": 1}
-    assert payload["chat_template_kwargs"] == {"enable_thinking": False, "preserve_thinking": False}
+    assert payload["chat_template_kwargs"] == {
+        "reasoning_effort": "low", "enable_thinking": True, "preserve_thinking": True,
+    }
+    assert payload["reasoning_budget_tokens"] == 512
+    assert payload["reasoning_format"] == "deepseek"
     assert "reasoning_effort" not in payload
+
+
+def test_qwen4_host_rejection_raises_effort_and_protects_the_json_answer(monkeypatch) -> None:
+    router = ModelRouter(profile="t4_local")
+    config = router.registry.role("t4_local", "coder")
+    adapter = llama_cpp_adapter.LlamaCppAdapter(config)
+    monkeypatch.setattr(router, "_generation_adapter", lambda _: (config, adapter))
+    monkeypatch.setattr(adapter, "_server_url", lambda _: "http://127.0.0.1:8910/v1")
+    monkeypatch.setattr("minecraft_mod_ai.llama_stream_efficiency_contract._report_server_connection", lambda _: None)
+    room = 12000
+    monkeypatch.setattr(
+        llama_exact_context, "live_context_accounting",
+        lambda *_: llama_exact_context.LiveContextAccounting(32768 - room, 32768),
+    )
+    payloads = []
+
+    def complete(server_url, payload):
+        payloads.append(payload)
+        return {"content": '{"value":"validated"}', "reasoning_content": "Review the field contract."}
+
+    monkeypatch.setattr(llama_cpp_adapter, "_completion_message", complete)
+    schema = {
+        "type": "object",
+        "properties": {"value": {"type": "string", "maxLength": 240}},
+        "required": ["value"],
+        "additionalProperties": False,
+    }
+    context = {"construction_state": {"phase": "operation_graph"}, "description": "Repair the entry"}
+
+    assert ask(router, "bounded_value", context, schema, "Read the current value") == {"value": "validated"}
+    ordinary = payloads[-1]
+    assert ordinary["chat_template_kwargs"]["reasoning_effort"] == "low"
+    assert ordinary["reasoning_budget_tokens"] == 512
+    answer_ceiling = ordinary["max_tokens"] - ordinary["reasoning_budget_tokens"] - 1
+
+    rejected = {**context, "operation_observation": {
+        "status": "rejected", "node_id": "value", "diagnostic": "CONSTRUCTION_INVALID_VALUE",
+    }}
+    assert ask(router, "bounded_value", rejected, schema, "Read the current value") == {"value": "validated"}
+    repair = payloads[-1]
+    assert repair["chat_template_kwargs"]["reasoning_effort"] == "xhigh"
+    assert repair["reasoning_budget_tokens"] == 4096
+    assert repair["max_tokens"] - repair["reasoning_budget_tokens"] - 1 == answer_ceiling
+    assert repair["json_schema"] == ordinary["json_schema"]
+
+    room = answer_ceiling + 24
+    ask(router, "bounded_value", rejected, schema, "Read the current value")
+    assert payloads[-1]["max_tokens"] == room
+    assert payloads[-1]["reasoning_budget_tokens"] == 23
+    assert payloads[-1]["chat_template_kwargs"]["reasoning_effort"] == "xhigh"
+
+
+def test_qwen4_required_tool_repair_and_transport_replay_use_distinct_efforts() -> None:
+    config = ModelRegistry().role("t4_local", "coder")
+    adapter = SimpleNamespace(config=config)
+    tool = {"type": "function", "function": {
+        "name": "read_slot",
+        "parameters": {"type": "object", "properties": {"key": {"type": "string"}}},
+    }}
+    request = replace(_request(), tools=(tool,), tool_choice="required")
+    ordinary = hardware._server_payload(adapter, request)
+    assert ordinary["chat_template_kwargs"]["reasoning_effort"] == "off"
+    assert ordinary["temperature"] == 0
+    assert "reasoning_budget_tokens" not in ordinary
+
+    metadata = {"mmm_repair_reasoning": True}
+    repair = hardware._server_payload(adapter, replace(request, metadata=metadata))
+    assert repair["chat_template_kwargs"]["reasoning_effort"] == "xhigh"
+    assert repair["reasoning_budget_tokens"] == 4096
+    assert repair["tool_choice"] == ordinary["tool_choice"] == "required"
+    assert repair["tools"] == ordinary["tools"]
+    assert repair["temperature"] == 1.0 and repair["top_p"] == 0.95
+
+    replay = hardware._server_payload(
+        adapter, replace(request, metadata={**metadata, "mmm_force_non_thinking": True})
+    )
+    assert replay["chat_template_kwargs"]["reasoning_effort"] == "off"
+    assert "reasoning_budget_tokens" not in replay
+
+
+def test_qwen4_raw_source_grammar_keeps_its_exact_output_frame() -> None:
+    config = ModelRegistry().role("t4_local", "coder")
+    request = replace(_request(), response_format="json", metadata={
+        "mmm_source_implementation": True,
+        "mmm_source_declaration_frame": {"kind": "field"},
+        "mmm_repair_reasoning": True,
+    })
+    payload = hardware._server_payload(SimpleNamespace(config=config), request)
+    assert payload["grammar"].startswith("root ::=")
+    assert payload["chat_template_kwargs"]["reasoning_effort"] == "off"
+    assert "reasoning_budget_tokens" not in payload
 
 
 def test_qwen4_native_tool_result_keeps_call_id_and_reasoning() -> None:
@@ -164,8 +263,9 @@ def test_qwen4_native_tool_result_keeps_call_id_and_reasoning() -> None:
     def generate_turn(turn_request):
         payload = hardware._server_payload(adapter, turn_request)
         assert payload["chat_template_kwargs"] == {
-            "enable_thinking": False, "preserve_thinking": True,
+            "reasoning_effort": "high", "enable_thinking": True, "preserve_thinking": True,
         }
+        assert payload["reasoning_budget_tokens"] == 2048
         if len(turn_request.messages) == 1:
             return _native_tool_generation_response(assistant, turn_request, runtime_contract="qwen")
         assert payload["messages"][-2] == assistant
@@ -182,4 +282,49 @@ def test_qwen4_native_tool_result_keeps_call_id_and_reasoning() -> None:
         config=config, adapter=adapter, request=request, runtime=runtime,
         stage="research", role="researcher",
     )
+    assert result == "Northern Atlas"
+
+
+def test_qwen4_reviewed_tool_rejection_escalates_only_until_the_next_result() -> None:
+    config = ModelRegistry().role("t4_local", "researcher")
+    tool = {"type": "function", "function": {
+        "name": "archive_lookup",
+        "parameters": {
+            "type": "object",
+            "properties": {"shelf": {"type": "integer", "minimum": 1}},
+            "required": ["shelf"],
+        },
+    }}
+    request = replace(_request(), tools=(tool,), tool_choice="auto")
+    adapter = SimpleNamespace(config=config)
+    efforts = []
+    calls = []
+
+    def generate_turn(turn_request):
+        payload = hardware._server_payload(adapter, turn_request)
+        efforts.append(payload["chat_template_kwargs"]["reasoning_effort"])
+        if len(efforts) == 3:
+            return GenerationResponse(content="Northern Atlas")
+        if len(efforts) == 2:
+            assert payload["messages"][-1]["role"] == "tool"
+            assert "TOOL_SCHEMA_INVALID" in payload["messages"][-1]["content"]
+        shelf = -1 if len(efforts) == 1 else 42
+        return _native_tool_generation_response({
+            "tool_calls": [{"type": "function", "id": f"call-{len(efforts)}", "function": {
+                "name": "archive_lookup", "arguments": {"shelf": shelf},
+            }}],
+        }, turn_request, runtime_contract="qwen")
+
+    def execute(stage, name, args):
+        calls.append((name, dict(args)))
+        return "Northern Atlas"
+
+    adapter.generate_turn = generate_turn
+    result = generate_with_reviewed_tools(
+        SimpleNamespace(_generation_scope=lambda _: nullcontext()),
+        config=config, adapter=adapter, request=request,
+        runtime=SimpleNamespace(call=execute), stage="research", role="researcher",
+    )
+    assert efforts == ["high", "xhigh", "high"]
+    assert calls == [("archive_lookup", {"shelf": 42})]
     assert result == "Northern Atlas"

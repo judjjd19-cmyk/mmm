@@ -25,6 +25,7 @@ from .model_adapters import (
     TransformersTextAdapter,
 )
 from .model_adapters.base import NativeToolDecisionRejected
+from .model_reasoning import repair_reasoning_metadata
 from .model_concurrency import (
     ReentrantCapacityGate,
     ReentrantReadWriteLock,
@@ -390,15 +391,19 @@ class ModelRouter:
         from .model_output_atomicity_contract import assert_atomic_model_schema
         from .fixed_template_generation import _validate_native_arguments
         from .model_context_budget import fit_messages_to_context
+        from .qwen_family_capabilities import qwen_family_name
 
         assert_atomic_model_schema(parameters, surface=f"structured data {data_name}")
         config, adapter = self._generation_adapter(role)
+        qwen4 = qwen_family_name(config) == "qwen4"
         schema = dict(parameters)
         source_metadata = {}
         if java_source_frame is not None and getattr(config, "adapter", "") == "llama_cpp":
             source_metadata["mmm_source_implementation"] = True
             if java_source_frame.get("correction") is True:
                 source_metadata["mmm_data_page_repetition_recovery"] = True
+                if java_source_frame.get("decode_recovery") is True:
+                    source_metadata["mmm_force_non_thinking"] = True
             elif java_source_frame.get("kind") == "field":
                 # An initializer is one expression. Blocks can drive the
                 # Java grammar into repeating statements or whitespace, so
@@ -433,13 +438,19 @@ class ModelRouter:
             'Lexical patterns are enforced by the decoder. Schema outline: '
             if native_schema else 'Response schema: '
         )
+        answer_only = (
+            "Return ONLY the JSON object in the final answer for this data page. "
+            "No function call, XML, prose or Markdown in the final answer. "
+            if qwen4 else
+            "Return ONLY the JSON object for this data page. "
+            "No function call, XML, reasoning, prose or Markdown. "
+        )
         request_messages = fit_messages_to_context(
             [
                 *messages,
                 {"role": "system", "content": (
-                    "Return ONLY the JSON object for this data page. "
-                    "No function call, XML, reasoning, prose or Markdown. "
-                    "Populate only the fields in this page; the host assembles the "
+                    answer_only
+                    + "Populate only the fields in this page; the host assembles the "
                     "complete result. " + schema_hint
                     + json.dumps(prompt_schema, ensure_ascii=False, separators=(",", ":"))
                 )},
@@ -457,7 +468,8 @@ class ModelRouter:
                 "mmm_data_page": data_name,
                 "mmm_strict_structured_data": True,
                 "mmm_output_token_ceiling": output_ceiling,
-                "mmm_force_non_thinking": True,
+                **({} if qwen4 else {"mmm_force_non_thinking": True}),
+                **repair_reasoning_metadata(),
                 'mmm_output_token_floor': output_reserve,
                 'mmm_output_capacity_basis': 'conservative_required_json_layout',
                 **source_metadata,
@@ -631,6 +643,7 @@ class ModelRouter:
             parallel_tool_calls=allow_multiple,
             metadata={
                 "tool_stage": _ROLE_TOOL_STAGE.get(role, ""),
+                **repair_reasoning_metadata(),
                 **({"mmm_output_token_floor": int(output_token_floor)} if output_token_floor is not None else {}),
                 "role": role,
                 "mmm_output_token_ceiling": (
@@ -750,6 +763,7 @@ class ModelRouter:
             metadata={
                 "tool_stage": stage,
                 "role": role,
+                **repair_reasoning_metadata(),
                 **(
                     {
                         "mmm_output_token_ceiling": (

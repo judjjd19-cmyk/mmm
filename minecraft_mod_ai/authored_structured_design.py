@@ -18,6 +18,7 @@ from typing import Any
 from jsonschema import Draft202012Validator
 
 from .execution_contract_policy import PLANNER_CONCERN_MAX_RECORDS
+from .model_reasoning import repair_reasoning_scope
 from .planning_detail_slots import DETAIL_RECORDS
 from .planning_detail_template import WORKSHEET_SECTIONS, worksheet_section_schema
 from .worksheet_row_identity import compact_identical_completed_rows
@@ -2571,6 +2572,7 @@ def author_structured_sections(
     return normalize_structured_sections(completed)
 
 
+@repair_reasoning_scope()
 def author_state_repair_section(
     router: Any, prompt: str, *, behavior_contract: Mapping[str, Any],
     required_action_count: int, shared_state_variables: Sequence[Mapping[str, Any]],

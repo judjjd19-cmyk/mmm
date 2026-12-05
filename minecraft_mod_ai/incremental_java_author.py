@@ -12,6 +12,7 @@ from .incremental_java_context import IncrementalJavaContext
 from .incremental_java_schema import COUNT, DECLARATION_OPS, SCHEMAS, choice, obj, BOOL, operation_options
 from .incremental_java_render import render_program
 from .incremental_java_history import operation_view, walk_nodes, lookup_work, PAGE
+from .model_reasoning import repair_reasoning_scope
 
 _INSTRUCTION = (
     "Implement only the current operation of the current work item. The host owns all Java "
@@ -370,8 +371,9 @@ class IncrementalJavaBuilder:
             self.serial += 1
             messages = [{"role": "system", "content": _INSTRUCTION},
                         {"role": "user", "content": json.dumps(self.payload({"requested_page": suffix, **(extra or {})}), ensure_ascii=False, separators=(",", ":"))}]
-            result = self.router.generate_structured_data("coder", messages,
-                data_name=f"incremental_{self.member['id']}_{self.serial}_{suffix}", parameters=schema)
+            with repair_reasoning_scope(bool(self.rejection)):
+                result = self.router.generate_structured_data("coder", messages,
+                    data_name=f"incremental_{self.member['id']}_{self.serial}_{suffix}", parameters=schema)
             try:
                 Draft202012Validator(schema).validate(result)
             except ValidationError as exc:

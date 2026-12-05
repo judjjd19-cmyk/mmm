@@ -169,6 +169,7 @@ def capacity_safe_payload(
     structured_output: bool = False,
     use_full_context: bool = False,
     required_output_tokens: int = 0,
+    reasoning_answer_reserve: int = 0,
 ) -> dict[str, Any]:
     result = dict(payload)
     accounting = live_context_accounting(server_url, result)
@@ -198,11 +199,18 @@ def capacity_safe_payload(
 
     raw_tools = result.get("tools")
     has_tools = bool(isinstance(raw_tools, (list, tuple)) and raw_tools)
+    reasoning_budget = result.get("reasoning_budget_tokens")
+    bounded_reasoning = type(reasoning_budget) is int and reasoning_budget > 0
     from .generation_output_budget import payload_requires_structured_output
 
-    required = max(int(required_output_tokens),
-                   _MIN_TOOL_OUTPUT_RESERVE if not use_full_context and (
-                       has_tools or structured_output or payload_requires_structured_output(result)) else 0)
+    has_output_constraint = has_tools or structured_output or payload_requires_structured_output(result)
+    structural_reserve = (
+        _MIN_TOOL_OUTPUT_RESERVE if has_output_constraint and not use_full_context else 0
+    )
+    required = max(int(required_output_tokens), structural_reserve)
+    if bounded_reasoning:
+        # Reserve the pinned Qwen4 end-of-thinking token as well as the answer.
+        required = max(required, _MIN_TOOL_OUTPUT_RESERVE if has_output_constraint else 1) + 1
     if remaining < required:
         # This is context pressure, not output exhaustion. Raising the canonical typed
         # boundary here lets the progress-aware owner compact observations *before*
@@ -226,6 +234,15 @@ def capacity_safe_payload(
     requested = int(result.get("max_tokens", 0) or 0)
     if use_full_context or requested <= 0 or requested > remaining:
         result["max_tokens"] = remaining
+    if bounded_reasoning:
+        total = int(result["max_tokens"])
+        if total < required:
+            raise ValueError(
+                f"reasoning request needs {required} output tokens, configured maximum is {total}"
+            )
+        answer = reasoning_answer_reserve or total // 2
+        reasoning_room = max(0, total - max(answer, required - 1) - 1)
+        result["reasoning_budget_tokens"] = min(reasoning_budget, reasoning_room)
     return result
 
 

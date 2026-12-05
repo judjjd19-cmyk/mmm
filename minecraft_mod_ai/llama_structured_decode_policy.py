@@ -120,6 +120,10 @@ def bind_structured_decode_policy(hardware_module: Any) -> None:
     @wraps(current)
     def payload(adapter: Any, request: Any) -> dict[str, Any]:
         result = dict(current(adapter, request))
+        from .qwen_family_capabilities import qwen_family_name
+
+        if qwen_family_name(getattr(adapter, "config", None)) == "qwen4":
+            return result
         metadata = getattr(request, "metadata", None)
         force_non_thinking = bool(
             isinstance(metadata, Mapping)
