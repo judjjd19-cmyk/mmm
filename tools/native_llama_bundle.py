@@ -15,7 +15,6 @@ from pathlib import Path
 
 BUNDLE_SCHEMA_VERSION = "mmm/native-llama-cuda-bundle-v4-immutable"
 QWEN4_LLAMA_SOURCE_REF = "1579b02545274244eb159d204218d8dfab37baf0"
-_ACTIVE_SOURCE_REF = "d81235049384534c167caea52b85a694f6103d14"
 
 
 def bundle_name_prefix(source_ref: str) -> str:
@@ -26,8 +25,8 @@ def bundle_release_tag(source_ref: str) -> str:
     return f"native-{bundle_name_prefix(source_ref)}-v4-immutable"
 
 
-BUNDLE_RELEASE_TAG = bundle_release_tag(_ACTIVE_SOURCE_REF)
-BUNDLE_NAME_PREFIX = bundle_name_prefix(_ACTIVE_SOURCE_REF)
+BUNDLE_RELEASE_TAG = bundle_release_tag(QWEN4_LLAMA_SOURCE_REF)
+BUNDLE_NAME_PREFIX = bundle_name_prefix(QWEN4_LLAMA_SOURCE_REF)
 BUNDLE_RELEASE_BASE = (
     "https://gitlab.com/api/v4/projects/88654908/packages/generic/"
     "mmm-native-llama/" + BUNDLE_RELEASE_TAG

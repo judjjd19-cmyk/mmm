@@ -164,10 +164,7 @@ class LlamaCppAdapter(ModelAdapter):
             raise ModelBackendError(
                 role=self.config.role,
                 model_id=self.config.model_id,
-                cause=RuntimeError(
-                    "native llama-server could not be prepared; local GGUF inference "
-                    "has no alternate in-process backend"
-                ),
+                cause=exc,
             ) from exc
         endpoint = (selected or "").strip().rstrip("/")
         if not endpoint:

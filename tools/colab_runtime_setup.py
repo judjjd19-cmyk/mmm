@@ -53,7 +53,7 @@ _PROJECT_PIP_NETWORK_RETRIES = 2
 # native llama-server binary from the verified prebuilt bundle. Source compilation is
 # emergency-only and must be explicitly enabled; there is no Python binding fallback.
 LLAMA_SERVER_SOURCE_REPOSITORY = "https://github.com/ggml-org/llama.cpp.git"
-LLAMA_SERVER_SOURCE_REF = "d81235049384534c167caea52b85a694f6103d14"
+LLAMA_SERVER_SOURCE_REF = "1579b02545274244eb159d204218d8dfab37baf0"
 LLAMA_SERVER_DEFAULT_SOURCE_DIR = Path("/content/llama.cpp")
 _NATIVE_VERIFY_CACHE: dict[tuple[object, ...], tuple[bool, str]] = {}
 _NATIVE_VERIFY_CACHE_LIMIT = 16
@@ -447,20 +447,15 @@ def _verify_native_server(binary: Path) -> tuple[bool, str]:
         return False, f"version probe failed: {type(exc).__name__}: {exc}"
     if completed.returncode != 0:
         return False, "version probe failed: " + completed.stdout[-1000:]
-    from minecraft_mod_ai.llama_server_version_contract import (
-        mimo_server_version_compatible,
-    )
+    from minecraft_mod_ai.llama_server_version_contract import pinned_server_commit
 
-    compatible, identity = mimo_server_version_compatible(
-        completed.stdout, pinned_commit=LLAMA_SERVER_SOURCE_REF
-    )
-    if not compatible:
+    commit = pinned_server_commit(completed.stdout, LLAMA_SERVER_SOURCE_REF)
+    if not commit:
         return False, (
-            "native llama-server lacks verified MiMo tool-call parser support "
-            f"({identity}; requires pinned source or legacy b11102+, "
-            f"reported {completed.stdout.strip()[:250]!r})"
+            f"native llama-server requires pinned Qwen4 source {LLAMA_SERVER_SOURCE_REF[:7]}; "
+            f"reported {completed.stdout.strip()[:250]!r}"
         )
-    result = (True, f"binary={binary.name} cuda_backend={backend.name} source={identity}")
+    result = (True, f"binary={binary.name} cuda_backend={backend.name} source=pinned-commit:{commit}")
     _NATIVE_VERIFY_CACHE[signature] = result
     while len(_NATIVE_VERIFY_CACHE) > _NATIVE_VERIFY_CACHE_LIMIT:
         _NATIVE_VERIFY_CACHE.pop(next(iter(_NATIVE_VERIFY_CACHE)))

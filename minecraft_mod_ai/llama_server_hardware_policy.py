@@ -160,6 +160,16 @@ def _server_payload(adapter: Any, request: Any) -> dict[str, Any]:
         "cache_prompt": True,
     }
     tools = getattr(request, "tools", ()) or ()
+    config = getattr(adapter, "config", None)
+    extra = getattr(config, "extra", {}) if config is not None else {}
+    if (
+        isinstance(extra, Mapping)
+        and extra.get("runtime_native_fit") is True
+        and getattr(request, "media_paths", ())
+    ):
+        from .llama_multimodal_contract import _messages_with_media
+
+        payload["messages"] = _messages_with_media(request)
     if tools:
         required_name = _required_tool_name(request)
         visible_tools = tuple(tools)
@@ -191,8 +201,6 @@ def _server_payload(adapter: Any, request: Any) -> dict[str, Any]:
         # including its length bound, so raw host schemas must never go on wire.
         _apply_llama_json_schema(payload, request, adapter=adapter)
 
-    config = getattr(adapter, "config", None)
-    extra = getattr(config, "extra", {}) if config is not None else {}
     model_contract = str(extra.get("runtime_contract", "")).strip().casefold() if isinstance(extra, Mapping) else ""
     if model_contract == "mimo":
         # MiMo has its own Jinja/Thinking contract. Do not route it through

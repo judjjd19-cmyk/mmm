@@ -76,6 +76,7 @@ def _tool_request() -> GenerationRequest:
     ("profile", "family"),
     [
         ("Qwen3.8-27B_18GB", "qwen3.8"),
+        ("Qwen4-35B-A3B-KLX-IQ1_S", "qwen4"),
     ],
 )
 def test_canonical_registry_declares_exact_family_capabilities(
@@ -165,7 +166,7 @@ def test_qwen38_rejects_unsupported_reasoning_effort() -> None:
     config = _config("qwen3.8", role="researcher")
     config.extra["thinking_reasoning_effort"] = "none"
 
-    with pytest.raises(ValueError, match="must be xhigh, medium, or low"):
+    with pytest.raises(ValueError, match="must be one of xhigh, medium, low"):
         _apply_family_payload_policy(
             {"temperature": 0.0},
             config=config,

@@ -14,6 +14,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+from .llama_server_autotune import _uses_native_fit
+
 _SCHEMA_VERSION = "mmm/llama-server-autotune-v9-bounded-validated-parallel-context"
 _INSTALL_LOCK = threading.RLock()
 _MIB = 1024 * 1024
@@ -140,7 +142,9 @@ def _optional_env_int(name: str, *, minimum: int = 0) -> int | None:
     return value
 
 
-def _cache_ram_mib() -> int:
+def _cache_ram_mib(config: Any = None) -> int:
+    if _uses_native_fit(config):
+        return 256
     for name in ("MMM_LLAMA_CACHE_RAM_MIB", "MMM_LLAMA_CACHE_RAM"):
         value = _optional_env_int(name)
         if value is not None:
@@ -304,7 +308,7 @@ def _configure_prompt_cache(args: list[str], config: Any) -> None:
         return
     if "--cache-prompt" not in args:
         args.append("--cache-prompt")
-    _replace_option(args, ("--cache-ram",), str(_cache_ram_mib()))
+    _replace_option(args, ("--cache-ram",), str(_cache_ram_mib(config)))
 
 
 def _per_request_context(config: Any) -> int:
@@ -320,6 +324,8 @@ def _per_request_context(config: Any) -> int:
         if value < 0:
             raise ValueError(f"{name} must be a non-negative integer")
         if value > 0:
+            if _uses_native_fit(config) and config.max_context > 0:
+                return min(value, config.max_context)
             return value
 
     runtime_default = _config_extra(config).get("runtime_context_default")
@@ -361,6 +367,8 @@ def _total_context(per_request: int, slots: int) -> int:
 
 
 def _context_from_args(args: list[str], config: Any) -> int:
+    if _uses_native_fit(config):
+        return _per_request_context(config)
     for name in ("--ctx-size", "-c"):
         if name not in args:
             continue
@@ -529,7 +537,7 @@ def _selection_inputs(config: Any) -> dict[str, Any]:
         "model_id": str(getattr(config, "model_id", "")),
         "gguf_filename": str(extra.get("gguf_filename", "")),
         "max_new_tokens": int(getattr(config, "max_new_tokens", 0) or 0),
-        "cache_ram_mib": _cache_ram_mib(),
+        "cache_ram_mib": _cache_ram_mib(config),
         "env": {name: os.environ.get(name, "") for name in tracked_env},
     }
 
@@ -632,7 +640,9 @@ def _parallel_target() -> int:
     return 1 if _performance_mode() == "latency" else _MAX_PARALLEL
 
 
-def _explicit_parallel() -> int | None:
+def _explicit_parallel(config: Any = None) -> int | None:
+    if _uses_native_fit(config):
+        return 1
     raw = os.environ.get("MMM_LLAMA_PARALLEL", "").strip()
     if not raw:
         return None
@@ -648,7 +658,7 @@ def _parallel_candidates(
     model_path: str | None = None,
     resources: RuntimeResources | None = None,
 ) -> tuple[int, ...]:
-    explicit = _explicit_parallel()
+    explicit = _explicit_parallel(config)
     if explicit is not None:
         return (explicit,)
     explicit_concurrency = os.environ.get("MMM_LLAMA_CONCURRENT_REQUESTS", "").strip()
@@ -721,6 +731,8 @@ def _model_supports_mtp(config: Any) -> bool:
 
 
 def _candidate_variants_for_config(autotune_module: Any, config: Any) -> tuple[ServerVariant, ...]:
+    if _uses_native_fit(config):
+        return (ServerVariant("baseline"),)
     values = _candidate_variants(autotune_module)
     if _model_supports_mtp(config):
         return values
@@ -946,7 +958,6 @@ def install(autotune_module: Any) -> None:
         @wraps(current_base)
         def tuned_base_args(binary: str, model_path: str, config: Any, port: int) -> list[str]:
             args = list(current_base(binary, model_path, config, port))
-            _replace_option(args, ("--load-mode", "-lm"), "auto")
             _configure_prompt_cache(args, config)
             return args
 
@@ -982,6 +993,8 @@ def install(autotune_module: Any) -> None:
         ) -> subprocess.Popen[bytes]:
             debug = autotune_module._env_bool("MMM_LLAMA_AUTOTUNE_DEBUG", False)
             args = list(autotune_module._base_args(binary, model_path, config, port))
+            if _uses_native_fit(config):
+                variant = ServerVariant("baseline")
             native_context = any(
                 name in args
                 and args.index(name) + 1 < len(args)
@@ -1047,7 +1060,7 @@ def install(autotune_module: Any) -> None:
                 "schema": _SCHEMA_VERSION,
                 "base": current_fingerprint(config, binary, model_path),
                 "mtp_supported": _model_supports_mtp(config),
-                "load_mode": "auto",
+                "load_mode": "mmap" if _uses_native_fit(config) else "auto",
                 "spec_variants": [
                     asdict(value)
                     for value in _candidate_variants_for_config(autotune_module, config)
@@ -1064,7 +1077,7 @@ def install(autotune_module: Any) -> None:
                     for value in parallel_candidates
                 },
                 "prompt_cache": prompt_cache_enabled,
-                "cache_ram_mib": _cache_ram_mib() if prompt_cache_enabled else 0,
+                "cache_ram_mib": _cache_ram_mib(config) if prompt_cache_enabled else 0,
                 "search": "resource-feasible-p1-p2-p4-p8+adaptive-joint-mtp+ubatch",
             }
             return hashlib.sha256(
@@ -1271,7 +1284,7 @@ def install(autotune_module: Any) -> None:
                 probe_tokens=probe_tokens,
                 parallel_values=parallel_values,
                 minimum_gain=stage_gain,
-                forced_parallel=_explicit_parallel(),
+                forced_parallel=_explicit_parallel(config),
             )
             probes.extend(parallel_probes)
             if parallel_winner is not None and p1_probe is not None:
@@ -1302,7 +1315,9 @@ def install(autotune_module: Any) -> None:
         def launch_selected(
             binary: str, model_path: str, config: Any, selected: ServerVariant
         ) -> str:
-            explicit_parallel = _explicit_parallel()
+            if _uses_native_fit(config):
+                selected = ServerVariant("baseline")
+            explicit_parallel = _explicit_parallel(config)
             requested_slots = (
                 explicit_parallel
                 if explicit_parallel is not None
@@ -1387,7 +1402,7 @@ def install(autotune_module: Any) -> None:
                 "draft_p_min": float(active.draft_p_min),
                 "cache_reuse": int(active.cache_reuse),
                 "prompt_cache": prompt_cache_enabled,
-                "cache_ram_mib": _cache_ram_mib() if prompt_cache_enabled else 0,
+                "cache_ram_mib": _cache_ram_mib(config) if prompt_cache_enabled else 0,
                 "resource_bucket": _resource_bucket(resources),
             }
             receipt["selection_inputs_sha256"] = _json_fingerprint(

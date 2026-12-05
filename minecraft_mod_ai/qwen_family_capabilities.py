@@ -2,7 +2,7 @@ from __future__ import annotations
 
 """Registry-declared Qwen chat-template and tool transport capabilities.
 
-Qwen3.5, Qwen3.6, and Qwen3.8 share tagged ``qwen3_coder`` tool markup, but
+Supported Qwen families share tagged ``qwen3_coder`` tool markup, but
 their reasoning-history controls are not interchangeable.  Runtime code must use
 these declared capabilities instead of inferring a family from a model id or GGUF
 filename.
@@ -26,6 +26,12 @@ class QwenFamilyCapabilities:
     preserve_thinking: bool
     reasoning_effort: bool
     assistant_prefill: bool
+
+    @property
+    def reasoning_efforts(self) -> tuple[str, ...]:
+        if self.family == "qwen4":
+            return ("high", "off", "low", "xhigh")
+        return ("xhigh", "medium", "low") if self.reasoning_effort else ()
 
     def action_template_kwargs(self) -> dict[str, bool]:
         result = {"enable_thinking": False}
@@ -59,6 +65,14 @@ _OFFICIAL_CAPABILITIES: dict[str, QwenFamilyCapabilities] = {
         reasoning_effort=True,
         assistant_prefill=True,
     ),
+    "qwen4": QwenFamilyCapabilities(
+        family="qwen4",
+        tool_markup=_TOOL_MARKUP,
+        action_thinking_control=_ACTION_CONTROL,
+        preserve_thinking=True,
+        reasoning_effort=True,
+        assistant_prefill=True,
+    ),
 }
 
 
@@ -83,7 +97,7 @@ def qwen_family_capabilities(
     if expected is None:
         raise ModelConfigurationError(
             "registry-declared Qwen runtime requires qwen_family to be one of "
-            "qwen3.5, qwen3.6, or qwen3.8"
+            + ", ".join(_OFFICIAL_CAPABILITIES)
         )
 
     declared = QwenFamilyCapabilities(

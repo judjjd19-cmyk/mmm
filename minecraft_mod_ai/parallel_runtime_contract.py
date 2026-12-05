@@ -15,7 +15,7 @@ from .model_concurrency import planning_work_unit_timeout_seconds
 _T = TypeVar("_T")
 _R = TypeVar("_R")
 _PREFETCH_LOCK = threading.RLock()
-_PREFETCH_FUTURES: dict[tuple[str, str], Future[str]] = {}
+_PREFETCH_FUTURES: dict[tuple[str, str, str], Future[str]] = {}
 
 
 class ParallelResearchContractError(RuntimeError):
@@ -69,15 +69,16 @@ def _colab_setup_active() -> bool:
     return bool(os.environ.get("MMM_COLAB_SETUP_RECEIPT", "").strip())
 
 
-def _model_key(config: Any) -> tuple[str, str]:
+def _model_key(config: Any) -> tuple[str, str, str]:
     model_id = str(getattr(config, "model_id", "")).strip()
     extra = getattr(config, "extra", {})
-    filename = (
-        str(extra.get("gguf_filename", "")).strip()
-        if isinstance(extra, dict)
-        else ""
+    if not isinstance(extra, dict):
+        return model_id, "", ""
+    return (
+        model_id,
+        str(extra.get("gguf_filename", "")).strip(),
+        str(extra.get("gguf_revision", "")).strip(),
     )
-    return model_id, filename
 
 
 def _eligible_for_model_prefetch(config: Any) -> bool:
@@ -87,7 +88,7 @@ def _eligible_for_model_prefetch(config: Any) -> bool:
         return False
     if str(getattr(config, "adapter", "")) not in {"llama_cpp", "vllm"}:
         return False
-    model_id, _filename = _model_key(config)
+    model_id, _, _ = _model_key(config)
     return bool(model_id)
 
 

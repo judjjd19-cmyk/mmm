@@ -152,20 +152,26 @@ def _apply_family_payload_policy(
         # must not fall back to the model-default thinking template or it can consume
         # the entire decode allowance before emitting the required tool action.
         payload["chat_template_kwargs"] = capabilities.action_template_kwargs()
+        if capabilities.family == "qwen4" and tools and not force_non_thinking:
+            payload["chat_template_kwargs"]["preserve_thinking"] = True
     else:
         payload.pop("reasoning_effort", None)
         template_kwargs: dict[str, Any] = {"enable_thinking": True}
         if capabilities.preserve_thinking:
             template_kwargs["preserve_thinking"] = True
-        if capabilities.reasoning_effort:
+        allowed_efforts = capabilities.reasoning_efforts
+        if allowed_efforts:
             reasoning_effort = str(
-                extra.get("thinking_reasoning_effort", "xhigh")
+                extra.get("thinking_reasoning_effort", allowed_efforts[0])
             ).strip().casefold()
-            if reasoning_effort not in {"xhigh", "medium", "low"}:
+            if reasoning_effort not in allowed_efforts:
                 raise ValueError(
-                    "Qwen3.8 thinking_reasoning_effort must be xhigh, medium, or low"
+                    f"{capabilities.family} thinking_reasoning_effort must be one of "
+                    + ", ".join(allowed_efforts)
                 )
             template_kwargs["reasoning_effort"] = reasoning_effort
+            if reasoning_effort == "off":
+                template_kwargs.update(enable_thinking=False, preserve_thinking=False)
         payload["chat_template_kwargs"] = template_kwargs
 
     # Required tool calls have a stronger host-owned deterministic sampling

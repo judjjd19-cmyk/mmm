@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 REGISTRY_PATH = config_path("model_registry.yaml")
 LEGACY_REGISTRY_PATH = ROOT / "config" / "model_registry.yaml"
 FOUNDATION_ROLES = ("planner", "researcher", "coder", "coder_safe")
-RELEASE_FAMILIES = frozenset({"mimo", "qwen3.8"})
+RELEASE_QWEN_FAMILIES = frozenset({"qwen3.8", "qwen4"})
 
 
 def test_release_registry_has_one_packaged_canonical_source() -> None:
@@ -30,7 +30,7 @@ def test_removed_foundation_paths_cannot_reenter_release_registry() -> None:
     assert "Qwen3.8-9B" not in text
 
 
-def test_every_real_release_profile_uses_one_mimo_or_qwen38_foundation() -> None:
+def test_every_real_release_profile_uses_one_supported_foundation() -> None:
     registry = ModelRegistry(REGISTRY_PATH)
     for name in registry.profile_names():
         profile = registry.load_profile(name)
@@ -47,4 +47,5 @@ def test_every_real_release_profile_uses_one_mimo_or_qwen38_foundation() -> None
         assert contracts <= {"mimo", "qwen"}
         assert len(contracts) == 1, name
         if contracts == {"qwen"}:
-            assert {str(config.extra.get("qwen_family", "")) for config in configs} == {"qwen3.8"}
+            families = {str(config.extra.get("qwen_family", "")) for config in configs}
+            assert len(families) == 1 and families <= RELEASE_QWEN_FAMILIES

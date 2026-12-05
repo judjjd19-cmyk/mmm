@@ -117,11 +117,10 @@ remain visible. Set `MMM_LLAMA_LIFECYCLE_VERBOSE=1` for detailed transport lifec
 
 The notebook does not require an engine ZIP. The setup cell safely clones or fast-forwards the official GitLab `main` (`https://gitlab.com/judjjd19/mmm.git`), verifies the checkout, and prints the actual commit used. It does not perform destructive `reset --hard` or `git clean`. If a Colab tab predates an engine/setup change, reopen the notebook and restart the runtime before running the cells again.
 
-The checked-in notebook currently exposes these model profiles:
-
-- `MiMo-V2.6-9B_6GB`
-- `Qwen3.8-27B_18GB`
-- `fast_test`
+Both Colab notebooks use `Qwen4-35B-A3B-KLX-IQ1_S` as the production profile.
+The model uses a 32K context with one slot, Flash Attention, Q8 KV cache, lazy
+PLE reads via mmap, and native GPU/CPU memory fitting. Speculative decoding is
+disabled. `fast_test` remains available for deterministic pipeline checks.
 
 The native CUDA llama-server is fetched from the GitLab CI Generic Package Registry. Google Drive output saving is optional and never used for CUDA or Gradle build dependency caches. Resumable model-generation work is independent of build binary distribution.
 

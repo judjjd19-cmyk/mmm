@@ -21,6 +21,8 @@ from functools import lru_cache, wraps
 from pathlib import Path
 from typing import Any
 
+from .llama_server_autotune import _uses_native_fit
+
 _BASE_ARGS_MARKER = "_mmm_llama_multimodal_base_args_v2"
 _BENCHMARK_MARKER = "_mmm_llama_multimodal_text_benchmark_v1"
 _ENSURE_MARKER = "_mmm_llama_multimodal_ensure_v2"
@@ -62,10 +64,11 @@ def _requires_media_baseline(config: Any) -> bool:
 
 
 @lru_cache(maxsize=16)
-def _download_projector(repo_id: str, filename: str) -> str:
+def _download_projector(repo_id: str, filename: str, revision: str = "") -> str:
     from huggingface_hub import hf_hub_download
 
-    return str(hf_hub_download(repo_id=repo_id, filename=filename))
+    options = {"revision": revision} if revision else {}
+    return str(hf_hub_download(repo_id=repo_id, filename=filename, **options))
 
 
 def _resolve_mmproj_path(config: Any) -> str | None:
@@ -82,7 +85,8 @@ def _resolve_mmproj_path(config: Any) -> str | None:
                 f"Declared llama.cpp multimodal projector is unavailable: {sibling}"
             )
         return str(sibling.resolve())
-    return _download_projector(_repo_id(config), filename)
+    revision = str(_extra(config).get("gguf_revision", "")).strip()
+    return _download_projector(_repo_id(config), filename, revision)
 
 
 def _image_data_url(path: Path) -> str:
@@ -294,6 +298,8 @@ def _install_ensure(autotune: Any) -> None:
 
     @wraps(current)
     def ensure(config: Any, request: Any) -> str:
+        if _uses_native_fit(config):
+            return current(config, request)
         with state_lock:
             media_paths = tuple(getattr(request, "media_paths", ()) or ())
             process, managed_url = _managed_server_ready(autotune)

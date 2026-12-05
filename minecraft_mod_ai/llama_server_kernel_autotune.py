@@ -24,6 +24,8 @@ from functools import wraps
 from pathlib import Path
 from typing import Any
 
+from .llama_server_autotune import _uses_native_fit
+
 _SCHEMA = "mmm/llama-kernel-autotune-v1"
 _LOCK = threading.RLock()
 _ALLOWED_FLASH = ("auto", "on", "off")
@@ -443,7 +445,7 @@ def install(autotune: Any, runtime_tuning: Any) -> None:
 
         @wraps(current_base)
         def kernel_base_args(binary: str, model_path: str, config: Any, port: int) -> list[str]:
-            if os.environ.get(_BYPASS_ENV, "").strip() == "1":
+            if _uses_native_fit(config) or os.environ.get(_BYPASS_ENV, "").strip() == "1":
                 return list(current_base(binary, model_path, config, port))
             args = list(current_base(binary, model_path, config, port))
             explicit_flash = os.environ.get("MMM_LLAMA_FLASH_ATTN", "").strip().lower()
@@ -528,6 +530,8 @@ def install(autotune: Any, runtime_tuning: Any) -> None:
 
         @wraps(current_ensure)
         def ensure_kernel_tuned(config: Any, request: Any) -> str:
+            if _uses_native_fit(config):
+                return current_ensure(config, request)
             process = getattr(autotune, "_MANAGED_PROCESS", None)
             managed_url = str(getattr(autotune, "_MANAGED_URL", "") or "")
             if process is not None and process.poll() is None and managed_url:

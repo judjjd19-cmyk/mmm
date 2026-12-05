@@ -10,6 +10,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from minecraft_mod_ai.llama_server_version_contract import QWEN4_LLAMA_SOURCE_REF
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -74,7 +76,7 @@ def test_native_version_probe_is_memoized_for_unchanged_binary(monkeypatch, tmp_
 
     def fake_run(command, **kwargs):
         calls.append(tuple(command))
-        return SimpleNamespace(returncode=0, stdout="version: 11429 (test)")
+        return SimpleNamespace(returncode=0, stdout="version: 1.1.1 (build 1, commit 1579b0254)")
 
     monkeypatch.setattr(setup.subprocess, "run", fake_run)
     first = setup._verify_native_server(binary)
@@ -131,7 +133,9 @@ def test_gitlab_pipeline_publishes_immutable_sm_packages() -> None:
 def test_bundle_loader_requires_graph_enabled_immutable_manifest(tmp_path: Path) -> None:
     helper = _load_bundle_helper()
     assert helper.BUNDLE_SCHEMA_VERSION == "mmm/native-llama-cuda-bundle-v4-immutable"
-    assert helper.BUNDLE_RELEASE_TAG == "native-llama-d812350-cuda12.4-max-v4-immutable"
+    assert helper.BUNDLE_RELEASE_TAG == "native-llama-1579b02-cuda12.4-max-v4-immutable"
+    assert helper.QWEN4_LLAMA_SOURCE_REF == QWEN4_LLAMA_SOURCE_REF
+    assert _load_colab_setup().LLAMA_SERVER_SOURCE_REF == QWEN4_LLAMA_SOURCE_REF
 
     root = tmp_path / "bundle"
     root.mkdir()
@@ -218,19 +222,19 @@ def test_bundle_loader_rejects_archive_path_traversal(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("reported", "accepted"),
     [
-        ("version: 0.6.0-dev (build 1, commit d812350)\nbuilt with GNU 13.3.0 for Linux x86_64", True),
-        ("version: 0.6.0-dev (build 1, commit d81235049)\nbuilt with GNU 11.4.0", True),
-        ("version: 0.6.0-dev (build 1, commit d81235)\nbuilt with GNU 13.3.0", False),
-        ("version: 0.6.0-dev (build 1, commit d812351)\nbuilt with GNU 13.3.0", False),
-        ("version: 11429 (test)", True),
-        ("llama-server b11102", True),
-        ("version: 11101 (old)", False),
-        ("version: 0.6.0-dev (build 1, commit 1d2869c6)", False),
-        ("version: 0.6.0-dev (build 1)", False),
+        ("version: 1.1.1 (build 1, commit 1579b02)", True),
+        ("version: 1.1.1-dev (build 12977, commit 1579b0254)", True),
+        (f"version: 1.1.1 (build 1, commit {QWEN4_LLAMA_SOURCE_REF})", True),
+        ("version: 1.1.1 (build 1, commit 1579b0)", False),
+        ("version: 1.1.1 (build 1, commit 1579b03)", False),
+        ("version: 0.6.0-dev (build 1, commit d812350)", False),
+        ("version: 11429 (test)", False),
+        ("llama-server b11102", False),
+        ("version: 1.1.1 (build 1)", False),
         ("version: unknown", False),
     ],
 )
-def test_mimo_version_probe_uses_verified_commit_not_reset_build_number(
+def test_colab_version_probe_requires_the_pinned_qwen4_commit(
     monkeypatch, tmp_path: Path, reported: str, accepted: bool,
 ) -> None:
     setup = _load_colab_setup()
@@ -247,7 +251,5 @@ def test_mimo_version_probe_uses_verified_commit_not_reset_build_number(
     )
     ok, detail = setup._verify_native_server(binary)
     assert ok is accepted, detail
-    if accepted and "commit d81235049" in reported:
-        assert "pinned-commit:d81235049" in detail
-    if accepted and "commit d812350)" in reported:
-        assert "pinned-commit:d812350" in detail
+    if accepted:
+        assert "pinned-commit:1579b02" in detail

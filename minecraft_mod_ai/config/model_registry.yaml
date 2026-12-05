@@ -110,6 +110,32 @@ _mimo26_9b: &mimo26_9b
   min_free_vram_mb: 1000
   exclusive_gpu: true
 
+_qwen4_35b_iq1_s: &qwen4_35b_iq1_s
+  model_id: KarLexAI/Qwen4-35B-A3B-GGUF
+  adapter: llama_cpp
+  gguf_filename: Qwen4-35B-A3B-KLX-IQ1_S.gguf
+  gguf_revision: d92d79d5bcbe5028d3f296d3abb23cb4aaa572dd
+  mmproj_filename: mmproj-Qwen4-35B-A3B-BF16.gguf
+  runtime_contract: qwen
+  qwen_family: qwen4
+  qwen_tool_markup: qwen3_coder_xml
+  qwen_action_thinking_control: enable_thinking_false
+  qwen_preserve_thinking: true
+  qwen_reasoning_effort: true
+  qwen_assistant_prefill: true
+  agent_thinking: true
+  dynamic_output_budget: true
+  thinking_reasoning_effort: high
+  supports_mtp: false
+  runtime_native_fit: true
+  runtime_context_default: 32768
+  torch_dtype: float16
+  max_context: 32768
+  max_input_tokens: 0
+  max_new_tokens: 8192
+  min_free_vram_mb: 1000
+  exclusive_gpu: true
+
 profiles:
   fast_test:
     description: Fast deterministic pipeline test; no production text model.
@@ -136,7 +162,7 @@ profiles:
       image_generator: *image_gen
 
   MiMo-V2.6-9B_6GB:
-    description: Xiaomi MiMo V2.6 Distill Qwen 9B Q4_K_M (5.84GB); T4 production target.
+    description: Xiaomi MiMo V2.6 Distill Qwen 9B Q4_K_M (5.84GB).
     roles:
       planner: *mimo26_9b
       researcher: *mimo26_9b
@@ -147,26 +173,17 @@ profiles:
       reranker: *reranker
       image_generator: *image_gen
 
-  t4_local:
-    description: Default T4 alias for MiMo-V2.6-9B_6GB.
+  Qwen4-35B-A3B-KLX-IQ1_S: &qwen4_t4_profile
+    description: Qwen4-35B-A3B KLX-IQ1_S, 32K context, native CUDA memory fitting.
     roles:
-      planner: *mimo26_9b
-      researcher: *mimo26_9b
-      coder: *mimo26_9b
-      coder_safe: *mimo26_9b
-      visual_critic: *mimo26_9b
+      planner: *qwen4_35b_iq1_s
+      researcher: *qwen4_35b_iq1_s
+      coder: *qwen4_35b_iq1_s
+      coder_safe: *qwen4_35b_iq1_s
+      visual_critic: *qwen4_35b_iq1_s
       embedding: *embedding
       reranker: *reranker
       image_generator: *image_gen
 
-  t4_quality:
-    description: T4 quality alias for MiMo-V2.6-9B_6GB.
-    roles:
-      planner: *mimo26_9b
-      researcher: *mimo26_9b
-      coder: *mimo26_9b
-      coder_safe: *mimo26_9b
-      visual_critic: *mimo26_9b
-      embedding: *embedding
-      reranker: *reranker
-      image_generator: *image_gen
+  t4_local: *qwen4_t4_profile
+  t4_quality: *qwen4_t4_profile

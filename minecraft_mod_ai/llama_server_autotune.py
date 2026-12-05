@@ -10,6 +10,7 @@ import subprocess
 import threading
 import time
 from collections.abc import Iterable
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from types import SimpleNamespace
@@ -20,6 +21,7 @@ _MANAGED_PROCESS: subprocess.Popen[bytes] | None = None
 _MANAGED_URL: str | None = None
 _MANAGED_KEY: str | None = None
 _ATTEMPTED_KEYS: set[str] = set()
+_ACTIVE_PROJECTOR: ContextVar[str] = ContextVar("mmm_active_llama_projector", default="")
 _BENCHMARK_SCHEMA_VERSION = "mmm/llama-server-autotune-v4-max-gpu"
 _BENCHMARK_OUTPUT_TOKENS = 96
 
@@ -218,11 +220,13 @@ def _resolve_model_path_direct(config: Any) -> str:
     elif not repo_id.lower().endswith("-gguf") and "gguf" not in repo_id.lower():
         repo_id = f"bartowski/{repo_id.split('/')[-1]}-GGUF"
 
+    revision = str(config.extra.get("gguf_revision", "")).strip()
+    download_options = {"revision": revision} if revision else {}
     filename = str(config.extra.get("gguf_filename", "")).strip()
     if not filename:
         from huggingface_hub import list_repo_files
 
-        files = [name for name in list_repo_files(repo_id) if name.endswith(".gguf")]
+        files = [name for name in list_repo_files(repo_id, **download_options) if name.endswith(".gguf")]
         preferred = [
             name
             for name in files
@@ -231,7 +235,7 @@ def _resolve_model_path_direct(config: Any) -> str:
         if not files:
             raise RuntimeError(f"No GGUF file found in {repo_id!r}.")
         filename = (preferred or files)[0]
-    return hf_hub_download(repo_id=repo_id, filename=filename)
+    return hf_hub_download(repo_id=repo_id, filename=filename, **download_options)
 
 
 def _resolve_model_path(config: Any) -> str:
@@ -392,6 +396,7 @@ def _assert_mimo_server_compatible(binary: str, config: Any) -> None:
             f"got {reported!r}. Reinstall the MMM native llama-server."
         )
 
+
 def _mimo_template_args(config: Any) -> list[str]:
     """Resolve the packaged MiMo-specific Jinja template, not Qwen XML."""
     extra = getattr(config, "extra", {})
@@ -409,16 +414,40 @@ def _mimo_template_args(config: Any) -> list[str]:
     return ["--chat-template-file", str(template)]
 
 
+def _uses_native_fit(config: Any) -> bool:
+    extra = getattr(config, "extra", {})
+    return isinstance(extra, dict) and extra.get("runtime_native_fit") is True
+
+
 def _base_args(binary: str, model_path: str, config: Any, port: int) -> list[str]:
+    from .llama_server_version_contract import (
+        QWEN4_LLAMA_SOURCE_REF,
+        pinned_server_commit,
+    )
+    from .qwen_family_capabilities import qwen_family_name
+
     _assert_mimo_server_compatible(binary, config)
+    if qwen_family_name(config) == "qwen4":
+        reported = _server_version(binary)
+        if not pinned_server_commit(reported, QWEN4_LLAMA_SOURCE_REF):
+            raise RuntimeError(
+                f"Qwen4 requires the MMM native llama-server at {QWEN4_LLAMA_SOURCE_REF[:7]}; "
+                f"got {reported!r}."
+            )
+    native_fit = _uses_native_fit(config)
     parallel = _env_optional_int("MMM_LLAMA_PARALLEL")
     context = _env_optional_int("MMM_LLAMA_SERVER_CTX")
     batch = _env_optional_int("MMM_LLAMA_BATCH")
     ubatch = _env_optional_int("MMM_LLAMA_UBATCH")
     kv = os.environ.get("MMM_KV_CACHE_QUANT", "").strip().lower()
 
-    # Keep throughput-critical CUDA paths at their maximum setting.  llama-server
-    # still owns slot/context/batch sizing through native auto + --fit.
+    if native_fit:
+        from .llama_server_runtime_tuning import _per_request_context
+
+        parallel = 1
+        context = _per_request_context(config)
+        batch, ubatch, kv = 512, 256, "q8_0"
+
     args = [
         binary,
         "-m",
@@ -432,11 +461,11 @@ def _base_args(binary: str, model_path: str, config: Any, port: int) -> list[str
         "--fit",
         "on",
         "--gpu-layers",
-        "all",
+        "auto" if native_fit else "all",
         "--flash-attn",
         "on",
         "--load-mode",
-        "auto",
+        "mmap" if native_fit else "auto",
         # Tool-capable OpenAI chat requests require the Jinja chat engine.
         # This belongs to the server launch contract itself because autotune,
         # planner/coder priming and adapters can all be the first launch owner.
@@ -449,8 +478,14 @@ def _base_args(binary: str, model_path: str, config: Any, port: int) -> list[str
         # depending on a build default that could change across Colab upgrades.
         "--prefill-assistant",
         "--no-ui",
-        "--log-disable",
     ]
+    if native_fit:
+        # Leave PLE on the mapped file and let the native fitter place remaining tensors.
+        args.extend(("--lazy-mode", "on", "--fit-target", "1024"))
+        if projector := _ACTIVE_PROJECTOR.get():
+            args.extend(("--mmproj", projector, "--no-mmproj-offload"))
+    else:
+        args.append("--log-disable")
     from .llama_lora_runtime import lora_launch_args
 
     args.extend(lora_launch_args(config))
@@ -495,6 +530,8 @@ def _start_server(
 
     debug = _env_bool("MMM_LLAMA_AUTOTUNE_DEBUG", False)
     args = list(_base_args(binary, model_path, config, port))
+    if _uses_native_fit(config):
+        variant = ServerVariant("baseline")
     slots = max(1, int(getattr(variant, "parallel", 1) or 1))
     per_request_context = runtime._context_from_args(args, config)
     total_context = runtime._total_context(per_request_context, slots)
@@ -772,6 +809,8 @@ def _launch_selected(
     config: Any,
     selected: ServerVariant,
 ) -> str:
+    from .parallel_runtime_contract import _model_key
+
     global _MANAGED_PROCESS, _MANAGED_URL
 
     preferred = _env_int("MMM_LLAMA_SERVER_PORT", 8910)
@@ -782,9 +821,15 @@ def _launch_selected(
         from .llama_lora_runtime import initialize_managed_server_loras
 
         initialize_managed_server_loras(url, config)
-    except Exception:
+    except Exception as exc:
         _stop_server(process)
+        if _uses_native_fit(config):
+            from .llama_server_runtime_tuning import _startup_log_tail
+
+            if tail := _startup_log_tail(process):
+                raise RuntimeError(f"{exc}; llama-server startup diagnostic: {tail}") from exc
         raise
+    process._mmm_model_key = _model_key(config)  # type: ignore[attr-defined]
     _MANAGED_PROCESS = process
     _MANAGED_URL = url
     os.environ["LLAMA_SERVER_URL"] = url
@@ -831,6 +876,8 @@ def tune_server(config: Any, request: Any, *, force: bool = False) -> AutotuneDe
             raise RuntimeError("explicit llama-server tuning must run before the managed inference server")
         model_path = _resolve_model_path(config)
         fingerprint = _fingerprint(config, binary, model_path)
+        if _uses_native_fit(config):
+            return _baseline_decision(fingerprint)
         if not force:
             cached = _load_cached_decision(fingerprint)
             if cached is not None:
@@ -884,20 +931,45 @@ def ensure_tuned_server(config: Any, request: Any) -> str:
             details=orphan,
         )
 
-    if _external_server_is_ready():
-        explicit = os.environ.get("LLAMA_SERVER_URL", "").strip()
-        if explicit:
-            return explicit
-
-    binary = _server_binary()
-    if binary is None:
-        raise RuntimeError("native llama-server binary is unavailable")
+    explicit = os.environ.get("LLAMA_SERVER_URL", "").strip()
+    if (
+        explicit
+        and explicit.rstrip("/") != str(_MANAGED_URL or "").rstrip("/")
+        and _external_server_is_ready()
+    ):
+        return explicit
 
     with _AUTOTUNE_LOCK:
-        if _MANAGED_PROCESS is not None and _MANAGED_PROCESS.poll() is None:
-            if _MANAGED_URL:
+        native_fit = _uses_native_fit(config)
+        native_media = native_fit and bool(getattr(request, "media_paths", ()))
+        managed_alive = _MANAGED_PROCESS is not None and _MANAGED_PROCESS.poll() is None
+        projector = ""
+        if managed_alive:
+            from .parallel_runtime_contract import _model_key
+
+            if not _MANAGED_URL:
+                raise RuntimeError("managed llama-server process has no URL")
+            active_model = getattr(_MANAGED_PROCESS, "_mmm_model_key", None)
+            same_model = (
+                active_model == _model_key(config)
+                or (active_model is None and not native_fit)
+            )
+            if same_model and (
+                not native_media or getattr(_MANAGED_PROCESS, "_mmm_has_projector", False)
+            ):
                 return _MANAGED_URL
-            raise RuntimeError("managed llama-server process has no URL")
+
+        binary = _server_binary()
+        if binary is None:
+            raise RuntimeError("native llama-server binary is unavailable")
+        if native_media:
+            from .llama_multimodal_contract import _resolve_mmproj_path
+
+            projector = _resolve_mmproj_path(config) or ""
+            if not projector:
+                raise RuntimeError("A multimodal request requires a profile-declared mmproj_filename.")
+        if managed_alive:
+            _shutdown_managed_server()
 
         if _MANAGED_PROCESS is not None and _MANAGED_KEY and _MANAGED_URL:
             # This generation reached readiness and subsequently exited between
@@ -936,6 +1008,8 @@ def ensure_tuned_server(config: Any, request: Any) -> str:
 
         model_path = _resolve_model_path(config)
         fingerprint = _fingerprint(config, binary, model_path)
+        if projector:
+            fingerprint = hashlib.sha256(f"{fingerprint}\0{projector}".encode()).hexdigest()
         if fingerprint in _ATTEMPTED_KEYS:
             raise RuntimeError(
                 "native llama-server startup was already attempted and did not leave "
@@ -944,7 +1018,11 @@ def ensure_tuned_server(config: Any, request: Any) -> str:
         _ATTEMPTED_KEYS.add(fingerprint)
 
         try:
-            decision = _load_cached_decision(fingerprint)
+            decision = (
+                _baseline_decision(fingerprint)
+                if native_fit
+                else _load_cached_decision(fingerprint)
+            )
             if decision is None:
                 if _request_inline_autotune_enabled():
                     decision = _benchmark(
@@ -958,7 +1036,13 @@ def ensure_tuned_server(config: Any, request: Any) -> str:
                 else:
                     decision = _baseline_decision(fingerprint)
 
-            url = _launch_selected(binary, model_path, config, decision.selected)
+            projector_token = _ACTIVE_PROJECTOR.set(projector)
+            try:
+                url = _launch_selected(binary, model_path, config, decision.selected)
+            finally:
+                _ACTIVE_PROJECTOR.reset(projector_token)
+            if projector and _MANAGED_PROCESS is not None:
+                _MANAGED_PROCESS._mmm_has_projector = True  # type: ignore[attr-defined]
             _MANAGED_KEY = fingerprint
             return url
         except Exception as exc:

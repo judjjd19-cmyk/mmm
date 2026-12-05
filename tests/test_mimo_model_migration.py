@@ -14,24 +14,24 @@ from minecraft_mod_ai.llama_server_hardware_policy import _server_payload
 from minecraft_mod_ai.llama_server_autotune import _assert_mimo_server_compatible
 
 
-def test_default_t4_mimo_has_no_legacy_qwen_lora_or_mtp() -> None:
-    for profile_name in ("t4_local", "t4_quality", "MiMo-V2.6-9B_6GB"):
-        profile = ModelRegistry().load_profile(profile_name)
-        for role in ("planner", "researcher", "coder", "coder_safe", "visual_critic"):
-            config = profile.roles[role]
-            assert config.model_id == "bartowski/MiMo-V2.6-Distill-Qwen-9B-GGUF"
-            assert config.extra["gguf_filename"] == "MiMo-V2.6-Distill-Qwen-9B-Q4_K_M.gguf"
-            assert config.extra["mmproj_filename"] == "mmproj-MiMo-V2.6-Distill-Qwen-9B-f16.gguf"
-            assert config.extra["runtime_contract"] == "mimo"
-            assert config.extra["supports_mtp"] is False
-            assert "decode_hotpath" not in config.extra
-            assert "lora_adapters" not in config.extra
-            assert configured_lora_specs(config) == ()
-            from minecraft_mod_ai import llama_server_autotune
-            variants = _candidate_variants_for_config(llama_server_autotune, config)
-            assert all(variant.spec_type != "draft-mtp" for variant in variants)
-            assert "qwen_family" not in config.extra
-            assert _requires_media_baseline(config)
+def test_explicit_mimo_profile_has_no_legacy_qwen_lora_or_mtp() -> None:
+    from minecraft_mod_ai import llama_server_autotune
+
+    profile = ModelRegistry().load_profile("MiMo-V2.6-9B_6GB")
+    for role in ("planner", "researcher", "coder", "coder_safe", "visual_critic"):
+        config = profile.roles[role]
+        assert config.model_id == "bartowski/MiMo-V2.6-Distill-Qwen-9B-GGUF"
+        assert config.extra["gguf_filename"] == "MiMo-V2.6-Distill-Qwen-9B-Q4_K_M.gguf"
+        assert config.extra["mmproj_filename"] == "mmproj-MiMo-V2.6-Distill-Qwen-9B-f16.gguf"
+        assert config.extra["runtime_contract"] == "mimo"
+        assert config.extra["supports_mtp"] is False
+        assert "decode_hotpath" not in config.extra
+        assert "lora_adapters" not in config.extra
+        assert configured_lora_specs(config) == ()
+        variants = _candidate_variants_for_config(llama_server_autotune, config)
+        assert all(variant.spec_type != "draft-mtp" for variant in variants)
+        assert "qwen_family" not in config.extra
+        assert _requires_media_baseline(config)
 
 
 def _tool_request() -> GenerationRequest:
@@ -74,7 +74,7 @@ def test_mimo_uses_native_tool_calls_not_legacy_qwen_markup() -> None:
 
 
 def test_mimo_thinking_and_tool_payload_follow_native_template() -> None:
-    model = ModelRegistry().role("t4_local", "planner")
+    model = ModelRegistry().role("MiMo-V2.6-9B_6GB", "planner")
     adapter = SimpleNamespace(config=model)
     action = _server_payload(adapter, _tool_request())
     assert action["chat_template_kwargs"] == {"enable_thinking": False}
@@ -88,7 +88,7 @@ def test_mimo_thinking_and_tool_payload_follow_native_template() -> None:
 @pytest.mark.parametrize('role', ['planner', 'coder', 'coder_safe'])
 def test_mimo_honors_explicit_non_thinking_plain_source_request(role) -> None:
     """The file author already requests this; the MiMo wire policy must honor it."""
-    adapter = SimpleNamespace(config=ModelRegistry().role('t4_local', role))
+    adapter = SimpleNamespace(config=ModelRegistry().role("MiMo-V2.6-9B_6GB", role))
     request = GenerationRequest(
         messages=({'role': 'user', 'content': 'Return the complete Java source.'},),
         metadata={'mmm_force_non_thinking': True},
@@ -114,7 +114,7 @@ def test_mimo_uses_packaged_chat_template_in_real_server_args(monkeypatch) -> No
     from pathlib import Path
     from minecraft_mod_ai import llama_server_autotune as runtime
 
-    config = ModelRegistry().role("t4_local", "planner")
+    config = ModelRegistry().role("MiMo-V2.6-9B_6GB", "planner")
     monkeypatch.setattr(runtime, "_server_version", lambda _: "version: 11429 (test)")
     args = runtime._base_args("llama-server", "/tmp/mimo.gguf", config, 8910)
     assert "--jinja" in args
@@ -143,7 +143,7 @@ def test_mimo_participates_in_live_native_tool_calibration() -> None:
         _tool_probe_payload,
     )
 
-    config = ModelRegistry().role("t4_local", "planner")
+    config = ModelRegistry().role("MiMo-V2.6-9B_6GB", "planner")
     assert _family(config) == "mimo"
     request, payload = _tool_probe_payload(config)
     assert payload["chat_template_kwargs"] == {"enable_thinking": False}

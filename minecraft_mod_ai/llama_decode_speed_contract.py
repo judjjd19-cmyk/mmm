@@ -11,6 +11,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+from .llama_server_autotune import _uses_native_fit
+
 _SCHEMA_VERSION = "mmm/llama-decode-speed-v3-unified-e2e-pmin"
 _KV_SCHEMA_VERSION = "mmm/llama-kv-decode-speed-v3-precision-reference"
 _KV_PRECISION_RANK = {"f16": 0, "q8_0": 1, "q4_0": 2}
@@ -606,6 +608,8 @@ def install(autotune: Any, runtime_tuning: Any, hardware_policy: Any | None = No
 
         @wraps(current_ensure)
         def ensure_with_fastest_kv(config: Any, request: Any) -> str:
+            if _uses_native_fit(config):
+                return current_ensure(config, request)
             # The managed server is already known-good and is the hottest path. Reuse it
             # before any external health HTTP or KV fingerprint work.
             managed_process = getattr(autotune, "_MANAGED_PROCESS", None)

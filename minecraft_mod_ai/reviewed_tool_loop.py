@@ -14,6 +14,7 @@ from typing import Any
 from .agent_capability_context import reviewed_mcp_servers_for_model_role
 from .model_adapters import GenerationRequest, ModelConfigurationError
 from .model_context_budget import bounded_tool_message, fit_messages_to_context
+from .qwen_family_capabilities import qwen_family_name
 from .tool_transition_registry import reviewed_transition
 
 
@@ -207,7 +208,10 @@ def generate_with_reviewed_tools(
                 continue
             return str(turn.content or "")
 
-        messages.append(_assistant_message(turn))
+        assistant = _assistant_message(turn)
+        if qwen_family_name(config) == "qwen4" and getattr(turn, "reasoning_content", ""):
+            assistant["reasoning_content"] = turn.reasoning_content
+        messages.append(assistant)
 
         def execute(call: Any) -> tuple[Any, Mapping[str, Any]]:
             name = str(getattr(call, "name", "") or "").strip()
