@@ -264,6 +264,7 @@ bake_gradle_dependencies:
       allow_failure: true
 .native_cuda_bundle_template:
   stage: bake
+  needs: []
   image: nvidia/cuda:12.4.1-devel-ubuntu22.04
   timeout: 55m
   variables:

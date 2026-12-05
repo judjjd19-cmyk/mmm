@@ -14,14 +14,24 @@ from collections.abc import Callable
 from pathlib import Path
 
 BUNDLE_SCHEMA_VERSION = "mmm/native-llama-cuda-bundle-v4-immutable"
-BUNDLE_RELEASE_TAG = "native-llama-d812350-cuda12.4-max-v4-immutable"
-# GitLab Generic Package Registry (optional published immutable binary).
-# If absent, Colab uses verified user-owned Drive cache or pinned source build.
+QWEN4_LLAMA_SOURCE_REF = "1579b02545274244eb159d204218d8dfab37baf0"
+_ACTIVE_SOURCE_REF = "d81235049384534c167caea52b85a694f6103d14"
+
+
+def bundle_name_prefix(source_ref: str) -> str:
+    return f"llama-{source_ref[:7]}-cuda12.4-max"
+
+
+def bundle_release_tag(source_ref: str) -> str:
+    return f"native-{bundle_name_prefix(source_ref)}-v4-immutable"
+
+
+BUNDLE_RELEASE_TAG = bundle_release_tag(_ACTIVE_SOURCE_REF)
+BUNDLE_NAME_PREFIX = bundle_name_prefix(_ACTIVE_SOURCE_REF)
 BUNDLE_RELEASE_BASE = (
     "https://gitlab.com/api/v4/projects/88654908/packages/generic/"
     "mmm-native-llama/" + BUNDLE_RELEASE_TAG
 )
-BUNDLE_NAME_PREFIX = "llama-d812350-cuda12.4-max"
 SUPPORTED_CUDA_ARCHES = frozenset({"75", "80", "89"})
 MAX_ARCHIVE_BYTES = 512 * 1024 * 1024
 CACHE_RECEIPT_NAME = ".archive.sha256"

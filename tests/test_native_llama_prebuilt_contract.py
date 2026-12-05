@@ -47,7 +47,7 @@ def test_runtime_requires_gitlab_ci_native_package_without_drive_or_build() -> N
 def test_gitlab_ci_native_builder_preserves_full_cuda_runtime_flags() -> None:
     script = (ROOT / "tools" / "gitlab_ci_bake_cuda.sh").read_text(encoding="utf-8")
     for flag in ("-DBUILD_SHARED_LIBS=ON", "-DGGML_CUDA=ON",
-                 "-DGGML_CUDA_GRAPHS=ON", "-DGGML_CUDA_CUB_3DOT2=ON",
+                 "-DGGML_CUDA_GRAPHS=ON", "-DGGML_CUDA_CCCL_VERSION=v3.2.0",
                  "-DGGML_CUDA_FA=ON", "-DGGML_LTO=ON"):
         assert flag in script
     assert 'cmake --build /tmp/mmm-llama-source/build' in script
@@ -124,7 +124,7 @@ def test_gitlab_pipeline_publishes_immutable_sm_packages() -> None:
     assert "readelf -d" in script
     assert "GITLAB_ID = \"88654908\"" in publisher
     assert "CI_JOB_TOKEN" in publisher
-    assert 'publish("mmm-native-llama", BUNDLE_RELEASE_TAG, archive)' in publisher
+    assert 'publish("mmm-native-llama", bundle_release_tag(pinned), archive)' in publisher
     assert "CUDA driver stubs must never enter runtime bundle" in publisher
 
 

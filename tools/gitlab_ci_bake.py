@@ -143,18 +143,17 @@ def bake_gradle() -> None:
 def bake_native(source: Path, arch: str) -> None:
     if arch not in {"75", "80", "89"}:
         raise RuntimeError("unsupported Colab CUDA architecture")
-    pinned = pinned_assignments(
-        ROOT / "tools/colab_runtime_setup.py", {"LLAMA_SERVER_SOURCE_REF"},
-    )["LLAMA_SERVER_SOURCE_REF"]
+    from native_llama_bundle import (
+        BUNDLE_SCHEMA_VERSION, QWEN4_LLAMA_SOURCE_REF, MAX_ARCHIVE_BYTES,
+        bundle_name_prefix, bundle_release_tag, _safe_extract, _validate_bundle,
+    )
+
+    pinned = QWEN4_LLAMA_SOURCE_REF
     current = subprocess.check_output(
         ["git", "-C", str(source), "rev-parse", "HEAD"], text=True,
     ).strip()
     if current != pinned:
         raise RuntimeError("native source checkout differs from pinned commit")
-    from native_llama_bundle import (
-        BUNDLE_SCHEMA_VERSION, BUNDLE_RELEASE_TAG, BUNDLE_NAME_PREFIX,
-        MAX_ARCHIVE_BYTES, _validate_bundle,
-    )
     folder = source / "build" / "bin"
     regular = {}
     aliases = {}
@@ -190,7 +189,7 @@ def bake_native(source: Path, arch: str) -> None:
         "files": {key: digest(value) for key, value in regular.items()},
         "aliases": aliases,
     }
-    filename = f"{BUNDLE_NAME_PREFIX}-sm{arch}-linux-x86_64.tar.gz"
+    filename = f"{bundle_name_prefix(pinned)}-sm{arch}-linux-x86_64.tar.gz"
     with tempfile.TemporaryDirectory(prefix="mmm-native-bake-") as workspace:
         archive = Path(workspace) / filename
         manifest_path = Path(workspace) / "manifest.json"
@@ -202,16 +201,19 @@ def bake_native(source: Path, arch: str) -> None:
         if archive.stat().st_size > MAX_ARCHIVE_BYTES:
             raise RuntimeError("native bundle exceeds Colab transfer limit")
         with tempfile.TemporaryDirectory(prefix="mmm-native-verify-") as verify:
-            from native_llama_bundle import _safe_extract
             _safe_extract(archive, Path(verify))
             _validate_bundle(Path(verify), cuda_arch=arch, source_ref=pinned)
-        publish("mmm-native-llama", BUNDLE_RELEASE_TAG, archive)
+        publish("mmm-native-llama", bundle_release_tag(pinned), archive)
 
 
 if __name__ == "__main__":
     if len(sys.argv) == 2 and sys.argv[1] == "gradle":
         bake_gradle()
+    elif len(sys.argv) == 2 and sys.argv[1] == "native-source-ref":
+        from native_llama_bundle import QWEN4_LLAMA_SOURCE_REF
+
+        print(QWEN4_LLAMA_SOURCE_REF)
     elif len(sys.argv) == 4 and sys.argv[1] == "native":
         bake_native(Path(sys.argv[2]).resolve(), sys.argv[3])
     else:
-        raise SystemExit("usage: gitlab_ci_bake.py gradle | native SOURCE_DIR 75|80|89")
+        raise SystemExit("usage: gitlab_ci_bake.py gradle | native-source-ref | native SOURCE_DIR 75|80|89")

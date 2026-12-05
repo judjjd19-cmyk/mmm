@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$CI_PROJECT_DIR"
 case "$MMM_CUDA_ARCH" in 75|80|89) ;; *) echo 'Unsupported CUDA architecture' >&2; exit 2;; esac
-SOURCE_REF=d81235049384534c167caea52b85a694f6103d14
+SOURCE_REF="$(python3 tools/gitlab_ci_bake.py native-source-ref)"
 git init --quiet /tmp/mmm-llama-source
 git -C /tmp/mmm-llama-source remote add origin https://github.com/ggml-org/llama.cpp.git
 git -C /tmp/mmm-llama-source fetch --quiet --depth 1 origin "$SOURCE_REF"
@@ -14,7 +14,7 @@ test -f "$stub_dir/libcuda.so"
 ln -sf libcuda.so "$stub_dir/libcuda.so.1"
 cmake -S /tmp/mmm-llama-source -B /tmp/mmm-llama-source/build -G Ninja \
   -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DGGML_CUDA=ON \
-  -DGGML_CUDA_GRAPHS=ON -DGGML_CUDA_CUB_3DOT2=ON \
+  -DGGML_CUDA_GRAPHS=ON -DGGML_CUDA_CCCL_VERSION=v3.2.0 \
   -DGGML_CUDA_FA=ON -DGGML_CUDA_FA_ALL_QUANTS=OFF \
   -DGGML_LTO=ON "-DCMAKE_CUDA_ARCHITECTURES=$MMM_CUDA_ARCH" \
   -DCMAKE_EXE_LINKER_FLAGS="-Wl,-rpath-link,/usr/local/cuda/lib64/stubs -L/usr/local/cuda/lib64/stubs" \
