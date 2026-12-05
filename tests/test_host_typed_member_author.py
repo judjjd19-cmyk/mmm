@@ -221,7 +221,7 @@ def test_source_owner_can_use_the_same_api_for_distinct_inputs():
                 assert "example.Delivery.register(first);" in prompt["checked_member"]
                 if "example.Delivery.register(second);" in prompt["checked_member"]:
                     return {"action": "complete"}
-                return {"action": "extend", "purpose": "Register the second name"}
+                return {"action": "append_missing", "purpose": "Register the second name"}
             if data_name == "construction_operation_bind":
                 symbol = next(branch["properties"]["symbol_ref"]["const"]
                               for branch in parameters["oneOf"] if "symbol_ref" in branch["properties"]
@@ -240,6 +240,55 @@ def test_source_owner_can_use_the_same_api_for_distinct_inputs():
                              purpose="Register both names", require_effect=True)
     assert "example.Delivery.register(first);" in result
     assert "example.Delivery.register(second);" in result
+
+
+def test_source_coverage_extension_does_not_reappend_a_call_with_new_operand_ids():
+    from minecraft_mod_ai.host_prerequisite_api import java_api_declarations
+
+    delivery = java_api_declarations(
+        "package example; public class Delivery { public static int register(int key) { return key; } "
+        "public static void publish() {} }", path="src/main/java/example/Delivery.java")
+
+    class Router:
+        attempts = 0
+        reviews = 0
+
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            prompt = json.loads(messages[-1]["content"])
+            if data_name == "construction_operation_next":
+                self.attempts += 1
+                assert self.attempts <= 3
+                if self.attempts == 3:
+                    assert "CONSTRUCTION_SOURCE_CALL_REPEATED" in json.dumps(prompt)
+                return {"action": "call", "node_id": prompt["slot_context"]["node_id"],
+                        "purpose": "Register the key" if self.attempts < 3 else "Publish the snapshot"}
+            if data_name == "construction_operation_bind":
+                method = "#register(" if self.attempts < 3 else "#publish("
+                found = next(branch["properties"]["symbol_ref"]["const"] for branch in parameters["oneOf"]
+                             if method in branch["properties"].get("symbol_ref", {}).get("const", ""))
+                return {"action": "api", "symbol_ref": found, "intended_contribution": "Register the key",
+                        "input_purposes": ["Use the actual key parameter"] if self.attempts < 3 else []}
+            if data_name == "construction_operation_api_operand":
+                return {"value_ref": "parameter:key"}
+            assert data_name == "construction_source_effect_coverage"
+            self.reviews += 1
+            assert prompt["checked_member"].count("example.Delivery.register(key);") == 1
+            if self.reviews == 1:
+                return {"action": "append_missing", "purpose": "Publish the snapshot"}
+            assert "example.Delivery.publish();" in prompt["checked_member"]
+            return {"action": "complete"}
+
+    compiler = HostTypedMemberCompiler({"java.lang.Object": cls("java.lang.Object")},
+        outer_owner="example.Host", target_path="src/main/java/example/Host.java", prerequisites=[delivery])
+    frame = {"kind": "method", "prefix": "private static void produce(int key) {\n",
+             "suffix": "\n}", "host_single_source_record": "source[0]",
+             "host_source_producer_owner": "Publisher", "host_verified_prerequisite_api": [delivery]}
+    router = Router()
+    result = compiler.author(router, [], data_name="publish", owner="Publisher", frame=frame,
+                             purpose="Register the key once and publish a snapshot", require_effect=True)
+    assert router.attempts == 3 and router.reviews == 2
+    assert result.count("example.Delivery.register(key);") == 1
+    assert result.count("example.Delivery.publish();") == 1
 
 
 def test_source_owner_stall_does_not_repeat_an_identical_symbol_frontier(monkeypatch):
@@ -324,6 +373,32 @@ def test_partial_switch_validates_an_existing_operand_before_accepting_the_other
     assert caught.value.node_id == "dispatch"
 
 
+@pytest.mark.parametrize("missing_argument", [0, 1, 2])
+def test_native_registration_requires_actual_registry_key_and_value(missing_argument):
+    from minecraft_mod_ai.construction_operation_contracts import pending_input_contracts
+    from minecraft_mod_ai.construction_task import ConstructionTask
+    from minecraft_mod_ai.java_operation_ir import JavaOperations
+
+    target, host = "src/main/java/example/Host.java", "example.Host"
+    registry, string, obj_type = "net.minecraft.core.Registry", "java.lang.String", "java.lang.Object"
+    arguments = [registry, string, obj_type]
+    member, register = host + "#publish()", registry + "#register"
+    symbols = {name: cls(name) for name in [host, *arguments]}
+    symbols[member] = {"kind": "METHOD", "owner": host, "name": "publish", "static": True,
+                       "return_type": "void", "parameters": []}
+    symbols[register] = {"kind": "METHOD", "owner": registry, "name": "register", "access": 9,
+                         "static": True, "return_type": obj_type, "parameters": arguments}
+    task = ConstructionTask("registry", ("source",), "logic", "Register the supplied value",
+                            target_path=target, owner_symbol=member, output_symbols=(member,),
+                            allowed_writes=(target,))
+    call = node("effect", "call", obj_type, ["registry", "key", "value"], symbol_ref=register)
+    assert all(rows[0]["requires_instance"] for rows in pending_input_contracts(
+        [call], symbols[member], symbols).values())
+    null = node(call["input_refs"][missing_argument], "literal", arguments[missing_argument], value=None)
+    with pytest.raises(ValueError, match=f"CONSTRUCTION_NULL_ARGUMENT: {missing_argument}$"):
+        JavaOperations(task, [null, call], symbols, partial=True)
+
+
 def test_member_compiler_renders_typed_graph_without_raw_java(monkeypatch):
     from minecraft_mod_ai import construction_author
     calls = []
@@ -359,9 +434,8 @@ def test_member_compiler_authors_switch_after_reading_declarations(monkeypatch, 
         ("construction_operation_bind", {"action": "write"}),
         ("construction_switch_selector_type", {"action": "declarations", "query": "", "offset": 0}),
         ("construction_switch_selector_type", {"action": "select_type", "selector_type": selector_type}),
-        ("construction_switch_label_next", {"action": "value_label", "value": label}),
-        ("construction_switch_label_next", {"action": "default_label"}),
-        ("construction_switch_label_next", {"action": "finish_labels"}),
+        ("construction_switch_shape", {"value_case_count": 1, "default_case": True}),
+        ("construction_switch_label", {"value": label}),
         ("construction_control_operand", {"value_ref": "parameter:code"}),
     ])
     for node_id, op, type_, refs, attrs in (
@@ -401,6 +475,47 @@ def test_member_compiler_authors_switch_after_reading_declarations(monkeypatch, 
     assert source == (frame["prefix"] + f"switch (code) {{\ncase {java_label} -> {{\nreturn matched;\n}}\n"
                       "default -> {\nreturn fallback;\n}\n}" + frame["suffix"])
     assert not decisions
+
+
+def test_if_binds_boolean_and_branch_roles_without_model_authored_references():
+    from minecraft_mod_ai.host_prerequisite_api import java_api_declarations
+
+    delivery = java_api_declarations(
+        "package example; public class Delivery { public static void publish() {} }",
+        path="src/main/java/example/Delivery.java")
+    seen = []
+
+    class Router:
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            seen.append(data_name)
+            prompt = json.loads(messages[-1]["content"])
+            if data_name == "construction_operation_next":
+                if seen.count(data_name) == 3:
+                    return {"action": "complete", "purpose": "Published only when ready"}
+                slot = prompt["slot_context"]
+                if seen.count(data_name) == 1:
+                    return {"action": "if", "node_id": slot["node_id"], "purpose": "Publish only if ready"}
+                assert slot["consumers"][0]["mode"] == "statement"
+                assert not Draft202012Validator(parameters).is_valid({
+                    "action": "literal", "node_id": slot["node_id"], "purpose": "Insert a value",
+                })
+                return {"action": "call", "node_id": slot["node_id"], "purpose": "Publish the result"}
+            if data_name == "construction_operation_bind":
+                return {"action": "write"}
+            if data_name == "construction_control_shape":
+                return {"has_else": False}
+            assert data_name == "construction_control_operand"
+            assert prompt["signature_inputs"][0]["allowed_types"] == ["boolean"]
+            assert set(prompt["operand_choices"]) == {"compose", "parameter:ready"}
+            return {"value_ref": "parameter:ready"}
+
+    compiler = HostTypedMemberCompiler({"java.lang.Object": cls("java.lang.Object")},
+        outer_owner="example.Host", target_path="src/main/java/example/Host.java", prerequisites=[delivery])
+    source = compiler.author(Router(), [], data_name="publish_when_ready", owner="Host",
+        frame={"kind": "method", "prefix": "public static void produce(boolean ready) {\n", "suffix": "\n}"},
+        purpose="Publish when ready")
+    assert "if (ready) {\nexample.Delivery.publish();\n}" in source
+    assert "construction_operation_if" not in seen
 
 
 def test_repair_inventory_comes_from_parsed_source():
@@ -722,7 +837,8 @@ def test_source_owner_can_repeat_zero_argument_effect_when_required():
                         "purpose": "Publish step " + str(self.effects)}
             if data_name == "construction_source_effect_coverage":
                 if prompt["checked_member"].count("example.Delivery.publish();") == 1:
-                    return {"action": "extend", "purpose": "Publish once more to fulfill the requested count"}
+                    return {"action": "repeat", "node_ref": "operation_0",
+                            "purpose": "Publish once more to fulfill the requested count"}
                 return {"action": "complete"}
             assert data_name == "construction_operation_bind"
             symbol = next(branch["properties"]["symbol_ref"]["const"]

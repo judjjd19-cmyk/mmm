@@ -12,6 +12,25 @@ def graph_digest(nodes):
         separators=(',', ':'), allow_nan=False).encode()).hexdigest()
 
 
+def repeated_source_call(checked, roots, previously_validated, *, authorized_repeat=None):
+    """Identify a newly resolved adjacent call whose actual inputs are unchanged."""
+    ready = set(checked.validated_node_ids)
+    new_calls = ready - set(previously_validated)
+    pairs = [(prior, current) for prior, current in zip(roots, roots[1:])
+             if prior in ready and current in new_calls and prior != authorized_repeat
+             and checked.nodes[prior]['op'] == checked.nodes[current]['op'] == 'call'
+             and checked.nodes[prior]['attributes'] == checked.nodes[current]['attributes']]
+    if not pairs:
+        return None
+    identities = {}
+    for key in checked.order:
+        if key in ready:
+            row = checked.nodes[key]
+            identities[key] = graph_digest([row['op'], row['typed_result'], row['attributes'],
+                                            [identities[ref] for ref in row['input_refs']]])
+    return next((current for prior, current in pairs if identities[prior] == identities[current]), None)
+
+
 def consumer_ancestors(nodes, node_id):
     """Nearest existing strategies which depend on this input, in graph order."""
     consumers = {}

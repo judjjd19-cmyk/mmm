@@ -1,6 +1,6 @@
 """Mechanical input obligations derived from the accepted partial operation graph."""
 from __future__ import annotations
-from .java_operation_ir import API_KINDS, FOR_HEADER_OPERATIONS, api_input_slots, operation_input_mode
+from .java_operation_ir import API_KINDS, FOR_HEADER_OPERATIONS, PRIMITIVES, api_input_slots, operation_input_mode
 
 
 def result_fits(type_, consumers, evidence_index):
@@ -14,6 +14,8 @@ def result_fits(type_, consumers, evidence_index):
         if row.get('allowed_types') and type_ not in row['allowed_types']:
             return False
         if row.get('required_shape') == 'array' and not type_.endswith('[]'):
+            return False
+        if row.get('required_shape') == 'reference' and type_ in PRIMITIVES:
             return False
         if row.get('required_shape') == 'iterable' and not (
                 type_.endswith('[]') or evidence_index.assignable(type_, 'java.lang.Iterable')):
@@ -77,7 +79,7 @@ def pending_input_contracts(nodes, declaration, symbols, *, replacing=None):
             if index < len(api_slots):
                 slot = api_slots[index]
                 row['expected_type'] = slot['expected_type']
-                if slot['role'] == 'receiver' or slot.get('enclosing_instance'):
+                if slot['role'] == 'receiver' or slot.get('enclosing_instance') or slot.get('requires_instance'):
                     row['requires_instance'] = True
             elif op == 'assign' and index == 0:
                 row['allowed_operations'] = ['local', 'field', 'array_get']
@@ -105,6 +107,8 @@ def pending_input_contracts(nodes, declaration, symbols, *, replacing=None):
                 row['allowed_types'] = [attrs['selector_type']]
             elif op == 'switch' and index <= len(attrs['cases']):
                 row['case_label'] = attrs['cases'][index - 1]
+            elif op == 'synchronized' and index == 0:
+                row.update(required_shape='reference', requires_instance=True)
             elif op == 'throw':
                 row['expected_type'] = 'java.lang.Throwable'
             elif op == 'for' and index in FOR_HEADER_OPERATIONS:

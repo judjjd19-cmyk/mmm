@@ -12,13 +12,15 @@ def sequence_item(router, state, name, current, actions, values, *, nodes, sourc
     """Build every sequence choice with an action before adding navigation."""
     choices = [action_schema(action, properties) for action, properties in actions.items()]
     offset = ((len(values) - 1) // PAGE_SIZE) * PAGE_SIZE if values else 0
+    visited = {offset}
     while True:
         page = page_result(values, offset, field='accepted')
         offsets = ([offset - PAGE_SIZE] if offset else [])
         if page['next_offset'] is not None:
             offsets.append(page['next_offset'])
         branches = [*choices,
-                    *[action_schema('sequence_page', {'offset': {'const': value}}) for value in offsets],
+                    *[action_schema('sequence_page', {'offset': {'const': value}})
+                      for value in offsets if value not in visited],
                     *operation_context_branches(state, nodes=nodes, source_units=source_units,
                                                 pinned_source=pinned_source,
                                                 resolve_symbols=resolve_symbols)]
@@ -30,6 +32,7 @@ def sequence_item(router, state, name, current, actions, values, *, nodes, sourc
             decision_schema, instruction + ' Every accepted entry is retained; sequence_page reads its exact ordered page. ')
         if choice.get('action') == 'sequence_page':
             offset = choice['offset']
+            visited.add(offset)
             continue
         if choice.get('action') in {'symbols', 'more_symbols', 'scopes', 'bindings', 'source',
                                     'sources', 'declarations', 'nodes', 'node_index', 'memory_index', 'recall'}:

@@ -20,6 +20,15 @@ TYPE_BOUND_OPERATIONS = frozenset({'declare', 'literal', 'cast', 'ternary', 'arr
 SYMBOL_BOUND_OPERATIONS = frozenset(API_KINDS) | TYPE_BOUND_OPERATIONS | {
     'lambda', 'instanceof', 'foreach', 'try',
 }
+_CONTROL_ROLES = {
+    'if': ('condition', 'then'),
+    'while': ('condition', 'loop_body'),
+    'do_while': ('condition', 'loop_body'),
+    'for': ('initializer', 'condition', 'update', 'loop_body'),
+    'foreach': ('iterable', 'loop_body'),
+    'synchronized': ('monitor', 'guarded_body'),
+    'lambda': ('callback_body',),
+}
 
 
 def _requires_missing_self_receiver(row, requirements, evidence_index):
@@ -166,9 +175,11 @@ def _bind_operands(router, state, current, goal, nodes, slots, save_author, *, c
         while node_id in reserved:
             node_id += '_'
         reserved.add(node_id)
-        needs_instance = slot['role'] == 'receiver' or slot.get('enclosing_instance')
+        needs_instance = slot['role'] == 'receiver' or slot.get('enclosing_instance') or slot.get('requires_instance')
         requirement = {**slot, 'mode': operation_input_mode(goal['action'], slot['input_index'])}
         operations = EXPRESSIONS if requirement['mode'] == 'expression' else STATEMENTS
+        if requirement.get('allowed_operations'):
+            operations = operations.intersection(requirement['allowed_operations'])
         choices = {'compose': {'source': 'compose', 'node_id': node_id}}
         for node in nodes:
             key = node['node_id']
@@ -264,6 +275,21 @@ def _block_operand_plan(router, state, current, goal, save_author, *, minimum, r
         save_author()
     return [{'input_index': index, 'role': 'block_statement', 'value_purpose': purpose}
             for index, purpose in enumerate(purposes)]
+
+
+def _bind_control(router, state, current, goal, nodes, *, result, attrs, roles, save_author):
+    # Use the same port contracts which expose unresolved operands after this
+    # node is admitted, including boolean conditions and the for-loop header.
+    placeholders = [f"{goal['node_id']}:{index}" for index in range(len(roles))]
+    control = {'node_id': goal['node_id'], 'op': goal['action'], 'input_refs': placeholders,
+               'typed_result': result, 'attributes': attrs}
+    contracts = pending_input_contracts([control], current['declaration'], state.symbols)
+    slots = [{**contracts[key][0], 'role': role,
+              'value_purpose': (f'Implement the {role.replace("_", " ")} for ' + goal['purpose'])[:240]}
+             for key, role in zip(placeholders, roles, strict=True)]
+    refs, leaves = _bind_operands(router, state, current, goal, nodes, slots, save_author, control=True)
+    return {'node_id': goal['node_id'], 'input_refs': refs, 'typed_result': result,
+            'attributes': attrs, 'bound_inputs': leaves}
 
 
 def _has_host_receiver(state, nodes, declaration, slot_id):
@@ -692,11 +718,35 @@ def bind_operation(router, state, *, goal, payload, nodes, source_units, pinned_
                     branch['properties']['attributes']['properties']['value'] = value
                     variants.append(branch)
             schema = {'oneOf': variants}
+        if op in _CONTROL_ROLES:
+            if 'control_shape' not in draft:
+                if op == 'if':
+                    shape_schema = obj({'has_else': {'type': 'boolean'}})
+                elif op == 'foreach':
+                    shape_schema = obj({'name': attrs['name'], 'element_type': attrs['element_type']})
+                else:
+                    shape_schema = None
+                draft['control_shape'] = (ask(router, 'construction_control_shape', {
+                    'operation': op, 'purpose': goal['purpose'], 'visible_values': current.get('named_values', {}),
+                }, shape_schema, 'Choose the structural metadata for this control statement. '
+                                 'The host binds its values and executable children separately.')
+                    if shape_schema is not None else {})
+                save_author()
+            shape = draft['control_shape']
+            roles = _CONTROL_ROLES[op]
+            if op == 'if':
+                if shape['has_else']:
+                    roles = (*roles, 'else')
+                shape = {}
+            result = 'void'
+            if op == 'lambda':
+                result = schema['properties']['typed_result']['const']
+                shape = {'parameters': attrs['parameters']['const']}
+            return _bind_control(router, state, current, goal, nodes, result=result,
+                                 attrs=shape, roles=roles, save_author=save_author)
         arities = {'binary': (2, 2), 'unary': (1, 1), 'assign': (2, 2), 'cast': (1, 1),
                    'instanceof': (1, 1), 'array_get': (2, 2), 'array_length': (1, 1),
-                   'ternary': (3, 3), 'declare': (0, 1), 'return': (0, 1), 'if': (2, 3),
-                   'while': (2, 2), 'do_while': (2, 2), 'for': (4, 4), 'foreach': (2, 2),
-                   'throw': (1, 1), 'synchronized': (2, 2)}
+                   'ternary': (3, 3), 'declare': (0, 1), 'return': (0, 1), 'throw': (1, 1)}
         if operation_scope == 'single_value':
             arities['return'] = (1, 1)
         if op in {'switch', 'try'}:
@@ -725,28 +775,39 @@ def bind_operation(router, state, *, goal, payload, nodes, source_units, pinned_
                 else:
                     bits = {'byte': 8, 'short': 16, 'int': 32}[selector]
                     literal = {'type': 'integer', 'minimum': -(2 ** (bits - 1)), 'maximum': 2 ** (bits - 1) - 1}
+                if 'switch_shape' not in draft:
+                    count = {'type': 'integer', 'minimum': 0}
+                    if remaining_steps is not None:
+                        count['maximum'] = max(0, remaining_steps) + len(nodes)
+                    if selector == 'byte':
+                        count['maximum'] = min(256, count.get('maximum', 256))
+                    draft['switch_shape'] = ask(router, 'construction_switch_shape', {
+                        'purpose': goal['purpose'], 'selector_type': selector,
+                    }, obj({'value_case_count': count, 'default_case': {'type': 'boolean'}}),
+                        'Count the distinct value labels required by this switch and decide if it needs '
+                        'a default. The host will ask for exactly that many labels.')
+                    save_author()
+                shape = draft['switch_shape']
                 labels = draft.setdefault('labels', [])
-                while not draft.get('labels_finished'):
+                while len(labels) < shape['value_case_count']:
                     available_literal = ({**literal, 'not': {'enum':
                         [row['value'] for row in labels if row['kind'] == 'value']}}
                         if selector in {'char', 'java.lang.String'} else
                         unused_integer_labels(literal['minimum'], literal['maximum'],
                                               [row['value'] for row in labels if row['kind'] == 'value']))
-                    actions = {'finish_labels': {}}
-                    if available_literal is not None:
-                        actions['value_label'] = {'value': available_literal}
-                    if not any(label['kind'] == 'default' for label in labels):
-                        actions['default_label'] = {}
-                    label = sequence_item(router, state, 'construction_switch_label_next',
-                        {**current, 'selector_type': selector, 'label_count': len(labels), 'recent_labels': labels[-RECENT_SIZE:]},
-                        actions, labels, **sequence_options)
-                    if label['action'] == 'finish_labels':
-                        draft['labels_finished'] = True
-                        save_author()
-                        break
-                    labels.append({'kind': 'default'} if label['action'] == 'default_label' else {'kind': 'value', 'value': label['value']})
+                    if available_literal is None:
+                        raise ValueError('CONSTRUCTION_SWITCH_CASES')
+                    label = ask(router, 'construction_switch_label', {
+                        'purpose': goal['purpose'], 'selector_type': selector,
+                        'position': len(labels), 'total_value_labels': shape['value_case_count'],
+                        'previous_labels': labels[-RECENT_SIZE:],
+                    }, obj({'value': available_literal}),
+                        'Give the next distinct value label in the required switch. Use an actual '
+                        'domain value for this selector.')
+                    labels.append({'kind': 'value', 'value': label['value']})
                     save_author()
-                control_attributes = {'selector_type': selector, 'cases': labels}
+                cases = [*labels, {'kind': 'default'}] if shape['default_case'] else list(labels)
+                control_attributes = {'selector_type': selector, 'cases': cases}
             else:
                 throwable_types = sorted(key for key, row in state.symbols.items()
                     if row.get('kind') == 'CLASS' and state.evidence_index.accessible(key)
@@ -773,7 +834,7 @@ def bind_operation(router, state, *, goal, payload, nodes, source_units, pinned_
                 slots = [{'input_index': 0, 'role': 'selector',
                           'allowed_types': [selector],
                           'value_purpose': ('Read the value that selects a branch for ' + goal['purpose'])[:240]}]
-                for index, label in enumerate(labels, 1):
+                for index, label in enumerate(cases, 1):
                     description = 'default branch' if label['kind'] == 'default' else f"case {label['value']!r}"
                     slots.append({'input_index': index, 'role': 'case_body',
                                   'case_label': label,

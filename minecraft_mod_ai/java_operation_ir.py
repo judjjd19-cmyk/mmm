@@ -94,11 +94,18 @@ def api_input_slots(op, row, owner, symbols):
             receiver = owner
         slots.append({'input_index': 0, 'role': 'receiver', 'expected_type': receiver})
     enclosing = bool(op in {'new', 'constructor_call'} and row.get('enclosing_instance_type'))
+    # The official registration methods dereference the registry and require
+    # a non-null key and value. An erased JVM signature omits these facts.
+    registry_write = (op == 'call' and row.get('static') and row['owner'] == 'net.minecraft.core.Registry'
+                      and row['name'] in {'register', 'registerForHolder'}
+                      and len(types) == 3 and types[0] == row['owner'])
     for index, type_ in enumerate(types):
         slot = {'input_index': len(slots), 'role': 'argument',
                 'argument_index': index, 'expected_type': type_}
         if enclosing and index == 0:
             slot['enclosing_instance'] = True
+        if registry_write:
+            slot['requires_instance'] = True
         slots.append(slot)
     return slots
 
@@ -623,6 +630,8 @@ class JavaOperations:
             if ((slot['role'] == 'receiver' or slot.get('enclosing_instance'))
                     and is_null_literal(self.nodes[ref], self.nodes)):
                 raise ValueError('CONSTRUCTION_NULL_RECEIVER')
+            if slot.get('requires_instance') and is_null_literal(self.nodes[ref], self.nodes):
+                raise ValueError('CONSTRUCTION_NULL_ARGUMENT: ' + str(slot['argument_index']))
         return row
 
     def _check_operand_modes(self, node):

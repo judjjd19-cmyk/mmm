@@ -36,7 +36,8 @@ def ask(router, name, payload, schema, instruction):
         'choice': {key: decision[key] for key in
                    ('action', 'complete', 'query', 'offset', 'name', 'symbol_ref', 'type_ref', 'base_type',
                     'node_ref', 'value_ref',
-                    'port', 'behavior_id', 'node_id', 'purpose', 'intended_contribution', 'input_purposes')
+                    'port', 'behavior_id', 'node_id', 'purpose', 'intended_contribution', 'input_purposes',
+                    'selector_type', 'value_case_count', 'default_case', 'has_else')
                    if key in decision},
         **({'api_use_semantic_status': 'model_authored_unverified'}
            if 'intended_contribution' in decision else {}),
@@ -129,7 +130,7 @@ def author_task_operations(router, task, context):
         return tuple(nodes)
     from .construction_feedback import (
         graph_digest, replace_node, rejection, admission, value_revision_target,
-        unresolved_api_cycle_parent,
+        unresolved_api_cycle_parent, repeated_source_call,
     )
     validator = JavaOperations(task, (), symbols, partial=True)
     validation = validator.validate(nodes)
@@ -389,6 +390,7 @@ def author_task_operations(router, task, context):
     steps = 0
     reviewed_effect_graph = None
     source_effect_diagnostic = None
+    authorized_repeat = None
     while True:
         steps += 1
         if context.get("operation_step_budget") is not None and steps > context["operation_step_budget"]:
@@ -469,22 +471,45 @@ def author_task_operations(router, task, context):
                     source_effect_diagnostic = str(error)
                 else:
                     source_effect_diagnostic = None
+                    call_roots = [key for key in roots if by_id[key]['op'] == 'call']
+                    coverage_actions = [
+                        obj({'action': {'const': 'complete'}}),
+                        obj({'action': {'const': 'append_missing'}, 'purpose': ID}),
+                    ]
+                    if roots:
+                        coverage_actions.append(obj({'action': {'const': 'replace_wrong_root'},
+                                                     'node_ref': {'enum': list(roots)}, 'problem': ID,
+                                                     'purpose': ID}))
+                    if call_roots:
+                        coverage_actions.append(obj({'action': {'const': 'repeat'},
+                                                     'node_ref': {'enum': call_roots}, 'purpose': ID}))
                     decision = ask(router, 'construction_source_effect_coverage', {
                         'source_duty': task.intent,
                         'source_contract': authoring_contract.get('original_member_contract', {}),
                         'checked_member': candidate,
-                    }, {'oneOf': [
-                        obj({'action': {'const': 'complete'}}),
-                        obj({'action': {'const': 'extend'}, 'purpose': ID}),
-                    ]}, (
-                        'Review the existing member against the exact source duty. Choose complete when '
-                        'it already implements the whole duty. Count the calls and writes already present. '
-                        'Choose extend only for specific work that is still missing and describe just '
-                        'that work in purpose. Do not propose another copy of an already fulfilled effect.'
+                        'root_operations': body_progress(state, nodes, validation, can_complete=True),
+                    }, {'oneOf': coverage_actions}, (
+                        'Compare every required step with the actual member. A required setup call counts '
+                        'as work even when a later call consumes its result. Preserve each existing root '
+                        'that implements a required step. Choose complete only when all duties are met. '
+                        'Choose append_missing when a distinct required step is absent. Choose '
+                        'replace_wrong_root only when an existing root does something incorrect. State '
+                        'the concrete error in problem and provide the replacement purpose. Choose '
+                        'repeat and the exact call only when the duty explicitly needs that same invocation '
+                        'with the same values again. Describe the remaining work in purpose using the '
+                        'recorded duties and existing signatures.'
                     ))
                     if decision['action'] == 'complete':
                         checkpoint_graph('validated')
                         return tuple(nodes)
+                    authorized_repeat = decision.get('node_ref') if decision['action'] == 'repeat' else None
+                    if decision['action'] == 'replace_wrong_root':
+                        reconsider_node({'action': 'revise_node', 'node_ref': decision['node_ref'],
+                                         'purpose': decision['purpose'], 'reason': decision['problem']})
+                        state.selection_goal['purpose'] = decision['purpose']
+                        reviewed_effect_graph = current_graph
+                        save_author()
+                        continue
                     state.selection_goal['purpose'] = decision['purpose']
                     save_author()
                 reviewed_effect_graph = current_graph
@@ -659,6 +684,22 @@ def author_task_operations(router, task, context):
         except ValueError as error:
             reject_candidate(error, candidate=row)
             continue
+        if operation_scope == 'source_effect' and reviewed_effect_graph is not None:
+            _, _, _, candidate_roots = _graph_refs(candidate_nodes)
+            duplicate = repeated_source_call(candidate_validation, list(candidate_roots),
+                                              validation.validated_node_ids,
+                                              authorized_repeat=authorized_repeat)
+            if duplicate is not None:
+                repeated = candidate_validation.nodes[duplicate]
+                reason = 'This call repeats the preceding source effect with the same inputs. Implement the missing duty.'
+                state.reject_api(duplicate, repeated['attributes']['symbol_ref'], reason)
+                if duplicate in by_id:
+                    reconsider_node({'action': 'revise_node', 'node_ref': duplicate, 'reason': reason})
+                else:
+                    from .java_operation_ir import JavaOperationError
+                    reject_candidate(JavaOperationError('CONSTRUCTION_SOURCE_CALL_REPEATED: ' + duplicate,
+                                                        duplicate), candidate=row)
+                continue
         # A forward-reference graph can grow forever without proving any
         # input. Rewind the actual repeated parent strategy before admitting
         # another copy; do not let new operand IDs reset semantic progress.
