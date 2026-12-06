@@ -15,6 +15,24 @@ from minecraft_mod_ai.worksheet_atomic_proposition import (
 )
 
 
+@pytest.fixture
+def bounded_legacy_trace_schema(monkeypatch):
+    from minecraft_mod_ai import worksheet_atomic_chunker as chunker
+    from minecraft_mod_ai import worksheet_semantic_completion as completion
+    old_chunk = chunker.worksheet_chunk_schema
+    old_adaptive = chunker.worksheet_adaptive_semantic_page_schema
+    def bounded_chunk(*args, **kwargs):
+        kwargs["sizing_only"] = True
+        return old_chunk(*args, **kwargs)
+    def bounded_adaptive(*args, **kwargs):
+        kwargs["sizing_only"] = True
+        return old_adaptive(*args, **kwargs)
+    monkeypatch.setattr(chunker, "worksheet_chunk_schema", bounded_chunk)
+    monkeypatch.setattr(chunker, "worksheet_adaptive_semantic_page_schema", bounded_adaptive)
+    monkeypatch.setattr(completion, "worksheet_chunk_schema", bounded_chunk)
+
+
+
 def _atom(basis="original_user_source", **override):
     return {
         "basis": basis,
@@ -41,7 +59,7 @@ def test_every_canonical_prose_field_can_accept_same_small_proposition():
                 canonical = record_field_schema(section, concern, field)
                 if (canonical.get("type") != "string"
                         or any(x in canonical for x in ("enum", "const", "pattern"))
-                        or canonical.get("maxLength", 0) < 400):
+                        or ("maxLength" in canonical and canonical["maxLength"] < 400)):
                     continue
                 rendered = render_atomic_proposition(
                     _atom(), schema, canonical,
@@ -503,7 +521,7 @@ def test_authored_page_rejects_decoder_valid_repeated_filler_but_not_identifiers
     )
 
 def test_real_9b_trace_shared_caller_callee_recovers_first_512_char_contract(
-    monkeypatch,
+    monkeypatch, bounded_legacy_trace_schema,
 ):
     """The failed 31st production run: two distinct responsibilities share edges."""
     import json
@@ -652,7 +670,7 @@ def test_real_35th_run_freestyle_change_payload_cannot_recur():
 
 
 def test_real_33rd_run_truncated_atomic_mutations_authors_typed_writes(
-    monkeypatch,
+    monkeypatch, bounded_legacy_trace_schema,
 ):
     import json
     from copy import deepcopy

@@ -199,15 +199,9 @@ def test_model_text_ceiling_cannot_publish_an_unfinished_original_instruction():
                 })
             assert "invariant_cases" in schema["properties"]
             field_schema = schema["properties"]["invariant_cases"]["items"]["properties"]
-            # Full-row author must use the larger canonical schema, not the
-            # arbitrary 160-char model-page transport for prose fields.
-            if len(self.calls) == 1:
-                assert field_schema["given"]["maxLength"] == 512
-            else:
-                # A rejected all-'A' full row must fall back to real
-                # narrower field pages, not keep requesting a 512-char
-                # narrative or publish the malformed source.
-                assert 160 <= field_schema["given"]["maxLength"] < 512
+            # Degenerate output must still fail even with no text cap.
+            if "given" in field_schema:
+                assert "maxLength" not in field_schema["given"]
             return json.dumps({"invariant_cases": [{
                 field: "A" * 160 if field == "given" else
                 field + " is implemented."
@@ -243,8 +237,8 @@ def test_actual_authored_page_model_receives_adaptive_full_prose_schema():
             self.schemas.append(schema)
             record = schema["properties"]["entry_conditions"]
             columns = record["items"]["properties"]
-            assert columns["trigger"]["maxLength"] > 160
-            assert columns["owner"]["maxLength"] == 160
+            assert "maxLength" not in columns["trigger"]
+            assert "maxLength" not in columns["owner"]
             return json.dumps({"entry_conditions": [{
                 "trigger": "The player starts a permitted inventory operation",
                 "owner": "The authoritative game server",

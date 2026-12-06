@@ -105,11 +105,11 @@ def _balanced_prose_delimiters(text: str) -> bool:
     return not opened
 
 
-def _is_closed_reauthored_prose(value: str, maximum: int) -> bool:
+def _is_closed_reauthored_prose(value: str, maximum: int | None) -> bool:
     """Check lexical closure within a field's capacity, independently of provenance."""
     if not isinstance(value, str) or not value or value != value.strip():
         return False
-    if len(value) > maximum or value.endswith(("...", "…")):
+    if (maximum is not None and len(value) > maximum) or value.endswith(("...", "…")):
         return False
     text = value.rstrip(_SENTENCE_ENDINGS).rstrip()
     if not text or text.endswith((",", ":", ";", "-", "/", "(", "[", "{", "\\")):
@@ -117,7 +117,7 @@ def _is_closed_reauthored_prose(value: str, maximum: int) -> bool:
     # Near a decoder boundary, require an explicit sentence end and reject
     # its common false positives. Length alone cannot make a closed draft
     # incomplete or certify an unterminated one.
-    if len(value) >= maximum - 4 and (
+    if maximum is not None and len(value) >= maximum - 4 and (
         value[-1] not in _SENTENCE_ENDINGS
         or not _balanced_prose_delimiters(text)
         or re.search(r"(\S)\1{23,}", text)
@@ -369,6 +369,71 @@ def _reauthor_unfinished_literal(
     return value
 
 
+def _reauthor_open_prose(
+    request: Any, *, concern: str, field: str, row_index: int,
+    record: Mapping[str, Any], canonical_field: Mapping[str, Any],
+    all_rows: Sequence[Mapping[str, Any]],
+) -> str:
+    """Repair a genuinely unfinished statement without a character-bound retry.
+
+    This is only reached for a lexical defect, never for a long valid string.
+    The previous draft is not promoted into original-source evidence.
+    """
+    import json
+    from .authored_structured_design import (
+        _feature_original_source_text, _unresolved_authored_page,
+    )
+    from .fixed_template_generation import generate_fixed_template_value
+    from .planning_timing_provenance import invented_numeric_timing_fields
+    from .worksheet_atomic_proposition import stable_sibling_evidence
+
+    original = _feature_original_source_text(request.feature)
+    if request.feature is not None and not original:
+        raise ValueError("WORKSHEET_SEMANTIC_ORIGINAL_SOURCE_REQUIRED")
+    original = original or request.prompt
+    siblings, _ = stable_sibling_evidence(
+        record, field=field, section=request.section, concern=concern,
+    )
+    schema = {
+        "type": "object", "properties": {"value": dict(canonical_field)},
+        "required": ["value"], "additionalProperties": False,
+    }
+    if request.budget is not None:
+        request.budget.consume("structured.open_prose_repair")
+    answer = generate_fixed_template_value(
+        request.router, "planner", (
+            {"role": "system", "content": (
+                "Reauthor one complete source-owned semantic field. Preserve "
+                "all requirements and accepted sibling identities. Do not "
+                "invent gameplay or external API facts. Return only the "
+                "complete field, not a summary or an unfinished clause."
+            )},
+            {"role": "user", "content": json.dumps({
+                "original_user_source": original,
+                "target": f"{request.section}.{concern}[{row_index}].{field}",
+                "accepted_siblings": siblings,
+            }, ensure_ascii=False, default=str)},
+        ),
+        response_schema=schema, enable_tools=False,
+    )
+    value = answer["value"]
+    authored = {concern: [{**record, field: value}]}
+    projection = {"properties": {concern: {"items": {
+        "required": [field], "properties": {field: canonical_field},
+    }}}}
+    if (not _is_closed_reauthored_prose(value, None)
+            or _unresolved_authored_page(authored, projection, section=request.section)
+            or invented_numeric_timing_fields(original, section=request.section,
+                                              concern=concern, value=authored)):
+        raise ValueError("WORKSHEET_OPEN_PROSE_UNRESOLVED: " + field)
+    Draft202012Validator(canonical_field).validate(value)
+    from .worksheet_row_identity import assert_repaired_row_is_distinct
+    assert_repaired_row_is_distinct(
+        all_rows, row_index=row_index, field=field, candidate=value,
+    )
+    return value
+
+
 def complete_saturated_concern_rows(
     request: Any,
     concern: str,
@@ -445,6 +510,26 @@ def complete_saturated_concern_rows(
             for field in tfields:
                 prior = row.get(field)
                 observed_transport = tfields[field]
+                from .token_budgeted_text import is_token_budgeted_text
+                if is_token_budgeted_text(observed_transport):
+                    from .worksheet_field_semantics import semantic_field_kind
+                    from .worksheet_symbolic_expression import is_closed_symbolic_expression
+                    role = semantic_field_kind(request.section, concern, field)
+                    if role == "prose" and not _is_closed_reauthored_prose(prior, None):
+                        if visible[row_index].get(field) != prior:
+                            raise ValueError("WORKSHEET_SEMANTIC_COMPLETION_SOURCE_DRIFT")
+                        finished = _reauthor_open_prose(
+                            request, concern=concern, field=field, row_index=row_index,
+                            record=row, canonical_field=cfields[field],
+                            all_rows=output_rows,
+                        )
+                        row[field] = finished
+                        visible[row_index][field] = finished
+                        continue
+                    if role != "symbolic" or is_closed_symbolic_expression(prior, None):
+                        # No character-boundary heuristic. Other semantic
+                        # checks remain in the authored-page validator.
+                        continue
                 # server_action is string | typed metadata. The generic
                 # prose gate otherwise sees no top-level type/maxLength.
                 if (request.section, concern, field) == ("resources_and_ui", "interactions", "server_action"):

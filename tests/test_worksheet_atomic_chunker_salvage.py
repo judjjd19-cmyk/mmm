@@ -49,8 +49,9 @@ def test_model_facing_chunk_requires_complete_bounded_field_page() -> None:
     assert not validator.is_valid({"actors": [{}]})
     missing = {key: value for key, value in complete.items() if key != projected[0]}
     assert not validator.is_valid({"actors": [missing]})
-    oversized = {**complete, projected[0]: "a" * 513}
-    assert not validator.is_valid({"actors": [oversized]})
+    long_value = {**complete, projected[0]: "registered source-owned actor " * 40}
+    assert validator.is_valid({"actors": [long_value]})
+    assert not validator.is_valid({"actors": [{**complete, "unexpected": "not declared"}]})
 
 
 def test_missing_required_gameplay_field_is_never_invented() -> None:

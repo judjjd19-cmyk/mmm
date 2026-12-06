@@ -13,6 +13,28 @@ from minecraft_mod_ai.worksheet_semantic_completion import (
 )
 
 
+@pytest.fixture(autouse=True)
+def explicit_bounded_contract_for_legacy_repair_tests(monkeypatch):
+    """Exercise the bounded-schema repair branch, not ordinary worksheet generation."""
+    from minecraft_mod_ai import worksheet_atomic_chunker as chunker
+    from minecraft_mod_ai import worksheet_semantic_completion as completion
+
+    old_chunk = chunker.worksheet_chunk_schema
+    old_adaptive = chunker.worksheet_adaptive_semantic_page_schema
+    def bounded_chunk(*args, **kwargs):
+        kwargs["sizing_only"] = True
+        return old_chunk(*args, **kwargs)
+    def bounded_adaptive(*args, **kwargs):
+        kwargs["sizing_only"] = True
+        return old_adaptive(*args, **kwargs)
+    monkeypatch.setattr(chunker, "worksheet_chunk_schema", bounded_chunk)
+    monkeypatch.setattr(chunker, "worksheet_adaptive_semantic_page_schema", bounded_adaptive)
+    monkeypatch.setattr(completion, "worksheet_chunk_schema", bounded_chunk)
+    if "worksheet_chunk_schema" in globals():
+        monkeypatch.setitem(globals(), "worksheet_chunk_schema", bounded_chunk)
+
+
+
 def _page():
     return WorksheetConcernChunk(
         ("atomic_mutations",), {"atomic_mutations": ("commit",)},

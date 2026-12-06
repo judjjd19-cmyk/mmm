@@ -437,7 +437,9 @@ def _model_transport_schema(
                 SCHEMA_PLANNER_BUDGET_PROFILE_KEY,
             }
         }
-        if _schema_has_type(value, "string") and "maxLength" not in result:
+        from .token_budgeted_text import is_token_budgeted_text
+        if (_schema_has_type(value, "string") and "maxLength" not in result
+                and not is_token_budgeted_text(value)):
             result["maxLength"] = string_limit_for_schema_class(
                 local_profile,
                 local_string_class,
@@ -687,11 +689,17 @@ def _schema_max_json_chars(
         candidates.append(parts)
 
     if "string" in types:
-        try:
-            max_length = int(schema["maxLength"])
-        except (KeyError, TypeError, ValueError) as exc:
-            raise ValueError("structured string schema must declare finite maxLength") from exc
-        candidates.append(2 + 6 * max(0, max_length))
+        from .token_budgeted_text import is_token_budgeted_text
+        if is_token_budgeted_text(schema):
+            # Only reserve the required JSON layout. This is not a maximum
+            # possible output size. The actual decoder token budget owns it.
+            candidates.append(2 + 6 * max(0, int(schema.get("minLength", 0))))
+        else:
+            try:
+                max_length = int(schema["maxLength"])
+            except (KeyError, TypeError, ValueError) as exc:
+                raise ValueError("structured string schema must declare finite maxLength") from exc
+            candidates.append(2 + 6 * max(0, max_length))
 
     if types & {"integer", "number"}:
         raise ValueError("structured numeric schema has unbounded lexical output")
@@ -736,6 +744,20 @@ def structured_output_token_ceiling(
     # two-space JSON indentation, without adding a new admission condition.
     # Arbitrary whitespace is not finitely bounded by logical JSON Schema.
     formatted = max(derived, _schema_max_json_chars(schema, root=schema, indent=2) + 32)
+    from .token_budgeted_text import has_token_budgeted_text
+    if has_token_budgeted_text(schema):
+        # Transport packing has a finite token reservation; no character
+        # limit is imposed on individual semantic fields. At inference the
+        # runtime can allocate its remaining context to this request.
+        if absolute_ceiling is None:
+            return max(formatted, PLANNER_RECORD_PAGE_OUTPUT_TOKEN_CEILING)
+        limit = max(1, int(absolute_ceiling))
+        if derived > limit:
+            raise ValueError(
+                "structured required layout exceeds the atomic output budget: "
+                f"required={derived} limit={limit}"
+            )
+        return limit
     if absolute_ceiling is None:
         # A host pager needs the finite size before selecting page boundaries.
         # Callers still enforce their page capacity before sending any inference.

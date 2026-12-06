@@ -485,7 +485,16 @@ def generate_fixed_template_value(
                 "MODEL_TRANSPORT_NOT_FINITE: effective decoder schema lost "
                 f"required lexical bound: {exc}"
             ) from exc
-        if output_token_ceiling is not None:
+        from .token_budgeted_text import has_token_budgeted_text
+        open_text = has_token_budgeted_text(effective_schema)
+        if open_text:
+            from .model_context_budget import effective_context_tokens
+            config = _role_config(router, role)
+            if config is not None:
+                runtime_context = effective_context_tokens(config)
+                if runtime_context > 0:
+                    required_ceiling = max(required_ceiling, runtime_context)
+        if output_token_ceiling is not None and not open_text:
             requested_ceiling = max(1, int(output_token_ceiling))
             if requested_ceiling < required_ceiling:
                 raise ValueError(

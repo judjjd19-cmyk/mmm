@@ -134,7 +134,11 @@ def test_planner_pages_are_prebounded_and_continuations_fix_cardinality():
             raw_type = field_schema.get("type")
             types = set(raw_type) if isinstance(raw_type, list) else {raw_type}
             if "string" in types:
-                assert field_schema["maxLength"] <= PLANNER_RECORD_FIELD_MAX_CHARS
+                from minecraft_mod_ai.token_budgeted_text import is_token_budgeted_text
+                if is_token_budgeted_text(field_schema):
+                    assert "maxLength" not in field_schema
+                else:
+                    assert field_schema["maxLength"] <= PLANNER_RECORD_FIELD_MAX_CHARS
 
     actors_pages = [chunk for chunk in chunks if "actors" in chunk]
     assert actors_pages
@@ -465,17 +469,15 @@ def test_adaptive_prose_uses_remaining_page_capacity_without_widening_contract(
         active = chunk.field_projection[concern]
         covered.update(active)
         for field in active:
-            b = bounded["properties"][concern]["items"]["properties"][field]["maxLength"]
-            w = widened["properties"][concern]["items"]["properties"][field]["maxLength"]
-            c = canonical["properties"][concern]["items"]["properties"][field]["maxLength"]
-            assert b == 160
-            assert b <= w <= c
-            if count == 1:
-                from minecraft_mod_ai.worksheet_field_semantics import semantic_field_kind
-                if semantic_field_kind(section, concern, field) == "prose":
-                    assert w > b
-                else:
-                    assert w == b
+            from minecraft_mod_ai.token_budgeted_text import is_token_budgeted_text
+            b = bounded["properties"][concern]["items"]["properties"][field]
+            w = widened["properties"][concern]["items"]["properties"][field]
+            c = canonical["properties"][concern]["items"]["properties"][field]
+            if is_token_budgeted_text(c):
+                assert is_token_budgeted_text(b)
+                assert is_token_budgeted_text(w)
+            else:
+                assert b["maxLength"] <= w["maxLength"] <= c["maxLength"]
         assert effective_structured_output_token_ceiling(
             widened, absolute_ceiling=PLANNER_RECORD_PAGE_OUTPUT_TOKEN_CEILING,
         ) <= PLANNER_RECORD_PAGE_OUTPUT_TOKEN_CEILING
@@ -526,13 +528,14 @@ def test_model_page_packer_proves_semantic_space_before_inference():
     actual = {
         field: worksheet_adaptive_semantic_page_schema(
             section, chunk, record_counts={concern: 2},
-        )["properties"][concern]["items"]["properties"][field]["maxLength"]
+        )["properties"][concern]["items"]["properties"][field]
         for chunk in chunks for field in chunk.field_projection[concern]
     }
-    assert all(actual[field] > tight[field]["maxLength"]
-               for field in ("condition", "result"))
+    # The original packing estimate can split fields, but it must never
+    # leak its character ceilings into an actual model-facing schema.
     assert set(actual) == {"condition", "result"}
-    assert all(actual[field] <= 512 for field in actual)
+    assert all("maxLength" not in entry for entry in actual.values())
+    assert all(actual[field] == tight[field] for field in actual)
 
 
 def test_adaptive_page_does_not_waste_prose_budget_on_identifiers():
@@ -548,9 +551,7 @@ def test_adaptive_page_does_not_waste_prose_budget_on_identifiers():
         record_counts={"module_interfaces": 1},
     )
     fields = schema["properties"]["module_interfaces"]["items"]["properties"]
-    assert fields["consumer"]["maxLength"] == 160
-    assert fields["input"]["maxLength"] > 160
-    assert fields["output"]["maxLength"] > 160
+    assert all("maxLength" not in fields[name] for name in ("consumer", "input", "output"))
     producer_page = WorksheetConcernChunk(
         ("module_interfaces",),
         {"module_interfaces": ("producer", "output")},
@@ -559,5 +560,4 @@ def test_adaptive_page_does_not_waste_prose_budget_on_identifiers():
         "integration", producer_page,
         record_counts={"module_interfaces": 1},
     )["properties"]["module_interfaces"]["items"]["properties"]
-    assert producer_fields["producer"]["maxLength"] == 160
-    assert producer_fields["output"]["maxLength"] > 160
+    assert all("maxLength" not in producer_fields[name] for name in ("producer", "output"))

@@ -313,7 +313,7 @@ def test_authored_planner_uses_tiny_count_then_fixed_single_field_page() -> None
         page_call["response_schema"]
     )
     assert page_call["output_token_ceiling"] == expected_ceiling
-    assert expected_ceiling < PLANNER_RECORD_PAGE_OUTPUT_TOKEN_CEILING
+    assert expected_ceiling == PLANNER_RECORD_PAGE_OUTPUT_TOKEN_CEILING
     assert concern_schema["minItems"] == 2
     assert concern_schema["maxItems"] == 2
     assert len(concern_schema["items"]["properties"]) <= PLANNER_RECORD_PAGE_MAX_FIELDS

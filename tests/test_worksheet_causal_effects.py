@@ -170,6 +170,13 @@ def test_causal_bad_model_does_not_modify_input_checkpoint(monkeypatch):
         complete_saturated_concern_rows,
     )
     from minecraft_mod_ai.worksheet_atomic_chunker import WorksheetConcernChunk
+    from minecraft_mod_ai import worksheet_atomic_chunker as chunker
+    from minecraft_mod_ai import worksheet_semantic_completion as completion
+    old = chunker.worksheet_chunk_schema
+    def bounded(*args, **kwargs):
+        kwargs["sizing_only"] = True
+        return old(*args, **kwargs)
+    monkeypatch.setattr(completion, "worksheet_chunk_schema", bounded)
     original = [{"condition": _GUARD, "result": "A" * 160}]
     before = [row.copy() for row in original]
     pages = [(0, {"edge_cases": [{"result": original[0]["result"]}]})]

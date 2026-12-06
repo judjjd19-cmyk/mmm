@@ -69,6 +69,13 @@ def test_clamping_policy_is_not_rewritten_as_an_executable_formula(
     }
     baseline = deepcopy(row)
     result_calls = []
+    from minecraft_mod_ai import worksheet_semantic_completion as completion
+    from minecraft_mod_ai import worksheet_atomic_chunker as chunker
+    old = chunker.worksheet_chunk_schema
+    def bounded(*args, **kwargs):
+        kwargs["sizing_only"] = True
+        return old(*args, **kwargs)
+    monkeypatch.setattr(completion, "worksheet_chunk_schema", bounded)
 
     def model(_router, _role, messages, *, response_schema, **kwargs):
         result_calls.append((messages, response_schema))
@@ -116,11 +123,7 @@ def test_actual_9b_multi_statement_160_char_decoder_cap_no_longer_starves_formul
             "algorithm", page, record_counts={"formulae": 1},
         )["properties"]["formulae"]["items"]["properties"]
         wire_cap.update({name: spec.get("maxLength") for name, spec in props.items()})
-    assert wire_cap["expression"] > 160
-    assert wire_cap["expression"] <= 512
-    assert wire_cap["unit"] == 160
-    assert wire_cap["rounding"] > 160
-    assert wire_cap["clamping"] > 160
+    assert all(wire_cap[name] is None for name in ("expression", "unit", "rounding", "clamping"))
 
 
 @pytest.mark.parametrize("item", [
@@ -180,6 +183,13 @@ def test_one_generic_typed_model_call_replaces_clipped_formula_without_splitting
     }
     baseline = deepcopy(row)
     model_calls = []
+    from minecraft_mod_ai import worksheet_semantic_completion as completion
+    from minecraft_mod_ai import worksheet_atomic_chunker as chunker
+    old = chunker.worksheet_chunk_schema
+    def bounded(*args, **kwargs):
+        kwargs["sizing_only"] = True
+        return old(*args, **kwargs)
+    monkeypatch.setattr(completion, "worksheet_chunk_schema", bounded)
     def model(_router, _role, messages, *, response_schema, **kwargs):
         model_calls.append((messages, response_schema))
         assert set(response_schema["properties"]) == {"basis", "segments"}

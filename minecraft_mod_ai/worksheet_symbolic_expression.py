@@ -54,10 +54,10 @@ def _no_mixed_confusable_identifier_scripts(expression: str) -> bool:
     return True
 
 
-def is_closed_symbolic_expression(value: str, cap: int) -> bool:
+def is_closed_symbolic_expression(value: str, cap: int | None) -> bool:
     """Check complete lexical units and delimiter balance, not a final period."""
     if (not isinstance(value, str) or not value or value != value.strip()
-            or len(value) >= cap - 3 or _REPEATED.search(value)
+            or (cap is not None and len(value) >= cap - 3) or _REPEATED.search(value)
             or not _no_mixed_confusable_identifier_scripts(value)):
         return False
     from .authored_structured_design import (
@@ -153,7 +153,7 @@ def render_symbolic_segments(
     if not Draft202012Validator(canonical_field).is_valid(candidate):
         return None
     if not is_closed_symbolic_expression(
-        candidate, canonical_field.get("maxLength", 512),
+        candidate, canonical_field.get("maxLength"),
     ):
         return None
     return candidate
@@ -171,7 +171,9 @@ def symbolic_expression_requires_reauthor(
         return False
     cap = transport.get("maxLength")
     if not isinstance(cap, int):
-        return False
+        from .token_budgeted_text import is_token_budgeted_text
+        return (is_token_budgeted_text(transport)
+                and not is_closed_symbolic_expression(value, None))
     return (len(value) >= cap - 3
             or not is_closed_symbolic_expression(value, cap))
 
@@ -198,7 +200,6 @@ def author_symbolic_expression(
     )):
         raise ValueError("WORKSHEET_SYMBOLIC_MODEL_UNAVAILABLE")
     if (canonical_field.get("type") != "string"
-            or not isinstance(canonical_field.get("maxLength"), int)
             or any(k in canonical_field for k in ("enum", "const", "pattern"))):
         raise ValueError("WORKSHEET_SYMBOLIC_NONEXPRESSION_FIELD")
     siblings, excluded = stable_sibling_evidence(

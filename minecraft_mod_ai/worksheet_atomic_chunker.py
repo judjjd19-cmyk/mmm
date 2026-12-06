@@ -127,7 +127,9 @@ def _planner_page_field_schema(
         result["type"] = narrowed if len(narrowed) > 1 else narrowed[0]
         types = set(narrowed)
 
-    if "string" in types:
+    from .token_budgeted_text import is_token_budgeted_text
+
+    if "string" in types and not is_token_budgeted_text(result):
         try:
             explicit = int(result.get("maxLength", string_cap))
         except (TypeError, ValueError):
@@ -203,6 +205,7 @@ def pack_section_concerns(
             key,
             chunk,
             record_counts={concern_name: proof_count},
+            sizing_only=True,
         )
         surface = f"worksheet page {key}.{concern_name}.{len(chunks) + 1}"
         assert_atomic_model_schema(
@@ -237,18 +240,19 @@ def pack_section_concerns(
             from .worksheet_field_semantics import semantic_field_kind
             dynamic = worksheet_adaptive_semantic_page_schema(
                 key, chunk, record_counts={concern_name: proof_count},
+                sizing_only=True,
             )
             bounded_fields = dynamic["properties"][concern_name]["items"]["properties"]
             under_capacity = any(
                 semantic_field_kind(key, concern_name, name) in {"prose", "symbolic"}
                 and field.get("type") == "string"
                 and isinstance(field.get("maxLength"), int)
-                and isinstance(record_field_schema(
+                and isinstance(_packing_field_schema(record_field_schema(
                     key, concern_name, name,
-                ).get("maxLength"), int)
-                and 2 * field["maxLength"] < record_field_schema(
+                )).get("maxLength"), int)
+                and 2 * field["maxLength"] < _packing_field_schema(record_field_schema(
                     key, concern_name, name,
-                )["maxLength"]
+                ))["maxLength"]
                 for name, field in bounded_fields.items()
             )
             if under_capacity:
@@ -339,7 +343,8 @@ def worksheet_concern_batch_capacity(
     for count in range(max_count, 0, -1):
         if all(
             effective_structured_output_token_ceiling(
-                worksheet_chunk_schema(section, page, record_counts={concern: count}),
+                worksheet_chunk_schema(section, page, record_counts={concern: count},
+                                       sizing_only=True),
                 absolute_ceiling=None,
             ) <= PLANNER_RECORD_PAGE_OUTPUT_TOKEN_CEILING
             for page in projections
@@ -358,6 +363,7 @@ def worksheet_adaptive_semantic_page_schema(
     *,
     record_counts: Mapping[str, int | None],
     state_symbols: Any = None,
+    sizing_only: bool = False,
 ) -> dict[str, Any]:
     """Widen unconstrained prose according to the real bounded page budget.
 
@@ -368,13 +374,14 @@ def worksheet_adaptive_semantic_page_schema(
     """
     schema = worksheet_chunk_schema(
         section, concerns, record_counts=record_counts,
-        state_symbols=state_symbols,
+        state_symbols=state_symbols, sizing_only=sizing_only,
     )
     if section == "state_model":
         return schema
     canonical = worksheet_chunk_schema(
         section, concerns, record_counts=record_counts,
         state_symbols=state_symbols, model_transport=False,
+        sizing_only=sizing_only,
     )
     concern = str(concerns[0])
     limited = schema["properties"][concern]["items"]["properties"]
@@ -498,6 +505,17 @@ def worksheet_concern_cardinality_prompt(
     )
 
 
+def _packing_field_schema(schema: Mapping[str, Any]) -> dict[str, Any]:
+    """Historical conservative page-size estimate, not a field constraint."""
+    from .token_budgeted_text import TOKEN_BUDGETED_TEXT, is_token_budgeted_text
+
+    result = deepcopy(dict(schema))
+    if is_token_budgeted_text(result):
+        result.pop(TOKEN_BUDGETED_TEXT, None)
+        result["maxLength"] = 512
+    return result
+
+
 def worksheet_chunk_schema(
     section: str,
     concerns: Sequence[str],
@@ -505,6 +523,7 @@ def worksheet_chunk_schema(
     record_counts: Mapping[str, int | None],
     state_symbols: Any = None,
     model_transport: bool = True,
+    sizing_only: bool = False,
 ) -> dict[str, Any]:
     """Return one bounded planner field-page schema with host-fixed or bounded cardinality.
 
@@ -531,14 +550,17 @@ def worksheet_chunk_schema(
                 f"worksheet planner page for {key}.{concern} exposes "
                 f"{len(fields)} fields; maximum is {PLANNER_RECORD_PAGE_MAX_FIELDS}"
             )
+        canonical_fields = {
+            field: record_field_schema(key, concern, field) for field in fields
+        }
+        if sizing_only:
+            canonical_fields = {
+                field: _packing_field_schema(schema)
+                for field, schema in canonical_fields.items()
+            }
         field_schemas = {
-            field: (
-                _planner_page_field_schema(record_field_schema(
-                    key, concern, field))
-                if model_transport else record_field_schema(
-                    key, concern, field)
-            )
-            for field in fields
+            field: (_planner_page_field_schema(schema) if model_transport else schema)
+            for field, schema in canonical_fields.items()
         }
         if (model_transport and key == "resources_and_ui"
                 and concern == "interactions"

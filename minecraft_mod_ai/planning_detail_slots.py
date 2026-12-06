@@ -3,6 +3,7 @@
 # Each concern is a required array with host-fixed field names. State-model field
 # types come from structured_state_runtime; this module does not redefine them.
 from copy import deepcopy
+from .token_budgeted_text import token_budgeted_text
 
 from .task_template_catalog import detail_records
 from .structured_state_runtime import (
@@ -118,7 +119,7 @@ def record_field_schema(section: str, concern: str, field: str) -> dict:
                 ],
                 "maxLength": 512,
             }
-    return {"type": "string", "minLength": 1, "maxLength": 512}
+    return token_budgeted_text()
 
 
 def specification_schema(

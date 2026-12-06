@@ -620,6 +620,9 @@ def project_llama_transport_schema(schema: Any) -> dict[str, Any]:
         result["maxLength"] = schema["maxLength"]
     if "minLength" in schema and isinstance(schema["minLength"], int):
         result["minLength"] = schema["minLength"]
+    from .token_budgeted_text import TOKEN_BUDGETED_TEXT, is_token_budgeted_text
+    if is_token_budgeted_text(schema):
+        result[TOKEN_BUDGETED_TEXT] = True
     if result:
         return result
 
