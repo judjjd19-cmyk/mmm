@@ -112,7 +112,8 @@ def repair_failed_build_with_model(
                 raise ValueError("TYPED_FINAL_REPAIR_SOURCE_DRIFT")
             with _file_publication_transaction((target, *sidecars)) as commit:
                 repair = repair_staged_java_with_model(router, root, target_path=target_path,
-                                                      typed_repair_context=repair_context)
+                                                      typed_repair_context=repair_context,
+                                                      initial_diagnostics=tuple(errors))
                 receipt["repair"] = repair
                 if repair.get("status") != "COMPILED" or repair.get("compile_passed") is not True:
                     receipt["status"] = "REPAIR_FAILED"

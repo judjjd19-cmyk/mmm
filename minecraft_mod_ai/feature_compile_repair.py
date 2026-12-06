@@ -7,6 +7,7 @@ This module does not claim runtime behavior or package a JAR.
 from __future__ import annotations
 
 import hashlib
+import json
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
@@ -34,7 +35,8 @@ def _owned_target(root: Path, relative: str) -> Path:
 
 def _diagnostics(receipt: Mapping[str, Any], target: str) -> list[dict[str, Any]]:
     return [dict(row) for row in (receipt.get("diagnostics") or ())
-            if isinstance(row, Mapping) and row.get("path") == target][:8]
+            if isinstance(row, Mapping) and row.get("path") == target
+            and row.get("severity", 1) == 1]
 
 
 def compile_and_repair_feature(
@@ -45,6 +47,7 @@ def compile_and_repair_feature(
     max_repairs: int = 2,
     validate_compiled: Callable[[str], Any] | None = None,
     compile_target: Callable[..., Mapping[str, Any]] = run_generation_target_compile,
+    initial_diagnostics: tuple[dict[str, Any], ...] = (),
 ) -> dict[str, Any]:
     """Compile and fix only the currently owned Java file.
 
@@ -53,21 +56,37 @@ def compile_and_repair_feature(
     source or repeated diagnostic set stops immediately. The caller owns the
     model prompt and is forbidden to change other files.
     """
-    if type(max_repairs) is not int or not 0 <= max_repairs <= 2:
+    if type(max_repairs) is not int or max_repairs < 0:
         raise ValueError("FEATURE_COMPILE_REPAIR_LIMIT_INVALID")
     root = Path(project_root).resolve()
     path = _owned_target(root, target_path)
     original = path.read_text(encoding="utf-8")
     if not original.strip():
         raise ValueError("FEATURE_COMPILE_EMPTY_SOURCE")
+    from .construction_direct_writer import _read_checkpoint, _save_checkpoint, _digest as checkpoint_digest
+    resume_id = checkpoint_digest({"target": target_path, "baseline_sha256": _digest(original)})
+    candidate_path = root / ".mmm" / "failed_compile_members" / (resume_id + ".json")
+    saved = _read_checkpoint(candidate_path, resume_id)
     seen_sources = {_digest(original)}
-    seen_errors: set[tuple] = set()
     repairs = 0
     status = "FAILED"
     details: list[dict[str, Any]] = []
     try:
+        if saved:
+            # A failed candidate is not a published source. Recompile the
+            # exact saved bytes against today's dependencies before repairing.
+            candidate = saved["source"]
+            _parse(candidate)
+            path.write_text(candidate, encoding="utf-8")
+            seen_sources.add(_digest(candidate))
+            print("JAVA_COMPILE_REPAIR_RESUME: " + target_path, flush=True)
+        pending_diagnostics = tuple(initial_diagnostics) if not saved else ()
         while True:
-            receipt = compile_target(root, target_path=target_path)
+            if pending_diagnostics:
+                receipt = {"status": "FAIL", "diagnostics": pending_diagnostics}
+                pending_diagnostics = ()
+            else:
+                receipt = compile_target(root, target_path=target_path)
             raw = str(receipt.get("status", "")).upper()
             owned = _diagnostics(receipt, target_path)
             details.append({
@@ -88,15 +107,15 @@ def compile_and_repair_feature(
             if raw != "FAIL" or not owned:
                 status = "COMPILER_UNAVAILABLE" if raw == "UNAVAILABLE" else "BLOCKED"
                 break
-            fingerprint = tuple(sorted((
-                str(x.get("path", "")), str(x.get("line", "")),
-                str(x.get("code", "")), str(x.get("message", "")),
-            ) for x in owned))
-            if fingerprint in seen_errors or repairs >= max_repairs:
+            current = path.read_text(encoding="utf-8")
+            _save_checkpoint(candidate_path, resume_id, {
+                "source": current, "diagnostic": json.dumps(owned, ensure_ascii=False, default=str),
+            })
+            if repairs >= max_repairs:
                 status = "REPAIR_EXHAUSTED"
                 break
-            seen_errors.add(fingerprint)
-            current = path.read_text(encoding="utf-8")
+            # The same diagnostic at another source revision is useful
+            # feedback. Only identical source bytes are a no-progress stop.
             next_source = edit(current, tuple(owned), repairs + 1)
             repairs += 1
             if not isinstance(next_source, str) or not next_source.strip():
@@ -136,11 +155,16 @@ def compile_and_repair_feature(
             if not before_signature or before_signature != after_signature:
                 status = "INVALID_REPAIR"
                 break
+            _save_checkpoint(candidate_path, resume_id, {
+                "source": next_source, "diagnostic": json.dumps(owned, ensure_ascii=False, default=str),
+            })
             path.write_text(next_source, encoding="utf-8")
     finally:
         if status != "COMPILED" and path.read_text(encoding="utf-8") != original:
             # Failed repair must never silently leave an unverified mutation.
             path.write_text(original, encoding="utf-8")
+    if status == "COMPILED":
+        candidate_path.unlink(missing_ok=True)
     return {
         "schema_version": "mmm/feature-compile-repair-v1",
         "status": status,
@@ -151,5 +175,6 @@ def compile_and_repair_feature(
         "compiled_sha256": (_digest(path.read_text(encoding="utf-8"))
                             if status == "COMPILED" else ""),
         "history": details,
+        "retained_failed_candidate": str(candidate_path) if candidate_path.is_file() else None,
         "runtime_verified": False,
     }

@@ -182,7 +182,9 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
             namespace=context["namespace"],
         )
 
-    identifier = _digest({
+    # Candidate identity is an immutable work order, not the version of the
+    # Python implementation. Only verified success receipts are version-bound.
+    work_identity = {
         "schema": "mmm/host-java-compilation-unit-v1",
         "spec": spec, "owner": owner, "target": context["target"],
         "classpath": context.get("java_classpath_fingerprint", ""),
@@ -190,10 +192,12 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
         "work_order": context.get("feature_work_order_sha256", ""),
         **({"source_generation_recovery": context["source_generation_recovery"]}
            if context.get("source_generation_recovery") is not None else {}),
-        "implementation": construction_implementation_fingerprint(),
-    })
+    }
+    identifier = _digest({**work_identity, "implementation": construction_implementation_fingerprint()})
+    candidate_identity = _digest(work_identity)
     checkpoint = root / ".mmm" / "construction_host_files" / (identifier + ".json")
-    candidate = root / ".mmm" / "construction_host_candidates" / (identifier + ".json")
+    candidate = root / ".mmm" / "construction_host_candidates" / (candidate_identity + ".json")
+    legacy_candidate = root / ".mmm" / "construction_host_candidates" / (identifier + ".json")
     partial_checkpoint = root / ".mmm" / "construction_host_partials" / (identifier + ".json")
     mirror_root = os.environ.get("MMM_INCREMENTAL_CHECKPOINT_ROOT", "").strip()
     partial_mirror = (Path(mirror_root).expanduser().resolve() / (identifier + ".json")) if mirror_root else None
@@ -434,7 +438,10 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
         effective_spec = dict(spec)
         effective_spec["requirement"] = requirement
         try:
-            pending = _read_checkpoint(candidate, identifier)
+            pending = (_read_checkpoint(candidate, candidate_identity)
+                       or _read_checkpoint(legacy_candidate, identifier))
+            if pending:
+                print("JAVA_FAILED_CANDIDATE_RESUME: " + spec["target_path"], flush=True)
             if (direct_feature and incremental_state.get("engine") != "host_members"
                     and not pending):
                 saved_partial = _read_checkpoint(partial_checkpoint, identifier)
@@ -633,7 +640,7 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                             }, behaviors=behavior_rows)
                         print("JAVA_CHECKED_RULE_COMPILE_STRATEGY_CHANGED", flush=True)
                         continue
-                    _save_checkpoint(candidate, identifier, candidate_data(
+                    _save_checkpoint(candidate, candidate_identity, candidate_data(
                         source, str(compiler_error) or type(compiler_error).__name__, incremental_state,
                         native_receipts=mutation_receipts if required_native else None,
                         source_owned_graph=context.get("source_owned_work_graph")))

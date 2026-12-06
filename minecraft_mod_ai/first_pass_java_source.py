@@ -127,9 +127,21 @@ def _one_structured_action(
                 return _validate_native_arguments(
                     {fixed_field: []}, schema,
                 )
-    # Select page boundaries from the data structure, not an invented token cap.
-    # Arrays are planned once by count and authored one entry at a time. Every
-    # page is an independent first-pass request, never a failed-output replay.
+    # Give the model the entire coherent declaration first. Split only when
+    # the real context/output boundary says this particular request cannot fit.
+    if page_structure:
+        from .llama_finish_reason_contract import (
+            CONTEXT_PRESSURE, OUTPUT_EXHAUSTED, completion_boundary_error,
+        )
+        try:
+            return _one_structured_action(router, messages, name=name, schema=schema,
+                                          page_structure=False)
+        except Exception as exc:
+            boundary = completion_boundary_error(exc)
+            if boundary is None or boundary.kind not in {CONTEXT_PRESSURE, OUTPUT_EXHAUSTED}:
+                raise
+    # Legacy paging remains a transport fallback for genuinely oversized
+    # declarations; it is not the normal authoring protocol.
     if page_structure and len(properties) > 1:
         from .progressive_builds import progressive_builds_enabled
         if progressive_builds_enabled():

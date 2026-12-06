@@ -29,7 +29,7 @@ def _failing_method(source: str, target_path: str, diagnostics: tuple[dict[str, 
 
 def repair_staged_java_with_model(
     router: Any, project_root: str | Path, *, target_path: str,
-    max_repairs: int = 2, typed_repair_context=None,
+    max_repairs: int = 2, typed_repair_context=None, initial_diagnostics=(),
 ) -> dict[str, Any]:
     """Use the original host repair contract, not unscoped Java text inference."""
     import hashlib
@@ -80,6 +80,6 @@ def repair_staged_java_with_model(
 
     return compile_and_repair_feature(
         project_root, target_path=target_path, edit=rewrite,
-        max_repairs=max_repairs,
+        max_repairs=max_repairs, initial_diagnostics=tuple(initial_diagnostics),
         **({"validate_compiled": validate} if callable(validate) else {}),
     )

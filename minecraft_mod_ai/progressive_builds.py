@@ -27,9 +27,9 @@ def progressive_builds_enabled() -> bool:
     raw = os.environ.get("MMM_PROGRESSIVE_BUILDS", "").strip().lower()
     if raw:
         return raw not in {"0", "false", "off", "no"}
-    # Existing production/CI invocations retain their historical build policy.
-    # The user-facing Colab production path gets incremental artifacts by default.
-    return bool(os.environ.get("MMM_COLAB_SETUP_RECEIPT", "").strip())
+    # A partial JAR has no gameplay acceptance and contends with generation
+    # for Colab RAM and Gradle resources. Intermediate builds are opt-in.
+    return False
 
 
 def _ignore_build_outputs(directory: str, names: list[str]) -> set[str]:
