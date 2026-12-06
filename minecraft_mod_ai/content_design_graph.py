@@ -485,6 +485,12 @@ def _lower_drop_relation(
         for fact in facts
     ):
         raise SlotFillError(f"CONTENT_DROP_CONFLICT: {source}")
+    proof = edge.get("transfer_evidence")
+    if proof is not None:
+        expected_event = "block_break" if source_type == FactType.BLOCK_EXISTS else "entity_death"
+        if (not isinstance(proof, Mapping) or proof.get("event") != expected_event
+                or not str(proof.get("source_clause") or "").strip()):
+            raise SlotFillError(f"CONTENT_DROP_CAUSE_INVALID: {source} -> {target}")
     return ImplementationFact(
         fact_id=f"{source}.drop",
         fact_type=(
@@ -496,6 +502,7 @@ def _lower_drop_relation(
         object=target,
         provenance=FactProvenance.DESIGN,
         parent_requirement=str(edge["parent_requirement"]),
+        source_clause=str(proof["source_clause"]) if proof is not None else "",
     )
 
 
@@ -1059,8 +1066,14 @@ def compile_content_graph(
             entities[edge["source_id"]]["requirement_refs"]
             + entities[edge["target_id"]]["requirement_refs"]
         ))
+        proof = edge.get("transfer_evidence")
+        proof_owner = proof.get("requirement_id") if isinstance(proof, Mapping) else None
+        if proof_owner and proof_owner not in requirement_ids:
+            raise SlotFillError(f"CONTENT_RELATION_EVIDENCE_OWNER_UNKNOWN: {proof_owner}")
+        if proof_owner and proof_owner not in parents:
+            parents.append(proof_owner)
         relations.append({
-            **edge, "parent_requirement": parents[0], "requirement_refs": parents,
+            **edge, "parent_requirement": proof_owner or parents[0], "requirement_refs": parents,
         })
 
     for context in owned:
@@ -1530,6 +1543,31 @@ def compile_content_graph(
             facts.append(_lower_drop_relation(edge, capabilities, facts))
             if source in module_by_id:
                 module_by_id[source].config["drop"] = target
+
+        elif rel_type == "runtime_item_output":
+            proof = edge.get("transfer_evidence")
+            if (src_cap not in {FactType.BLOCK_EXISTS, FactType.ENTITY_EXISTS}
+                    or tgt_cap != FactType.ITEM_EXISTS
+                    or not isinstance(proof, Mapping)
+                    or proof.get("event") != "runtime_item_output"
+                    or not str(proof.get("source_clause") or "").strip()):
+                raise SlotFillError(f"CONTENT_RUNTIME_ITEM_OUTPUT_INVALID: {edge}")
+            # Keep the concrete result and its source event for code generation.
+            # This is not a native loot artifact and does not discharge the
+            # original executable worksheet/runtime conversion obligations.
+            facts.append(ImplementationFact(
+                fact_id=f"{source}.runtime_item_output.{target}",
+                fact_type=FactType.CONTENT_RELATION,
+                subject=source,
+                object=target,
+                value={"relation": rel_type, "transfer_evidence": dict(proof)},
+                provenance=FactProvenance.DESIGN,
+                parent_requirement=edge["parent_requirement"],
+                source_clause=proof["source_clause"],
+            ))
+            if source in module_by_id:
+                module_by_id[source].config.setdefault("runtime_item_outputs", []).append(target)
+                require_relation_codegen(source, rel_type, target)
 
         elif rel_type in {"requires", "upgrades"}:
             facts.append(

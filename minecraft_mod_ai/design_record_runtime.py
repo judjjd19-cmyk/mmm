@@ -764,6 +764,105 @@ def _pair_relation_prompt_context(
     return {"requirements": selected, "design_contexts": relevant_contexts}
 
 
+def _item_transfer_evidence(normalized, pair_context):
+    """Retain immutable source text and its requirement identity, not a model paraphrase."""
+    evidence = []
+
+    def add(requirement_id, value):
+        if isinstance(value, str):
+            if value.strip() and not any(
+                row["requirement_id"] == requirement_id and row["text"] == value
+                for row in evidence
+            ):
+                evidence.append({"id": f"e{len(evidence)}",
+                                 "requirement_id": requirement_id, "text": value})
+        elif isinstance(value, dict):
+            for child in value.values():
+                add(requirement_id, child)
+        elif isinstance(value, (list, tuple)):
+            for child in value:
+                add(requirement_id, child)
+
+    add("", normalized.get("requirement"))
+    for row in pair_context.get("requirements", ()):
+        if isinstance(row, dict):
+            requirement_id = row.get("requirement_id", "")
+            add(requirement_id, row.get("requirement"))
+            add(requirement_id, row.get("source_records"))
+    return evidence
+
+
+def _classify_selected_drop(router, template, normalized, *, edge,
+                            source_entity, target_entity, pair_context,
+                            progress, checkpoint):
+    """A proposed item-transfer edge is not itself a destructive-event loot fact.
+
+    The model selects a typed cause from a closed vocabulary and cites an exact
+    source span. The host owns the event-to-artifact mapping and endpoint IDs.
+    Runtime grants remain runtime obligations; they cannot create loot tables.
+    """
+    from .token_budgeted_text import token_budgeted_text
+
+    evidence = _item_transfer_evidence(normalized, pair_context)
+    source_kind = source_entity["kind"]
+    native_event = {"block": "block_break", "entity": "entity_death"}.get(source_kind)
+    if native_event is None:
+        raise TemplateBlocked("TEMPLATE_LOOT_OWNER_KIND_INVALID")
+    schema = {
+        "type": "object", "additionalProperties": False,
+        "properties": {
+            "event": {"type": "string",
+                      "enum": [native_event, "runtime_item_output", "not_required"]},
+            "evidence_id": {"type": "string",
+                            "enum": ["none", *[row["id"] for row in evidence]]},
+            "quote": token_budgeted_text({"type": "string", "minLength": 0}),
+        },
+        "required": ["event", "evidence_id", "quote"],
+    }
+    decision = _relation_selector(
+        router, template, normalized,
+        selector_id=f"item-transfer-cause-v1:{edge['source_id']}:{edge['target_id']}",
+        selector_context={
+            "source_entity": source_entity, "target_entity": target_entity,
+            "proposed_edge": edge, "evidence": evidence,
+        },
+        response_schema=schema, progress=progress, checkpoint=checkpoint,
+        instruction=(
+            "Classify the actual event that causes this specific item transfer. "
+            "block_break means the source block itself is broken and its loot "
+            "table awards the item; entity_death means the source entity dies "
+            "and its loot table awards the item. An interaction, recipe result, "
+            "inventory transfer, overflow drop, reward, or item spawn during a "
+            "live action is runtime_item_output, never destructive-event loot. "
+            "If no source clause establishes this transfer between these exact "
+            "endpoints choose not_required with evidence_id=none and quote empty. "
+            "Otherwise select the evidence ID and copy an exact contiguous quote "
+            "that establishes the event and item transfer. Do not use unrelated "
+            "requirements or infer a destructive event from the item appearing."
+        ),
+    )
+    Draft202012Validator(schema).validate(decision)
+    event = decision["event"]
+    if event == "not_required":
+        if decision["evidence_id"] != "none" or decision["quote"] != "":
+            raise TemplateBlocked("TEMPLATE_ITEM_TRANSFER_NEGATIVE_EVIDENCE_INVALID")
+        return None
+    witness = next((row for row in evidence if row["id"] == decision["evidence_id"]), None)
+    quote = decision["quote"]
+    if witness is None or not quote.strip() or quote not in witness["text"]:
+        raise TemplateBlocked(
+            "TEMPLATE_ITEM_TRANSFER_SOURCE_EVIDENCE_INVALID: "
+            + edge["source_id"] + " -> " + edge["target_id"]
+        )
+    return {
+        **edge,
+        "relation_type": "drops" if event == native_event else "runtime_item_output",
+        "transfer_evidence": {"event": event,
+                              "requirement_id": witness["requirement_id"],
+                              "source_clause": quote},
+    }
+
+
 def _run_relations(router, identifier, context, progress, checkpoint):
     template = load_record_template(identifier)
     normalized = task_context(template, context)
@@ -933,7 +1032,23 @@ def _run_relations(router, identifier, context, progress, checkpoint):
                     break
             selected.extend(resolve_page(page))
             offset += len(page)
-        return selected
+
+        # Revalidate even checkpointed v3 boolean proposals: those proposals
+        # never established whether a transfer was loot or a runtime action.
+        admitted = []
+        for edge in selected:
+            if edge["relation_type"] == "drops":
+                edge = _classify_selected_drop(
+                    router, template, normalized, edge=edge,
+                    source_entity=entity_by_id[source_id],
+                    target_entity=entity_by_id[edge["target_id"]],
+                    pair_context=pair_contexts[edge["target_id"]],
+                    progress=progress, checkpoint=safe_checkpoint,
+                )
+                if edge is None:
+                    continue
+            admitted.append(edge)
+        return admitted
 
     pair_results = deterministic_model_map(
         router,
