@@ -58,10 +58,6 @@ def action_identity(metadata):
     return "action_" + hashlib.sha256(encoded.encode()).hexdigest()[:20]
 
 
-ACTION_INTENT_MAX_CHARS = 512
-ACTION_LABEL_MAX_CHARS = 160
-
-
 def action_display_label(metadata):
     """A GUI label is not the executable action description."""
     return metadata.get("label", metadata["intent"])
@@ -72,11 +68,8 @@ def validate_action_metadata(metadata):
             or set(metadata) not in ({"intent", "inputs"}, {"intent", "inputs", "label"})):
         raise ValueError("ACTION_METADATA_FIELDS")
     intent = metadata["intent"]
-    if (not isinstance(intent, str) or not intent.strip()
-            or len(intent) > ACTION_INTENT_MAX_CHARS):
+    if not isinstance(intent, str) or not intent.strip():
         raise ValueError("ACTION_INTENT_INVALID")
-    if "label" not in metadata and len(intent) > ACTION_LABEL_MAX_CHARS:
-        raise ValueError("ACTION_DISPLAY_LABEL_REQUIRED")
     validate_action_contract(
         {
             "id": action_identity(metadata),

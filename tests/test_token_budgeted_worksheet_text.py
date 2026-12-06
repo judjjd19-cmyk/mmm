@@ -128,3 +128,69 @@ def test_open_text_uses_context_token_budget_instead_of_field_size(monkeypatch):
         "value": record_field_schema("integration", "responsibilities", "caller")},
         "required": ["value"], "additionalProperties": False}
     assert generate_fixed_template_value(Router(), "planner", (), response_schema=schema) == {"value": LONG}
+
+@pytest.mark.parametrize("section,concern,field,value", [
+    ("behavior_contract", "inputs", "default", LONG),
+    ("integration", "initialization_order", "prerequisite", LONG),
+    ("authority_and_network", "synchronization", "recipients", [LONG]),
+    ("persistence", "missing_defaults", "default", LONG),
+    ("persistence", "missing_defaults", "default", [LONG]),
+    ("persistence", "migration", "value", LONG),
+    ("persistence", "migration", "source_key", LONG),
+    ("state_model", "variables", "domain", LONG),
+    ("state_model", "variables", "default", LONG),
+    ("state_model", "invariants", "enforcement", LONG),
+    ("resources_and_ui", "interactions", "server_action", LONG),
+])
+def test_special_field_keeps_complete_long_payload(section, concern, field, value):
+    from minecraft_mod_ai.token_budgeted_text import has_token_budgeted_text
+    page = WorksheetConcernChunk((concern,), {concern: (field,)})
+    data = {concern: [{field: value}]}
+    canonical = worksheet_chunk_schema(section, page, record_counts={concern: 1},
+                                       model_transport=False)
+    wire = worksheet_chunk_schema(section, page, record_counts={concern: 1})
+    for schema in (canonical, wire, effective_model_transport_schema(wire),
+                   effective_model_transport_schema(effective_model_transport_schema(wire))):
+        assert has_token_budgeted_text(schema)
+        assert Draft202012Validator(schema).is_valid(data)
+        assert not Draft202012Validator(schema).is_valid({concern: [{}]})
+        assert not Draft202012Validator(schema).is_valid({concern: [{field: value, "extra": 1}]})
+
+
+def test_ui_long_intent_label_and_choices_preserve_exact_values():
+    from minecraft_mod_ai.typed_action_authoring import action_metadata_schema
+    from minecraft_mod_ai.source_ui_actions import validate_action_metadata
+    from minecraft_mod_ai.typed_action_contract import default_action_text_capacity, action_command_bound, MAX_COMMAND_LENGTH
+    from minecraft_mod_ai.worksheet_semantic_completion import ui_action_intent_needs_repair
+    label = LONG
+    choice = "choice " * 100
+    meta = {"intent": LONG, "label": label, "inputs": [{
+        "name": "selection", "type": "string", "label": label,
+        "max_length": default_action_text_capacity(1), "choices": [choice],
+    }]}
+    assert action_command_bound(meta["inputs"]) <= MAX_COMMAND_LENGTH
+    assert validate_action_metadata(meta) == meta
+    assert not ui_action_intent_needs_repair({"server_action": meta})
+    # The authoring schema and actual sampler projection both accept the
+    # entire UI description, label and choice, not just canonical storage.
+    for schema in (action_metadata_schema(), effective_model_transport_schema(action_metadata_schema())):
+        # Numeric values may use the existing string wire representation.
+        candidate = json.loads(json.dumps(meta))
+        if not Draft202012Validator(schema).is_valid(candidate):
+            candidate["inputs"][0]["max_length"] = str(candidate["inputs"][0]["max_length"])
+        assert Draft202012Validator(schema).is_valid(candidate)
+    with pytest.raises(ValueError):
+        validate_action_metadata({**meta, "label": ""})
+    with pytest.raises(ValueError):
+        validate_action_metadata({**meta, "inputs": [{**meta["inputs"][0], "max_length": 1}]})
+
+
+def test_typed_string_default_has_no_character_cap_but_retains_scalar_grammar():
+    from minecraft_mod_ai.structured_state_runtime import state_variable_default_schema
+    schema = state_variable_default_schema("string")
+    for wire in (schema, effective_model_transport_schema(schema)):
+        assert "maxLength" not in wire
+        assert Draft202012Validator(wire).is_valid(LONG)
+        assert Draft202012Validator(wire).is_valid("")
+        assert not Draft202012Validator(wire).is_valid('{"not": "scalar"}')
+    assert not Draft202012Validator(state_variable_default_schema("boolean")).is_valid(LONG)

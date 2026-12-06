@@ -6,19 +6,22 @@ from the host's persisted binding, not an English dispatcher string.
 
 from __future__ import annotations
 
+from .token_budgeted_text import token_budgeted_text
+
 from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import replace
 import json
 import re
 
-from .typed_action_contract import SCALARS, action_bindings
+from .typed_action_contract import (
+    SCALARS, action_bindings, default_action_text_capacity, MAX_ACTION_INPUT_LENGTH,
+)
 from .ui_action_source_lowering import _expression, _host_lower_ui_action_body, _mutation_writes
 from .request_record_ownership import same_action_source
 from .source_ui_actions import action_identity as action_identity
 from .source_ui_actions import (
     validate_action_metadata, _effective_state_mutation, action_display_label,
-    ACTION_INTENT_MAX_CHARS, ACTION_LABEL_MAX_CHARS,
 )
 
 
@@ -288,7 +291,7 @@ def _checked_action_target(router, minecraft_version=""):
 def action_metadata_schema():
     common = {
         "name": {"type": "string", "pattern": r"^[A-Za-z_][A-Za-z0-9_]{0,63}$"},
-        "label": {"type": "string", "minLength": 1, "maxLength": 160},
+        "label": token_budgeted_text(),
     }
     branches = []
     for kind in SCALARS:
@@ -301,11 +304,11 @@ def action_metadata_schema():
         elif kind == "string":
             fields.update(
                 {
-                    "max_length": {"type": "integer", "minimum": 0, "maximum": 4096},
+                    "max_length": {"type": "integer", "minimum": 0, "maximum": MAX_ACTION_INPUT_LENGTH},
                     "choices": {
                         "type": "array",
                         "maxItems": 32,
-                        "items": {"type": "string", "maxLength": 160},
+                        "items": token_budgeted_text({"type": "string"}),
                     },
                 }
             )
@@ -320,8 +323,8 @@ def action_metadata_schema():
     return {
         "type": "object",
         "properties": {
-            "intent": {"type": "string", "minLength": 1, "maxLength": ACTION_INTENT_MAX_CHARS},
-            "label": {"type": "string", "minLength": 1, "maxLength": ACTION_LABEL_MAX_CHARS},
+            "intent": token_budgeted_text(),
+            "label": token_budgeted_text(),
             "inputs": {"type": "array", "maxItems": 16, "items": {"oneOf": branches}},
         },
         "required": ["intent", "inputs"],
@@ -368,9 +371,7 @@ def _complete_action_input(ask, row, *, count):
         # unique fabricated options would not be authoritative. Empty
         # choices means text entry, subject to server-side validation.
         # The host chooses a UTF-8/command-safe byte budget.
-        row["max_length"] = min(
-            160, (32767 - 128 - count * 50) * 3 // (16 * max(1, count))
-        )
+        row["max_length"] = default_action_text_capacity(count)
         row["choices"] = []
     return row
 
@@ -513,14 +514,14 @@ def _author_named_action_inputs(ask, names, state_context, *, client_input=False
                 "input_argument_type", {"type": {"type": "string", "enum": list(SCALARS)}},
                 argument_name=name, input_index=index, accepted_inputs=inputs,
             )["type"]
-        row = {"name": name, "type": typ, "label": name.replace("_", " ")[:160]}
+        row = {"name": name, "type": typ, "label": name.replace("_", " ")}
         inputs.append(_complete_action_input(ask, row, count=len(names)))
     return inputs
 
 
 def _author_prose_action_inputs(ask, *, record=None, state_context=None):
     title = ask(
-        "label", {"label": {"type": "string", "minLength": 1, "maxLength": 160}}
+        "label", {"label": token_budgeted_text()}
     )["label"]
     operands = _call_style_action_arguments(record)
     if operands is not None:
@@ -541,7 +542,7 @@ def _author_prose_action_inputs(ask, *, record=None, state_context=None):
             "input_type",
             {
                 "type": {"type": "string", "enum": list(SCALARS)},
-                "label": {"type": "string", "minLength": 1, "maxLength": 160},
+                "label": token_budgeted_text(),
             },
             input_index=index,
             accepted_inputs=inputs,
@@ -558,7 +559,7 @@ def _author_prose_action_inputs(ask, *, record=None, state_context=None):
                 "input_type",
                 {
                     "type": {"type": "string", "enum": list(SCALARS)},
-                    "label": {"type": "string", "minLength": 1, "maxLength": 160},
+                    "label": token_budgeted_text(),
                 },
                 input_index=index,
                 accepted_inputs=inputs,
@@ -595,11 +596,7 @@ def _verified_action_source_inputs(record, sections):
 
 def ensure_action_display_label(router, record, metadata, *, budget=None,
                                 requested_prompt="", state_context=None):
-    """Preserve exact executable text; author only a missing display label."""
-    if "label" not in metadata and len(metadata["intent"]) > ACTION_LABEL_MAX_CHARS:
-        ask = _action_input_asker(router, record, budget, state_context or {}, requested_prompt)
-        metadata = {**metadata, "label": ask("label", {"label": {"type": "string",
-            "minLength": 1, "maxLength": ACTION_LABEL_MAX_CHARS}})["label"]}
+    """Preserve a stored explicit label or the legacy exact-intent fallback."""
     return validate_action_metadata(metadata)
 
 

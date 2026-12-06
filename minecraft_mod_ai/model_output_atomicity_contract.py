@@ -438,6 +438,25 @@ def _model_transport_schema(
             }
         }
         from .token_budgeted_text import is_token_budgeted_text
+        if is_token_budgeted_text(value):
+            raw_types = value.get("type")
+            if isinstance(raw_types, (list, tuple)) and "array" in raw_types:
+                string_branch = {k: v for k, v in result.items()
+                                 if k not in {"items", "maxItems", "minItems"}}
+                string_branch["type"] = "string"
+                array_branch = {"type": "array", "items": result["items"]}
+                for key in ("minItems", "maxItems"):
+                    if key in result:
+                        array_branch[key] = result[key]
+                branches = [string_branch, array_branch]
+                branches.extend({"type": typ} for typ in ("null", "boolean")
+                                if typ in raw_types)
+                return {"anyOf": branches}
+            if isinstance(raw_types, (list, tuple)) and any(
+                    typ in raw_types for typ in ("number", "integer")):
+                result["type"] = [typ for typ in raw_types
+                                  if typ not in ("number", "integer")]
+                return result
         if (_schema_has_type(value, "string") and "maxLength" not in result
                 and not is_token_budgeted_text(value)):
             result["maxLength"] = string_limit_for_schema_class(

@@ -513,6 +513,8 @@ def _packing_field_schema(schema: Mapping[str, Any]) -> dict[str, Any]:
     if is_token_budgeted_text(result):
         result.pop(TOKEN_BUDGETED_TEXT, None)
         result["maxLength"] = 512
+    if isinstance(result.get("items"), Mapping):
+        result["items"] = _packing_field_schema(result["items"])
     return result
 
 
@@ -568,9 +570,9 @@ def worksheet_chunk_schema(
             # The worksheet first records intent. A separate per-action pass
             # resolves count/type/bounds before executable ownership is built;
             # do not ask a small model for a nested sixteen-input ABI here.
-            field_schemas["server_action"] = {
-                "type": "string", "minLength": 1,
-                "maxLength": PLANNER_RECORD_FIELD_MAX_CHARS}
+            from .token_budgeted_text import token_budgeted_text
+            field_schemas["server_action"] = ({"type": "string", "minLength": 1,
+                "maxLength": PLANNER_RECORD_FIELD_MAX_CHARS} if sizing_only else token_budgeted_text())
         if key == "integration" and concern == "entry_points" and "trigger" in field_schemas:
             # The canonical worksheet may describe an arbitrary game action,
             # but a model-authored executable entry point must carry a real

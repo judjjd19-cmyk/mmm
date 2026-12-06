@@ -18,7 +18,7 @@ def record_field_schema(section: str, concern: str, field: str) -> dict:
 
     if (section, concern, field) == ("resources_and_ui", "interactions", "server_action"):
         from .typed_action_authoring import action_metadata_schema
-        return {"oneOf": [{"type": "string", "minLength": 1, "maxLength": 512}, action_metadata_schema()]}
+        return {"oneOf": [token_budgeted_text(), action_metadata_schema()]}
 
     if section == "state_model":
         canonical = state_concern_schema(concern)
@@ -40,7 +40,7 @@ def record_field_schema(section: str, concern: str, field: str) -> dict:
         return {
             "type": ["string", "null"],
             "minLength": 1,
-            "maxLength": 512,
+            "x-mmm-token-budgeted-text": True,
             "description": (
                 "Explicit JSON null if this input has no default and must be "
                 "provided by its source; otherwise a concrete authored default. "
@@ -56,7 +56,7 @@ def record_field_schema(section: str, concern: str, field: str) -> dict:
         return {
             "type": ["string", "null"],
             "minLength": 1,
-            "maxLength": 512,
+            "x-mmm-token-budgeted-text": True,
             "description": (
                 "Use JSON null if the original request does not specify a cooldown. "
                 "Never invent timing values, costs, or gameplay restrictions."
@@ -67,7 +67,7 @@ def record_field_schema(section: str, concern: str, field: str) -> dict:
         and concern == "initialization_order"
         and field == "prerequisite"
     ):
-        return {"type": ["string", "null"], "minLength": 1, "maxLength": 512}
+        return token_budgeted_text({"type": ["string", "null"], "minLength": 1})
     if (
         section == "authority_and_network"
         and concern == "synchronization"
@@ -77,7 +77,7 @@ def record_field_schema(section: str, concern: str, field: str) -> dict:
             "type": "array",
             "minItems": 1,
             "maxItems": 4,
-            "items": {"type": "string", "minLength": 1, "maxLength": 256},
+            "items": token_budgeted_text(),
         }
     if (
         section == "persistence"
@@ -87,9 +87,9 @@ def record_field_schema(section: str, concern: str, field: str) -> dict:
         return {
             "type": ["string", "array", "null"],
             "minLength": 1,
-            "maxLength": 256,
+            "x-mmm-token-budgeted-text": True,
             "maxItems": 4,
-            "items": {"type": "string", "maxLength": 256},
+            "items": token_budgeted_text({"type": "string"}),
         }
     if section == "persistence" and concern == "migration":
         if field == "operation":
@@ -106,7 +106,7 @@ def record_field_schema(section: str, concern: str, field: str) -> dict:
             return {
                 "type": ["string", "null"],
                 "minLength": 1,
-                "maxLength": 128,
+                "x-mmm-token-budgeted-text": True,
             }
         if field == "value":
             return {
@@ -117,7 +117,7 @@ def record_field_schema(section: str, concern: str, field: str) -> dict:
                     "boolean",
                     "null",
                 ],
-                "maxLength": 512,
+                "x-mmm-token-budgeted-text": True,
             }
     return token_budgeted_text()
 
@@ -188,7 +188,7 @@ def specification_schema(
             "type": "object",
             "properties": {
                 "concern": {"type": "string", "enum": list(records)},
-                "reason": {"type": "string", "minLength": 1, "maxLength": 512},
+                "reason": token_budgeted_text(),
             },
             "required": ["concern", "reason"],
             "additionalProperties": False,

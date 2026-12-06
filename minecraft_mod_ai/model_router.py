@@ -427,6 +427,10 @@ class ModelRouter:
             effective_structured_output_token_ceiling(
                 schema, absolute_ceiling=None),
         )
+        from .token_budgeted_text import has_token_budgeted_text
+        if has_token_budgeted_text(schema):
+            from .model_context_budget import effective_context_tokens
+            output_ceiling = max(output_ceiling, effective_context_tokens(config))
         native_schema = str(getattr(config, 'adapter', '')) in {
             'llama_cpp', 'vllm', 'openai_compatible',
         }

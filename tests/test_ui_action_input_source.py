@@ -69,7 +69,7 @@ def test_server_state_reads_and_constant_transactions_create_no_client_fields():
       "minimum": -9223372036854775808, "maximum": 9223372036854775807}),
     ("string", {"kind": "context_ref", "name": "selection"},
      {"name": "selection", "type": "string", "label": "selection",
-      "max_length": 160, "choices": []}),
+      "max_length": 4096, "choices": []}),
 ])
 def test_input_types_come_from_the_mutation_target(scalar, value, expected):
     design = prose_design()

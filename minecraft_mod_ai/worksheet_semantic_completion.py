@@ -41,7 +41,7 @@ def _require_source_anchored_tail(
 
 
 def _exact_original_continuation(
-    source_text: str, prefix: str, maximum: int,
+    source_text: str, prefix: str, maximum: int | None,
 ) -> str:
     """Recover only a uniquely determined finite sentence from original bytes.
 
@@ -64,7 +64,7 @@ def _exact_original_continuation(
         if boundary is None:
             continue
         tail = remaining[:boundary]
-        if tail and len(prefix) + len(tail) <= maximum:
+        if tail and (maximum is None or len(prefix) + len(tail) <= maximum):
             candidates.add(tail)
     if len(candidates) != 1:
         raise ValueError("WORKSHEET_SEMANTIC_ORIGINAL_CONTINUATION_UNPROVEN")
@@ -135,21 +135,16 @@ def _is_closed_reauthored_prose(value: str, maximum: int | None) -> bool:
 
 def ui_action_intent_needs_repair(record, *, transport_cap=None):
     """Inspect the active string, even when the enclosing schema is a union."""
-    from .source_ui_actions import ACTION_INTENT_MAX_CHARS, ACTION_LABEL_MAX_CHARS
     action = record.get("server_action")
     intent = action.get("intent") if isinstance(action, Mapping) else action
     if not isinstance(intent, str):
         return False
     if not intent.strip():
         return True
-    # A legacy metadata record used intent as its 160-character display
-    # label. A fresh label-bearing record has the separate semantic bound.
-    cap = transport_cap
-    if cap is None:
-        cap = (ACTION_INTENT_MAX_CHARS if isinstance(action, Mapping) and
-               "label" in action else ACTION_LABEL_MAX_CHARS)
-    return _needs_completion(intent, {"type": "string", "maxLength": cap},
-        {"type": "string", "maxLength": ACTION_INTENT_MAX_CHARS})
+    # An explicit historical transport cap is useful only for legacy replay.
+    # Fresh action intents are checked for completeness, not size.
+    return not _is_closed_reauthored_prose(intent, transport_cap)
+
 
 
 def repair_ui_action_intent(router, record, *, original_source, budget=None,
@@ -159,7 +154,7 @@ def repair_ui_action_intent(router, record, *, original_source, budget=None,
     Preserve approved inputs and display metadata outside this function.
     The previous draft is diagnostic only, not original user evidence.
     """
-    from .source_ui_actions import ACTION_INTENT_MAX_CHARS
+    from .token_budgeted_text import token_budgeted_text
     from .fixed_template_generation import _validate_native_arguments
     from .authored_structured_design import _is_model_protocol_contamination
     from .planning_timing_provenance import invented_numeric_timing_fields
@@ -176,14 +171,13 @@ def repair_ui_action_intent(router, record, *, original_source, budget=None,
     if isinstance(prior, str) and prior and prior in original_source:
         try:
             joined = prior + _exact_original_continuation(
-                original_source, prior, ACTION_INTENT_MAX_CHARS)
+                original_source, prior, None)
         except ValueError:
             joined = None
-        if joined and _is_closed_reauthored_prose(joined, ACTION_INTENT_MAX_CHARS):
+        if joined and _is_closed_reauthored_prose(joined, None):
             return joined
     schema = {"type": "object", "properties": {
-        "intent": {"type": "string", "minLength": 1,
-                   "maxLength": ACTION_INTENT_MAX_CHARS}},
+        "intent": token_budgeted_text()},
         "required": ["intent"], "additionalProperties": False}
     if budget is not None:
         budget.consume("ui_action.intent_repair")
@@ -199,12 +193,12 @@ def repair_ui_action_intent(router, record, *, original_source, budget=None,
             "Do not add gameplay rules, APIs, costs, or numeric constraints. "
             "The old clipped draft is diagnostic, not evidence. Do not merely continue it. "
             "Use concise complete sentences, not a screen title, and finish the final clause. "
-            "This is the executable semantic description, not a 160-character display label.")},
+            "This is the executable semantic description, not a display label.")},
             {"role": "user", "content": json.dumps(evidence, ensure_ascii=False)}]
 
     def validate(answer):
         intent = _validate_native_arguments(answer, schema)["intent"]
-        if (intent == prior or not _is_closed_reauthored_prose(intent, ACTION_INTENT_MAX_CHARS)
+        if (intent == prior or not _is_closed_reauthored_prose(intent, None)
                 or _is_model_protocol_contamination(intent)
                 or invented_numeric_timing_fields(original_source, section="resources_and_ui",
                     concern="interactions", value={"interactions": [{"server_action": intent}]})):
@@ -511,7 +505,8 @@ def complete_saturated_concern_rows(
                 prior = row.get(field)
                 observed_transport = tfields[field]
                 from .token_budgeted_text import is_token_budgeted_text
-                if is_token_budgeted_text(observed_transport):
+                if (is_token_budgeted_text(observed_transport) and
+                        (request.section, concern, field) != ("resources_and_ui", "interactions", "server_action")):
                     from .worksheet_field_semantics import semantic_field_kind
                     from .worksheet_symbolic_expression import is_closed_symbolic_expression
                     role = semantic_field_kind(request.section, concern, field)

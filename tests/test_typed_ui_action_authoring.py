@@ -594,7 +594,7 @@ def test_production_repeated_ui_title_and_options_do_not_fabricate_enum_or_input
     assert len(result["inputs"]) == 1
     assert result["inputs"][0] == {
         "name": "input_1", "type": "string",
-        "label": "Selected purchase or upgrade", "max_length": 160,
+        "label": "Selected purchase or upgrade", "max_length": 1520,
         "choices": [],
     }
     assert requested[1][2]["properties"]["count"]["maximum"] == 4
@@ -908,8 +908,8 @@ def test_long_action_intent_survives_metadata_and_display_abi():
     assert action_display_label(metadata) == "Delivery"
     Draft202012Validator(action_metadata_schema()).validate(metadata)
     assert validate_action_metadata(metadata) == metadata
-    with pytest.raises(ValueError, match="ACTION_DISPLAY_LABEL_REQUIRED"):
-        validate_action_metadata({"intent": description, "inputs": []})
+    legacy = {"intent": description, "inputs": []}
+    assert validate_action_metadata(legacy) == legacy
 
 
 def test_saved_clipped_intent_requires_source_repair_before_abi_reuse():

@@ -8,9 +8,9 @@ from collections.abc import Mapping, Sequence
 TOKEN_BUDGETED_TEXT = "x-mmm-token-budgeted-text"
 
 
-def token_budgeted_text(schema=None):
+def token_budgeted_text(schema=None, *, allow_pattern=False):
     result = dict(schema or {"type": "string", "minLength": 1})
-    if any(k in result for k in ("enum", "const", "pattern")):
+    if any(k in result for k in ("enum", "const")) or ("pattern" in result and not allow_pattern):
         raise ValueError("TOKEN_BUDGETED_TEXT_REQUIRES_PLAIN_STRING")
     result.pop("maxLength", None)
     result[TOKEN_BUDGETED_TEXT] = True
@@ -21,9 +21,9 @@ def is_token_budgeted_text(schema):
     return (isinstance(schema, Mapping)
             and schema.get(TOKEN_BUDGETED_TEXT) is True
             and (schema.get("type") == "string"
-                 or schema.get("type") in (["string", "null"], ["null", "string"]))
+                 or (isinstance(schema.get("type"), (list, tuple)) and "string" in schema["type"]))
             and "maxLength" not in schema
-            and not any(k in schema for k in ("enum", "const", "pattern")))
+            and not any(k in schema for k in ("enum", "const")))
 
 
 def has_token_budgeted_text(schema):

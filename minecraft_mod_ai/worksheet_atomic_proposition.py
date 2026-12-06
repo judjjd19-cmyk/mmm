@@ -311,7 +311,7 @@ def generate_atomic_semantic_field(
     from .authored_structured_design import _unresolved_authored_page
     if (canonical_field.get("type") != "string"
             or any(flag in canonical_field for flag in ("const", "enum", "pattern"))
-            or canonical_field.get("maxLength", 0) < 400):
+            or ("maxLength" in canonical_field and canonical_field["maxLength"] < 400)):
         raise ValueError("WORKSHEET_ATOM_NONPROSE_FIELD")
     if not any(callable(getattr(request.router, name, None)) for name in (
         "generate_structured_data", "generate_text", "generate_tool_decision",

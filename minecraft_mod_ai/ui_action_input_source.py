@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 import sys
 
-from .typed_action_contract import SCALARS
+from .typed_action_contract import SCALARS, default_action_text_capacity
 from .request_record_ownership import same_action_source
 
 def _literal_type(node):
@@ -77,7 +77,7 @@ def _collect_inputs(node, expected, state_types, inputs, *, literals):
                         "boolean", state_types, inputs, literals=literals)
 
 
-def _input_contract(name, typ):
+def _input_contract(name, typ, *, input_count):
     row = {"name": name, "type": typ, "label": name.replace("_", " ")}
     if typ in {"int", "long"}:
         bits = 32 if typ == "int" else 64
@@ -85,7 +85,7 @@ def _input_contract(name, typ):
     elif typ == "double":
         row.update(minimum=-sys.float_info.max, maximum=sys.float_info.max)
     elif typ == "string":
-        row.update(max_length=160, choices=[])
+        row.update(max_length=default_action_text_capacity(input_count), choices=[])
     return row
 
 
@@ -141,4 +141,4 @@ def source_action_inputs(record, state, interactions, *, validate_expression):
                 break
     for node, typ in expressions:
         validate_expression(node, typ, inputs, state_types)
-    return [_input_contract(name, typ) for name, typ in inputs.items()]
+    return [_input_contract(name, typ, input_count=len(inputs)) for name, typ in inputs.items()]

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from .token_budgeted_text import token_budgeted_text
+
 """Host compiler for structured state-model records.
 
 Supported state expressions and mutations compile directly to Java. Anything
@@ -30,6 +32,7 @@ def model_callback_state_owner_schema(schema):
     """Limit automatic planner choices to scopes the host can actually bind."""
     result = deepcopy(dict(schema))
     result["type"] = "string"
+    result.pop("x-mmm-token-budgeted-text", None)
     result["enum"] = list(CALLBACK_STATE_SCOPE_CHOICES)
     result["description"] = (
         "Persistent owner ID scope, NOT a screen/menu/window/controller class. "
@@ -124,6 +127,8 @@ def state_variable_default_schema(
         schema["minLength"] = 2
         schema.pop("pattern", None)
         schema["enum"] = ["[]", "empty_list", "empty_set"]
+    elif family in {"", "string"}:
+        schema = token_budgeted_text(schema, allow_pattern=True)
     return schema
 
 
@@ -1309,17 +1314,17 @@ def state_concern_schema(
                     "pattern": _STATE_IDENTIFIER_PATTERN,
                     "description": "Stable ASCII internal state identifier consumed by the host state compiler.",
                 },
-                "owner": {"type": "string", "minLength": 1, "maxLength": 256},
+                "owner": token_budgeted_text(),
                 "type": {"type": "string", "enum": list(_STATE_SCALAR_TYPES)},
                 "unit": {
-                    "type": "string", "minLength": 1, "maxLength": 128,
+                    "type": "string", "minLength": 1, "x-mmm-token-budgeted-text": True,
                     "description": (
                         "Measurement unit for this typed value. Preserve any unit defined by "
                         "the requirement. Use unitless when the value has no measurement unit."
                     ),
                 },
                 "default": state_variable_default_schema(),
-                "domain": {"type": "string", "minLength": 1, "maxLength": 256},
+                "domain": token_budgeted_text(),
             },
             "required": ["name", "owner", "type", "unit", "default", "domain"],
             "additionalProperties": False,
@@ -1329,11 +1334,11 @@ def state_concern_schema(
         schema = {
             "type": "object",
             "properties": {
-                "from_state": {"type": "string", "minLength": 1, "maxLength": 128},
-                "trigger": {"type": "string", "minLength": 1, "maxLength": 128},
+                "from_state": token_budgeted_text(),
+                "trigger": token_budgeted_text(),
                 "guard": expression_field(),
                 "mutation": mutation_field(),
-                "to_state": {"type": "string", "minLength": 1, "maxLength": 128},
+                "to_state": token_budgeted_text(),
             },
             "required": ["from_state", "trigger", "guard", "to_state"],
             "additionalProperties": False,
@@ -1344,7 +1349,7 @@ def state_concern_schema(
             "type": "object",
             "properties": {
                 "condition": expression_field(),
-                "enforcement": {"type": "string", "minLength": 1, "maxLength": 512},
+                "enforcement": token_budgeted_text(),
             },
             "required": ["condition", "enforcement"],
             "additionalProperties": False,
@@ -1354,8 +1359,8 @@ def state_concern_schema(
         schema = {
             "type": "object",
             "properties": {
-                "owner": {"type": "string", "minLength": 1, "maxLength": 256},
-                "trigger": {"type": "string", "minLength": 1, "maxLength": 128},
+                "owner": token_budgeted_text(),
+                "trigger": token_budgeted_text(),
                 "initial_state": mutation_field(),
             },
             "required": ["owner", "trigger", "initial_state"],
@@ -1366,9 +1371,9 @@ def state_concern_schema(
         schema = {
             "type": "object",
             "properties": {
-                "trigger": {"type": "string", "minLength": 1, "maxLength": 128},
+                "trigger": token_budgeted_text(),
                 "mutation": mutations_schema(symbol_source),
-                "owner": {"type": "string", "minLength": 1, "maxLength": 256},
+                "owner": token_budgeted_text(),
             },
             "required": ["trigger", "mutation", "owner"],
             "additionalProperties": False,
@@ -1378,9 +1383,9 @@ def state_concern_schema(
         schema = {
             "type": "object",
             "properties": {
-                "event": {"type": "string", "minLength": 1, "maxLength": 128},
+                "event": token_budgeted_text(),
                 "action": mutation_field(),
-                "retained_state": {"type": "string", "minLength": 1, "maxLength": 256},
+                "retained_state": token_budgeted_text(),
             },
             "required": ["event", "action", "retained_state"],
             "additionalProperties": False,
@@ -1390,9 +1395,9 @@ def state_concern_schema(
         schema = {
             "type": "object",
             "properties": {
-                "entry_path": {"type": "string", "minLength": 1, "maxLength": 256},
-                "ownership": {"type": "string", "minLength": 1, "maxLength": 256},
-                "reentrancy_rule": {"type": "string", "minLength": 1, "maxLength": 512},
+                "entry_path": token_budgeted_text(),
+                "ownership": token_budgeted_text(),
+                "reentrancy_rule": token_budgeted_text(),
             },
             "required": ["entry_path", "ownership", "reentrancy_rule"],
             "additionalProperties": False,

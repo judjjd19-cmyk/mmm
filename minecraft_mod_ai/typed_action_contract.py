@@ -10,6 +10,15 @@ import re
 SCALARS = ("boolean", "int", "long", "double", "string")
 _NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
 MAX_COMMAND_LENGTH = 32767
+# Existing per-input runtime UI/command ABI envelope.
+MAX_ACTION_INPUT_LENGTH = 4096
+
+
+def default_action_text_capacity(input_count):
+    count = max(1, input_count)
+    # Reserve conservative command framing plus UTF-8/base64 expansion per field.
+    return min(MAX_ACTION_INPUT_LENGTH,
+               max(0, (MAX_COMMAND_LENGTH - 128 - count * 50) * 3 // (16 * count)))
 
 
 def action_command_bound(inputs, *, literal_length=128):
@@ -27,7 +36,7 @@ def validate_action_contract(raw, *, parameters=None):
         raise ValueError("ACTION_CONTRACT_FIELDS")
     if not isinstance(raw["id"], str) or not _NAME.fullmatch(raw["id"]):
         raise ValueError("ACTION_ID_INVALID")
-    if not isinstance(raw["label"], str) or not 1 <= len(raw["label"]) <= 160:
+    if not isinstance(raw["label"], str) or not raw["label"].strip():
         raise ValueError("ACTION_LABEL_INVALID")
     inputs = raw["inputs"]
     if not isinstance(inputs, (list, tuple)) or len(inputs) > 16:
@@ -42,7 +51,7 @@ def validate_action_contract(raw, *, parameters=None):
         names.add(name)
         if kind not in SCALARS:
             raise ValueError("ACTION_INPUT_TYPE_INVALID")
-        if not isinstance(row.get("label"), str) or not 1 <= len(row["label"]) <= 160:
+        if not isinstance(row.get("label"), str) or not row["label"].strip():
             raise ValueError("ACTION_INPUT_LABEL_INVALID")
         fields = {"name", "type", "label"}
         if kind in {"int", "long", "double"}:
@@ -59,7 +68,7 @@ def validate_action_contract(raw, *, parameters=None):
         elif kind == "string":
             fields |= {"max_length", "choices"}
             length, choices = row.get("max_length"), row.get("choices")
-            if type(length) is not int or not 0 <= length <= 4096:
+            if type(length) is not int or not 0 <= length <= MAX_ACTION_INPUT_LENGTH:
                 raise ValueError("ACTION_INPUT_STRING_BOUND_INVALID")
             if (not isinstance(choices, list) or len(choices) > 32
                     or any(not isinstance(c, str) or len(c) > length for c in choices)
