@@ -466,7 +466,9 @@ def _model_transport_schema(
         from .native_string_exclusions import supports_string_exclusions, wire_string_schema
         if supports_string_exclusions(result):
             result = wire_string_schema(result)
-        if _schema_has_type(value, "array") and "maxItems" not in result:
+        from .token_budgeted_text import is_token_budgeted_array
+        if (_schema_has_type(value, "array") and "maxItems" not in result
+                and not is_token_budgeted_array(value)):
             result["maxItems"] = limits.max_array_items
         if (
             _schema_has_type(value, "integer")
@@ -689,10 +691,16 @@ def _schema_max_json_chars(
         candidates.append(parts)
 
     if "array" in types:
-        try:
-            max_items = int(schema["maxItems"])
-        except (KeyError, TypeError, ValueError) as exc:
-            raise ValueError("structured array schema must declare finite maxItems") from exc
+        from .token_budgeted_text import is_token_budgeted_array
+        if is_token_budgeted_array(schema):
+            # Only the mandatory layout is reserved. The real completion
+            # budget limits the number of optional records on this wire.
+            max_items = int(schema.get("minItems", 0))
+        else:
+            try:
+                max_items = int(schema["maxItems"])
+            except (KeyError, TypeError, ValueError) as exc:
+                raise ValueError("structured array schema must declare finite maxItems") from exc
         items = schema.get("items")
         if not isinstance(items, Mapping):
             raise ValueError("structured array schema must declare item schema")

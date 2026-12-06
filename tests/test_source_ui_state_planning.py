@@ -48,11 +48,11 @@ class Router:
             assert all(row["name"] != "state_0123456789abcdef0123"
                        for row in available.values())
             quota = next(k for k, row in available.items() if row["name"] == "quota")
-            spans = parameters["properties"]["dependencies"]["items"]["properties"]["source_quote"]["enum"]
+            clause = payload["source_clause"]
             return {"dependencies": [
-                {"source_quote": quote, "access": "read", "binding": binding}
-                for quote, binding in (("delivery quota", quota), ("current position", "new_data"))
-                if quote in spans
+                {"name": name, "access": "read", "binding": binding}
+                for name, binding in (("delivery quota", quota), ("current position", "new_data"))
+                if name in clause
             ]}
         raise AssertionError(data_name)
 
@@ -136,7 +136,7 @@ def test_paraphrased_action_reuses_planned_ui_inputs_and_original_behavior_id(re
     assert plan.request_scope[PLAN_KEY][key]["behavior_id"] == "open_delivery"
 
 
-def test_missing_logical_state_cannot_invent_a_source_span():
+def test_existing_dependency_must_select_a_real_binding_id():
     from minecraft_mod_ai.structured_output import StructuredOutputValidationError
 
     plan, _ = fixture()
@@ -144,10 +144,10 @@ def test_missing_logical_state_cannot_invent_a_source_span():
         def generate_structured_data(self, role, messages, *, data_name, parameters):
             if data_name == "source_ui_clause_dependencies":
                 return {"dependencies": [
-                    {"source_quote": "imaginary value", "access": "read", "binding": "new_data"}
+                    {"name": "imaginary value", "access": "read", "binding": "invented_id"}
                 ]}
             return super().generate_structured_data(role, messages, data_name=data_name, parameters=parameters)
-    with pytest.raises(StructuredOutputValidationError, match="imaginary value"):
+    with pytest.raises(StructuredOutputValidationError, match="invented_id"):
         bind_source_ui_behavior_scope(Bad(), plan, package="demo")
 
 
@@ -164,7 +164,7 @@ def test_action_result_is_not_an_external_dependency_for_exact_trigger_match(loc
                 role, messages, data_name=data_name, parameters=parameters)
             if json.loads(messages[-1]["content"])["source_clause_index"] == 1:
                 answer["dependencies"].append({
-                    "source_quote": "trip summary", "access": local_access, "binding": "action_local",
+                    "name": "trip summary", "access": local_access, "binding": "action_local",
                 })
             return answer
 
@@ -201,8 +201,8 @@ def test_existing_bindings_use_actual_clause_and_declared_output_stays_local():
             binding = next(key for key, entry in payload["existing_data"].items()
                            if entry["name"] == name)
             return {"dependencies": [{
-                "source_quote": "Player opens" if clause == 0 else "trip summary",
-                "access": "read", "binding": binding,
+                "name": "crystal variant" if clause == 0 else "trip summary",
+                "access": "read", "binding": binding if clause == 0 else "action_local",
             }]}
 
     decisions = _plan_action(
@@ -210,7 +210,7 @@ def test_existing_bindings_use_actual_clause_and_declared_output_stays_local():
     assert row["runtime_state_reads"] == ["charged crystal type"]
     assert decisions == [{
         "kind": "runtime", "name": "charged crystal type", "access": "read",
-        "source_quote": "charged crystal",
+        "source_quote": record["trigger"],
     }]
 
 
@@ -264,9 +264,9 @@ def test_alias_access_merge_and_compound_plan_progress():
             if data_name == "source_ui_clause_dependencies" and payload["source_clause_index"] == 1:
                 quota = next(k for k, row in payload["existing_data"].items() if row["name"] == "quota")
                 return {"dependencies": [
-                    {"source_quote": "quota", "access": "read_write", "binding": quota},
-                    {"source_quote": "delivery quota", "access": "read", "binding": quota},
-                    {"source_quote": "current position", "access": "read", "binding": "new_data"},
+                    {"name": "quota", "access": "read_write", "binding": quota},
+                    {"name": "delivery quota", "access": "read", "binding": quota},
+                    {"name": "current position", "access": "read", "binding": "new_data"},
                 ]}
             return super().generate_structured_data(role, messages, data_name=data_name, parameters=parameters)
     decisions = _plan_action(Multi(), plan, record, plan.request_scope["behavior_requirements"], row)
@@ -274,7 +274,7 @@ def test_alias_access_merge_and_compound_plan_progress():
     assert row["state_writes"] == ["quota"]
     assert len(decisions) == 2
     assert decisions[0]["access"] == "read_write"
-    assert decisions[0]["source_quotes"] == ["quota", "delivery quota"]
+    assert decisions[0]["source_quotes"] == [record["server_action"]["intent"]]
 
 
 def test_finalization_rejects_lost_dependency():
@@ -297,7 +297,7 @@ def test_legacy_ui_receipt_rebuilds_only_stale_overlay():
     assert recovered.request_scope[PLAN_KEY] == {}
     assert recovered.request_scope["behavior_requirements"] == original.request_scope["behavior_requirements"]
     rebuilt = bind_source_ui_behavior_scope(Router(), recovered, package="demo", prepared=True)
-    assert rebuilt.request_scope[PLAN_KEY][key]["dependency_schema"] == "mmm/ui-state-atomic-v4"
+    assert rebuilt.request_scope[PLAN_KEY][key]["dependency_schema"] == "mmm/ui-state-source-clause-v5"
     assert rebuilt.request_scope["behavior_requirements"] == bind_source_ui_behavior_scope(
         Router(), original, package="demo").request_scope["behavior_requirements"]
 
@@ -384,12 +384,12 @@ def test_stale_action_does_not_replan_unchanged_sibling():
     assert len(rebuilt.request_scope[PLAN_KEY]) == 2
 
 
-def test_replayed_compound_quote_cannot_bypass_atomic_dependency_contract():
+def test_replayed_receipt_cannot_invent_source_clause():
     from minecraft_mod_ai.source_ui_state_planning import recover_source_ui_behavior_scope
     original, record = fixture()
     plan = bind_source_ui_behavior_scope(Router(), original, package="demo")
     key = action_record_identity(record)
-    plan.request_scope[PLAN_KEY][key]["decisions"][0]["source_quote"] = record["server_action"]["intent"]
+    plan.request_scope[PLAN_KEY][key]["decisions"][0]["source_quote"] = "not an original clause"
     restored = recover_source_ui_behavior_scope(None, plan, package="demo")
     assert not restored.request_scope[PLAN_KEY]
     assert restored.request_scope["behavior_requirements"] == original.request_scope["behavior_requirements"]
@@ -409,3 +409,32 @@ def test_inherited_presentation_output_is_not_reintroduced_as_runtime_input():
     assert row["state_reads"] == ["limit"]
     assert "result text" not in row["runtime_state_reads"]
     assert "actual clock" in row["runtime_state_reads"]
+
+
+def test_semantic_dependency_list_uses_token_budget_not_span_caps():
+    from jsonschema import Draft202012Validator
+    from minecraft_mod_ai.model_output_atomicity_contract import (
+        effective_model_transport_schema, effective_structured_output_token_ceiling,
+    )
+    from minecraft_mod_ai.source_ui_state_planning import _plan_action
+    plan, record = fixture()
+    record["server_action"]["intent"] = "Inspect all required delivery data."
+    row = {}
+    names = ["field " + str(i) for i in range(80)]
+    names.append("a detailed compound data identity that must not be cut after six words " + "x" * 150)
+    class SemanticRouter:
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            context = json.loads(messages[-1]["content"])
+            if context["source_clause_index"] == 0:
+                return {"dependencies": []}
+            response = {"dependencies": [{"name": name, "access": "read", "binding": "new_data"}
+                                         for name in names]}
+            wire = effective_model_transport_schema(effective_model_transport_schema(parameters))
+            assert "maxItems" not in wire["properties"]["dependencies"]
+            assert "maxLength" not in wire["properties"]["dependencies"]["items"]["properties"]["name"]
+            assert Draft202012Validator(wire).is_valid(response)
+            assert effective_structured_output_token_ceiling(parameters) > 0
+            return response
+    decisions = _plan_action(SemanticRouter(), plan, record, plan.request_scope["behavior_requirements"], row)
+    assert row["state_reads"] == names
+    assert all(d["source_quote"] == record["server_action"]["intent"] for d in decisions)

@@ -234,8 +234,9 @@ def _resolve_unbound_state(router, name, uses, context, variables):
     result = {"original_name": name, "binding": kind,
               "semantic_status": "model_authored_unverified"}
     if kind == "world_state":
-        result["observation"] = _choose(router, "observation", {
-            "type": "string", "minLength": 1, "maxLength": 320}, context)
+        from .token_budgeted_text import token_budgeted_text
+        result["observation"] = _choose(router, "observation",
+            token_budgeted_text({"type": "string", "minLength": 1}), context)
     else:
         # The reference is semantic data, not necessarily an identifier. Keep
         # it in the binding record while the host fixes one legal stable name.

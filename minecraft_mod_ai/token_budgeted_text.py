@@ -6,6 +6,18 @@ It does not relax typed identifiers, domain enums, or the JSON object shape.
 from collections.abc import Mapping, Sequence
 
 TOKEN_BUDGETED_TEXT = "x-mmm-token-budgeted-text"
+TOKEN_BUDGETED_ARRAY = "x-mmm-token-budgeted-array"
+
+
+def token_budgeted_array(items, *, min_items=0):
+    return {"type": "array", "items": dict(items), "minItems": min_items,
+            TOKEN_BUDGETED_ARRAY: True}
+
+
+def is_token_budgeted_array(schema):
+    return (isinstance(schema, Mapping) and schema.get("type") == "array"
+            and schema.get(TOKEN_BUDGETED_ARRAY) is True
+            and "maxItems" not in schema)
 
 
 def token_budgeted_text(schema=None, *, allow_pattern=False):
@@ -28,7 +40,7 @@ def is_token_budgeted_text(schema):
 
 def has_token_budgeted_text(schema):
     if isinstance(schema, Mapping):
-        if is_token_budgeted_text(schema):
+        if is_token_budgeted_text(schema) or is_token_budgeted_array(schema):
             return True
         return any(has_token_budgeted_text(child) for child in schema.values())
     if isinstance(schema, Sequence) and not isinstance(schema, (str, bytes, bytearray)):

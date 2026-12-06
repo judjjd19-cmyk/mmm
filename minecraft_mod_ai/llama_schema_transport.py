@@ -577,6 +577,9 @@ def project_llama_transport_schema(schema: Any) -> dict[str, Any]:
             result["maxItems"] = schema["maxItems"]
         if "minItems" in schema and isinstance(schema["minItems"], int):
             result["minItems"] = schema["minItems"]
+        from .token_budgeted_text import TOKEN_BUDGETED_ARRAY, is_token_budgeted_array
+        if is_token_budgeted_array(schema):
+            result[TOKEN_BUDGETED_ARRAY] = True
         return result
 
     result = {}

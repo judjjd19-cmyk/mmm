@@ -206,7 +206,7 @@ def _typed_resource_definition_kind(
         {
             "entity_id": entity_id,
             "kind": node["kind"],
-            "role": str(node.get("role") or "")[:128],
+            "role": str(node.get("role") or ""),
         }
         for entity_id, node in sorted(entities.items())
         if node.get("kind") in {"item", "block", "entity"}
@@ -396,7 +396,6 @@ def _materialize_authored_resource_definitions(
         role = str(row.get("purpose") or f"{kind} resource").strip()
         if not role:
             role = f"{kind} resource"
-        role = role[:128]
         # Persist the exact canonical worksheet row identity. A role text
         # alone cannot distinguish two otherwise identical resources or prove
         # that a renamed recipe still satisfies the original obligation.
@@ -1524,6 +1523,19 @@ def compile_content_graph(
         if binding not in bindings:
             bindings.append(binding)
 
+    def preserve_relation_targets(module_id, plural_key, legacy_key, target_id):
+        module = module_by_id.get(module_id)
+        if module is None:
+            return
+        targets = module.config.setdefault(plural_key, [])
+        if target_id not in targets:
+            targets.append(target_id)
+        if len(targets) == 1:
+            module.config[legacy_key] = targets[0]
+        else:
+            # A scalar cannot accurately represent multiple valid targets.
+            module.config.pop(legacy_key, None)
+
     for edge in relations:
         source, target = edge["source_id"], edge["target_id"]
         rel_type = edge["relation_type"]
@@ -1624,7 +1636,7 @@ def compile_content_graph(
                 )
             )
             if source in module_by_id:
-                module_by_id[source].config["opens_gui"] = target
+                preserve_relation_targets(source, "opens_guis", "opens_gui", target)
                 require_relation_codegen(source, "opens", target)
 
         elif rel_type == "controls":
@@ -1642,7 +1654,7 @@ def compile_content_graph(
                 )
             )
             if source in module_by_id:
-                module_by_id[source].config["controls"] = target
+                preserve_relation_targets(source, "controlled_targets", "controls", target)
                 require_relation_codegen(source, "controls", target)
 
         elif rel_type == "spawns":
@@ -1660,7 +1672,7 @@ def compile_content_graph(
                 )
             )
             if source in module_by_id:
-                module_by_id[source].config["spawns"] = target
+                preserve_relation_targets(source, "spawn_targets", "spawns", target)
                 require_relation_codegen(source, "spawns", target)
 
         elif rel_type == "transports_to":
@@ -1678,7 +1690,7 @@ def compile_content_graph(
                 )
             )
             if source in module_by_id:
-                module_by_id[source].config["transports_to"] = target
+                preserve_relation_targets(source, "transport_targets", "transports_to", target)
                 require_relation_codegen(source, "transports_to", target)
 
         elif rel_type == "displays":
@@ -1714,7 +1726,7 @@ def compile_content_graph(
                 )
             )
             if source in module_by_id:
-                module_by_id[source].config["sync_packet"] = target
+                preserve_relation_targets(source, "sync_packets", "sync_packet", target)
                 require_relation_codegen(source, "synchronizes", target)
 
         else:

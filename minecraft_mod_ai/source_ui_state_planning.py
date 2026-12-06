@@ -21,7 +21,9 @@ PLAN_KEY = "source_ui_behavior_plan"
 BINDING_KEY = "source_ui_behavior_plan_json"
 _FIELDS = ("state_reads", "state_writes", "runtime_state_reads", "runtime_state_writes")
 _ACCESS = ("read", "write", "read_write")
-_DEPENDENCY_SCHEMA = "mmm/ui-state-atomic-v4"
+_DEPENDENCY_SCHEMA = "mmm/ui-state-source-clause-v5"
+_LEGACY_DEPENDENCY_SCHEMA = "mmm/ui-state-atomic-v4"
+_DEPENDENCY_SCHEMAS = {_DEPENDENCY_SCHEMA, _LEGACY_DEPENDENCY_SCHEMA}
 
 
 def _records(plan):
@@ -227,27 +229,23 @@ def _plan_action(router, plan, record, behavior_rows, row):
     # provenance. The host still owns all exact state names.
     by_id = {"d" + str(i): item for i, item in enumerate(catalogue)}
     decisions = []
-    # One decision per complete clause, preserving all its possible exact
-    # atomic quotes. No per-word model call or extra missing-data decision.
+    from .token_budgeted_text import token_budgeted_array, token_budgeted_text
+
+    # A semantic name is not a verbatim quotation. The original complete
+    # clause is retained by the host, so there is no quadratic span enum,
+    # word-length cap or second lexical judgment of an existing binding.
     for clause_index, clause in enumerate(clauses):
-        spans = {}
-        for page in _atomic_source_pages([clause]):
-            for span in page.values():
-                spans.setdefault(span["quote"], span)
-        if not spans:
+        if not clause.strip():
             continue
-        schema = {"type": "object", "properties": {"dependencies": {
-            "type": "array", "maxItems": len(spans), "items": {
+        schema = {"type": "object", "properties": {"dependencies":
+            token_budgeted_array({
                 "type": "object", "properties": {
-                    "source_quote": {"type": "string", "enum": list(spans)},
+                    "name": token_budgeted_text({"type": "string", "minLength": 1}),
                     "access": {"type": "string", "enum": list(_ACCESS)},
                     "binding": {"type": "string", "enum": [*by_id, "new_data", "action_local"]},
-                }, "required": ["source_quote", "access", "binding"],
-                "additionalProperties": False}}},
+                }, "required": ["name", "access", "binding"],
+                "additionalProperties": False})},
             "required": ["dependencies"], "additionalProperties": False}
-        # The existing aliases are included once, with ownership and type
-        # evidence. The model reads the clause, not a sequence of unrelated
-        # word combinations.
         context = {"action": record, "source_clause": clause,
                    "source_clause_index": clause_index,
                    "original_requirement": requirement, "assigned_behavior": row,
@@ -255,71 +253,51 @@ def _plan_action(router, plan, record, behavior_rows, row):
                    "existing_data": by_id, "selected_dependencies": decisions}
         answer = router.generate_structured_data(
             "planner", [{"role": "system", "content": (
-                "Return only data values or mutation targets genuinely needed by this action "
-                "in the current source clause. Choose the shortest complete exact quote, "
-                "not verbs, incidental words, class names or composite lists. "
-                "Bind each to the supplied existing data ID with compatible meaning and ownership. "
-                "A value computed or assembled by this action, including its presentation "
-                "result, is action_local. Its implementation belongs in the action body. "
-                "Use new_data only for an actual input or persistent mutation target with "
-                "no existing binding. A past event is not an input unless the action "
-                "actually consumes its stored result. For existing data and new_data, write "
-                "means an external state mutation. For action_local, read, write and read_write "
-                "describe temporary values inside the action and never require shared state. "
-                "Do not repeat already selected dependencies unless adding another access mode. "
-                "An empty array is appropriate if this clause has no additional data dependency.")},
+                "Identify only data actually consumed or mutated by this action in the "
+                "current source clause. Author a meaningful single-value name; it need "
+                "not repeat the source wording. Bind to an existing supplied ID when "
+                "it has compatible meaning, type and owner, even if its name is a synonym. "
+                "Use action_local for results and temporary values computed within the "
+                "action, including local writes. Use new_data only for a genuinely "
+                "missing external input or mutation target. Do not turn outputs into "
+                "inputs merely because they are mentioned in the intent. Do not invent "
+                "unrequested mechanics or split one value into multiple names. The "
+                "host retains this exact source clause as provenance. Return an empty "
+                "array if no additional external data is needed.")},
                 {"role": "user", "content": json.dumps(context, ensure_ascii=False,
                                                        separators=(",", ":"))}],
             data_name="source_ui_clause_dependencies", parameters=schema)
         answer = _validate_native_arguments(answer, schema)
         for dependency in answer["dependencies"]:
-            quote, access = dependency["source_quote"], dependency["access"]
-            key = _identifier_parts(quote)
+            if dependency["binding"] == "action_local":
+                continue
+            name, access = dependency["name"].strip(), dependency["access"]
+            key = _identifier_parts(name)
             selected = by_id.get(dependency["binding"])
             aliases = {
                 _identifier_parts(alias) for alias in
                 selected.get("original_names", [selected["name"]])
             } if selected else set()
-            # An output elsewhere in this requirement can be a real input
-            # to this action. Only suppress a result that the action produces,
-            # not one explicitly read in its triggering clause or supplied by
-            # an existing verified producer.
-            if (access == "read" and clause_index != 0
-                    and (key in output_names or aliases & output_names)
-                    and not (selected and selected.get("producer_verified"))):
+            # A selected external binding is explicit semantic evidence, not
+            # an arbitrary phrase to match against every other declaration.
+            # Only suppress an unbound presentation result here; a real
+            # existing producer may supply an output of a different action.
+            if (selected is None and access == "read" and clause_index != 0
+                    and key in output_names):
                 continue
-            exact = [item for item in by_id.values()
-                     if key in {_identifier_parts(alias) for alias in
-                                item.get("original_names", [item["name"]])}]
-            if dependency["binding"] == "action_local":
-                # Local computation may initialize, assign, or update a
-                # temporary result. None of those operations requires a
-                # persistent declaration or an external state permission.
-                # The original action intent remains the source for its body.
-                continue
-            if len(exact) == 1:
-                selected = exact[0]
-            elif exact and selected not in exact:
-                raise ValueError("SOURCE_UI_STATE_DEPENDENCY_AMBIGUOUS: " + quote)
-            elif selected is not None:
-                # A supplied binding ID must be supported by this clause.
-                # Preserve the actual value span when a decoder echoes a
-                # generic action phrase into the independent quote field.
-                names = aliases | {alias[:-1] for alias in aliases & input_names
-                                   if len(alias) > 1 and alias[-1] in ("type", "kind")}
-                grounded = [span for span in spans if _identifier_parts(span) in names]
-                if not grounded:
-                    continue
-                if not any(name and key[-len(name):] == name for name in names):
-                    quote = grounded[0]
             if selected is None:
-                selected = {"kind": "logical", "name": quote,
-                            "original_names": [quote], "source_quote": quote,
-                            "producer_verified": False}
-                by_id["d" + str(len(by_id))] = selected
+                exact = [item for item in by_id.values()
+                         if key in {_identifier_parts(alias) for alias in
+                                    item.get("original_names", [item["name"]])}]
+                if len(exact) == 1:
+                    selected = exact[0]
+                else:
+                    selected = {"kind": "logical", "name": name,
+                                "original_names": [name], "source_quote": clause}
+                    by_id["d" + str(len(by_id))] = selected
             kind, name = selected["kind"], selected["name"]
             _append_access(row, kind, name, access)
-            _merge_decision(decisions, kind, name, access, quote)
+            _merge_decision(decisions, kind, name, access, clause)
     return decisions
 
 
@@ -333,7 +311,7 @@ def _validate_plan_identity(scope, records, *, package):
         receipt = plans[key]
         owner = receipt.get("behavior_id")
         if (receipt.get("record_sha256") != _digest(record)
-                or receipt.get("dependency_schema") != _DEPENDENCY_SCHEMA
+                or receipt.get("dependency_schema") not in _DEPENDENCY_SCHEMAS
                 or receipt.get("event") != source_ui_callback(record, package=package)
                 or owner in seen or owner not in rows
                 or rows[owner]["requirement_id"] != record["source_requirement_id"]):
@@ -342,8 +320,11 @@ def _validate_plan_identity(scope, records, *, package):
         if not isinstance(decisions, list):
             raise ValueError("SOURCE_UI_STATE_PLAN_DECISIONS_INVALID: " + key)
         clauses = (record["trigger"], record["server_action"]["intent"])
-        atomic_quotes = {span["quote"] for page in _atomic_source_pages(clauses)
-                         for span in page.values()}
+        # Old receipts keep their historical atomic evidence contract.
+        # New receipts bind exact host-owned clauses instead.
+        atomic_quotes = (set(clauses) if receipt["dependency_schema"] == _DEPENDENCY_SCHEMA
+                         else {span["quote"] for page in _atomic_source_pages(clauses)
+                               for span in page.values()})
         identities = set()
         for decision in decisions:
             if (not isinstance(decision, dict)
@@ -753,7 +734,7 @@ def validated_ui_plan_rows(bindings, callbacks, behaviors):
                        if k not in {"source_ui_record", "parent_requirement_id"}}
         if (row is None or owner in claimed
                 or row.get("requirement_id") != callback["source_requirement_id"]
-                or receipt.get("dependency_schema") != _DEPENDENCY_SCHEMA
+                or receipt.get("dependency_schema") not in _DEPENDENCY_SCHEMAS
                 or receipt.get("record_sha256") != _digest(callback["source_ui_record"])
                 or receipt.get("event") != exact_event
                 or receipt.get("resolved") != {field: list(row.get(field, ())) for field in _FIELDS}):
