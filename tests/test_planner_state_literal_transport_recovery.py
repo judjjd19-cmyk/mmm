@@ -64,7 +64,8 @@ def test_literal_rhs_uses_grammar_safe_string_schema():
     }
     field_schema = router.schemas[-1]["properties"]["value"]
     assert field_schema["type"] == "string"
-    assert field_schema["maxLength"] == 24
+    assert "maxLength" not in field_schema
+    assert field_schema["x-mmm-token-budgeted-text"] is True
     assert "pattern" not in field_schema
 
 
@@ -80,3 +81,14 @@ def test_decoder_compatible_but_semantically_invalid_literal_is_rejected():
             symbols=_SYMBOLS,
         )
     assert "pattern" not in router.schemas[-1]["properties"]["value"]
+
+def test_long_scalar_comparison_retains_exact_literal():
+    value = "complete scalar text " * 40
+    router = _decisions(value)
+    result = author_state_field_page(
+        router, "Compare the source-owned text.", concern="transitions",
+        field="guard", count=1, symbols=_SYMBOLS,
+    )
+    assert result["transitions"][0]["guard"]["right"] == {
+        "kind": "literal", "value": value,
+    }

@@ -885,7 +885,7 @@ def _mutation_value_branches(
             "kind": {"type": "string", "const": "literal"},
             "value": {
                 "type": "string",
-                "maxLength": 24,
+                "x-mmm-token-budgeted-text": True,
                 "pattern": r"^[^{}\[\]]*$",
                 "description": (
                     "One scalar text value only. Never serialize JSON, maps, arrays, "
@@ -1122,9 +1122,11 @@ def mutations_schema(allowed_state_symbols: Any = None) -> dict[str, Any]:
             "additionalProperties": False,
         }
 
+    # This is the canonical host-assembled transaction, not a decoder page.
+    # The author already generates individual assignments in bounded calls.
+    # No transport page size may become a storage cardinality restriction.
     return {
         "type": "array",
-        "maxItems": 2,
         "items": item_schema,
     }
 
@@ -1150,7 +1152,7 @@ def state_expr_schema(allowed_state_symbols: Any = None) -> dict[str, Any]:
             "kind": {"type": "string", "const": "literal"},
             "value": {
                 "type": ["string", "boolean", "null"],
-                "maxLength": 24,
+                "x-mmm-token-budgeted-text": True,
                 "pattern": r"^[^{}\[\]]*$",
                 "description": (
                     "One scalar string/boolean/null literal only. Never serialize JSON, "

@@ -586,7 +586,7 @@ def test_state_mutation_can_express_three_or_more_atomic_assignments():
             {"source": "number"},
             {"value": "1"},
         ])
-    responses.append({"more": False})
+    # There is no fourth distinct target; no pointless continuation call.
     coder = StateChoices(responses)
     result = author_state_field_page(
         coder, "When launching: set fuel, heat and shield to one.",
@@ -596,7 +596,7 @@ def test_state_mutation_can_express_three_or_more_atomic_assignments():
     assert [row["target"] for row in result["updates"][0]["mutation"]] == [
         "fuel", "heat", "shield",
     ]
-    assert len(coder.calls) == 14
+    assert len(coder.calls) == 13
 
 
 def test_unenumerated_string_state_uses_replacement_not_implicit_append():
@@ -667,3 +667,94 @@ def test_numeric_state_increment_operator_remains_available():
         "value": {"kind": "number", "value": "5"},
     }]
     assert "+=" in router.calls[2]["response_schema"]["properties"]["operator"]["enum"]
+
+def test_independent_mutation_count_cannot_force_three_writes_to_one_target():
+    symbols = _symbols()
+    router = StateChoices([{"count": "three_or_more"}])
+    with pytest.raises(StructuredOutputValidationError):
+        author_state_field_page(router, "Read or update the available value.",
+                                concern="transitions", field="mutation", count=1,
+                                symbols=symbols)
+    assert router.calls[0]["response_schema"]["properties"]["count"]["enum"] == ["zero", "one"]
+    assert len(router.calls) == 1
+
+
+def test_each_assignment_subdecision_sees_accepted_ledger_and_distinct_targets():
+    class InspectRouter(StateChoices):
+        def __init__(self, responses):
+            super().__init__(responses)
+            self.messages = []
+        def generate_text(self, role, messages, **kwargs):
+            self.messages.append(messages)
+            return super().generate_text(role, messages, **kwargs)
+    symbols = StateSymbolTable([
+        {"name": n, "type": "int", "owner": "server", "unit": "unitless",
+         "default": "0", "domain": "0..100"} for n in ("a", "b", "c", "d")
+    ])
+    responses = [{"count": "three_or_more"}]
+    for i, target in enumerate(("a", "b", "c", "d")):
+        if i == 3:
+            responses.append({"more": True})
+        responses += [{"target": target}, {"operator": "="},
+                      {"source": "number"}, {"value": str(i + 1)}]
+    router = InspectRouter(responses)
+    page = author_state_field_page(router, "Set each of the four values once.",
+                                   concern="updates", field="mutation", count=1,
+                                   symbols=symbols)
+    assert [item["target"] for item in page["updates"][0]["mutation"]] == ["a", "b", "c", "d"]
+    target_calls = [(call, messages) for call, messages in zip(router.calls, router.messages)
+                    if "target" in call["response_schema"]["properties"]]
+    assert [call["response_schema"]["properties"]["target"]["enum"]
+            for call, _ in target_calls] == [["a","b","c","d"],["b","c","d"],["c","d"],["d"]]
+    for call, messages in zip(router.calls[5:], router.messages[5:]):
+        assert "accepted_mutations" in json.dumps(messages)
+    from jsonschema import Draft202012Validator
+    assert Draft202012Validator(mutations_schema(symbols)).is_valid(page["updates"][0]["mutation"])
+    assert "maxItems" not in mutations_schema(symbols)
+
+
+@pytest.mark.parametrize("concern, field", [
+    ("transitions", "mutation"), ("updates", "mutation"),
+    ("initialization", "initial_state"), ("cleanup", "action"),
+])
+def test_canonical_worksheet_accepts_many_distinct_writes_not_transport_limit(concern, field):
+    from minecraft_mod_ai.planning_detail_slots import DETAIL_RECORDS
+    from minecraft_mod_ai.planning_detail_template import validate_worksheet_section
+    from jsonschema import Draft202012Validator
+    variables = [
+        {"name": "value_" + str(i), "type": "int", "owner": "server",
+         "unit": "unitless", "default": "0", "domain": "0..100"} for i in range(7)
+    ]
+    rows = [{"target": v["name"], "operator": "=",
+             "value": {"kind": "number", "value": "1"}} for v in variables]
+    spec = {key: [] for key in DETAIL_RECORDS["state_model"]}
+    spec["inapplicable_concerns"] = []
+    spec["variables"] = variables
+    data = {field: rows}
+    data.update({key: "source event" for key in DETAIL_RECORDS["state_model"][concern].split()
+                 if key not in data and key != "guard"})
+    if "guard" in DETAIL_RECORDS["state_model"][concern].split():
+        data["guard"] = {"kind": "literal", "value": True}
+    spec[concern] = [data]
+    section = {"specification": spec, "constraint_evidence_refs": []}
+    assert validate_worksheet_section(section, set(), "state_model", accumulated=True) == section
+    schema = state_concern_schema(concern, allowed_state_symbols=StateSymbolTable(variables))
+    assert Draft202012Validator(schema["properties"][field]).is_valid(rows)
+    bad = [*rows, {"target":"unknown", "operator":"=", "value":{"kind":"number","value":"1"}}]
+    assert not Draft202012Validator(schema["properties"][field]).is_valid(bad)
+
+
+def test_state_mutation_long_scalar_is_not_cut_by_canonical_storage():
+    from jsonschema import Draft202012Validator
+    text = "A complete user-authored scalar message " * 20
+    symbols = StateSymbolTable([{"name": "message", "owner": "server", "type": "string",
+                                "unit": "unitless", "default": "", "domain": "free text"}])
+    router = StateChoices([{"count": "one"}, {"target": "message"}, {"operator": "="},
+                           {"source": "string"}, {"value": text}])
+    page = author_state_field_page(router, "Set message to exact user text.",
+                                   concern="updates", field="mutation", count=1,
+                                   symbols=symbols)
+    rows = page["updates"][0]["mutation"]
+    assert rows[0]["value"]["value"] == text
+    assert Draft202012Validator(mutations_schema(symbols)).is_valid(rows)
+    assert "maxLength" not in router.calls[-1]["response_schema"]["properties"]["value"]

@@ -762,9 +762,11 @@ def _author_condition_right(
     if operator in {"<", "<=", ">", ">="}:
         sources = ["context", "number"]
     elif left_family == "number":
-        sources.remove("string")
+        sources = ["context", "number", "null"]
     elif left_family == "string":
-        sources.remove("number")
+        sources = ["context", "string", "null"]
+    elif left_family == "boolean":
+        sources = ["context", "true", "false", "null"]
     if eligible_states:
         sources.insert(0, "state")
     kind_schema = {
@@ -785,7 +787,9 @@ def _author_condition_right(
         symbols=symbols,
         schema=kind_schema,
         instruction=(
-            f"Choose only the right operand kind for comparison term {term_index + 1}."
+            f"Choose only the right operand kind for comparison term {term_index + 1}. "
+            "A concrete enum member or fixed text is a string literal. Context means "
+            "an actual trigger/runtime-supplied value, not the spelling of a constant."
         ),
         description=f"Choose condition term {term_index + 1} right operand kind.",
     )
@@ -839,8 +843,8 @@ def _author_condition_right(
             "properties": {
                 "value": {
                     "type": "string",
-                    "maxLength": 24,
-                    "pattern": r"^[^{}\[\]]{0,24}$",
+                    "x-mmm-token-budgeted-text": True,
+                    "pattern": r"^[^{}\[\]]*$",
                 }
             },
             "required": ["value"],
@@ -1182,7 +1186,9 @@ def _author_mutation_value(
         schema=source_schema,
         instruction=(
             f"Choose only the value source for assignment {assignment_index + 1} "
-            f"to {target!r}. The target value family is {target_family!r}."
+            f"to {target!r}. The target value family is {target_family!r}. "
+            "A concrete enum member or fixed text is a string literal, not a context reference. "
+            "Choose context only for an actual value provided by the trigger or runtime."
         ),
         description=(
             f"Choose mutation assignment {assignment_index + 1} value source."
@@ -1244,8 +1250,8 @@ def _author_mutation_value(
             "properties": {
                 "value": {
                     "type": "string",
-                    "maxLength": 24,
-                    "pattern": r"^[^{}\[\]]{0,24}$",
+                    "x-mmm-token-budgeted-text": True,
+                    "pattern": r"^[^{}\[\]]*$",
                 }
             },
             "required": ["value"],
@@ -1308,12 +1314,20 @@ def _author_state_mutation(
     if not declared:
         return []
 
+    # These are independent writes, not a sequential program. A declared
+    # target can contribute at most one independent final update. Count is
+    # a decision about distinct writable targets, not a free-standing quota.
+    count_choices = ["zero", "one"]
+    if len(declared) >= 2:
+        count_choices.append("two")
+    if len(declared) >= 3:
+        count_choices.append("three_or_more")
     count_schema = {
         "type": "object",
         "properties": {
             "count": {
                 "type": "string",
-                "enum": ["zero", "one", "two", "three_or_more"],
+                "enum": count_choices,
             }
         },
         "required": ["count"],
@@ -1329,8 +1343,10 @@ def _author_state_mutation(
         symbols=symbols,
         schema=count_schema,
         instruction=(
-            "Choose zero, one, two, or three_or_more independent state assignments. "
-            "The host will page additional assignments separately when needed."
+            "Count DISTINCT declared state targets that this exact trigger must change. "
+            "Read-only predicates, external effects, and unrelated lifecycle changes are "
+            "not state assignments. Select zero when this row does not change any "
+            "declared state. The host will page additional independent targets as needed."
         ),
         description="Choose state mutation assignment count.",
     )
@@ -1340,11 +1356,11 @@ def _author_state_mutation(
     }[count_name]
 
     result: list[dict[str, Any]] = []
-    # The original two-assignment ceiling silently made larger atomic
-    # transactions unrepresentable. Keep each model answer tiny, but let
-    # genuinely longer transactions continue one assignment at a time.
+    # Distinct target identities, rather than a guessed array size, own
+    # progress. Canonical storage has no fixed assignment count limit.
+    remaining_targets = list(declared)
     assignment_index = 0
-    while assignment_index < assignment_count or count_name == "three_or_more":
+    while remaining_targets and (assignment_index < assignment_count or count_name == "three_or_more"):
         if assignment_index >= assignment_count:
             # The continuation decision sees the accepted mutation ledger.
             # It cannot accidentally invent an extra assignment because a
@@ -1368,23 +1384,17 @@ def _author_state_mutation(
             )
             if not continuation["more"]:
                 break
-            # A runaway 'more' loop is a task decomposition failure, not
-            # permission to fabricate unbounded state writes. This generous
-            # safety budget depends on available source evidence and variables.
-            max_assignments = max(
-                16, len(declared) * 8, len(str(prompt)) * 2,
-            )
-            if assignment_index >= max_assignments:
-                raise ValueError(
-                    "STATE_MUTATION_TRANSACTION_REQUIRES_DECOMPOSITION: "
-                    + f"{concern}[{index}]"
-                )
+        # The ledger is available in every subdecision, not only when
+        # asking for continuation. A target already written is never offered
+        # as a second independent assignment.
+        active_current = {**current, "accepted_mutations": result,
+                          "remaining_independent_targets": remaining_targets}
         target_schema = {
             "type": "object",
             "properties": {
                 "target": {
                     "type": "string",
-                    "enum": declared,
+                    "enum": remaining_targets,
                     "maxLength": 128,
                 }
             },
@@ -1397,17 +1407,20 @@ def _author_state_mutation(
             concern=concern,
             field=field,
             index=index,
-            current=current,
+            current=active_current,
             symbols=symbols,
             schema=target_schema,
             instruction=(
-                f"Choose only the target state variable for assignment {assignment_index + 1}."
+                f"Choose one not-yet-written state target for assignment {assignment_index + 1}. "
+                "It must be an independent effect required by this exact trigger."
             ),
             description=(
                 f"Choose mutation assignment {assignment_index + 1} target."
             ),
         )
         target = str(raw_target["target"])
+        if target not in remaining_targets:
+            raise ValueError("STATE_MUTATION_TARGET_NOT_DISTINCT: " + target)
         family = _mutation_target_family(symbols, target)
 
         operator_schema = {
@@ -1428,7 +1441,7 @@ def _author_state_mutation(
             concern=concern,
             field=field,
             index=index,
-            current=current,
+            current=active_current,
             symbols=symbols,
             schema=operator_schema,
             instruction=(
@@ -1445,7 +1458,7 @@ def _author_state_mutation(
             concern=concern,
             field=field,
             index=index,
-            current=current,
+            current=active_current,
             symbols=symbols,
             assignment_index=assignment_index,
             target=target,
@@ -1458,6 +1471,7 @@ def _author_state_mutation(
                 "value": value,
             }
         )
+        remaining_targets.remove(target)
         assignment_index += 1
 
     validate_mutation_ir(result, symbols=symbols)
