@@ -571,6 +571,20 @@ class CompleteProductionOrchestrator:
                     work_graph_hash=work_plan.graph_hash)
                 if not options.source_only else None
             )
+            if candidate is None and not options.source_only and failure.get("independent_completed"):
+                from .progressive_builds import ProgressiveBuildManager
+                try:
+                    final_partial = ProgressiveBuildManager(
+                        project_root=project_root, run_root=run_root, mod_id=spec.mod_id,
+                        node_recovery_epochs=source_recovery_node_epochs(ledger),
+                        work_graph_hash=work_plan.graph_hash)
+                    final_partial.close(completed_nodes=tuple(failure["independent_completed"]))
+                    candidate = verified_partial_artifact(
+                        run_root, mod_id=spec.mod_id,
+                        node_recovery_epochs=source_recovery_node_epochs(ledger),
+                        work_graph_hash=work_plan.graph_hash)
+                except Exception as exc:
+                    print("PARTIAL_FINAL_BUILD_UNAVAILABLE: " + str(exc), flush=True)
             # Incomplete source is still a reproducible result. Package it
             # as source-only evidence instead of losing it behind an exception.
             # Never label it a successful JAR or a release.
@@ -704,6 +718,24 @@ class CompleteProductionOrchestrator:
         else:
             source_report = validate_source()
 
+        def incomplete_result(gate, *, build_evidence=None, source_evidence=None, jar=None):
+            self._persist_work_evidence(project_root, ledger, work_plan)
+            return CompletePipelineResult(
+                schema_version='mmm/complete-pipeline-result-v3',
+                status='PARTIAL_BUILD_ONLY' if jar else 'PARTIAL_SOURCE_ONLY',
+                project_root=str(project_root), release_zip=None,
+                jar_path=str(jar) if jar else None,
+                complete_proposal_hash=approved.calculate_hash(),
+                source_validation=source_evidence or source_report,
+                build_report=build_evidence,
+                jar_validation=None, module_receipts=tuple(module_receipts),
+                asset_receipt=asset_receipt, blockbench_receipts=tuple(blockbench_receipts),
+                runtime_receipt=None, playtest_receipt=None, visual_receipt=None,
+                distribution_receipt=None, release_ready=False,
+                unresolved_gates=tuple(sorted(set([*unresolved, gate,
+                    'runtime:not-verified', 'release:not-ready']))),
+                work_graph_hash=work_plan.graph_hash, work_ledger_path=str(ledger.path),
+                run_resumed=run_resumed)
         if source_report.get('status') != 'PASS':
             raw_findings = source_report.get('findings')
             finding_rows = (
@@ -724,9 +756,8 @@ class CompleteProductionOrchestrator:
                 for item in finding_rows[:8]
             )[:4000]
             suffix = f": {finding_summary}" if finding_summary else ""
-            raise CompleteProductionError(
-                "Generated complete project failed deterministic validation" + suffix
-            )
+            print("PRODUCTION_SOURCE_INCOMPLETE" + suffix, flush=True)
+            return incomplete_result('source:validation-failed')
         if (
             approved.schema_version == 'mmm/complete-proposal-v1'
             and approved.game_design.get('mode') == 'debug_fixture'
@@ -933,14 +964,26 @@ class CompleteProductionOrchestrator:
                 )
         if build.get('status') != 'PASS':
             from .compiler_diagnostics import gradle_failure_summary
-
             failure_detail = gradle_failure_summary(build)
-            raise CompleteProductionError(
-                'Gradle/GameTest failed; Typed host production does not mutate '
-                'source through an AI repair fallback.'
-                + (f' First failure: {failure_detail}' if failure_detail else ''),
-                checkpoint_id='gradle-build',
-            )
+            print("PRODUCTION_BUILD_INCOMPLETE: " + str(failure_detail or build.get("error")), flush=True)
+            jar = None
+            fallback = None
+            commands = build.get("commands") or ()
+            build_passed = any(isinstance(c, dict) and c.get("name") in {"build", "clean_build"}
+                               and c.get("exit_code") == 0 for c in commands)
+            if options.allow_unverified_build and options.run_gametest and build_passed:
+                try:
+                    fallback = GradleRunner(gradle_cache, require_clean_build=False).build(
+                        project_root, run_gametest=False).to_dict()
+                    if (fallback.get("status") == "PASS"
+                            and self._cached_build_exists(fallback, require_gametest=False,
+                                spec=spec, build_input_manifest_sha256=build_input_manifest_sha256(project_root))):
+                        jar = _jar_path(fallback)
+                except (ValueError, RuntimeError, OSError) as exc:
+                    fallback = {"status": "FAIL", "error": str(exc)}
+            return incomplete_result('build:failed',
+                build_evidence={**build, "build_only_fallback": fallback,
+                                "runtime_verified": False}, jar=jar)
 
         final_manifest = str(
             ProjectIndex(project_root, policy=self.policy)

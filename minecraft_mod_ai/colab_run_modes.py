@@ -201,6 +201,52 @@ def _write_partial_project_sources(archive, build_result, run_root):
             archive.write(file, arcname="partial-source/" + relative.as_posix())
 
 
+def _write_recovery_workspaces(archive, run_root):
+    """Retain actual current-run source and rejected candidates, not caches."""
+    if run_root is None:
+        return
+    root = Path(run_root).resolve()
+    if not root.is_dir():
+        return
+    archived = []
+    import sqlite3
+    import tempfile
+    from contextlib import closing
+    ledger = root / ".minecraft_ai" / "work-ledger.sqlite3"
+    if ledger.is_file() and not ledger.is_symlink():
+        with tempfile.TemporaryDirectory() as temp:
+            dest = Path(temp) / "work-ledger.sqlite3"
+            try:
+                with closing(sqlite3.connect(ledger.as_uri() + "?mode=ro", uri=True)) as source:
+                    with closing(sqlite3.connect(dest)) as target:
+                        source.backup(target)
+                archive.write(dest, "recovery/.minecraft_ai/work-ledger.sqlite3")
+            except (sqlite3.Error, OSError) as exc:
+                archived.append({"ledger_backup_error": str(exc)})
+    for project in sorted(root.glob("base/workspaces/*")):
+        if not project.is_dir() or project.is_symlink():
+            continue
+        files = [*(project / "src").rglob("*"),
+                 *(project / ".mmm").rglob("*.json"),
+                 *(project / ".minecraft_ai").glob("*.json"),
+                 *(project / "gradle" / "wrapper").glob("*"),
+                 *(project / name for name in (
+                     "build.gradle", "build.gradle.kts", "settings.gradle",
+                     "settings.gradle.kts", "gradle.properties", "gradlew", "gradlew.bat"))]
+        count = 0
+        for path in files:
+            if not path.is_file() or any(parent.is_symlink() for parent in (path, *path.parents)
+                                        if parent.is_relative_to(root)):
+                continue
+            archive.write(path, "recovery/" + path.relative_to(root).as_posix())
+            count += 1
+        archived.append({"project": project.relative_to(root).as_posix(), "files": count})
+    archive.writestr("recovery/index.json", json.dumps({
+        "schema": "mmm/recovery-workspaces-v1", "workspaces": archived,
+        "release_ready": False,
+    }, ensure_ascii=False, indent=2))
+
+
 def _write_run_plan(archive, plan_path):
     if plan_path is not None and (plan := Path(plan_path)).is_file():
         archive.write(plan, arcname="plan/proposal.json")
@@ -255,6 +301,8 @@ def download_failure_logs(
             if stage == "production" and include_production_snapshot:
                 _write_execution_proposal(archive, output_root)
             _write_run_diagnostics(archive, trace_path, extra_paths, progressive_run_root)
+            if stage == "production":
+                _write_recovery_workspaces(archive, progressive_run_root)
             candidate = (_latest_progressive_candidate(Path(progressive_run_root))
                          if stage == "production" and progressive_run_root is not None else None)
             if candidate is not None:
@@ -464,6 +512,10 @@ def build_run_download_zip(output_root, *, plan_path, build_result=None,
                 archive.write(artifact, arcname="artifacts/" + artifact.name)
             if getattr(build_result, "status", "") in {"PARTIAL_SOURCE_ONLY", "PARTIAL_BUILD_ONLY"}:
                 _write_partial_project_sources(archive, build_result, progressive_run_root)
+                _write_recovery_workspaces(archive, progressive_run_root)
+                if hasattr(build_result, "to_dict"):
+                    archive.writestr("diagnostics/partial-result.json", json.dumps(
+                        build_result.to_dict(), ensure_ascii=False, default=str, indent=2))
             if (progressive_run_root is not None or unresolved or kind == "progressive_build_only_jar"
                     or (build_result is not None and artifact is None)):
                 from .root_cause_trace import durable_trace_path
