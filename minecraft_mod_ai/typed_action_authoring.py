@@ -6,7 +6,7 @@ from the host's persisted binding, not an English dispatcher string.
 
 from __future__ import annotations
 
-from .token_budgeted_text import token_budgeted_text
+from .token_budgeted_text import token_budgeted_text, token_budgeted_array
 
 from collections.abc import Mapping
 from copy import deepcopy
@@ -305,11 +305,7 @@ def action_metadata_schema():
             fields.update(
                 {
                     "max_length": {"type": "integer", "minimum": 0, "maximum": MAX_ACTION_INPUT_LENGTH},
-                    "choices": {
-                        "type": "array",
-                        "maxItems": 32,
-                        "items": token_budgeted_text({"type": "string"}),
-                    },
+                    "choices": token_budgeted_array(token_budgeted_text({"type": "string"})),
                 }
             )
         branches.append(
@@ -325,7 +321,7 @@ def action_metadata_schema():
         "properties": {
             "intent": token_budgeted_text(),
             "label": token_budgeted_text(),
-            "inputs": {"type": "array", "maxItems": 16, "items": {"oneOf": branches}},
+            "inputs": token_budgeted_array({"oneOf": branches}),
         },
         "required": ["intent", "inputs"],
         "additionalProperties": False,
@@ -529,12 +525,11 @@ def _author_prose_action_inputs(ask, *, record=None, state_context=None):
     selected = _selected_action_arguments(record or {})
     if selected:
         return title, _author_named_action_inputs(ask, selected, state_context, client_input=True)
-    # Free-form prose has no authoritative form schema. Let the model propose
-    # a small set of actually player-supplied controls, not sixteen fields
-    # merely because the decoder allows that maximum. Structured action
-    # metadata still supports up to sixteen explicitly declared controls.
+    # Propose exactly the player-supplied controls required by the action.
+    # The command transport and compiled method ABI, not a prose count cap,
+    # determine whether the resulting action is representable.
     count = ask(
-        "input_count", {"count": {"type": "integer", "minimum": 0, "maximum": 4}}
+        "input_count", {"count": {"type": "integer", "minimum": 0}}
     )["count"]
     inputs = []
     for index in range(count):

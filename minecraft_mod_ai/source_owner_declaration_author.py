@@ -21,6 +21,7 @@ from .first_pass_java_declarations import (
 from .fixed_template_generation import _validate_native_arguments
 from .structured_output import StructuredOutputValidationError
 from .construction_journal import JournaledConstructionRouter
+from .token_budgeted_text import token_budgeted_text, token_budgeted_array
 
 _TOKEN = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)*")
 _PRIMITIVES = {"boolean", "byte", "short", "int", "long", "char", "float", "double", "void"}
@@ -221,7 +222,7 @@ def _aux_schema(kind):
     props.pop("visibility")
     props.pop("static")
     props.pop("annotations", None)
-    props["purpose"] = {"type": "string", "minLength": 1, "maxLength": 240}
+    props["purpose"] = token_budgeted_text()
     if kind == "field":
         props["initialization"] = {"type": "string", "enum": ["expression", "empty_mutable_collection"]}
     return _object(props)
@@ -355,12 +356,11 @@ def _typed_aux_transport(kind, schema, catalogue, inventory):
     else:
         props["return_type"] = shape(True)
         props["parameters"]["items"] = shape()
-        props["parameters"]["maxItems"] = 8
+        props["parameters"] = token_budgeted_array(props["parameters"]["items"])
         # Private implementation helpers use concrete, already known types.
         # Generic collection shapes are composed by the host instead.
         props["type_parameters"] = {"const": ""}
-        props["throws"] = ({"type": "array", "maxItems": 8,
-                            "items": {"type": "string", "enum": exception_ids}}
+        props["throws"] = (token_budgeted_array({"type": "string", "enum": exception_ids})
                            if exception_ids else {"type": "array", "maxItems": 0,
                                                   "items": {"type": "string"}})
     def render(choice):
@@ -466,8 +466,8 @@ def author_source_owner_declarations(router, unit, base, *, authored_atoms,
 
     owner = unit["name"]
     field_schema, method_schema = (_aux_schema(k) for k in ("field", "method"))
-    schema = _object({"fields": {"type": "array", "maxItems": 8, "items": field_schema},
-                      "methods": {"type": "array", "maxItems": 8, "items": method_schema}})
+    schema = _object({"fields": token_budgeted_array(field_schema),
+                      "methods": token_budgeted_array(method_schema)})
     from .generation_source_recovery import source_recovery_for_atom
     work = []
     storage = {method["host_storage_write"]["atomic_ref"]: method["host_storage_write"]
@@ -583,8 +583,7 @@ def author_source_owner_declarations(router, unit, base, *, authored_atoms,
             member_schema, decode_type_metadata = _typed_aux_transport(
                 kind, field_schema if kind == "field" else method_schema,
                 catalogue, inventory)
-            batch_schema = _object({key: {"type": "array", "maxItems": 8,
-                                          "items": member_schema}})
+            batch_schema = _object({key: token_budgeted_array(member_schema)})
             member_task = {
                 **task, "member_kind": kind,
                 "completed_auxiliary_signatures": _signature_view(extra),
@@ -613,7 +612,7 @@ def author_source_owner_declarations(router, unit, base, *, authored_atoms,
                     "Parameters are types in argument order; the host supplies names. "
                     "Use no type parameters or throws unless the selected signature needs them. "
                     "Do not invent classes. Do not write implementation bodies. "
-                    "The array limit is a ceiling, not a target. Prefer the smallest layout "
+                    "Prefer the smallest complete layout "
                     "that implements every original source duty.")},
                 {"role": "user", "content": json.dumps(member_task, ensure_ascii=False,
                                                        separators=(",", ":"), default=str)},

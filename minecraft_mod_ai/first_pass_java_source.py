@@ -52,7 +52,7 @@ _PLAN_SCHEMA: dict[str, Any] = {
                 "properties": {
                     "kind": {"type": "string", "enum": list(MEMBER_KINDS)},
                     "name": IDENTIFIER,
-                    "purpose": token_budgeted_text(),
+                    "purpose": token_budgeted_text({"type": "string"}),
                 },
                 "required": ["kind", "name", "purpose"],
                 "additionalProperties": False,
@@ -198,6 +198,8 @@ def _one_structured_action(
         cardinality = {"type": "integer", "minimum": minimum}
         if maximum is not None:
             cardinality["maximum"] = int(maximum)
+            if int(maximum) - minimum <= 256:
+                cardinality["enum"] = list(range(minimum, int(maximum) + 1))
         count_schema = {"type": "object", "properties": {"count": cardinality},
             "required": ["count"], "additionalProperties": False}
         count = (minimum if minimum == maximum else _one_structured_action(

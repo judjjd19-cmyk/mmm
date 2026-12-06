@@ -53,7 +53,7 @@ def scalar_schema(kind):
 def compile_mixed_population(plan, candidates, entries):
     """Re-derive all Java writes from typed design values or exact registered refs."""
     from .source_producer_abi import _NESTED, _STORAGE
-    if (len(candidates) != len(plan["types"]) or not 1 <= len(entries) <= 64
+    if (len(candidates) != len(plan["types"]) or not entries
             or not any(candidates) or all(candidates)
             or any(not page and kind not in _SCALAR_TYPES
                    for page, kind in zip(candidates, plan["types"], strict=True))):
@@ -128,21 +128,23 @@ def plan_mixed_population(atom, plan, candidates, choose, *, recovery=None):
 
     # If the key domain is finite, do not request more distinct keys than
     # actually exist. A boolean scalar has only two possible values.
-    capacities = [len(page) if page else 2 if kind == "java.lang.Boolean" else 64
+    capacities = [len(page) if page else 2 if kind == "java.lang.Boolean" else None
                   for kind, page in zip(plan["types"], candidates, strict=True)]
-    capacity = capacities[0]
+    maximum = capacities[0]
     if plan["kind"] in _NESTED:
-        capacity *= capacities[1]
-    maximum = min(64, capacity)
-    count = choose(atom, "source_values_entry_count", {"count": {
-        "type": "integer", "minimum": 0, "maximum": maximum}}, {
+        maximum = (None if maximum is None or capacities[1] is None
+                   else maximum * capacities[1])
+    cardinality = {"type": "integer", "minimum": 0}
+    if maximum is not None:
+        cardinality["maximum"] = maximum
+    count = choose(atom, "source_values_entry_count", {"count": cardinality}, {
             "source_work": "produce_typed_collection_values",
             "storage": plan, "operand_catalogues": _selection_catalogue(candidates),
             "scalar_origin": "new_unverified_game_design",
             "maximum_entry_count": maximum,
             "count_contract": "Choose the required number of entries, not maximum capacity. Use 0 when the mapping is unresolved.",
         })["count"]
-    if type(count) is not int or not 1 <= count <= maximum:
+    if type(count) is not int or count < 1 or (maximum is not None and count > maximum):
         raise unresolved()
     entries = []
     slot_names = ["key", "value"][:len(candidates)]

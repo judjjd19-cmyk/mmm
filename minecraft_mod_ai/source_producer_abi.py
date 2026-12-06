@@ -231,9 +231,8 @@ def _registered_entry_capacity(plan, candidates):
     capacity = len(candidates[0])
     if plan["kind"] in _NESTED:
         capacity *= len(candidates[1])
-    # This is the existing host collection-work bound, not an instruction
-    # to populate that many entries. The model must declare its intended size.
-    return min(256, capacity)
+    # Only the number of distinct actual keys/pairs constrains population.
+    return capacity
 
 
 def _selection_catalogue(candidates):
@@ -374,7 +373,7 @@ def recover_materialized_source(atom, fields, choose, *, prior_plan=None, recove
     actual owned storage and write operations. No arbitrary Java, fake
     source IDs, or retry of the rejected mode request is involved.
     """
-    if not fields or len(fields) > 256:
+    if not fields:
         return None
     fields = sorted(fields, key=lambda row: row["ref"])
     from .source_producer_values import _SCALAR_TYPES, plan_mixed_population
@@ -434,7 +433,8 @@ def recover_materialized_source(atom, fields, choose, *, prior_plan=None, recove
     # explicit unresolved work; no seed or arbitrary all-pairs population
     # is published merely because the model chose a storage shape.
     count = choose(atom, "recover_materialized_count", {"count": {
-        "type": "integer", "enum": list(range(maximum + 1)),
+        "type": "integer", "minimum": 0, "maximum": maximum,
+                            **({"enum": list(range(maximum + 1))} if maximum <= 256 else {}),
     }}, {"recovery_stage": "decide_required_collection_cardinality",
          "storage": plan, "registered_operands": candidates,
          "initial_selected_indices": list(initial),
@@ -987,8 +987,6 @@ def plan_source_producer(router, unit, prerequisites, *, symbols=None, recovery=
             count = 1
         else:
             selected_types = types
-            if len(selected_types) > 256:
-                raise ValueError("SOURCE_STORAGE_TYPE_CATALOGUE_REQUIRES_DECOMPOSITION")
             count = _STORAGE["map" if mode in _NESTED else mode][2]
         selected = []
         for index in range(count):
@@ -1044,7 +1042,7 @@ def plan_source_producer(router, unit, prerequisites, *, symbols=None, recovery=
                 # When every slot can be populated from real registered values, let
                 # the model choose exact input identities rather than generate Java.
                 # Arbitrary runtime-derived/literal inputs retain native source work.
-                if all(candidates) and all(len(page) <= 256 for page in candidates):
+                if all(candidates):
                     population = choose(atom, "population", {"population": {
                         "type": "string", "enum": ["registered_values", "native_operation", "source_required"],
                     }}, {"storage": plan, "registered_operands": candidates})["population"]
@@ -1067,7 +1065,8 @@ def plan_source_producer(router, unit, prerequisites, *, symbols=None, recovery=
                     if population == "registered_values":
                         maximum = _registered_entry_capacity(plan, candidates)
                         count = choose(atom, "entry_count", {"count": {
-                            "type": "integer", "enum": list(range(maximum + 1)),
+                            "type": "integer", "minimum": 0, "maximum": maximum,
+                            **({"enum": list(range(maximum + 1))} if maximum <= 256 else {}),
                         }}, {"storage": plan, "registered_operands": candidates,
                              "maximum_entry_count": maximum,
                              "count_contract": "Choose only the entries required by the source obligation, not the capacity. Use 0 if no actual mapping can be determined.",

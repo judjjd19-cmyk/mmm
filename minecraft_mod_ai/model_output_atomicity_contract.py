@@ -437,17 +437,21 @@ def _model_transport_schema(
                 SCHEMA_PLANNER_BUDGET_PROFILE_KEY,
             }
         }
-        from .token_budgeted_text import is_token_budgeted_text
+        from .token_budgeted_text import (
+            is_token_budgeted_text, is_token_budgeted_array, TOKEN_BUDGETED_ARRAY,
+        )
         if is_token_budgeted_text(value):
             raw_types = value.get("type")
             if isinstance(raw_types, (list, tuple)) and "array" in raw_types:
                 string_branch = {k: v for k, v in result.items()
-                                 if k not in {"items", "maxItems", "minItems"}}
+                                 if k not in {"items", "maxItems", "minItems", TOKEN_BUDGETED_ARRAY}}
                 string_branch["type"] = "string"
                 array_branch = {"type": "array", "items": result["items"]}
                 for key in ("minItems", "maxItems"):
                     if key in result:
                         array_branch[key] = result[key]
+                if is_token_budgeted_array(value):
+                    array_branch[TOKEN_BUDGETED_ARRAY] = True
                 branches = [string_branch, array_branch]
                 branches.extend({"type": typ} for typ in ("null", "boolean")
                                 if typ in raw_types)

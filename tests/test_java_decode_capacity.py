@@ -96,10 +96,11 @@ def test_final_wire_budget_cannot_silently_shrink_complete_action():
 
 def test_source_body_schema_does_not_impose_arbitrary_character_limits():
     from minecraft_mod_ai.first_pass_java_declarations import BODY, declaration_schema
-    assert BODY == {"type": "string"}
+    from minecraft_mod_ai.token_budgeted_text import is_token_budgeted_text
+    assert is_token_budgeted_text(BODY)
     for kind, name, field in (
         ("field", "counter", "initializer"),
         ("method", "step", "body"),
         ("constructor", "Worker", "body"),
     ):
-        assert declaration_schema(kind, name)["properties"][field] == {"type": "string"}
+        assert is_token_budgeted_text(declaration_schema(kind, name)["properties"][field])

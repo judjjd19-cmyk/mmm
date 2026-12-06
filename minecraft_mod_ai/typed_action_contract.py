@@ -39,7 +39,7 @@ def validate_action_contract(raw, *, parameters=None):
     if not isinstance(raw["label"], str) or not raw["label"].strip():
         raise ValueError("ACTION_LABEL_INVALID")
     inputs = raw["inputs"]
-    if not isinstance(inputs, (list, tuple)) or len(inputs) > 16:
+    if not isinstance(inputs, (list, tuple)):
         raise ValueError("ACTION_INPUTS_INVALID")
     names = set()
     for row in inputs:
@@ -70,7 +70,7 @@ def validate_action_contract(raw, *, parameters=None):
             length, choices = row.get("max_length"), row.get("choices")
             if type(length) is not int or not 0 <= length <= MAX_ACTION_INPUT_LENGTH:
                 raise ValueError("ACTION_INPUT_STRING_BOUND_INVALID")
-            if (not isinstance(choices, list) or len(choices) > 32
+            if (not isinstance(choices, list)
                     or any(not isinstance(c, str) or len(c) > length for c in choices)
                     or len(set(choices)) != len(choices)):
                 raise ValueError("ACTION_INPUT_CHOICES_INVALID")

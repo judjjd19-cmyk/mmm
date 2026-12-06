@@ -127,7 +127,7 @@ def _planner_page_field_schema(
         result["type"] = narrowed if len(narrowed) > 1 else narrowed[0]
         types = set(narrowed)
 
-    from .token_budgeted_text import is_token_budgeted_text
+    from .token_budgeted_text import is_token_budgeted_text, is_token_budgeted_array
 
     if "string" in types and not is_token_budgeted_text(result):
         try:
@@ -136,16 +136,17 @@ def _planner_page_field_schema(
             explicit = string_cap
         result["maxLength"] = max(1, min(explicit, string_cap))
     if "array" in types:
-        try:
-            explicit_items = int(
-                result.get("maxItems", PLANNER_RECORD_NESTED_ARRAY_MAX_ITEMS)
+        if not is_token_budgeted_array(result):
+            try:
+                explicit_items = int(
+                    result.get("maxItems", PLANNER_RECORD_NESTED_ARRAY_MAX_ITEMS)
+                )
+            except (TypeError, ValueError):
+                explicit_items = PLANNER_RECORD_NESTED_ARRAY_MAX_ITEMS
+            result["maxItems"] = max(
+                0,
+                min(explicit_items, PLANNER_RECORD_NESTED_ARRAY_MAX_ITEMS),
             )
-        except (TypeError, ValueError):
-            explicit_items = PLANNER_RECORD_NESTED_ARRAY_MAX_ITEMS
-        result["maxItems"] = max(
-            0,
-            min(explicit_items, PLANNER_RECORD_NESTED_ARRAY_MAX_ITEMS),
-        )
         items = result.get("items")
         if isinstance(items, Mapping):
             result["items"] = _planner_page_field_schema(

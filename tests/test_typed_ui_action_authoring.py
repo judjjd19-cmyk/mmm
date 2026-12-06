@@ -597,7 +597,7 @@ def test_production_repeated_ui_title_and_options_do_not_fabricate_enum_or_input
         "label": "Selected purchase or upgrade", "max_length": 1520,
         "choices": [],
     }
-    assert requested[1][2]["properties"]["count"]["maximum"] == 4
+    assert requested[1][2]["properties"]["count"] == {"type": "integer", "minimum": 0}
     assert not any(name == "ui_action_input_choices" for name, _, _ in requested)
     assert requested[3][1]["rejected_input"]["label"] == title
 

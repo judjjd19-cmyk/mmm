@@ -15,7 +15,10 @@ def token_budgeted_array(items, *, min_items=0):
 
 
 def is_token_budgeted_array(schema):
-    return (isinstance(schema, Mapping) and schema.get("type") == "array"
+    if not isinstance(schema, Mapping):
+        return False
+    types = schema.get("type")
+    return ((types == "array" or (isinstance(types, (list, tuple)) and "array" in types))
             and schema.get(TOKEN_BUDGETED_ARRAY) is True
             and "maxItems" not in schema)
 

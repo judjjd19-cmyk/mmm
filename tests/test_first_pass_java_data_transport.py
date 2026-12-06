@@ -381,7 +381,7 @@ def test_scoped_member_uses_bounded_json_for_its_only_decode_recovery(
         if len(calls) == 1:
             assert ("grammar" in payload) == (kind == "field")
             if kind == "method":
-                assert payload["json_schema"]["properties"]["implementation"]["maxLength"] == 8000
+                assert "maxLength" not in payload["json_schema"]["properties"]["implementation"]
                 assert payload["temperature"] == 0.0
             if stop == "repetition":
                 raise LlamaDegenerateOutputError(
@@ -396,7 +396,7 @@ def test_scoped_member_uses_bounded_json_for_its_only_decode_recovery(
         schema = payload["json_schema"]
         assert schema["required"] == ["implementation"]
         assert schema["additionalProperties"] is False
-        assert schema["properties"]["implementation"]["maxLength"] == 8000
+        assert "maxLength" not in schema["properties"]["implementation"]
         assert 0 < payload["max_tokens"] <= calls[0]["max_tokens"]
         assert not payload.get("tools")
         repairs = [json.loads(row["content"]) for row in payload["messages"]
