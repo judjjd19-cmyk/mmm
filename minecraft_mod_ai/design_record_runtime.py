@@ -795,33 +795,34 @@ def _item_transfer_evidence(normalized, pair_context):
 def _classify_selected_drop(router, template, normalized, *, edge,
                             source_entity, target_entity, pair_context,
                             progress, checkpoint):
-    """A proposed item-transfer edge is not itself a destructive-event loot fact.
+    """Select a cause and its existing witness together; never regenerate evidence.
 
-    The model selects a typed cause from a closed vocabulary and cites an exact
-    source span. The host owns the event-to-artifact mapping and endpoint IDs.
-    Runtime grants remain runtime obligations; they cannot create loot tables.
+    A single choice binds the event to a host-owned record. It cannot express
+    an inconsistent positive event with absent evidence, nor corrupt a quote
+    while copying serialized worksheet text. The host retains the original
+    record verbatim and maps only destructive causes to native loot tables.
     """
-    from .token_budgeted_text import token_budgeted_text
-
     evidence = _item_transfer_evidence(normalized, pair_context)
     source_kind = source_entity["kind"]
     native_event = {"block": "block_break", "entity": "entity_death"}.get(source_kind)
     if native_event is None:
         raise TemplateBlocked("TEMPLATE_LOOT_OWNER_KIND_INVALID")
+    selections = {
+        f"{event}:{row['id']}": (event, row)
+        for row in evidence
+        for event in (native_event, "runtime_item_output")
+    }
     schema = {
         "type": "object", "additionalProperties": False,
         "properties": {
-            "event": {"type": "string",
-                      "enum": [native_event, "runtime_item_output", "not_required"]},
-            "evidence_id": {"type": "string",
-                            "enum": ["none", *[row["id"] for row in evidence]]},
-            "quote": token_budgeted_text({"type": "string", "minLength": 0}),
+            "selection": {"type": "string",
+                          "enum": ["not_required", *selections]},
         },
-        "required": ["event", "evidence_id", "quote"],
+        "required": ["selection"],
     }
     decision = _relation_selector(
         router, template, normalized,
-        selector_id=f"item-transfer-cause-v1:{edge['source_id']}:{edge['target_id']}",
+        selector_id=f"item-transfer-cause-v2:{edge['source_id']}:{edge['target_id']}",
         selector_context={
             "source_entity": source_entity, "target_entity": target_entity,
             "proposed_edge": edge, "evidence": evidence,
@@ -834,32 +835,24 @@ def _classify_selected_drop(router, template, normalized, *, edge,
             "and its loot table awards the item. An interaction, recipe result, "
             "inventory transfer, overflow drop, reward, or item spawn during a "
             "live action is runtime_item_output, never destructive-event loot. "
-            "If no source clause establishes this transfer between these exact "
-            "endpoints choose not_required with evidence_id=none and quote empty. "
-            "Otherwise select the evidence ID and copy an exact contiguous quote "
-            "that establishes the event and item transfer. Do not use unrelated "
-            "requirements or infer a destructive event from the item appearing."
+            "If no supplied evidence establishes this transfer between these "
+            "endpoints choose not_required. Otherwise choose event:evidence_id "
+            "from the supplied choices using the record that establishes the "
+            "transfer. Do not reproduce or paraphrase the evidence text. "
+            "The host retrieves the selected original record."
         ),
     )
-    Draft202012Validator(schema).validate(decision)
-    event = decision["event"]
-    if event == "not_required":
-        if decision["evidence_id"] != "none" or decision["quote"] != "":
-            raise TemplateBlocked("TEMPLATE_ITEM_TRANSFER_NEGATIVE_EVIDENCE_INVALID")
+    # The enum is enforced by the existing selector, including checkpoint reads.
+    selected = decision["selection"]
+    if selected == "not_required":
         return None
-    witness = next((row for row in evidence if row["id"] == decision["evidence_id"]), None)
-    quote = decision["quote"]
-    if witness is None or not quote.strip() or quote not in witness["text"]:
-        raise TemplateBlocked(
-            "TEMPLATE_ITEM_TRANSFER_SOURCE_EVIDENCE_INVALID: "
-            + edge["source_id"] + " -> " + edge["target_id"]
-        )
+    event, witness = selections[selected]
     return {
         **edge,
         "relation_type": "drops" if event == native_event else "runtime_item_output",
         "transfer_evidence": {"event": event,
                               "requirement_id": witness["requirement_id"],
-                              "source_clause": quote},
+                              "source_clause": witness["text"]},
     }
 
 

@@ -150,7 +150,8 @@ def test_proposed_drops_distinguish_destructive_loot_from_live_item_output(monke
                  else "A machine grants products A and B on activation.")
         witness = next(row for row in payload["evidence"]
                        if row["requirement_id"] == "r" and quote in row["text"])
-        return {"event": event, "evidence_id": witness["id"], "quote": quote}
+        assert set(response_schema["properties"]) == {"selection"}
+        return {"selection": f"{event}:{witness['id']}"}
 
     monkeypatch.setattr(runtime, "generate_fixed_template_value", generate)
     monkeypatch.setattr(runtime, "deterministic_model_map",
@@ -164,6 +165,8 @@ def test_proposed_drops_distinguish_destructive_loot_from_live_item_output(monke
         ("runtime_item_output", "a"), ("runtime_item_output", "b"), ("drops", "core"),
     }
     assert all(row["transfer_evidence"]["requirement_id"] == "r" for row in records)
+    assert all(row["transfer_evidence"]["source_clause"] ==
+               context["requirements"][0]["requirement"] for row in records)
     before = list(observed)
     resumed, _ = runtime._run_relations(
         object(), "design/content_relation", context, saved, None,
@@ -172,26 +175,37 @@ def test_proposed_drops_distinguish_destructive_loot_from_live_item_output(monke
     assert observed == before
 
 
-def test_item_transfer_requires_exact_source_evidence(monkeypatch):
+def test_item_transfer_uses_original_evidence_without_copying_text(monkeypatch):
+    # The witness contains quoted fields whose order/punctuation used to be
+    # reconstructed by the model and rejected despite a correct cause.
     import pytest
+    from jsonschema import ValidationError
 
     edge = {"source_id": "machine", "target_id": "part", "relation_type": "drops"}
     source = {"entity_id": "machine", "kind": "block"}
     target = {"entity_id": "part", "kind": "item"}
-    pair = {"requirements": [{"requirement_id": "r", "requirement":
-                             "Activation grants a part."}]}
-    monkeypatch.setattr(runtime, "_relation_selector",
-                        lambda *a, **kw: {"event": "block_break", "evidence_id": "e0",
-                                         "quote": "Breaking the machine grants a part."})
-    with pytest.raises(runtime.TemplateBlocked, match="TEMPLATE_ITEM_TRANSFER_SOURCE_EVIDENCE_INVALID"):
-        runtime._classify_selected_drop(
+    evidence = 'Implement obligation: {"next_step": "spawn_part", "operation": "assemble", "output": "part"}'
+    pair = {"requirements": [{"requirement_id": "r", "requirement": evidence}]}
+
+    def classify(selection):
+        monkeypatch.setattr(runtime, "_relation_selector",
+            lambda *a, **kw: _validate_selection(kw["response_schema"], selection))
+        return runtime._classify_selected_drop(
             object(), {}, {}, edge=edge, source_entity=source, target_entity=target,
-            pair_context=pair, progress=None, checkpoint=None,
-        )
-    monkeypatch.setattr(runtime, "_relation_selector",
-                        lambda *a, **kw: {"event": "not_required", "evidence_id": "none",
-                                         "quote": ""})
-    assert runtime._classify_selected_drop(
-        object(), {}, {}, edge=edge, source_entity=source, target_entity=target,
-        pair_context=pair, progress=None, checkpoint=None,
-    ) is None
+            pair_context=pair, progress=None, checkpoint=None)
+
+    def _validate_selection(schema, selection):
+        from jsonschema import Draft202012Validator
+        value = {"selection": selection}
+        Draft202012Validator(schema).validate(value)
+        return value
+
+    result = classify("runtime_item_output:e0")
+    assert result["relation_type"] == "runtime_item_output"
+    assert result["transfer_evidence"] == {
+        "event": "runtime_item_output", "requirement_id": "r",
+        "source_clause": evidence,
+    }
+    assert classify("not_required") is None
+    with pytest.raises(ValidationError):
+        classify("runtime_item_output:invented")
