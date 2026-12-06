@@ -34,7 +34,7 @@ def materialize_recipe_collection(
         for name, item in sorted(entities.items())
         if item.get("kind") == "item"
     ]
-     source = {
+    source = {
         "original_requirement": original_requirement,
         "exact_source_record": dict(row),
         "source_execution_behaviors": list(execution_behaviors),
