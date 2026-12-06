@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import pytest
 
+from minecraft_mod_ai import authored_structured_design as design
 from minecraft_mod_ai.authored_structured_design import _unresolved_authored_page
+from minecraft_mod_ai.planner_checkpoint import PlannerCheckpoint
 from minecraft_mod_ai.structured_state_runtime import (
     is_explicit_unselected_string_state_default,
 )
@@ -62,6 +64,41 @@ def test_unselected_string_default_survives_all_merge_stages(default):
     )
     assert result["specification"]["variables"] == [variable]
     assert is_explicit_unselected_string_state_default(default, variable)
+
+
+@pytest.mark.parametrize("unit", ["unitless", "none", "TODO"])
+def test_unit_and_default_keep_same_type_context_when_replaying_state_pages(tmp_path, monkeypatch, unit):
+    monkeypatch.setenv("MMM_PLAN_CHECKPOINT_DIR", str(tmp_path))
+    variable = {**_variable("none"), "unit": unit}
+    chunks, pages = _state_pages(variable)
+    indexed, by_concern, _ = design._index_concern_pages(chunks)
+    checkpoint = PlannerCheckpoint(prompt="Choose an object by identifier.", model_id="state-test")
+    feature = {"requirement_id": "identifier", "statement": "Choose an object"}
+    request = design._PlannerSectionRequest(
+        None, "Choose an object by identifier.", "state_model", {}, (), chunks, 1,
+        checkpoint=checkpoint, feature=feature,
+    )
+    stage = "state_model::variables::batch:0"
+    inputs = {"count": 1}
+    variable_pages = by_concern["variables"]
+    saved = [(index, pages[index - 1]) for index, _ in variable_pages]
+    design._save_accepted_concern_batch(request, stage=stage, inputs=inputs, pages=saved)
+    reloaded = design._load_accepted_concern_batch(
+        request, "variables", variable_pages, stage=stage, inputs=inputs, expected_count=1,
+    )
+    if unit == "TODO":
+        assert reloaded is None
+        with pytest.raises(ValueError, match=r"state_model\.variables\.unit"):
+            merge_worksheet_section_chunks("state_model", pages, set(), page_specs=chunks)
+        return
+
+    assert reloaded == saved
+    for index, value in reloaded:
+        pages[index - 1] = value
+    result = merge_worksheet_section_chunks(
+        "state_model", pages, set(), page_specs=[projection for _, projection in indexed],
+    )
+    assert result["specification"]["variables"] == [{**variable, "unit": "unitless"}]
 
 
 @pytest.mark.parametrize("kind", ["int", "long", "double", "boolean"])

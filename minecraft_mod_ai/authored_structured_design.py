@@ -814,47 +814,6 @@ def _normalize_authored_nullable_absence(
     return converted if converted is not None else value
 
 
-def _state_default_is_explicit_absence(
-    item: Any,
-    *,
-    section: str | None,
-    concern: str,
-    field: str,
-    index: int,
-    section_context: Mapping[str, Any] | None,
-) -> bool:
-    """Admit an unselected *string state* without weakening semantic placeholders.
-
-    A state variable's default is stored as a typed scalar literal. For a string
-    variable, "" and "none" are legitimate no-selection values. A worksheet
-    description/actor/cost must still reject these as unauthored prose; numeric,
-    boolean and collection state defaults are never allowed to use this escape.
-    Preserve the authored literal rather than silently inventing a replacement.
-    """
-    if (
-        section != "state_model"
-        or concern != "variables"
-        or field != "default"
-        or not isinstance(item, str)
-        or item.strip().casefold() not in {"", "none"}
-        or not isinstance(section_context, Mapping)
-    ):
-        return False
-    rows = section_context.get("variables")
-    if (
-        not isinstance(rows, Sequence)
-        or isinstance(rows, (str, bytes, bytearray))
-        or index >= len(rows)
-        or not isinstance(rows[index], Mapping)
-    ):
-        return False
-
-    from .structured_state_runtime import is_explicit_unselected_string_state_default
-
-    return is_explicit_unselected_string_state_default(item, rows[index])
-
-
-
 _MODEL_PROTOCOL_TAG = re.compile(
     r"</?think(?:\s[^>]*)?>|<\|(?:im_start|im_end|assistant|system|user|"
     r"fim_prefix|fim_middle|fim_suffix|eot_id)\|>",
@@ -883,6 +842,41 @@ def _is_model_protocol_contamination(value: str) -> bool:
     return False
 
 
+def _authored_text_problems(
+    item: str,
+    *,
+    section: str | None,
+    concern: str,
+    field: str,
+    row: Mapping[str, Any],
+) -> tuple[str, ...]:
+    problems = []
+    if not item.strip() or item.strip().casefold() in _UNAUTHORED_TEXT:
+        explicit_absence = False
+        if section == "state_model" and concern == "variables":
+            from .structured_state_runtime import (
+                is_explicit_unselected_string_state_default,
+                normalize_state_variable_unit,
+            )
+            if field == "default":
+                explicit_absence = is_explicit_unselected_string_state_default(item, row)
+            elif field == "unit":
+                explicit_absence = normalize_state_variable_unit(item, row) == "unitless"
+        if not explicit_absence:
+            problems.append("unauthored")
+    if _is_model_protocol_contamination(item):
+        problems.append("model protocol contamination")
+    if (section in DETAIL_RECORDS and concern in DETAIL_RECORDS[section]
+            and field in DETAIL_RECORDS[section][concern].split()):
+        from .worksheet_field_semantics import semantic_field_kind
+
+        if (semantic_field_kind(section, concern, field) == "prose"
+                and re.search(r"(.)\1{31,}", item)):
+            # A decoder-valid run of one glyph is not a meaningful design.
+            problems.append("degenerate prose")
+    return tuple(problems)
+
+
 def _unresolved_authored_page(
     value: Any,
     schema: Mapping[str, Any],
@@ -903,10 +897,19 @@ def _unresolved_authored_page(
             continue
         item_schema = concern_schema.get("items", {})
         properties = item_schema.get("properties", {})
+        previous_rows = (
+            section_context.get(concern, ())
+            if isinstance(section_context, Mapping) else ()
+        )
         for index, row in enumerate(rows):
             if not isinstance(row, Mapping):
                 problems.append(f"{concern}[{index}]: missing record object")
                 continue
+            semantic_row = row
+            if (section == "state_model" and concern == "variables"
+                    and isinstance(previous_rows, Sequence) and index < len(previous_rows)
+                    and isinstance(previous_rows[index], Mapping)):
+                semantic_row = {**row, **previous_rows[index]}
             for field in item_schema.get("required", ()):
                 if field not in row:
                     problems.append(f"{concern}[{index}].{field}: missing")
@@ -917,36 +920,14 @@ def _unresolved_authored_page(
                     if not _field_allows_null(field_schema):
                         problems.append(f"{concern}[{index}].{field}: unauthored")
                     continue
-                if isinstance(item, str) and (
-                    not item.strip() or item.strip().casefold() in _UNAUTHORED_TEXT
-                ) and not _state_default_is_explicit_absence(
-                    item,
-                    section=section,
-                    concern=concern,
-                    field=field,
-                    index=index,
-                    section_context=section_context,
-                ):
-                    problems.append(f"{concern}[{index}].{field}: unauthored")
-                if isinstance(item, str) and _is_model_protocol_contamination(item):
-                    problems.append(
-                        f"{concern}[{index}].{field}: model protocol contamination"
+                if isinstance(item, str):
+                    problems.extend(
+                        f"{concern}[{index}].{field}: {problem}"
+                        for problem in _authored_text_problems(
+                            item, section=section, concern=concern,
+                            field=field, row=semantic_row,
+                        )
                     )
-                if isinstance(item, str) and section is not None:
-                    from .planning_detail_slots import DETAIL_RECORDS
-                    if (section in DETAIL_RECORDS
-                            and concern in DETAIL_RECORDS[section]
-                            and field in DETAIL_RECORDS[section][concern].split()):
-                        from .worksheet_field_semantics import semantic_field_kind
-                        if (semantic_field_kind(section, concern, field) == "prose"
-                                and re.search(r"(.)\1{31,}", item)):
-                            # A decoder-valid 160-character run of one glyph
-                            # is not a meaningful authored design. This is
-                            # independent of cap pressure: only grammatical
-                            # output cannot be inferred from a JSON envelope.
-                            problems.append(
-                                f"{concern}[{index}].{field}: degenerate prose"
-                            )
     return tuple(problems)
 
 
@@ -1356,6 +1337,7 @@ def _load_accepted_concern_batch(
         return None
     from .worksheet_atomic_chunker import worksheet_chunk_schema
     result = []
+    state_rows: list[dict[str, Any]] = []
     for entry, (index, projection) in zip(cached, pages, strict=True):
         if not isinstance(entry, Mapping) or entry.get("index") != index:
             return None
@@ -1374,7 +1356,14 @@ def _load_accepted_concern_batch(
         # An old checkpoint may contain JSON-valid model control text that
         # escaped the prior shape-only gate. Reject only that tainted batch,
         # retaining other previously accepted concern stages.
-        if _unresolved_authored_page(value, schema, section=request.section):
+        section_context = None
+        if request.section == "state_model" and concern == "variables":
+            # A default projection relies on the type saved on an earlier page.
+            _merge_page_rows(state_rows, value[concern])
+            section_context = {concern: state_rows}
+        if _unresolved_authored_page(
+            value, schema, section=request.section, section_context=section_context,
+        ):
             return None
         if request.section == "resources_and_ui" and concern == "interactions":
             from .worksheet_semantic_completion import ui_action_intent_needs_repair

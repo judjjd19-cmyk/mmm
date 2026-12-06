@@ -11,10 +11,12 @@ from jsonschema import Draft202012Validator
 
 from .fixed_template_generation import generate_fixed_template_value
 from .model_output_atomicity_contract import effective_structured_output_token_ceiling
+from .model_reasoning import repair_reasoning_scope
 from .structured_state_runtime import (
     _state_variable_value_kind,
     StateSymbolTable,
     finite_state_values,
+    normalize_state_variable_unit,
     state_variable_default_schema,
     validate_mutation_ir,
     validate_state_expr_ir,
@@ -216,13 +218,13 @@ def author_state_semantic_page(
     existing_rows: Sequence[Mapping[str, Any]] = (),
     on_additional_call: Any = None,
 ) -> dict[str, Any]:
-    """Author host-fixed state rows, splitting only output-exhausted projections.
+    """Author host-fixed state rows and recover failed projections locally.
 
     The normal route stays one generation per record. If a model exhausts
     the schema-bounded decode allowance, the *failed row only* is retried in
     sequential single-field projections. Earlier rows are never regenerated.
-    Each scalar is validated against its original semantic schema before being
-    committed to the row; an unsplittable failure remains fatal.
+    A valid JSON response with an unauthored field gets one semantic repair
+    of that field with the original source and accepted siblings.
     """
     if count <= 0:
         return {concern: []}
@@ -234,6 +236,7 @@ def author_state_semantic_page(
     if not isinstance(properties, Mapping):
         raise ValueError("STATE_SEMANTIC_PAGE: item schema has no properties")
 
+    from .authored_structured_design import _authored_text_problems
     from .llama_finish_reason_contract import (
         OUTPUT_EXHAUSTED,
         completion_boundary_error,
@@ -253,6 +256,7 @@ def author_state_semantic_page(
             current: Mapping[str, Any],
             *,
             recover_transport: bool = False,
+            repair_feedback: str = "",
         ) -> dict[str, Any]:
             projected_properties: dict[str, Any] = {}
             transport_properties: dict[str, Any] = {}
@@ -318,6 +322,7 @@ def author_state_semantic_page(
                         "satisfying the exact field meaning, with no explanation."
                         if recover_transport else ""
                     )
+                    + (" " + repair_feedback if repair_feedback else "")
                 ),
             )
             raw = generate_fixed_template_value(
@@ -331,6 +336,7 @@ def author_state_semantic_page(
                     + ", ".join(active_fields)
                 ),
                 output_token_ceiling=effective_structured_output_token_ceiling(row_schema),
+                allow_repair_reasoning=bool(repair_feedback),
             )
             if not isinstance(raw, Mapping):
                 raise ValueError(
@@ -408,6 +414,47 @@ def author_state_semantic_page(
                     if on_additional_call is not None:
                         on_additional_call()
                     row.update(author_scalar(field, {**fixed, **row}))
+
+        for field, value in row.items():
+            if not isinstance(value, str):
+                continue
+            context = {**fixed, **row}
+            unit_field = concern == "variables" and field == "unit"
+            if unit_field:
+                value = normalize_state_variable_unit(value, context)
+                row[field] = value
+            problems = _authored_text_problems(
+                value, section="state_model", concern=concern, field=field, row=context,
+            )
+            if not problems:
+                continue
+
+            if on_additional_call is not None:
+                on_additional_call()
+            context.pop(field, None)
+            print(f"STATE_SEMANTIC_FIELD_REPAIR: {concern}[{index}].{field}", flush=True)
+            with repair_reasoning_scope():
+                corrected = author_fields(
+                    (field,), context,
+                    repair_feedback=(
+                        "The previous value failed host validation: "
+                        + ", ".join(problems)
+                        + ". Author a valid value for this field from the original request."
+                    ),
+                )[field]
+            if unit_field:
+                corrected = normalize_state_variable_unit(corrected, context)
+            remaining = _authored_text_problems(
+                corrected, section="state_model", concern=concern, field=field,
+                row={**context, field: corrected},
+            ) if isinstance(corrected, str) else ()
+            if remaining:
+                raise ValueError(
+                    f"AUTHORED_STRUCTURED_PAGE_UNAUTHORED: {concern}[{index}].{field}: "
+                    + ", ".join(remaining)
+                )
+            row[field] = corrected
+
         if (concern == "variables" and "type" in requested
                 and _requires_numeric_state_type({**fixed, **row})
                 and row.get("type") not in {"int", "long", "double"}):
@@ -417,7 +464,13 @@ def author_state_semantic_page(
             # persisting an unusable currency contract.
             if on_additional_call is not None:
                 on_additional_call()
-            corrected = author_fields(("type",), {**fixed, **row})
+            context = {**fixed, **row}
+            context.pop("type", None)
+            with repair_reasoning_scope():
+                corrected = author_fields(
+                    ("type",), context,
+                    repair_feedback="The previous type cannot represent this numeric unit.",
+                )
             if corrected.get("type") not in {"int", "long", "double"}:
                 raise ValueError("STATE_VARIABLE_NUMERIC_TYPE_REQUIRED")
             row["type"] = corrected["type"]

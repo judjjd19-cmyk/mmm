@@ -34,6 +34,7 @@ from .planning_detail_template import (
 from .structured_state_runtime import (
     constrain_state_record_schema,
     is_explicit_unselected_string_state_default,
+    normalize_state_variable_unit,
 )
 
 _PLACEHOLDERS = frozenset({
@@ -900,6 +901,8 @@ def merge_worksheet_section_chunks(
             clean_item, prose_fields = _worksheet_record_fields(key, item, expected_fields)
             for field_name in prose_fields:
                 raw_value = item.get(field_name)
+                if (key, concern, field_name) == ("state_model", "variables", "unit"):
+                    raw_value = normalize_state_variable_unit(raw_value, item)
                 if (
                     key == "integration"
                     and concern == "initialization_order"

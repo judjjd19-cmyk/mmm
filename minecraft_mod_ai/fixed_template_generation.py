@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from .execution_contract_policy import SCHEMA_CONTRACT_PROFILE_KEY
+from .model_reasoning import repair_reasoning_metadata
 from .model_output_atomicity_contract import (
     assert_atomic_model_schema,
     structured_output_token_ceiling,
@@ -30,12 +31,15 @@ _ROLE_TOOL_STAGE = {
 _DEFAULT_TOOL_NAME = "submit_fixed_template"
 
 
-def _adapter_name(router: Any, role: str) -> str:
+def _role_config(router: Any, role: str) -> Any:
     try:
-        config = router.registry.role(router.profile, role)
+        return router.registry.role(router.profile, role)
     except Exception:
-        return ""
-    return str(getattr(config, "adapter", "") or "")
+        return None
+
+
+def _adapter_name(router: Any, role: str) -> str:
+    return str(getattr(_role_config(router, role), "adapter", "") or "")
 
 
 def _structured_text_transport_required(router: Any, role: str) -> bool:
@@ -414,6 +418,7 @@ def generate_fixed_template_value(
     description: str = "",
     output_token_ceiling: int | None = None,
     single_pass: bool = False,
+    allow_repair_reasoning: bool = False,
 ) -> Any:
     """Return host-validated structured data through exactly one role transport."""
 
@@ -489,6 +494,13 @@ def generate_fixed_template_value(
                     f"requested={requested_ceiling} required={required_ceiling}"
                 )
 
+        force_non_thinking = True
+        if allow_repair_reasoning and repair_reasoning_metadata():
+            from .qwen_family_capabilities import qwen_family_name
+
+            # Only an explicitly scoped semantic repair can opt into Qwen4's
+            # separate reasoning channel while retaining the same JSON sampler.
+            force_non_thinking = qwen_family_name(_role_config(router, role)) != "qwen4"
         raw = generate_text(
             role,
             messages,
@@ -497,7 +509,7 @@ def generate_fixed_template_value(
             response_schema=effective_schema,
             enable_tools=False,
             output_token_ceiling=required_ceiling,
-            force_non_thinking=True,
+            force_non_thinking=force_non_thinking,
         )
         _reject_undeclared_fields(raw, response_schema)
         validated = validate_structured_output(

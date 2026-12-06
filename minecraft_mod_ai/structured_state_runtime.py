@@ -151,6 +151,17 @@ def is_explicit_unselected_string_state_default(
     return Draft202012Validator(state_variable_default_schema("string")).is_valid(value)
 
 
+def normalize_state_variable_unit(value: Any, variable: Mapping[str, Any]) -> Any:
+    """Canonicalize explicit unit absence for a typed value without filling missing data."""
+    if (
+        isinstance(value, str)
+        and value.strip().casefold() in {"none", "n/a", "na", "not applicable", "not-applicable"}
+        and _state_variable_value_kind(variable) != "unknown"
+    ):
+        return "unitless"
+    return value
+
+
 def constrain_state_record_schema(
     concern: str,
     schema: Mapping[str, Any],
@@ -1300,7 +1311,13 @@ def state_concern_schema(
                 },
                 "owner": {"type": "string", "minLength": 1, "maxLength": 256},
                 "type": {"type": "string", "enum": list(_STATE_SCALAR_TYPES)},
-                "unit": {"type": "string", "minLength": 1, "maxLength": 128},
+                "unit": {
+                    "type": "string", "minLength": 1, "maxLength": 128,
+                    "description": (
+                        "Measurement unit for this typed value. Preserve any unit defined by "
+                        "the requirement. Use unitless when the value has no measurement unit."
+                    ),
+                },
                 "default": state_variable_default_schema(),
                 "domain": {"type": "string", "minLength": 1, "maxLength": 256},
             },
