@@ -172,6 +172,7 @@ def produce_requirement_design_data(
     from .runtime_source_authority import _owned_resource_names_value
     tables = [entry["record"]["runtime_conversion_table"] for entry in candidates
               if isinstance(entry["record"].get("runtime_conversion_table"), Mapping)
+              and entry["record"].get("runtime_conversion_table_complete", True)
               and _owned_resource_names_value(source_name, entry["record"])]
     # The content graph already chose concrete item identities. A design
     # producer of this exact named table must not sample them a second time.
@@ -190,7 +191,12 @@ def produce_requirement_design_data(
             "has one literal map key (empty for a list) and a typed value. "
             "A string that contains JSON or a repeated worksheet metadata "
             "envelope is NOT data. Design values not specified by the user "
-            "are tentative creative choices, never native/runtime facts."
+            "are tentative creative choices, never native/runtime facts. "
+            "If runtime_conversion_table_complete is false, the conversion table "
+            "contains fixed item identities, not the entire requested data structure. "
+            "Preserve those exact registry IDs and quantities, and materialize the "
+            "additional source fields, grouping and runtime_conversion_details "
+            "rather than replacing the original schema with ingredients/result."
         ),
     }
     messages = [

@@ -173,7 +173,9 @@ def test_action_result_is_not_an_external_dependency_for_exact_trigger_match(loc
     receipt = bound.request_scope[PLAN_KEY][key]
     assert receipt["behavior_id"] == base["behavior_id"]
     assert bound.request_scope["behavior_requirements"][0]["state_reads"] == ["quota"]
-    assert not bound.request_scope["behavior_requirements"][0]["state_writes"]
+    # The pre-existing source behavior really writes quota. A temporary
+    # result must not introduce another external write or erase that one.
+    assert bound.request_scope["behavior_requirements"][0]["state_writes"] == base["state_writes"]
     assert not bound.request_scope["behavior_requirements"][0].get("runtime_state_writes")
     assert all(d["name"] != "trip summary" for d in receipt["decisions"])
     assert receipt["baseline_behavior"] == base

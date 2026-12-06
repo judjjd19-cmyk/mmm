@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, MutableMapping
 from hashlib import sha256
 
 from .authored_content_contract import data_resource_source_json
@@ -34,11 +34,7 @@ def materialize_recipe_collection(
         for name, item in sorted(entities.items())
         if item.get("kind") == "item"
     ]
-    if len(item_rows) < 2:
-        if required_recipe:
-            raise ValueError("SOURCE_RECIPE_DISTINCT_ITEM_TARGETS_REQUIRED")
-        return []
-    source = {
+     source = {
         "original_requirement": original_requirement,
         "exact_source_record": dict(row),
         "source_execution_behaviors": list(execution_behaviors),
@@ -48,159 +44,156 @@ def materialize_recipe_collection(
         json.dumps(source, ensure_ascii=False, sort_keys=True,
                    separators=(",", ":"), default=str).encode("utf-8")
     ).hexdigest()
-    identity = "recipe-collection-v7:" + ("required:" if required_recipe else "optional:") + ("runtime:" if runtime_only else "mixed:") + digest
+    identity = "recipe-collection-v8:" + ("required:" if required_recipe else "optional:") + ("runtime:" if runtime_only else "mixed:") + digest
     saved = (progress or {}).get(identity)
     if saved is None:
         from .fixed_template_generation import generate_fixed_template_value
+        from .token_budgeted_text import token_budgeted_array, token_budgeted_text
 
-        # A conversion is a directed relation. First establish its result
-        # ports, then author incoming ingredients for each actual result.
-        # The result cannot occur in its own ingredient domain; do not ask
-        # the model to predict two dependent free indices in one response.
-        item_refs = list(range(len(item_rows)))
-        def select(stage, context, schema):
-            return generate_fixed_template_value(
-                router, "planner", (
-                    {"role": "system", "content": (
-                        "Author item conversions from the exact source record and owned execution "
-                        "conditions. Use the listed indices, not names invented for new items. "
-                        + stage)},
-                    {"role": "user", "content": json.dumps(context, sort_keys=True, ensure_ascii=False)},
-                ), response_schema=schema, enable_tools=False,
-                description="Author source-owned directed item conversion",
-            )
-        # Group equivalent provenance once instead of repeating identical
-        # requirement text for every target. IDs still refer to the exact
-        # materialized item table and can belong to multiple original duties.
-        groups = {}
-        target_rows = []
-        for index, item in enumerate(item_rows):
-            evidence = {key: value for key, value in item.items() if key != "id"}
-            key = json.dumps(evidence, sort_keys=True, ensure_ascii=False)
-            if key not in groups:
-                groups[key] = {"group": len(groups), **evidence}
-            target_rows.append({"index": index, "id": item["id"],
-                                "group": groups[key]["group"]})
-        context = {**source, "materialized_item_targets": target_rows,
-                   "target_provenance_groups": list(groups.values())}
-        # A variable-length list of free integer indices encouraged copying
-        # the entire catalogue and consumed the output budget on indentation.
-        # Instead every decision belongs to one known candidate, with no
-        # repeated indices, missing candidates, or manufactured item count.
-        # Separate candidates by provenance so each page has a focused duty.
-        result_indices = []
-        for group in groups.values():
-            candidates = [item for item in target_rows if item["group"] == group["group"]]
-            for start in range(0, len(candidates), 4):
-                page = candidates[start:start + 4]
-                fields = {"p" + str(i): {"type": "boolean"}
-                          for i in range(len(page))}
-                schema = {"type": "object", "properties": fields,
-                          "required": list(fields), "additionalProperties": False}
-                answer = select(
-                    "Decide separately for each named slot whether the item is a produced "
-                    "result of this exact conversion. True means this item is actually "
-                    "granted or created by the conversion, not merely consumed, displayed, "
-                    "registered, or referenced. False means it is not a result. "
-                    "The provenance describes why each item exists. Use the item's identity "
-                    "and source evidence, including its role in other requirements. "
-                    "Do not copy the catalogue or select a result merely because it exists.",
-                    {**context, "materialized_item_targets": [
-                        {"slot": slot, **item} for slot, item in zip(fields, page)],
-                     "target_provenance_groups": [group]}, schema)
-                result_indices.extend(item["index"] for slot, item in zip(fields, page)
-                                      if answer[slot])
-        # The existing collection bound remains an authoring capacity limit,
-        # not a target for how many items should be produced.
-        if len(result_indices) > 24:
-            raise ValueError("SOURCE_RECIPE_COLLECTION_REQUIRES_DECOMPOSITION")
-        if required_recipe and not result_indices:
-            raise ValueError("SOURCE_RECIPE_COLLECTION_CARDINALITY_INVALID")
-        recipes = []
-        allowed = [item["id"] for item in item_rows]
-        for ordinal, output_index in enumerate(result_indices):
-            output = allowed[output_index]
-            ingredient_refs = [index for index in item_refs if index != output_index]
-            owners = ["runtime_action"] if runtime_only else ["vanilla_recipe", "runtime_action"]
-            fields = {
-                "kind": {"type": "string", "enum": ["crafting_recipe", "smelting_recipe"]},
-                "execution_owner": {"type": "string", "enum": owners},
-                "ingredients": {"type": "array", "minItems": 1, "maxItems": 24,
-                                "items": {"type": "integer", "enum": ingredient_refs}},
-            }
-            schema = {"type": "object", "properties": {"recipes": {
-                "type": "array", "minItems": 1,
-                "maxItems": 24 - len(recipes) - (len(result_indices) - ordinal - 1),
-                "items": {"type": "object", "properties": fields,
-                          "required": list(fields), "additionalProperties": False}}},
-                "required": ["recipes"], "additionalProperties": False}
-            authored = select(
-                "The output is fixed. Author the incoming ingredient combination(s) for this "
-                "output only, with repeated indices for multiplicity. Use vanilla_recipe only "
-                "when the exact source permits the ordinary native mechanism independently of "
-                "custom state, triggers, actors, timing and live conditions; otherwise runtime_action. "
-                "A registry mapping alone is not permission for native crafting or smelting. "
-                "Return every genuinely distinct alternative conversion for this output.",
-                {**context, "fixed_result": {"index": output_index, **item_rows[output_index]},
-                 "ingredient_candidate_indices": ingredient_refs},
-                schema)
-            for recipe in authored["recipes"]:
-                ingredients = [allowed[index] for index in recipe["ingredients"]]
-                kind = recipe["kind"]
-                suffix = sha256(json.dumps([kind, ingredients, output]).encode()).hexdigest()[:10]
-                recipes.append({"recipe_id": canonical_spec_id(output[:40] + "_" + suffix),
-                                "ingredients": ingredients, "result": output, "kind": kind,
-                                "execution_owner": recipe["execution_owner"]})
-        saved = {"recipes": recipes}
+        # A sparse list of actual directed conversions, not a boolean scan of
+        # every possible output followed by a forced nonempty ingredient list.
+        # A missing item may be declared directly at the port that uses it.
+        item_id = {"type": "string", "pattern": r"^[a-z][a-z0-9_]{1,63}$", "maxLength": 64}
+        new_item = {"type": "object", "properties": {
+            "new_item_id": item_id,
+            "role": token_budgeted_text(),
+        }, "required": ["new_item_id", "role"], "additionalProperties": False}
+        existing = [item["id"] for item in item_rows]
+        item_ref = ({"anyOf": [{"type": "string", "enum": existing}, new_item]}
+                    if existing else new_item)
+
+        def recipe_shape(owner, kind, ingredients):
+            fields = {"execution_owner": {"const": owner}, "kind": {"const": kind},
+                      "result": item_ref, "ingredients": ingredients,
+                      "runtime_details": (token_budgeted_text({"type": "string"})
+                                          if owner == "runtime_action" else {"const": ""})}
+            return {"type": "object", "properties": fields,
+                    "required": list(fields), "additionalProperties": False}
+
+        variants = [recipe_shape("runtime_action", kind,
+                    token_budgeted_array(item_ref, min_items=1))
+                    for kind in ("crafting_recipe", "smelting_recipe")]
+        if not runtime_only:
+            # These are native Minecraft shapeless/furnace format limits,
+            # not an arbitrary limit on custom gameplay or collection size.
+            variants.extend(recipe_shape("vanilla_recipe", kind,
+                {"type": "array", "items": item_ref, "minItems": 1, "maxItems": limit})
+                for kind, limit in (("crafting_recipe", 9), ("smelting_recipe", 1)))
+        schema = {"type": "object", "properties": {
+            "recipes": token_budgeted_array({"anyOf": variants},
+                                            min_items=1 if required_recipe else 0),
+        }, "required": ["recipes"], "additionalProperties": False}
+        saved = generate_fixed_template_value(
+            router, "planner", (
+                {"role": "system", "content": (
+                    "Author the actual sparse ingredient-to-result conversions belonging "
+                    "to this exact resource and its execution behavior. Identify each "
+                    "real result and only its required ingredients together. Never "
+                    "convert the whole item catalogue into a recipe. Repeat an ingredient "
+                    "only for a real required quantity. Existing items are selected by "
+                    "their exact ID; when a source-required ingredient or result is "
+                    "missing from the catalogue, declare its new_item_id and role at "
+                    "that port. Reuse the same identity for the same item. Do not "
+                    "substitute seeds, generic item categories, or unrelated dishes "
+                    "for a specifically required item. Avoid duplicate conversions. "
+                    "Use vanilla_recipe only for an independently usable ordinary "
+                    "native shapeless recipe or furnace recipe. Guarded or action-owned "
+                    "conversions are runtime_action. For runtime_details, return empty "
+                    "only if the source's entire data record can be represented by a "
+                    "simple ingredients/result table; otherwise preserve the additional "
+                    "data fields, concrete values and contextual distinctions required "
+                    "by this conversion (such as grouping, conditions, output metadata "
+                    "or quantities). A custom registry must not be replaced by a native "
+                    "recipe or a stripped-down table. Return no rows if there is no "
+                    "actual conversion in this source."),
+                },
+                {"role": "user", "content": json.dumps(source, ensure_ascii=False,
+                                                        separators=(",", ":"))},
+            ), response_schema=schema, enable_tools=False,
+            description="Author source-owned sparse item conversions",
+        )
     if not isinstance(saved, Mapping) or set(saved) != {"recipes"}:
         raise ValueError("SOURCE_RECIPE_COLLECTION_RESPONSE_INVALID")
-    recipes = saved["recipes"]
-    if (not isinstance(recipes, list) or len(recipes) > 24
-            or (required_recipe and not recipes)):
+    authored = saved["recipes"]
+    if not isinstance(authored, list) or (required_recipe and not authored):
         raise ValueError("SOURCE_RECIPE_COLLECTION_CARDINALITY_INVALID")
+    pending_items = {}
     allowed = {item["id"] for item in item_rows}
-    # A mixed collection cannot discharge the original runtime source record.
-    # Only independent native recipe files are materialized here. The original
-    # record stays in the runtime producer graph for all guarded conversions.
-    fully_native = bool(recipes) and owns_record and all(isinstance(recipe, Mapping) and
-        recipe.get("execution_owner") == "vanilla_recipe" for recipe in recipes)
-    used_names, used_signatures = set(), set()
+
+    def item_port(ref):
+        if isinstance(ref, str) and ref in allowed:
+            return ref
+        if not isinstance(ref, Mapping) or set(ref) != {"new_item_id", "role"}:
+            raise ValueError("SOURCE_RECIPE_ITEM_PORT_INVALID")
+        name, role = ref["new_item_id"], ref["role"]
+        if (not isinstance(name, str) or re.fullmatch(r"[a-z][a-z0-9_]{1,63}", name) is None
+                or not isinstance(role, str) or not role.strip()):
+            raise ValueError("SOURCE_RECIPE_NEW_ITEM_INVALID")
+        if name in entities:
+            if entities[name].get("kind") != "item":
+                raise ValueError("SOURCE_RECIPE_ITEM_KIND_CONFLICT: " + name)
+            return name
+        node = pending_items.setdefault(name, {
+            "entity_id": name, "kind": "item", "role": role,
+            "requirement_refs": [str(row["source_requirement_id"])],
+            "source_clauses": [original_requirement], "implementation_obligations": [],
+        })
+        if role not in node["implementation_obligations"]:
+            node["implementation_obligations"].append(role)
+        return name
+
+    recipes = []
+    signatures = set()
+    for candidate in authored:
+        if not isinstance(candidate, Mapping) or set(candidate) != {
+                "kind", "execution_owner", "ingredients", "result", "runtime_details"}:
+            raise ValueError("SOURCE_RECIPE_COLLECTION_ROW_INVALID")
+        owner, kind = candidate["execution_owner"], candidate["kind"]
+        raw_ingredients, details = candidate["ingredients"], candidate["runtime_details"]
+        if (owner not in ({"runtime_action"} if runtime_only else {"vanilla_recipe", "runtime_action"})
+                or kind not in {"crafting_recipe", "smelting_recipe"}
+                or not isinstance(details, str)
+                or not isinstance(raw_ingredients, list) or not raw_ingredients
+                or (owner == "vanilla_recipe" and (details or len(raw_ingredients) >
+                    (1 if kind == "smelting_recipe" else 9)))):
+            raise ValueError("SOURCE_RECIPE_COLLECTION_FORMAT_INVALID")
+        output = item_port(candidate["result"])
+        ingredients = [item_port(ref) for ref in raw_ingredients]
+        # Native shapeless ingredients are unordered; retain custom action
+        # order and metadata because it may distinguish real alternatives.
+        signature = (owner, kind, tuple(sorted(ingredients) if owner == "vanilla_recipe"
+                                       or not details else ingredients), output, details.strip())
+        if signature in signatures:
+            continue
+        signatures.add(signature)
+        suffix = sha256(json.dumps(signature, ensure_ascii=False).encode()).hexdigest()[:16]
+        name = canonical_spec_id(output + "_" + suffix)
+        recipes.append({"recipe_id": name, "kind": kind, "execution_owner": owner,
+                        "ingredients": ingredients, "result": output,
+                        "runtime_details": details.strip()})
+
+    # Publish newly declared item owners before the normal property/registry
+    # compiler freezes its entity catalogue. This is design authoring, not a
+    # claim that the runtime code for these items has already been verified.
+    if pending_items:
+        if not isinstance(entities, MutableMapping):
+            raise TypeError("SOURCE_RECIPE_ITEM_CATALOGUE_READONLY")
+        entities.update(pending_items)
+    fully_native = bool(recipes) and owns_record and all(
+        recipe["execution_owner"] == "vanilla_recipe" for recipe in recipes)
     result = []
     for recipe in recipes:
-        if not isinstance(recipe, Mapping) or set(recipe) != {
-                "recipe_id", "kind", "execution_owner", "ingredients", "result"}:
-            raise ValueError("SOURCE_RECIPE_COLLECTION_ROW_INVALID")
         name, kind, ingredients, output = (
             recipe["recipe_id"], recipe["kind"],
             recipe["ingredients"], recipe["result"],
         )
-        if (not isinstance(name, str)
-                or re.fullmatch(r"[a-z][a-z0-9_]{1,63}", name) is None
-                or name in used_names
-                or recipe["execution_owner"] not in (
-                    {"runtime_action"} if runtime_only else {"vanilla_recipe", "runtime_action"})
-                or kind not in {"crafting_recipe", "smelting_recipe"}
-                or not isinstance(ingredients, list)
-                or not 1 <= len(ingredients) <= (
-                    24 if recipe["execution_owner"] == "runtime_action"
-                    else (1 if kind == "smelting_recipe" else 9)
-                )
-                or any(not isinstance(item, str) or item not in allowed
-                       for item in ingredients)
-                or not isinstance(output, str) or output not in allowed
-                or output in ingredients):
-            raise ValueError("SOURCE_RECIPE_COLLECTION_OWNERSHIP_INVALID")
-        signature = (kind, tuple(sorted(ingredients)), output)
-        if signature in used_signatures:
-            raise ValueError("SOURCE_RECIPE_COLLECTION_DUPLICATE")
-        used_signatures.add(signature)
-        used_names.add(name)
         if recipe["execution_owner"] == "runtime_action":
             if runtime_conversions is not None:
                 # Retain the actual item IDs for the runtime producer. Do not
                 # make a vanilla recipe, and do not discharge the action.
                 runtime_conversions.setdefault(str(source_record_index), []).append({
                     "recipe_id": name, "ingredients": list(ingredients), "result": output,
+                    "runtime_details": recipe["runtime_details"],
                     "source_requirement_id": row["source_requirement_id"],
                     "source_record_sha256": sha256(data_resource_source_json(row).encode("utf-8")).hexdigest(),
                 })
@@ -232,9 +225,7 @@ def materialize_recipe_collection(
             ],
         })
     if (progress or {}).get(identity) is None:
-        payload = {"recipes": [
-            dict(recipe) for recipe in recipes
-        ]}
+        payload = saved
         if checkpoint is not None:
             checkpoint(identity, payload)
         elif isinstance(progress, dict):
@@ -260,6 +251,7 @@ def runtime_conversion_record(row, index, design):
     def registry_id(item):
         return f"{mod_id}:{item}" if mod_id else item
     values = {}
+    details = {}
     for conversion in conversions:
         if (conversion.get("source_record_sha256") != source_hash
                 or conversion.get("source_requirement_id") != row.get("source_requirement_id")
@@ -272,4 +264,8 @@ def runtime_conversion_record(row, index, design):
             "ingredients": [registry_id(item) for item in conversion["ingredients"]],
             "result": registry_id(conversion["result"]),
         }
-    return {**row, "runtime_conversion_table": values}
+        if conversion.get("runtime_details"):
+            details[conversion["recipe_id"]] = conversion["runtime_details"]
+    return {**row, "runtime_conversion_table": values,
+            **({"runtime_conversion_table_complete": False,
+                "runtime_conversion_details": details} if details else {})}
