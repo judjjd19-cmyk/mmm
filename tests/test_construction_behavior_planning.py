@@ -289,3 +289,32 @@ def test_behavior_receipt_serializes_tuple_references_as_json_arrays():
     assert row["state_writes"] == ["ore_counter"]
     # Disk reads must compare equal to freshly serialized accepted values.
     assert row == json.loads(json.dumps(row))
+
+
+def test_short_source_can_author_many_distinct_actions_and_dependencies():
+    from minecraft_mod_ai.model_output_atomicity_contract import effective_model_transport_schema
+    from jsonschema import Draft202012Validator
+    source = "Implement the complete crafting system."
+    names = ["data dependency " + str(i) for i in range(12)] + ["x" * 150]
+    pages = []
+    for i in range(40):
+        page = _page(intent=f"Independent action {i}", quote=source)
+        page["state_reads"] = names
+        page["state_writes"] = names
+        if i == 0:
+            page["effects"] = "x" * 500
+        pages.append(page)
+    pages.append(_page(status="complete"))
+
+    class ValidatingRouter(PageRouter):
+        def generate_structured_data(self, role, messages, *, data_name, parameters):
+            row = super().generate_structured_data(role, messages, data_name=data_name, parameters=parameters)
+            Draft202012Validator(effective_model_transport_schema(parameters)).validate(row)
+            return row
+
+    router = ValidatingRouter(pages)
+    result = author_behavior_requirements(_scope(source), router)
+    assert len(result) == 40
+    assert router.calls == 41
+    assert all(r.state_reads == tuple(names) and r.state_writes == tuple(names) for r in result)
+    assert result[0].effects == "x" * 500

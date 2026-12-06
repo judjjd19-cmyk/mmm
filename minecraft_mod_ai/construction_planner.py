@@ -7,16 +7,17 @@ import json
 from .construction_task import BehaviorRequirement, ConstructionTask, validate_task_graph
 from .fixed_template_generation import _validate_native_arguments
 from .construction_trigger_provenance import preserve_grounded_trigger
+from .token_budgeted_text import token_budgeted_array, token_budgeted_text
 
 
 _BEHAVIOR_SCHEMA = {"type": "object", "properties": {
     "status": {"type": "string", "enum": ["behavior", "complete"]},
-    "intent": {"type": "string", "maxLength": 240},
-    "source_quote": {"type": "string", "maxLength": 240},
-    "trigger": {"type": "string", "maxLength": 160},
-    "effects": {"type": "string", "maxLength": 240},
-    "state_reads": {"type": "array", "maxItems": 8, "items": {"type": "string", "maxLength": 96}},
-    "state_writes": {"type": "array", "maxItems": 8, "items": {"type": "string", "maxLength": 96}},
+    "intent": token_budgeted_text({"type": "string"}),
+    "source_quote": token_budgeted_text({"type": "string"}),
+    "trigger": token_budgeted_text({"type": "string"}),
+    "effects": token_budgeted_text({"type": "string"}),
+    "state_reads": token_budgeted_array(token_budgeted_text()),
+    "state_writes": token_budgeted_array(token_budgeted_text()),
 }, "required": ["status", "intent", "source_quote", "trigger", "effects", "state_reads", "state_writes"],
     "additionalProperties": False}
 
@@ -126,11 +127,11 @@ def author_behavior_requirements(scope, router, *, checkpoint=None):
         seen = set()
         prior = []
         stop_reason = "source_exhausted"
-        # One short original feature may contain several mechanics. This finite
-        # upper bound is for diagnostic protection, never grounds any invented
-        # action or arbitrarily marks unreviewed source as complete.
-        page_limit = max(3, min(32, len(source_text) // 24 + 3))
-        for _page in range(page_limit):
+        # Source length does not bound the number of independently observable
+        # actions. The model finishes explicitly; a duplicate or ungrounded
+        # response terminates the existing recovery path. The actual runtime
+        # context and execution budget, not a source-word formula, bound work.
+        while True:
             remaining = list(_unclaimed_source(source_text, anchored))
             messages = [{"role": "system", "content": (
                 "Break the provided ORIGINAL source text into requested, independently "
@@ -245,9 +246,6 @@ def author_behavior_requirements(scope, router, *, checkpoint=None):
                 grounded_trigger, row["effects"], tuple(row["state_reads"]),
                 tuple(row["state_writes"]),
             ))
-        else:
-            stop_reason = "page_limit"
-
         missing = list(_unclaimed_source(source_text, anchored))
         # If the model cannot interpret a remaining source excerpt, preserve
         # its *exact* text as an unresolved work obligation. No inferred event,

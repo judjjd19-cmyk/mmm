@@ -202,7 +202,7 @@ def test_existing_bindings_use_actual_clause_and_declared_output_stays_local():
                            if entry["name"] == name)
             return {"dependencies": [{
                 "name": "crystal variant" if clause == 0 else "trip summary",
-                "access": "read", "binding": binding if clause == 0 else "action_local",
+                "access": "read", "binding": binding,
             }]}
 
     decisions = _plan_action(

@@ -278,12 +278,20 @@ def _plan_action(router, plan, record, behavior_rows, row):
                 _identifier_parts(alias) for alias in
                 selected.get("original_names", [selected["name"]])
             } if selected else set()
-            # A selected external binding is explicit semantic evidence, not
-            # an arbitrary phrase to match against every other declaration.
-            # Only suppress an unbound presentation result here; a real
-            # existing producer may supply an output of a different action.
-            if (selected is None and access == "read" and clause_index != 0
-                    and key in output_names):
+            # An action's own result should not become a fictitious external
+            # read. Keep a genuinely external producer or verified native
+            # observation, including one chosen by an explicit semantic ID.
+            external_producer = bool(selected and (
+                selected.get("declared_mutations")
+                or (selected.get("binding") or {}).get("verified_symbol_ref")
+                or any(use.get("behavior_id") != row.get("behavior_id")
+                       and any(field in ("state_writes", "runtime_state_writes")
+                               for field in use.get("access", ()))
+                       for use in selected.get("behavior_uses", ()))
+            ))
+            if (access == "read" and clause_index != 0
+                    and (key in output_names or aliases & output_names)
+                    and not external_producer):
                 continue
             if selected is None:
                 exact = [item for item in by_id.values()
