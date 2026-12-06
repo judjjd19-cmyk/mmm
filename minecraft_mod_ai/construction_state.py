@@ -207,7 +207,7 @@ class ConstructionState:
 
     def reject_operation(self, goal, reason):
         if (goal['action'] not in RESELECTABLE_OPERATIONS
-                or any(not isinstance(value, str) or not value.strip() or len(value) > 240
+                or any(not isinstance(value, str) or not value.strip()
                        for value in (goal['purpose'], reason))):
             raise ValueError('CONSTRUCTION_OPERATION_RESELECTION_INVALID')
         self.operation_rejections[goal['action']] = {'purpose': goal['purpose'], 'reason': reason}
@@ -224,7 +224,7 @@ class ConstructionState:
     def reject_api(self, node_id, symbol_ref, reason):
         if (not isinstance(node_id, str) or not node_id.strip()
                 or symbol_ref not in self.symbols or not isinstance(reason, str)
-                or not reason.strip() or len(reason) > 240):
+                or not reason.strip()):
             raise ValueError('CONSTRUCTION_API_REJECTION_INVALID')
         rows = self.symbol_rejections.setdefault(node_id, {})
         seen = set()
@@ -237,7 +237,7 @@ class ConstructionState:
         return self.symbol_rejections.get(node_id, {})
 
     def remember_node_purpose(self, node_id, purpose, *, replace=False):
-        if not isinstance(purpose, str) or not purpose.strip() or len(purpose) > 240:
+        if not isinstance(purpose, str) or not purpose.strip():
             raise ValueError('CONSTRUCTION_NODE_PURPOSE_INVALID')
         if replace or node_id not in self.node_purposes:
             self.node_purposes[node_id] = purpose.strip()
@@ -460,7 +460,7 @@ class ConstructionState:
             import re
             if (not isinstance(goal, dict) or set(goal) != {'action', 'purpose', 'node_id'}
                     or goal['action'] not in OPERATIONS or not isinstance(goal['purpose'], str)
-                    or not 1 <= len(goal['purpose']) <= 240
+                    or not goal['purpose'].strip()
                     or not isinstance(goal['node_id'], str)
                     or not re.fullmatch(r'[A-Za-z0-9_.:-]{1,240}', goal['node_id'])):
                 raise ValueError('CONSTRUCTION_AUTHOR_STATE_INVALID')
@@ -517,12 +517,12 @@ class ConstructionState:
         if (not isinstance(rejections, dict) or not set(rejections) <= RESELECTABLE_OPERATIONS
                 or (rejections and selection is None)
                 or any(not isinstance(row, dict) or set(row) != {'purpose', 'reason'}
-                       or any(not isinstance(value, str) or not value.strip() or len(value) > 240
+                       or any(not isinstance(value, str) or not value.strip()
                               for value in row.values()) for row in rejections.values())
                 or (goal is not None and goal['action'] in rejections)
                 or not isinstance(purposes, dict)
                 or any(not isinstance(key, str) or not re.fullmatch(r'[A-Za-z0-9_.:-]{1,240}', key)
-                       or not isinstance(value, str) or not value.strip() or len(value) > 240
+                       or not isinstance(value, str) or not value.strip()
                        for key, value in purposes.items())):
             raise ValueError('CONSTRUCTION_AUTHOR_STATE_INVALID')
         rejected_symbols = record.get('symbol_rejections', {})
@@ -530,7 +530,7 @@ class ConstructionState:
                 or any(not isinstance(node_id, str) or not re.fullmatch(r'[A-Za-z0-9_.:-]{1,240}', node_id)
                        or not isinstance(rows, dict)
                        or any(ref not in self.symbols or not isinstance(reason, str)
-                              or not reason.strip() or len(reason) > 240
+                              or not reason.strip()
                               for ref, reason in rows.items())
                        for node_id, rows in rejected_symbols.items())):
             raise ValueError('CONSTRUCTION_AUTHOR_STATE_INVALID')

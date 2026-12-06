@@ -149,6 +149,15 @@ def repair_compiler_member(router, source: str, diagnostic: str, *,
     focused_diagnostic = _first_compiler_error(
         diagnostic, filename=filename)
     def reauthor(member_messages, *, data_name, frame, purpose, require_effect=False):
+        if require_effect and frame.get("kind") == "method" and frame.get("host_single_source_record"):
+            from .host_java_member_escalation import author_scoped_source_body
+            from .source_consumer_inputs import source_input_bindings
+            frame = dict(frame)
+            if frame.get("host_required_source_readers") and not frame.get("host_source_sync_callback"):
+                frame["host_source_input_bindings"] = source_input_bindings(frame["host_required_source_readers"])
+            return author_scoped_source_body(
+                router, member_messages, data_name=data_name + "_scoped_source_record",
+                frame=frame, require_effect=True)
         from .host_typed_member_author import HostTypedMemberCompiler, parsed_member_inventory
         from .java_region_parser import _name
         declarations, headers = parsed_member_inventory(source)

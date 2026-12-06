@@ -9,8 +9,10 @@ from .model_reasoning import repair_reasoning_scope
 from .construction_state import (ConstructionState, STATE_INSTRUCTION, PAGE_SIZE,
                                  page_result, symbol_record)
 
-TEXT = {'type': 'string', 'maxLength': 240}
-ID = {'type': 'string', 'maxLength': 240, 'minLength': 1}
+from .token_budgeted_text import token_budgeted_text
+
+TEXT = token_budgeted_text({"type": "string", "minLength": 0})
+ID = token_budgeted_text()
 _MISSING_SOURCE_EFFECT = 'CONSTRUCTION_TYPED_MEMBER_CONTRACT: JAVA_MEMBER_RECOVERY_EFFECT_REQUIRED'
 
 def obj(properties, required=None):
@@ -25,12 +27,13 @@ def ask(router, name, payload, schema, instruction):
     state = payload.get('construction_state', {})
     selection = payload.get('selection_goal') or {}
     observation = payload.get('operation_observation') or {}
-    repairing = bool(
-        observation.get('status') == 'rejected'
-        or selection.get('revising')
-        or selection.get('excluded_operations')
-        or state.get('symbol_rejections')
-    )
+    # API browsing and choosing a different implementation strategy are
+    # ordinary coding decisions, not a compiler-proven defect. Spending the
+    # repair reasoning budget on every page repeated minutes of reasoning.
+    repairing = bool(observation.get('status') == 'rejected')
+    if name in {'construction_operation_next', 'construction_operation_bind'}:
+        # Search selection remains cheap even when the graph is being repaired.
+        repairing = False
     if state.get('phase') == 'operation_graph':
         from .construction_operation_context import focused_operation_payload
         payload = focused_operation_payload(payload)
@@ -59,7 +62,7 @@ def ask(router, name, payload, schema, instruction):
 def operation_schema(op, *, node_ids=()):
     from .construction_declaration_choices import identifier_schema, string_excluding
     from .construction_operation_choices import NODE_ID_ALPHABET
-    scalar = {'anyOf': [{'type': 'string', 'maxLength': 240}, {'type': 'number'}, {'type': 'boolean'}, {'type': 'null'}]}
+    scalar = {'anyOf': [TEXT, {'type': 'number'}, {'type': 'boolean'}, {'type': 'null'}]}
     node_id = string_excluding(node_ids, alphabet=NODE_ID_ALPHABET)
     node_ref = string_excluding((), alphabet=NODE_ID_ALPHABET)
     attributes = {'value': scalar, 'name': identifier_schema(), 'symbol_ref': ID, 'type_ref': ID, 'element_type': ID,

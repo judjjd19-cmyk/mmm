@@ -35,7 +35,7 @@ def valid_api_use(claim, symbols, owner):
     return (row.get('kind') == API_KINDS[claim['operation']]
             and isinstance(purposes, list)
             and len(purposes) == len(api_input_slots(claim['operation'], row, owner, symbols))
-            and all(isinstance(value, str) and value.strip() and len(value) <= 240
+            and all(isinstance(value, str) and value.strip()
                     for value in [claim['intended_contribution'], *purposes]))
 
 

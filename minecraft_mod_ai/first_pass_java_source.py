@@ -1679,6 +1679,24 @@ def compose_first_pass_java(
         return typed_compiler
 
     def author_member(member_messages, *, frame, owner, action, purpose, require_effect=False):
+        record = frame.get("host_single_source_record")
+        if host_mode and frame.get("kind") == "method" and record and require_effect:
+            # Source producers keep their exact host-owned storage/read ABI,
+            # but the model can compose a complete body rather than assembling
+            # erased bytecode operands one at a time.
+            from .host_java_member_escalation import author_scoped_source_body
+            from .source_consumer_inputs import source_input_bindings
+            from .generation_source_recovery import SourceDependencyFailure
+            frame = dict(frame)
+            if frame.get("host_required_source_readers") and not frame.get("host_source_sync_callback"):
+                frame["host_source_input_bindings"] = source_input_bindings(frame["host_required_source_readers"])
+            try:
+                return author_scoped_source_body(
+                    router, member_messages, data_name=action + "_scoped_source_record",
+                    frame=frame, require_effect=True)
+            except ValueError as exc:
+                raise SourceDependencyFailure("SOURCE_MEMBER_PRODUCER_UNRESOLVED",
+                    atomic_ref=record, detail=str(exc)) from exc
         return get_typed_compiler().author(
             router, member_messages, data_name=action, frame=frame,
             owner=owner, purpose=purpose, declarations=signature_index,

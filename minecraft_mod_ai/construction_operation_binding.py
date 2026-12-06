@@ -3,7 +3,8 @@ from __future__ import annotations
 import hashlib
 import json
 
-from .construction_author import ID, ask, obj, operation_schema
+from .construction_author import ID, TEXT, ask, obj, operation_schema
+from .token_budgeted_text import token_budgeted_array
 from .construction_declaration_choices import action_schema, choice_actions, type_candidates
 from .construction_operation_choices import (operation_context_branches, MAX_OPERATION_EVIDENCE_READS,
                                            dependency_revision_schema, dependency_revision_choices)
@@ -299,13 +300,19 @@ def _block_operand_plan(router, state, current, goal, save_author, *, minimum, r
     context = {'block_purpose': goal['purpose'], 'task_intent': current['required_task']['intent'],
                'enclosing_slot': current['slot_context']}
     if 'block_size' not in draft:
-        count = {'type': 'integer', 'minimum': minimum}
+        # New work is one coherent statement plan. Retain the old page reader
+        # below only for in-progress checkpoints written by previous versions.
+        statement_schema = token_budgeted_array(ID, min_items=minimum)
         if remaining_steps is not None:
-            count['maximum'] = max(minimum, remaining_steps)
-        decision = ask(router, 'construction_block_size', context, obj({'count': count}),
-                       'Count the distinct statements needed inside this block. Count a control statement '
-                       'as one statement and leave its operands to the control author.')
-        draft['block_size'] = decision['count']
+            statement_schema = {'type': 'array', 'items': ID, 'minItems': minimum,
+                                'maxItems': max(minimum, remaining_steps)}
+        decision = ask(router, 'construction_block_plan', context,
+                       obj({'purposes': statement_schema}),
+                       'Return all necessary statements in their execution order. '
+                       'Use a control statement as one entry and keep its children '
+                       'for that control author. Do not invent filler statements.')
+        draft['statement_purposes'] = list(decision['purposes'])
+        draft['block_size'] = len(draft['statement_purposes'])
         save_author()
     purposes = draft.setdefault('statement_purposes', [])
     while len(purposes) < draft['block_size']:
@@ -331,7 +338,7 @@ def _bind_structured_operands(router, state, current, goal, nodes, *, result, at
                'typed_result': result, 'attributes': attrs}
     contracts = pending_input_contracts([control], current['declaration'], state.symbols)
     slots = [{**contracts[key][0], 'role': role,
-              'value_purpose': (f'Implement the {role.replace("_", " ")} for ' + goal['purpose'])[:240]}
+              'value_purpose': (f'Implement the {role.replace("_", " ")} for ' + goal['purpose'])}
              for key, role in zip(placeholders, roles, strict=True)]
     refs, leaves, _ = _bind_operands(router, state, current, goal, nodes, slots, save_author, control=True)
     return {'node_id': goal['node_id'], 'input_refs': refs, 'typed_result': result,
@@ -539,7 +546,7 @@ def bind_operation(router, state, *, goal, payload, nodes, source_units, pinned_
                 if not retained_api:
                     branches.append(action_schema('reject_api', {
                         'symbol_ref': {'enum': candidates},
-                        'reason': {'type': 'string', 'minLength': 1, 'maxLength': 240},
+                        'reason': ID,
                     }))
         elif op == 'lambda':
             functional = [row['symbol_id'] for row in matches
@@ -793,7 +800,7 @@ def bind_operation(router, state, *, goal, payload, nodes, source_units, pinned_
                 elif type_ == 'char':
                     value = {'type': 'string', 'minLength': 1, 'maxLength': 1}
                 elif type_ == 'java.lang.String':
-                    value = {'type': 'string', 'maxLength': 240}
+                    value = dict(TEXT)
                     if not needs_instance:
                         value = {'anyOf': [value, {'type': 'null'}]}
                 elif type_ != 'void' and not needs_instance:
@@ -945,12 +952,12 @@ def bind_operation(router, state, *, goal, payload, nodes, source_units, pinned_
             if op == 'switch':
                 slots = [{'input_index': 0, 'role': 'selector',
                           'allowed_types': [selector],
-                          'value_purpose': ('Read the value that selects a branch for ' + goal['purpose'])[:240]}]
+                          'value_purpose': ('Read the value that selects a branch for ' + goal['purpose'])}]
                 for index, label in enumerate(cases, 1):
                     description = 'default branch' if label['kind'] == 'default' else f"case {label['value']!r}"
                     slots.append({'input_index': index, 'role': 'case_body',
                                   'case_label': label,
-                                  'value_purpose': (f'Implement {description} for ' + goal['purpose'])[:240]})
+                                  'value_purpose': (f'Implement {description} for ' + goal['purpose'])})
             else:
                 bodies = [('try_body', 'Execute the guarded body', {})]
                 bodies.extend(('catch_body', f"Handle {handler['type_ref']}", {'catch': handler})
@@ -958,7 +965,7 @@ def bind_operation(router, state, *, goal, payload, nodes, source_units, pinned_
                 if control_attributes['finally']:
                     bodies.append(('finally_body', 'Execute cleanup on exit', {}))
                 slots = [{'input_index': index, 'role': role,
-                          'value_purpose': (description + ' for ' + goal['purpose'])[:240], **details}
+                          'value_purpose': (description + ' for ' + goal['purpose']), **details}
                          for index, (role, description, details) in enumerate(bodies)]
             refs, leaves, _ = _bind_operands(router, state, current, goal, nodes, slots, save_author, control=True)
             return {'node_id': goal['node_id'], 'input_refs': refs, 'typed_result': 'void',
