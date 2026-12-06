@@ -26,7 +26,7 @@ _CURRENT_MEMBER_FIELDS = (
     "source_platform_producer_owner", "source_storage_contract",
     "source_cross_side_delivery", "source_operation_work",
     "host_presentation_recipients", "host_presentation_recipient",
-    "javac_diagnostic",
+    "javac_diagnostic", "current_member", "host_declared_neighbor_signatures",
     "prerequisite_source", "repair_current_declaration", "repair_only_this_method",
     "diagnostic", "error", "previous_implementation", "previous_candidate",
     "previous_source", "correction_obligation",

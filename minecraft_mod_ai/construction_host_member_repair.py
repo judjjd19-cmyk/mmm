@@ -520,18 +520,28 @@ def repair_compiler_member(router, source: str, diagnostic: str, *,
         "content": json.dumps({
             "target_path": target_path, "javac_diagnostic": focused_diagnostic,
             "current_member": original, "response_source_frame": frame,
+            "previous_implementation": original,
+            "requirement": original_requirement,
+            "current_unit_purpose": "Preserve the member contract and address the compiler diagnostic",
             "host_declared_neighbor_signatures": _host_declared_neighbor_signatures(
                 source, selected_name=original.split("{", 1)[0].strip()),
-            "inspected_api": api_evidence,
+            "inspected_target_api": api_evidence,
             "materialized_prerequisite_api": list(prerequisite_api),
             "host_state_access": list(state_access),
         }, ensure_ascii=False, default=str),
     }]
     fingerprint = hashlib.sha256(
         (original + diagnostic).encode("utf-8")).hexdigest()[:16]
-    revised = reauthor(messages, data_name=f"repair_compiler_member_{attempt}_{fingerprint}",
-        frame=frame, purpose=original_requirement or "Preserve the member contract and address the compiler diagnostic")
-    if revised == original:
+    # Source-owned and callback repairs above keep their specialized ABI.
+    # Ordinary compiler diagnostics are repaired on the actual source member,
+    # not by translating the same body back into a graph of individual operands.
+    from .host_java_member_escalation import author_scoped_source_body
+    from .java_region_parser import class_body_token_identity
+    frame["host_verified_prerequisite_api"] = list(prerequisite_api)
+    revised = author_scoped_source_body(
+        router, messages, data_name=f"repair_compiler_member_{attempt}_{fingerprint}_scoped_member",
+        frame=frame, require_effect=False)
+    if class_body_token_identity(revised) == class_body_token_identity(original):
         raise ValueError("JAVA_HOST_REPAIR_NO_MEMBER_PROGRESS")
     updated = (raw[:node.start_byte] + revised.encode("utf-8") +
                raw[node.end_byte:]).decode("utf-8")

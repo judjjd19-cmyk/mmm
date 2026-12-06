@@ -479,7 +479,12 @@ def compose_first_pass_java(
                 "Do not duplicate them; plan only other necessary supporting members. "
                 + "Plan all real necessary supporting members; "
                 "each planned unit is one complete declaration with one coherent "
-                "responsibility. No code in the plan units."
+                "responsibility. Plan the actual lifecycle and input flow together: "
+                "a callback must receive its real event inputs, an initialization "
+                "member registers only a needed listener, and an interaction member "
+                "handles that interaction rather than polling or scanning unrelated "
+                "world objects. Do not invent globally accessible receivers. "
+                "No code in the plan units."
             ),
         },
         {"role": "user", "content": json.dumps(model_task, ensure_ascii=False, default=str)},
@@ -2376,6 +2381,16 @@ def compose_first_pass_java(
             )
             if selected_host_unit.get("host_condition_behavior") and frame.get("host_clock_time_binding"):
                 bound_cycle_time_by_behavior[owned_behavior_id] = frame["host_clock_time_binding"]
+        elif host_mode and not owned_behavior_id and kind in {"method", "constructor", "field"}:
+            # A supporting Java member is not a user-defined operation DSL.
+            # Let the coder implement its entire immutable member in one pass;
+            # Java compilation checks actual signatures, generic types and
+            # lexical/control-flow structure. Keep the source-owned and
+            # callback-specific ABI routes above, unchanged.
+            from .host_java_member_escalation import author_scoped_source_body
+            parts["source"] = author_scoped_source_body(
+                router, body_messages, data_name=action + "_scoped_member",
+                frame=frame, require_effect=False)
         else:
             parts["source"] = author_member(
                 java_body_messages(body_messages, frame), action=action,
