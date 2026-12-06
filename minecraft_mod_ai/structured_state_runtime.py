@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from .token_budgeted_text import token_budgeted_text
+from .token_budgeted_text import token_budgeted_text, token_budgeted_array
 
 """Host compiler for structured state-model records.
 
@@ -877,12 +877,11 @@ def _mutation_value_branches(
         "type": "object",
         "properties": {
             "kind": {"type": "string", "const": "context_ref"},
-            "name": {
+            "name": token_budgeted_text({
                 "type": "string",
-                "maxLength": 24,
                 "pattern": r"^[A-Za-z_$][A-Za-z0-9_$.]*$",
                 "minLength": 1,
-            },
+            }, allow_pattern=True),
         },
         "required": ["kind", "name"],
         "additionalProperties": False,
@@ -908,11 +907,10 @@ def _mutation_value_branches(
         "type": "object",
         "properties": {
             "kind": {"type": "string", "const": "number"},
-            "value": {
+            "value": token_budgeted_text({
                 "type": "string",
-                "maxLength": 24,
                 "pattern": r"^-?[0-9]+(\.[0-9]+)?$",
-            },
+            }, allow_pattern=True),
         },
         "required": ["kind", "value"],
         "additionalProperties": False,
@@ -1084,9 +1082,9 @@ def mutations_schema(allowed_state_symbols: Any = None) -> dict[str, Any]:
             target_kind = _state_variable_value_kind(record)
             operators = (
                 ["=", "+=", "-=", "*=", "/="]
-                if target_kind == "number"
-                else ["="]
-                if target_kind == "string"
+                if target_kind in {"number", "unknown"}
+                else ["=", "+="]
+                if target_kind == "string" and not finite_state_values(record)
                 else ["="]
             )
             item_branches.append({
@@ -1130,13 +1128,8 @@ def mutations_schema(allowed_state_symbols: Any = None) -> dict[str, Any]:
             "additionalProperties": False,
         }
 
-    # This is the canonical host-assembled transaction, not a decoder page.
-    # The author already generates individual assignments in bounded calls.
-    # No transport page size may become a storage cardinality restriction.
-    return {
-        "type": "array",
-        "items": item_schema,
-    }
+    # The same transaction schema is used for authoring and storage.
+    return token_budgeted_array(item_schema)
 
 def state_expr_schema(allowed_state_symbols: Any = None) -> dict[str, Any]:
     symbols = _resolve_state_symbols(allowed_state_symbols)
@@ -1144,12 +1137,11 @@ def state_expr_schema(allowed_state_symbols: Any = None) -> dict[str, Any]:
         allowed_state_symbols
     )
     name_schema = _state_name_schema(symbols)
-    context_name_schema = {
+    context_name_schema = token_budgeted_text({
         "type": "string",
-        "maxLength": 24,
         "pattern": r"^[A-Za-z_$][A-Za-z0-9_$.]*$",
         "minLength": 1,
-    }
+    }, allow_pattern=True)
     function_name_schema = {
         "type": "string",
         "enum": sorted(_SUPPORTED_STATE_FUNCTIONS),
@@ -1175,11 +1167,10 @@ def state_expr_schema(allowed_state_symbols: Any = None) -> dict[str, Any]:
         "type": "object",
         "properties": {
             "kind": {"type": "string", "const": "number"},
-            "value": {
+            "value": token_budgeted_text({
                 "type": "string",
-                "maxLength": 24,
                 "pattern": r"^-?[0-9]+(\.[0-9]+)?$",
-            },
+            }, allow_pattern=True),
         },
         "required": ["kind", "value"],
         "additionalProperties": False,
@@ -1263,17 +1254,12 @@ def state_expr_schema(allowed_state_symbols: Any = None) -> dict[str, Any]:
         "type": "object",
         "properties": {
             "kind": {"type": "string", "enum": ["and", "or"], "maxLength": 16},
-            "terms": {
-                "type": "array",
-                "minItems": 1,
-                "maxItems": 2,
-                "items": {
-                    "oneOf": [
-                        compare_branch,
-                        *leaf_operand_branches,
-                    ]
-                },
-            },
+            "terms": token_budgeted_array({
+                "oneOf": [
+                    compare_branch,
+                    *operand_branches,
+                ],
+            }, min_items=1),
         },
         "required": ["kind", "terms"],
         "additionalProperties": False,

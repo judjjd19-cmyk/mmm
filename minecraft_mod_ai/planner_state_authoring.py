@@ -17,6 +17,8 @@ from .structured_state_runtime import (
     StateSymbolTable,
     finite_state_values,
     normalize_state_variable_unit,
+    mutations_schema,
+    state_expr_schema,
     state_variable_default_schema,
     validate_mutation_ir,
     validate_state_expr_ir,
@@ -919,83 +921,44 @@ def _author_state_condition(
     current: Mapping[str, Any],
 ) -> dict[str, Any]:
     del count
-    layout_schema = {
+    # The complete expression is one semantic decision. Splitting the operator
+    # and operands across independent calls loses their shared meaning.
+    schema = {
         "type": "object",
-        "properties": {
-            "layout": {
-                "type": "string",
-                "enum": ["single", "and", "or"],
-            }
-        },
-        "required": ["layout"],
+        "properties": {"expression": state_expr_schema(symbols)},
+        "required": ["expression"],
         "additionalProperties": False,
     }
-    layout_raw = _author_condition_object(
-        router,
-        prompt,
-        concern=concern,
-        field=field,
-        index=index,
-        current=current,
-        symbols=symbols,
-        schema=layout_schema,
+    raw = _author_condition_object(
+        router, prompt, concern=concern, field=field, index=index,
+        current=current, symbols=symbols, schema=schema,
         instruction=(
-            "Choose condition layout only: single for one predicate, and/or for two predicates."
+            "Author the complete condition as canonical typed expression IR. "
+            "Include every actual predicate, together with its operands and operator. "
+            "Use state_ref for a declared stored variable and context_ref only "
+            "for a genuine event/runtime input. Use literal for fixed strings "
+            "and boolean constants. Do not compare a value with itself as a "
+            "substitute for a real condition. If there is no guard, use "
+            "the literal true. Do not invent extra conditions."
         ),
-        description="Choose condition predicate layout.",
+        description="Author one complete state condition.",
     )
-    layout = str(layout_raw["layout"])
-    term_count = 1 if layout == "single" else 2
-
-    terms: list[dict[str, Any]] = []
-    for term_index in range(term_count):
-        left, operator = _author_condition_left(
-            router,
-            prompt,
-            concern=concern,
-            field=field,
-            index=index,
-            current=current,
-            symbols=symbols,
-            term_index=term_index,
-        )
-        if operator == "truthy":
-            term = left
-        elif operator == "falsey":
-            term = {"kind": "not", "term": left}
-        else:
-            right = _author_condition_right(
-                router,
-                prompt,
-                concern=concern,
-                field=field,
-                index=index,
-                current=current,
-                symbols=symbols,
-                term_index=term_index,
-                left=left,
-                operator=operator,
-            )
-            if left == right:
-                raise ValueError(
-                    "STATE_GUARD_TAUTOLOGY: "
-                    f"{concern}[{index}].{field} term {term_index + 1}"
-                )
-            term = {
-                "kind": "compare",
-                "op": operator,
-                "left": left,
-                "right": right,
-            }
-        validate_state_expr_ir(term, symbols=symbols)
-        terms.append(term)
-
-    result = terms[0] if layout == "single" else {
-        "kind": layout,
-        "terms": terms,
-    }
+    result = _normalize_state_context_keywords(raw["expression"])
     validate_state_expr_ir(result, symbols=symbols)
     return result
+
+
+def _normalize_state_context_keywords(value):
+    # Preserve the established migration of Java boolean keywords; no
+    # semantic rewriting or deletion of authored predicates.
+    if isinstance(value, Mapping):
+        if value.get("kind") == "context_ref" and value.get("name") in {"true", "false"}:
+            return {"kind": "literal", "value": value["name"] == "true"}
+        return {key: _normalize_state_context_keywords(child)
+                for key, child in value.items()}
+    if isinstance(value, list):
+        return [_normalize_state_context_keywords(child) for child in value]
+    return value
 
 
 def _mutation_decision_messages(
@@ -1314,170 +1277,30 @@ def _author_state_mutation(
     current: Mapping[str, Any],
 ) -> list[dict[str, Any]]:
     del count
-    declared = sorted(symbols.declared_names)
-    if not declared:
+    if not symbols.declared_names:
         return []
-
-    # These are independent writes, not a sequential program. A declared
-    # target can contribute at most one independent final update. Count is
-    # a decision about distinct writable targets, not a free-standing quota.
-    count_choices = ["zero", "one"]
-    if len(declared) >= 2:
-        count_choices.append("two")
-    if len(declared) >= 3:
-        count_choices.append("three_or_more")
-    count_schema = {
+    schema = {
         "type": "object",
-        "properties": {
-            "count": {
-                "type": "string",
-                "enum": count_choices,
-            }
-        },
-        "required": ["count"],
+        "properties": {"assignments": mutations_schema(symbols)},
+        "required": ["assignments"],
         "additionalProperties": False,
     }
-    raw_count = _author_mutation_object(
-        router,
-        prompt,
-        concern=concern,
-        field=field,
-        index=index,
-        current=current,
-        symbols=symbols,
-        schema=count_schema,
+    raw = _author_mutation_object(
+        router, prompt, concern=concern, field=field, index=index,
+        current=current, symbols=symbols, schema=schema,
         instruction=(
-            "Count DISTINCT declared state targets that this exact trigger must change. "
-            "Read-only predicates, external effects, and unrelated lifecycle changes are "
-            "not state assignments. Select zero when this row does not change any "
-            "declared state. The host will page additional independent targets as needed."
+            "Author the complete ordered list of state assignments for this "
+            "exact action, including target, operator and value together. "
+            "Include only writes required by the action. Preserve the order of "
+            "dependent assignments. Return an empty list when no declared state "
+            "is written. Use context_ref only for real runtime inputs; use "
+            "state_ref for existing state and literal for constants. For "
+            "arithmetic use the canonical arithmetic expression. Do not invent "
+            "a state assignment to fill the list."
         ),
-        description="Choose state mutation assignment count.",
+        description="Author one complete state mutation transaction.",
     )
-    count_name = str(raw_count["count"])
-    assignment_count = {
-        "zero": 0, "one": 1, "two": 2, "three_or_more": 3,
-    }[count_name]
-
-    result: list[dict[str, Any]] = []
-    # Distinct target identities, rather than a guessed array size, own
-    # progress. Canonical storage has no fixed assignment count limit.
-    remaining_targets = list(declared)
-    assignment_index = 0
-    while remaining_targets and (assignment_index < assignment_count or count_name == "three_or_more"):
-        if assignment_index >= assignment_count:
-            # The continuation decision sees the accepted mutation ledger.
-            # It cannot accidentally invent an extra assignment because a
-            # previous decision fell off the current prompt page.
-            continuation_schema = {
-                "type": "object",
-                "properties": {"more": {"type": "boolean"}},
-                "required": ["more"],
-                "additionalProperties": False,
-            }
-            continuation = _author_mutation_object(
-                router, prompt, concern=concern, field=field, index=index,
-                current={**current, "accepted_mutations": result},
-                symbols=symbols, schema=continuation_schema,
-                instruction=(
-                    "Are there any more DISTINCT required state assignments in "
-                    "this same atomic transaction? The already accepted "
-                    "assignments are immutable. Return false once complete."
-                ),
-                description="Continue one more source-grounded state assignment.",
-            )
-            if not continuation["more"]:
-                break
-        # The ledger is available in every subdecision, not only when
-        # asking for continuation. A target already written is never offered
-        # as a second independent assignment.
-        active_current = {**current, "accepted_mutations": result,
-                          "remaining_independent_targets": remaining_targets}
-        target_schema = {
-            "type": "object",
-            "properties": {
-                "target": {
-                    "type": "string",
-                    "enum": remaining_targets,
-                    "maxLength": 128,
-                }
-            },
-            "required": ["target"],
-            "additionalProperties": False,
-        }
-        raw_target = _author_mutation_object(
-            router,
-            prompt,
-            concern=concern,
-            field=field,
-            index=index,
-            current=active_current,
-            symbols=symbols,
-            schema=target_schema,
-            instruction=(
-                f"Choose one not-yet-written state target for assignment {assignment_index + 1}. "
-                "It must be an independent effect required by this exact trigger."
-            ),
-            description=(
-                f"Choose mutation assignment {assignment_index + 1} target."
-            ),
-        )
-        target = str(raw_target["target"])
-        if target not in remaining_targets:
-            raise ValueError("STATE_MUTATION_TARGET_NOT_DISTINCT: " + target)
-        family = _mutation_target_family(symbols, target)
-
-        operator_schema = {
-            "type": "object",
-            "properties": {
-                "operator": {
-                    "type": "string",
-                    "enum": (["="] if finite_state_values(symbols.variables.get(target))
-                             else _mutation_operator_choices(family)),
-                }
-            },
-            "required": ["operator"],
-            "additionalProperties": False,
-        }
-        raw_operator = _author_mutation_object(
-            router,
-            prompt,
-            concern=concern,
-            field=field,
-            index=index,
-            current=active_current,
-            symbols=symbols,
-            schema=operator_schema,
-            instruction=(
-                f"Choose only the operator for assignment {assignment_index + 1} "
-                f"to {target!r}, whose value family is {family!r}."
-            ),
-            description=(
-                f"Choose mutation assignment {assignment_index + 1} operator."
-            ),
-        )
-        value = _author_mutation_value(
-            router,
-            prompt,
-            concern=concern,
-            field=field,
-            index=index,
-            current=active_current,
-            symbols=symbols,
-            assignment_index=assignment_index,
-            target=target,
-            operator=str(raw_operator["operator"]),
-        )
-        result.append(
-            {
-                "target": target,
-                "operator": str(raw_operator["operator"]),
-                "value": value,
-            }
-        )
-        remaining_targets.remove(target)
-        assignment_index += 1
-
+    result = _normalize_state_context_keywords(raw["assignments"])
     validate_mutation_ir(result, symbols=symbols)
     return result
 
