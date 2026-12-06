@@ -1,5 +1,5 @@
 id: design/content_entity
-task: Identify exactly one concrete Minecraft content entity explicitly required by the current requirement.
+task: Identify the concrete Minecraft content entities required by the current requirement.
 record_schema:
   type: object
   properties:
@@ -41,6 +41,6 @@ rules:
   - Use block_entity only for runtime state physically attached to a placed block. Never use block_entity as a synonym for a code registry, data catalog, or general module registry.
   - Never emit registry_tag, crafting_recipe, or smelting_recipe from this template. Those identities are host-derived only after concrete target entities exist.
   - Describe the authored semantic role of this concrete content entity, not an implementation module or file.
-  - Reuse a host-supplied existing entity_id only when its meaning and role are identical; otherwise create one deterministic lowercase identifier from the explicit requirement.
+  - Reuse a host-supplied entity_id and kind for the same registered object, including additional duties from another requirement. Use a distinct identifier for a genuinely different object.
   - Do not truncate two different semantic entities to the same identifier prefix. Keep distinguishing words when possible; global collision resolution remains host-owned.
-  - Emit one entity per record. The host controls repetition and must stop or block before invoking this template when meaning is unresolved.
+  - Emit one concrete entity per record. Do not split one registered object into multiple entities merely because its responsibilities differ.

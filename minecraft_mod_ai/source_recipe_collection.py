@@ -16,6 +16,11 @@ from hashlib import sha256
 from .authored_content_contract import data_resource_source_json
 from .spec_identity import canonical_spec_id
 
+# Local Block registrations already publish a BlockItem in the Item registry.
+# External vanilla references are kept namespaced, not recreated as mod items.
+_RECIPE_ITEM_KINDS = {"item", "block"}
+_VANILLA_ITEM_ID = re.compile(r"minecraft:[a-z0-9_./-]+\Z")
+
 
 def materialize_recipe_collection(
     row: Mapping, original_requirement: str,
@@ -27,12 +32,12 @@ def materialize_recipe_collection(
     if not callable(getattr(router, "generate_text", None)):
         return []
     item_rows = [
-        {"id": name, "role": str(item.get("role") or ""),
+        {"id": name, "kind": item["kind"], "role": str(item.get("role") or ""),
          "source_clauses": list(item.get("source_clauses") or ()),
          "requirement_refs": list(item.get("requirement_refs") or ()),
          "obligations": list(item.get("implementation_obligations") or ())}
         for name, item in sorted(entities.items())
-        if item.get("kind") == "item"
+        if item.get("kind") in _RECIPE_ITEM_KINDS
     ]
     source = {
         "original_requirement": original_requirement,
@@ -44,7 +49,7 @@ def materialize_recipe_collection(
         json.dumps(source, ensure_ascii=False, sort_keys=True,
                    separators=(",", ":"), default=str).encode("utf-8")
     ).hexdigest()
-    identity = "recipe-collection-v8:" + ("required:" if required_recipe else "optional:") + ("runtime:" if runtime_only else "mixed:") + digest
+    identity = "recipe-collection-v9:" + ("required:" if required_recipe else "optional:") + ("runtime:" if runtime_only else "mixed:") + digest
     saved = (progress or {}).get(identity)
     if saved is None:
         from .fixed_template_generation import generate_fixed_template_value
@@ -59,8 +64,13 @@ def materialize_recipe_collection(
             "role": token_budgeted_text(),
         }, "required": ["new_item_id", "role"], "additionalProperties": False}
         existing = [item["id"] for item in item_rows]
-        item_ref = ({"anyOf": [{"type": "string", "enum": existing}, new_item]}
-                    if existing else new_item)
+        vanilla_ref = token_budgeted_text(
+            {"type": "string", "pattern": r"^minecraft:[a-z0-9_./-]+$"},
+            allow_pattern=True)
+        item_ref = {"anyOf": [
+            *([{"type": "string", "enum": existing}] if existing else []),
+            vanilla_ref, new_item,
+        ]}
 
         def recipe_shape(owner, kind, ingredients):
             fields = {"execution_owner": {"const": owner}, "kind": {"const": kind},
@@ -88,12 +98,16 @@ def materialize_recipe_collection(
                 {"role": "system", "content": (
                     "Author the actual sparse ingredient-to-result conversions belonging "
                     "to this exact resource and its execution behavior. Identify each "
-                    "real result and only its required ingredients together. Never "
+                    "real result and only its required ingredients together. This resource "
+                    "owns only the conversions described by exact_source_record; other "
+                    "execution behaviors are contextual, not additional recipe requests. Never "
                     "convert the whole item catalogue into a recipe. Repeat an ingredient "
                     "only for a real required quantity. Existing items are selected by "
-                    "their exact ID; when a source-required ingredient or result is "
-                    "missing from the catalogue, declare its new_item_id and role at "
-                    "that port. Reuse the same identity for the same item. Do not "
+                    "their exact ID, including registered blocks which already have a BlockItem. "
+                    "For actual built-in Minecraft items use their existing minecraft: namespace "
+                    "identifier, never create a mod copy. Only if a genuinely new mod item "
+                    "is required and absent, declare its new_item_id and role at that port. "
+                    "Reuse the same identity for the same item. Do not "
                     "substitute seeds, generic item categories, or unrelated dishes "
                     "for a specifically required item. Avoid duplicate conversions. "
                     "Use vanilla_recipe only for an independently usable ordinary "
@@ -121,7 +135,7 @@ def materialize_recipe_collection(
     allowed = {item["id"] for item in item_rows}
 
     def item_port(ref):
-        if isinstance(ref, str) and ref in allowed:
+        if isinstance(ref, str) and (ref in allowed or _VANILLA_ITEM_ID.fullmatch(ref)):
             return ref
         if not isinstance(ref, Mapping) or set(ref) != {"new_item_id", "role"}:
             raise ValueError("SOURCE_RECIPE_ITEM_PORT_INVALID")
@@ -129,10 +143,18 @@ def materialize_recipe_collection(
         if (not isinstance(name, str) or re.fullmatch(r"[a-z][a-z0-9_]{1,63}", name) is None
                 or not isinstance(role, str) or not role.strip()):
             raise ValueError("SOURCE_RECIPE_NEW_ITEM_INVALID")
-        if name in entities:
-            if entities[name].get("kind") != "item":
-                raise ValueError("SOURCE_RECIPE_ITEM_KIND_CONFLICT: " + name)
+        if name in entities and entities[name].get("kind") in _RECIPE_ITEM_KINDS:
             return name
+        if name in entities:
+            # The proposal explicitly declares a new Item, not a reference to
+            # the existing non-item identity. Allocate a stable distinct ID.
+            stem = name
+            index = 0
+            while name in entities:
+                index += 1
+                name = canonical_spec_id(stem + "_item_" + str(index))
+                if name in entities and entities[name].get("kind") in _RECIPE_ITEM_KINDS:
+                    return name
         node = pending_items.setdefault(name, {
             "entity_id": name, "kind": "item", "role": role,
             "requirement_refs": [str(row["source_requirement_id"])],
@@ -216,12 +238,13 @@ def materialize_recipe_collection(
             "source_resource_record_sha256": source_digest,
             **({"recipe_collection_size": len(recipes)} if fully_native else {}),
             "recipe_collection_ingredients": list(ingredients),
+            "recipe_collection_result": output,
             "recipe_collection_links": [
                 *[{"relation_type": "consumes",
                    "source_id": entity_id, "target_id": target}
-                  for target in dict.fromkeys(ingredients)],
-                {"relation_type": "produces",
-                 "source_id": entity_id, "target_id": output},
+                  for target in dict.fromkeys(ingredients) if target in entities],
+                *([{"relation_type": "produces",
+                    "source_id": entity_id, "target_id": output}] if output in entities else []),
             ],
         })
     if (progress or {}).get(identity) is None:
@@ -244,20 +267,22 @@ def runtime_conversion_record(row, index, design):
         return row
     source_hash = sha256(data_resource_source_json(row).encode("utf-8")).hexdigest()
     allowed = {item.get("entity_id") for item in design.get("_content_entities", ())
-               if isinstance(item, Mapping) and item.get("kind") == "item"}
+               if isinstance(item, Mapping) and item.get("kind") in _RECIPE_ITEM_KINDS}
     mod_id = design.get("_mod_id")
     if mod_id is not None and (not isinstance(mod_id, str) or not re.fullmatch(r"[a-z0-9_.-]+", mod_id)):
         raise ValueError("RUNTIME_CONVERSION_MOD_ID_INVALID")
+    def valid_item(item):
+        return isinstance(item, str) and (item in allowed or _VANILLA_ITEM_ID.fullmatch(item))
     def registry_id(item):
-        return f"{mod_id}:{item}" if mod_id else item
+        return f"{mod_id}:{item}" if mod_id and item in allowed else item
     values = {}
     details = {}
     for conversion in conversions:
         if (conversion.get("source_record_sha256") != source_hash
                 or conversion.get("source_requirement_id") != row.get("source_requirement_id")
                 or not conversion.get("ingredients")
-                or not set(conversion["ingredients"]) <= allowed
-                or conversion.get("result") not in allowed
+                or not all(valid_item(item) for item in conversion["ingredients"])
+                or not valid_item(conversion.get("result"))
                 or conversion["recipe_id"] in values):
             raise ValueError("RUNTIME_CONVERSION_SOURCE_OWNER_DRIFT")
         values[conversion["recipe_id"]] = {

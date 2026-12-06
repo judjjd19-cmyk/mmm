@@ -267,22 +267,44 @@ def _run_entities(router, identifier, context, progress, checkpoint):
 
     template = load_record_template(identifier)
     normalized = task_context(template, context)
-    # Cardinality is selected before the entity schema is used. Give that call
-    # the same concrete vocabulary; its count-only response schema cannot carry
-    # the kind enum that the later record-authoring calls receive.
+    from .design_generation_schema import context_bound_record_schema
+    from .token_budgeted_text import token_budgeted_array
     normalized.setdefault("allowed_content_kinds", list(PRIMARY_CONTENT_KINDS))
     minimum = normalized.get("minimum_entity_count", 0)
-    if type(minimum) is not int or minimum not in {0, 1}:
+    if type(minimum) is not int or minimum < 0:
         raise TemplateBlocked("CONTENT_MINIMUM_ENTITY_COUNT_INVALID")
-    result = run_bounded_record_template(
-        router,
-        identifier,
-        context=normalized,
-        progress=progress,
-        checkpoint=checkpoint,
-        minimum_count=minimum,
-    )
-    return list(result["records"]), normalized
+    item_schema = context_bound_record_schema(
+        identifier, template["record_schema"], normalized)
+    schema = {"type": "object", "properties": {
+        "records": token_budgeted_array(item_schema, min_items=minimum),
+    }, "required": ["records"], "additionalProperties": False}
+    binding = "entity-set-v1:" + task_binding(template, normalized, ())
+    saved = (progress or {}).get(binding)
+    if saved is None:
+        saved = generate_fixed_template_value(
+            router, "planner", (
+                {"role": "system", "content": (
+                    "Return the complete list of concrete Minecraft content owners "
+                    "actually needed by this exact source. Reuse an existing entity ID "
+                    "and kind for the same registered content even when this source "
+                    "adds different responsibilities. Do not create another item or "
+                    "block for every algorithm step. Use distinct IDs for genuinely "
+                    "different objects. An implementation-only step may need no new "
+                    "content. Do not register built-in Minecraft items as mod items. "
+                    "A block registration includes its inventory BlockItem. "
+                    "Only the original source determines the list size. "
+                    + "\n".join(str(rule) for rule in template.get("rules", ())))},
+                {"role": "user", "content": json.dumps(normalized, ensure_ascii=False)},
+            ), response_schema=schema, enable_tools=False,
+            description="Author a complete set of content owners without a separate count request",
+        )
+    Draft202012Validator(schema).validate(saved)
+    # Exact duplicates are harmless; the graph merges responsibilities on
+    # shared entity IDs and keeps different kinds separate.
+    result = list({_record_key(row): row for row in saved["records"]}.values())
+    if checkpoint is not None and (progress or {}).get(binding) is None:
+        checkpoint(binding, saved)
+    return result, normalized
 
 
 def _relation_vocabulary() -> tuple[str, ...]:
@@ -464,7 +486,7 @@ def _resource_source_relations(
     item_ids = [
         entity_id
         for entity_id, kind in entity_kind_by_id.items()
-        if kind == "item"
+        if kind in {"item", "block"}
     ]
     resource_kinds = {"crafting_recipe", "smelting_recipe", "registry_tag"}
     resource_sources = {
@@ -475,6 +497,7 @@ def _resource_source_relations(
     # Collection authoring already bound these recipes to concrete items.
     records = list(normalized.get("source_owned_recipe_relations", ()))
     bound_recipe_ids = {edge["source_id"] for edge in records}
+    bound_recipe_ids.update(normalized.get("source_owned_recipe_ids", ()))
 
     base_context = {
         "requirements": normalized.get("requirements", []),

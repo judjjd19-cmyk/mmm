@@ -70,15 +70,15 @@ def _collision_safe_entity_id(
 
     An ID is a stable semantic reference. The same kind and descriptive role
     alone are NOT proof of identity: two ores may both be 'crafting material'.
-    Reuse only the exact proposed ID when kind+role agree; otherwise resolve
-    the collision under a requirement-bound deterministic suffix.
+    A reused ID and kind refer to the same registered content even when
+    different requirements describe different duties. Retain every duty.
+    Different registry kinds still need distinct host identities.
     """
 
     entity_id = str(node["entity_id"])
     prior = entities.get(entity_id)
     if prior is None or (
         prior.get("kind") == node.get("kind")
-        and prior.get("role") == node.get("role")
     ):
         return entity_id
 
@@ -105,7 +105,6 @@ def _collision_safe_entity_id(
             return resolved
         if (
             collision.get("kind") == node.get("kind")
-            and collision.get("role") == node.get("role")
         ):
             return resolved
 
@@ -169,7 +168,7 @@ def _native_resource_module_config(
 
 def _resource_definition_has_targets(kind: str, entities: Mapping[str, Mapping]) -> bool:
     if kind in {"crafting_recipe", "smelting_recipe"}:
-        return any(node.get("kind") == "item" for node in entities.values())
+        return any(node.get("kind") in {"item", "block"} for node in entities.values())
     if kind == "registry_tag":
         return any(
             node.get("kind") in {"item", "block", "entity"}
@@ -212,7 +211,7 @@ def _typed_resource_definition_kind(
         if node.get("kind") in {"item", "block", "entity"}
     ]
     choices = ["none"]
-    if any(node["kind"] == "item" for node in target_rows):
+    if any(node["kind"] in {"item", "block"} for node in target_rows):
         choices.extend(("crafting_recipe", "smelting_recipe", "recipe_collection", "recipe_components", "runtime_conversion"))
     if len(choices) == 1:
         return None
@@ -474,7 +473,7 @@ def _lower_drop_relation(
     source = str(edge["source_id"])
     target = str(edge["target_id"])
     source_type = capabilities.get(source)
-    if capabilities.get(target) != FactType.ITEM_EXISTS or source_type not in {
+    if capabilities.get(target) not in {FactType.ITEM_EXISTS, FactType.BLOCK_EXISTS} or source_type not in {
         FactType.BLOCK_EXISTS, FactType.ENTITY_EXISTS,
     }:
         raise SlotFillError(f"CONTENT_RELATION_UNSUPPORTED: {edge}")
@@ -855,99 +854,15 @@ def compile_content_graph(
         # with cumulative output and eventually defeats every source page.
         # Identity reuse and collision handling are host-owned below.
         entity_context = _content_entity_model_context(context)
+        entity_context["existing_content_entities"] = [
+            {key: node[key] for key in ("entity_id", "kind", "role")}
+            for node in entities.values()
+        ]
         nodes = _author_content_entity_records(records, entity_context)
-        gameplay_context = context.get("design_context")
-        gameplay_obligation = (
-            isinstance(gameplay_context, Mapping)
-            and (
-                (gameplay_context.get("source_section") == "algorithm"
-                 and gameplay_context.get("source_concern") in {"steps", "atomic_mutations"})
-                or (gameplay_context.get("source_section") == "request_scope"
-                    and gameplay_context.get("source_feature", {}).get("implementation_role") == "gameplay")
-            )
-        )
-        if gameplay_obligation and nodes and all(
-            node.get("kind") == "gui" for node in nodes
-        ):
-            # Retry at the cheap planning boundary instead of compiling and
-            # GameTesting a Java screen that cannot perform the gameplay step.
-            # A distinct context binding prevents reuse of the rejected cached
-            # GUI-only result as if it had been corrected.
-            # Bind the retry to a *different JSON schema*, excluding GUI.
-            # Plain-language feedback did not prevent the small authoring model
-            # from selecting another screen; schema binding does.  The first
-            # pass still permits an explicitly requested user interface.
-            from .content_design_contract import PRIMARY_CONTENT_KINDS
-
-            # A GUI cannot replace an authored gameplay step or atomic
-            # mutation. Preserve the broad set of non-GUI content owners:
-            # forcing an item/block use action would invent a different
-            # interaction from the user's original gameplay contract.
-            playable_kinds = [
-                kind for kind in PRIMARY_CONTENT_KINDS if kind != "gui"
-            ]
-            nodes = _author_content_entity_records(records, {
-                **entity_context,
-                "allowed_content_kinds": playable_kinds,
-                "rejected_gui_only_candidates": deepcopy(nodes),
-                "generation_feedback": (
-                    "Regenerate this exact gameplay step with its concrete "
-                    "Minecraft gameplay owner (item, block, entity, etc.) "
-                    "instead of the rejected UI-only screen. Existing GUI "
-                    "can still be created by separate explicit screen "
-                    "requirements; it cannot replace the action or state "
-                    "mutation. Return no content only if no entity is "
-                    "actually needed, leaving execution to bound server code."
-                ),
-            })
-            if nodes and all(node.get("kind") == "gui" for node in nodes):
-                raise SlotFillError(
-                    f"CONTENT_GAMEPLAY_GUI_ONLY: {rid}: repeated GUI-only "
-                    "candidate for an executable gameplay step."
-                )
-        # A model-authored purchase/upgrade/state mutation cannot be satisfied
-        # by declaring a passive item or a screen. When the content graph owns
-        # an atomic mutation, it must author an executable interaction fact,
-        # or leave the mutation to an independently bound Typed PlanIR event.
-        # Re-author at the semantic record boundary, before generating Java.
-        if (
-            isinstance(gameplay_context, Mapping)
-            and gameplay_context.get("source_section") == "algorithm"
-            and gameplay_context.get("source_concern") == "atomic_mutations"
-            # Empty output is also a dropped atomic transaction. Give the
-            # action-specific generator one constrained recovery attempt instead
-            # of treating an empty node list as successful implementation.
-            and not any(node.get("kind") in {
-                "custom_item_behavior", "custom_block_behavior",
-            } for node in nodes)
-        ):
-            action_kinds = ["custom_item_behavior", "custom_block_behavior"]
-            original_nodes = deepcopy(nodes)
-            nodes = _author_content_entity_records(records, {
-                **entity_context,
-                "allowed_content_kinds": action_kinds,
-                "rejected_passive_candidates": original_nodes,
-                "generation_feedback": (
-                    "The supplied atomic mutation is still unimplemented "
-                    "ordinary items, blocks and GUI registrations do not "
-                    "execute the requested transaction or state change. "
-                    "Choose an actual item-use or block-interaction behavior "
-                    "only when it matches the authored player interaction. "
-                    "Never replace GUI-button or unrelated server mechanics "
-                    "with an invented item interaction. Return no content "
-                    "when this obligation must instead be executed by a "
-                    "separately bound server-side event."
-                ),
-            })
-            if nodes and not any(node.get("kind") in action_kinds for node in nodes):
-                raise SlotFillError(
-                    f"CONTENT_GAMEPLAY_PASSIVE_ONLY: {rid}: no executable "
-                    "interaction owner for the atomic mutation."
-                )
-            # A newly bound behavior supplements, rather than replaces, the
-            # previously authored passive resource identities. Do not erase
-            # items or GUI visuals when repairing missing gameplay logic.
-            nodes = [*original_nodes, *nodes]
+        # The content catalogue declares concrete objects; it does not
+        # implement every algorithm step. The executable planner owns actions.
+        # Do not force an extra item-use/block-interaction when a source is
+        # implemented by a server event or a GUI action instead.
         if len(nodes) < context.get("minimum_entity_count", 0):
             raise SlotFillError(f"CONTENT_REQUIREMENT_UNIMPLEMENTED: {rid}")
         # Entity discovery is optional; canonical resource/UI obligations
@@ -967,7 +882,8 @@ def compile_content_graph(
                 }
             if node["role"] not in entities[eid]["implementation_obligations"]:
                 entities[eid]["implementation_obligations"].append(node["role"])
-            entities[eid]["requirement_refs"].append(rid)
+            if rid not in entities[eid]["requirement_refs"]:
+                entities[eid]["requirement_refs"].append(rid)
             clause = _authored_requirement_source_clause(context)
             if clause not in entities[eid]["source_clauses"]:
                 entities[eid]["source_clauses"].append(clause)
@@ -1036,13 +952,15 @@ def compile_content_graph(
             for node in entities.values()
         ],
         "source_owned_recipe_relations": source_owned_recipe_relations,
+        "source_owned_recipe_ids": [node["entity_id"] for node in entities.values()
+                                    if "recipe_collection_result" in node],
     })
     for edge in relation_records:
         if edge["source_id"] not in entities or edge["target_id"] not in entities:
             raise SlotFillError(f"CONTENT_RELATION_DANGLING: {edge}")
         key = (edge["relation_type"], edge["source_id"], edge["target_id"])
         if key in relation_keys:
-            raise SlotFillError(f"CONTENT_RELATION_DUPLICATE: {key}")
+            continue
         relation_keys.add(key)
         parents = list(dict.fromkeys(
             entities[edge["source_id"]]["requirement_refs"]
@@ -1550,7 +1468,7 @@ def compile_content_graph(
         elif rel_type == "runtime_item_output":
             proof = edge.get("transfer_evidence")
             if (src_cap not in {FactType.BLOCK_EXISTS, FactType.ENTITY_EXISTS}
-                    or tgt_cap != FactType.ITEM_EXISTS
+                    or tgt_cap not in {FactType.ITEM_EXISTS, FactType.BLOCK_EXISTS}
                     or not isinstance(proof, Mapping)
                     or proof.get("event") != "runtime_item_output"
                     or not str(proof.get("source_clause") or "").strip()):
@@ -1741,7 +1659,7 @@ def compile_content_graph(
             kind = CONTENT_FACT_TO_PRODUCTION_KIND[fact_type]
         else:
             if any(
-                capabilities[edge["target_id"]] != FactType.ITEM_EXISTS
+                capabilities[edge["target_id"]] not in {FactType.ITEM_EXISTS, FactType.BLOCK_EXISTS}
                 for edge in edges
             ):
                 raise SlotFillError(f"CONTENT_RECIPE_ITEM_REQUIRED: {eid}")
@@ -1750,6 +1668,10 @@ def compile_content_graph(
                 for edge in edges
                 if edge["relation_type"] == "produces"
             ]
+            if "recipe_collection_result" in node:
+                # Local endpoints have graph edges; external vanilla Item IDs
+                # are already registry references and have no mod-owned node.
+                outputs = [node["recipe_collection_result"]]
             if len(outputs) != 1:
                 raise SlotFillError(f"CONTENT_RECIPE_RESULT_REQUIRED: {eid}")
             inputs = [
@@ -1757,6 +1679,8 @@ def compile_content_graph(
                 for edge in edges
                 if edge["relation_type"] == "consumes"
             ]
+            if "recipe_collection_ingredients" in node:
+                inputs = list(node["recipe_collection_ingredients"])
             try:
                 if fact_type == FactType.SMELTING_RECIPE:
                     if len(inputs) != 1 or any(
@@ -1785,8 +1709,8 @@ def compile_content_graph(
                         ):
                             raise ValueError("unsupported recipe relation")
                         ingredients = node.get("recipe_collection_ingredients", inputs)
-                        if set(ingredients) != set(inputs):
-                            raise ValueError("recipe collection ingredient relation drift")
+                        # Local edges are an ownership projection, not a
+                        # second independent recipe specification.
                         value["ingredients"] = list(ingredients)
                     elif mode == "shaped":
                         if any(

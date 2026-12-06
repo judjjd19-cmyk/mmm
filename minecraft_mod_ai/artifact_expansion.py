@@ -481,11 +481,11 @@ def _require_declared_loot_binding(
             "path (no invented default or unregistered external item): "
             f"{drop_item!r}"
         )
-    if registry_port_by_subject.get(drop_item) != "registry_id":
+    if registry_port_by_subject.get(drop_item) not in {"registry_id", "block_registry_id"}:
         raise ArtifactExpansionError(
             "ARTIFACT_DROP_TARGET_UNREGISTERED: "
             f"{fact.fact_type.value} {fact.subject} -> {drop_item} "
-            "requires an ITEM_EXISTS fact for the target"
+            "requires a registered Item or BlockItem target"
         )
     expected_owner = (
         "entity_registry_id"

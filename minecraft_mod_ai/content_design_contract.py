@@ -202,11 +202,11 @@ def relation_type_supported_for_content_pair(
     # lowered by dedicated recipe/tag code and must never inherit the generic
     # gameplay relations accepted for ordinary content nodes.
     if source == FactType.CRAFTING_RECIPE:
-        return target == FactType.ITEM_EXISTS and (
+        return target in {FactType.ITEM_EXISTS, FactType.BLOCK_EXISTS} and (
             relation_type in {"consumes", "produces"} or key_relation
         )
     if source == FactType.SMELTING_RECIPE:
-        return target == FactType.ITEM_EXISTS and relation_type in {
+        return target in {FactType.ITEM_EXISTS, FactType.BLOCK_EXISTS} and relation_type in {
             "consumes",
             "produces",
         }
@@ -224,10 +224,8 @@ def relation_type_supported_for_content_pair(
         return True
     if relation_type == "drops":
         return (
-            source == FactType.BLOCK_EXISTS and target == FactType.ITEM_EXISTS
-        ) or (
-            source == FactType.ENTITY_EXISTS
-            and target == FactType.ITEM_EXISTS
+            source in {FactType.BLOCK_EXISTS, FactType.ENTITY_EXISTS}
+            and target in {FactType.ITEM_EXISTS, FactType.BLOCK_EXISTS}
         )
     if relation_type == "opens":
         return target == FactType.GUI_EXISTS
