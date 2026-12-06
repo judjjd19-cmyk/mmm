@@ -26,7 +26,8 @@ def _page(draft):
             [(0, {"initialization_order": [{"order": draft}]})])
 
 
-def test_saturated_literal_has_one_typed_reauthor_without_page_mutation(monkeypatch):
+@pytest.mark.parametrize("full_row_authored", [False, True])
+def test_saturated_literal_has_one_typed_reauthor_without_page_mutation(monkeypatch, full_row_authored):
     from minecraft_mod_ai import fixed_template_generation
     calls = []
     def model(_router, _role, _messages, *, response_schema, **kwargs):
@@ -38,6 +39,7 @@ def test_saturated_literal_has_one_typed_reauthor_without_page_mutation(monkeypa
     page, rows, projections = _page("x" * 160)
     updated, checkpoints = complete_saturated_concern_rows(
         _request(), "initialization_order", [(0, page)], rows, projections,
+        full_row_authored=full_row_authored,
     )
     assert updated == [{"order": "before_content_registration"}]
     assert checkpoints[0][1]["initialization_order"] == updated
@@ -81,3 +83,15 @@ def test_canonical_literal_atom_has_proven_finite_compound_budget():
         Router(), "planner", (), response_schema=schema, enable_tools=False,
     ) == {"value": "before_registration"}
     assert len(calls) == 1 and 0 < calls[0] <= 4096
+
+
+@pytest.mark.parametrize("unresolved", ["TODO", "<|im_end|>"])
+def test_literal_repair_cannot_publish_invalid_semantics(monkeypatch, unresolved):
+    from minecraft_mod_ai import fixed_template_generation
+
+    monkeypatch.setattr(fixed_template_generation, "generate_fixed_template_value",
+                        lambda *a, **k: {"value": unresolved})
+    page, rows, projections = _page("x" * 160)
+    with pytest.raises(ValueError, match="WORKSHEET_LITERAL_ATOM_UNRESOLVED"):
+        complete_saturated_concern_rows(_request(), "initialization_order", [(0, page)],
+                                        rows, projections)

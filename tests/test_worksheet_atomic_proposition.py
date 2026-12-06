@@ -209,6 +209,9 @@ def test_field_role_registry_covers_real_concern_catalog_and_nongame_prompts():
         semantic_field_kind, verify_field_role_manifest,
     )
     assert verify_field_role_manifest() >= 70
+    assert semantic_field_kind("behavior_contract", "actors", "name") == "literal"
+    assert semantic_field_kind("behavior_contract", "actors", "role") == "prose"
+    assert semantic_field_kind("behavior_contract", "actors", "authority") == "prose"
     assert semantic_field_kind("algorithm", "edge_cases", "result") == "prose"
     assert semantic_field_kind("algorithm", "randomness", "determinism") == "prose"
     assert semantic_field_kind("integration", "module_interfaces", "input") == "prose"
@@ -220,6 +223,15 @@ def test_field_role_registry_covers_real_concern_catalog_and_nongame_prompts():
     assert semantic_field_kind("resources_and_ui", "registries", "identifier") == "literal"
     assert semantic_field_kind("authority_and_network", "payloads", "field") == "literal"
     assert semantic_field_kind("behavior_contract", "inputs", "type") == "literal"
+
+
+def test_worksheet_role_manifest_rejects_an_undeclared_string(monkeypatch):
+    from minecraft_mod_ai import worksheet_field_semantics as roles
+
+    monkeypatch.setitem(roles._STRING_FIELD_ROLES["behavior_contract"],
+                        "entry_conditions", ("", "trigger"))
+    with pytest.raises(ValueError, match=r"REQUIRES_ONE_DECLARATION: behavior_contract\.entry_conditions\.owner"):
+        roles.verify_field_role_manifest()
 
 
 def test_saturated_expression_uses_typed_syntax_not_narrative(monkeypatch):

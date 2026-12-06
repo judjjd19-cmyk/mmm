@@ -22,6 +22,32 @@ from .planning_detail_slots import DETAIL_RECORDS
 from .worksheet_atomic_chunker import worksheet_chunk_schema, _chunk_projection
 
 
+def full_concern_page_fields(
+    section: str, concern: str,
+    transport_fields: Mapping[str, Any], canonical_fields: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Project the wire fields shared by full-row generation and completion."""
+    from .worksheet_field_semantics import semantic_field_kind
+
+    fields = {}
+    for name, original_contract in transport_fields.items():
+        contract = deepcopy(original_contract)
+        if (section, concern, name) == ("algorithm", "atomic_mutations", "mutations"):
+            from .worksheet_mutation_effects import mutation_edits_schema
+
+            # Model state writes are rendered to the canonical string after inference.
+            contract = mutation_edits_schema()
+        full = canonical_fields[name]
+        if (semantic_field_kind(section, concern, name) in {"prose", "symbolic"}
+                and contract.get("type") == "string" and full.get("type") == "string"
+                and not any(key in contract or key in full for key in ("enum", "const", "pattern"))
+                and isinstance(full.get("maxLength"), int)
+                and full["maxLength"] > contract.get("maxLength", 0)):
+            contract["maxLength"] = full["maxLength"]
+        fields[name] = contract
+    return fields
+
+
 def full_concern_transport_schema(
     section: str, concern: str,
     pages: Sequence[tuple[int, Sequence[str]]],
@@ -43,38 +69,14 @@ def full_concern_transport_schema(
             model_transport=False)
         row = partial["properties"][concern]["items"]
         full_fields = canonical["properties"][concern]["items"]["properties"]
-        for name, original_contract in row["properties"].items():
-            contract = deepcopy(original_contract)
-            if (section, concern, name) == (
-                "algorithm", "atomic_mutations", "mutations"
-            ):
-                # Source-author executable-shape state edits on the FIRST pass.
-                # A free 512-char narrative here predictably fills its cap on
-                # real quantized 9B and the subsequent free-prose 'repair'
-                # repeats the same problem. The output adapter below renders
-                # typed edits into the original string storage ABI.
-                from .worksheet_mutation_effects import mutation_edits_schema
-                contract = mutation_edits_schema()
-            full = full_fields[name]
-            # A short model page is not the storage limit for a semantic
-            # instruction. Allow canonical prose when the exact whole-row
-            # decoder proof fits; never widen enums, IDs or ABI patterns.
-            from .worksheet_field_semantics import semantic_field_kind
-            if (semantic_field_kind(section, concern, name) in {"prose", "symbolic"}
-                    and contract.get("type") == "string"
-                    and full.get("type") == "string"
-                    and not any(key in contract for key in (
-                        "enum", "const", "pattern"))
-                    and not any(key in full for key in (
-                        "enum", "const", "pattern"))
-                    and isinstance(full.get("maxLength"), int)
-                    and full["maxLength"] > contract.get("maxLength", 0)):
-                contract["maxLength"] = full["maxLength"]
+        for name, contract in full_concern_page_fields(
+            section, concern, row["properties"], full_fields,
+        ).items():
             if name in properties and properties[name] != contract:
                 raise ValueError(
                     "FULL_CONCERN_FIELD_SCHEMA_CONFLICT: "
                     + section + "." + concern + "." + name)
-            properties[name] = deepcopy(contract)
+            properties[name] = contract
     ordered = DETAIL_RECORDS[section][concern].split()
     if set(properties) != set(ordered):
         raise ValueError(

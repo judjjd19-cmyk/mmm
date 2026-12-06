@@ -5,10 +5,9 @@ worksheet columns contain exact Java symbols, source identifiers, state keys,
 expression syntax, paths, or other machine-owned literals. Replacing a clipped
 symbol with a nice-sounding sentence silently destroys an otherwise valid IR.
 
-Only the *explicitly reviewed semantic-prose columns* may use model-authored
-short propositions. Unknown/new columns default to literal ownership and fail
-closed on transport saturation until given their own typed repair contract.
-This registry is a field/ABI rule, never a user prompt or mod-feature rule.
+Every unconstrained string declares a role in its record template or in the
+worksheet contract below. That role drives transport capacity and repair for
+the same field throughout the planner.
 """
 from __future__ import annotations
 
@@ -30,158 +29,141 @@ def _template_field_role(section: str, concern: str, field: str) -> str | None:
     return role
 
 
-# Format: section -> concern -> field names with a reviewed semantic role.
-# Unknown fields remain literal and fail closed; these are schema roles, not
-# individual game mechanics or prompt-dependent special cases.
-_SYMBOLIC: dict[str, dict[str, str]] = {}
-_PROSE: dict[str, dict[str, str]] = {
+# Each row declares exact strings (identities, references or scalar values)
+# and prose fields, respectively. Source templates can own field-specific
+# roles instead. Native structured fields are classified by their schema.
+_STRING_FIELD_ROLES: dict[str, dict[str, tuple[str, str]]] = {
     "behavior_contract": {
-        "entry_conditions": "trigger",
-        "preconditions": "condition rejection",
-        "outputs": "side_effect",
-        "success_postconditions": "condition observation",
-        "rejection_postconditions": "condition preserved_state observation",
-        "boundaries": "limit non_goal",
+        "entry_conditions": ("owner", "trigger"),
+        "preconditions": ("", "condition rejection"),
+        "inputs": ("name type unit range source", ""),
+        "outputs": ("name type visibility", "side_effect"),
+        "success_postconditions": ("", "condition observation"),
+        "rejection_postconditions": ("", "condition preserved_state observation"),
+        "ordering_and_timing": ("event order frequency", ""),
+        "boundaries": ("", "limit non_goal"),
     },
     "algorithm": {
-        "formulae": "rounding clamping",
-        "branches": "on_true on_false",
-        "iterations": "termination work_bound",
-        "randomness": "source determinism",
-        "edge_cases": "condition result",
-        "atomic_mutations": "mutations commit rollback",
+        "steps": ("operation input output next_step", ""),
+        "branches": ("predicate", "on_true on_false"),
+        "iterations": ("order", "termination work_bound"),
+        "randomness": ("seed_owner", "source determinism"),
+        "edge_cases": ("", "condition result"),
+        "atomic_mutations": ("", "commit rollback"),
+        "cost_bounds": ("operation time_bound memory_bound", ""),
     },
     "integration": {
-        "responsibilities": "contract",
-        "module_interfaces": "input output",
-        "side_placement": "restriction",
-        "compatibility": "assumption",
-        "missing_hooks": "condition fallback",
+        "entry_points": ("boundary trigger owner", ""),
+        "responsibilities": ("caller callee", "contract"),
+        "target_bindings": ("requirement verified_symbol evidence_ref", ""),
+        "initialization_order": ("component order", ""),
+        "module_interfaces": ("producer consumer", "input output"),
+        "side_placement": ("component logical_side", "restriction"),
+        "compatibility": ("extension_point", "assumption"),
+        "missing_hooks": ("", "condition fallback"),
     },
     "authority_and_network": {
-        "decisions": "decision",
-        "client_boundaries": "presentation prediction reconciliation",
-        "packets": "purpose",
-        "payloads": "validation trust_boundary",
-        "security_checks": "condition rejection",
-        "reconnection": "resync_action",
-        "invalid_packets": "condition action preserved_state",
+        "decisions": ("authoritative_side", "decision"),
+        "client_boundaries": ("", "presentation prediction reconciliation"),
+        "packets": ("direction", "purpose"),
+        "payloads": ("field type", "validation trust_boundary"),
+        "security_checks": ("", "condition rejection"),
+        "synchronization": ("state trigger", ""),
+        "reconnection": ("event", "resync_action"),
+        "invalid_packets": ("", "condition action preserved_state"),
     },
     "persistence": {
-        "serialization": "binding_requirement",
-        "save_triggers": "dirty_rule action",
-        "load_behavior": "action",
-        "malformed_data": "condition recovery preserved_state",
-        "transfers": "copy_rule ownership",
+        "stored_state": ("state owner scope", ""),
+        "serialization": ("key type", "binding_requirement"),
+        "missing_defaults": ("field", ""),
+        "save_triggers": ("trigger", "dirty_rule action"),
+        "load_behavior": ("event", "action"),
+        "migration": ("source_version", ""),
+        "malformed_data": ("", "condition recovery preserved_state"),
+        "transfers": ("event", "copy_rule ownership"),
     },
     "resources_and_ui": {
-        "registries": "purpose binding_requirement",
-        "data_resources": "purpose",
-        "assets": "purpose",
-        "interactions": "client_feedback",
-        "displayed_state": "authority synchronization",
-        "paths": "path_binding_requirement",
-        "missing_resources": "condition fallback validation",
-        "accessibility": "observation localization feedback",
+        "registries": ("identifier", "purpose binding_requirement"),
+        "data_resources": ("kind owner", "purpose"),
+        "assets": ("kind production_owner", "purpose"),
+        "interactions": ("trigger", "client_feedback"),
+        "displayed_state": ("state", "authority synchronization"),
+        "paths": ("resource", "path_binding_requirement"),
+        "missing_resources": ("", "condition fallback validation"),
+        "accessibility": ("", "observation localization feedback"),
     },
     "failure_and_limits": {
-        "invalid_inputs": "condition rejection preserved_state",
-        "missing_dependencies": "detection action",
-        "repeated_calls": "condition deduplication result",
-        "partial_failures": "failure rollback cleanup",
-        "interruptions": "recovery retained_state",
-        "concurrency_hazards": "hazard prevention",
-        "bounds": "enforcement",
-        "diagnostics": "failure context",
-        "fail_closed": "condition stop_reason",
+        "invalid_inputs": ("", "condition rejection preserved_state"),
+        "missing_dependencies": ("dependency", "detection action"),
+        "repeated_calls": ("", "condition deduplication result"),
+        "partial_failures": ("", "failure rollback cleanup"),
+        "interruptions": ("event", "recovery retained_state"),
+        "concurrency_hazards": ("", "hazard prevention"),
+        "bounds": ("resource limit unit", "enforcement"),
+        "diagnostics": ("signal", "failure context"),
+        "fail_closed": ("", "condition stop_reason"),
     },
     "verification": {
-        "success_cases": "given when then measurement",
-        "failure_cases": "given when then measurement",
-        "boundary_cases": "given when then measurement",
-        "invariant_cases": "invariant given when then measurement",
-        "persistence_cases": "given when then measurement",
-        "multiplayer_cases": "given when then measurement",
-        "resource_cases": "given when then measurement",
-        "static_gates": "expected_result",
-        "coverage": "behavior_invariant check",
+        "success_cases": ("", "given when then measurement"),
+        "failure_cases": ("", "given when then measurement"),
+        "boundary_cases": ("", "given when then measurement"),
+        "invariant_cases": ("", "invariant given when then measurement"),
+        "persistence_cases": ("", "given when then measurement"),
+        "multiplayer_cases": ("", "given when then measurement"),
+        "resource_cases": ("", "given when then measurement"),
+        "static_gates": ("gate", "expected_result"),
+        "coverage": ("", "behavior_invariant check"),
     },
 }
 
 
 def semantic_field_kind(section: str, concern: str, field: str) -> str:
-    """Return prose / symbolic / literal / typed from host field contracts.
-
-    Literal does not mean 'source-proven'; it only means converting an exact
-    data value into a generic English/Korean sentence is disallowed.
-    """
+    """Resolve an explicit field contract before choosing a planner transport."""
     if section == "state_model":
         return "typed"
     if section not in DETAIL_RECORDS or concern not in DETAIL_RECORDS[section]:
         raise ValueError(
             "WORKSHEET_FIELD_ROLE_UNKNOWN_CONCERN: " + section + "." + concern
         )
+    target = f"{section}.{concern}.{field}"
     if field not in DETAIL_RECORDS[section][concern].split():
-        raise ValueError(
-            "WORKSHEET_FIELD_ROLE_UNKNOWN_FIELD: " + section + "." + concern
-            + "." + field
-        )
+        raise ValueError("WORKSHEET_FIELD_ROLE_UNKNOWN_FIELD: " + target)
     from .planning_detail_slots import record_field_schema
+
     contract = record_field_schema(section, concern, field)
     if (contract.get("type") != "string"
-            or "enum" in contract or "const" in contract
-            or "pattern" in contract):
+            or any(key in contract for key in ("enum", "const", "pattern"))):
         return "typed"
-    # Symbolic expressions are neither narrative prose nor short ABI names.
-    # Preserve their exact syntax while granting enough decoder capacity for
-    # a bounded formula, then repair under a typed expression contract.
-    # This classification is derived from the canonical field role, never
-    # the text of a particular prompt or game feature.
-    explicit = _template_field_role(section, concern, field)
-    if explicit is not None:
-        return explicit
-    if field == "expression" or field in _SYMBOLIC.get(section, {}).get(concern, "").split():
-        return "symbolic"
-    return (
-        "prose" if field in _PROSE.get(section, {}).get(concern, "").split()
-        else "literal"
-    )
+    exact, prose = _STRING_FIELD_ROLES.get(section, {}).get(concern, ("", ""))
+    declared = [kind for kind, fields in (("literal", exact), ("prose", prose))
+                if field in fields.split()]
+    template_role = _template_field_role(section, concern, field)
+    if template_role is not None:
+        declared.append(template_role)
+    if len(declared) != 1:
+        raise ValueError("WORKSHEET_FIELD_ROLE_REQUIRES_ONE_DECLARATION: " + target)
+    return declared[0]
 
 
 def verify_field_role_manifest() -> int:
-    """Validate role ownership and disjointness against canonical worksheet fields."""
-    examined = 0
-    for section, concerns in _PROSE.items():
-        for concern, text in concerns.items():
-            if (section not in DETAIL_RECORDS
-                    or concern not in DETAIL_RECORDS[section]):
-                raise ValueError(
-                    "WORKSHEET_FIELD_ROLE_UNKNOWN_CONCERN: "
-                    + section + "." + concern
-                )
-            declared = text.split()
-            if len(declared) != len(set(declared)):
-                raise ValueError(
-                    "WORKSHEET_FIELD_ROLE_DUPLICATE: " + section + "." + concern
-                )
-            real = set(DETAIL_RECORDS[section][concern].split())
-            if not set(declared) <= real:
-                raise ValueError(
-                    "WORKSHEET_FIELD_ROLE_MISMATCH: "
-                    + section + "." + concern
-                )
-            examined += len(declared)
-    for section, concerns in _SYMBOLIC.items():
-        for concern, text in concerns.items():
-            if section not in DETAIL_RECORDS or concern not in DETAIL_RECORDS[section]:
-                raise ValueError("WORKSHEET_SYMBOLIC_ROLE_UNKNOWN_CONCERN: " + section + "." + concern)
-            fields = text.split()
-            canonical = set(DETAIL_RECORDS[section][concern].split())
-            if len(fields) != len(set(fields)) or not set(fields) <= canonical:
-                raise ValueError("WORKSHEET_SYMBOLIC_ROLE_MISMATCH: " + section + "." + concern)
-            if set(fields) & set(_PROSE.get(section, {}).get(concern, "").split()):
-                raise ValueError("WORKSHEET_FIELD_ROLE_OVERLAP: " + section + "." + concern)
-    return examined
+    """Check every canonical field and detect missing, stale or overlapping roles."""
+    for section, concerns in _STRING_FIELD_ROLES.items():
+        for concern, (exact, prose) in concerns.items():
+            target = f"{section}.{concern}"
+            fields = exact.split() + prose.split()
+            canonical = DETAIL_RECORDS.get(section, {}).get(concern, "").split()
+            if not fields or not set(fields) <= set(canonical):
+                raise ValueError("WORKSHEET_FIELD_ROLE_MISMATCH: " + target)
+            if len(fields) != len(set(fields)):
+                raise ValueError("WORKSHEET_FIELD_ROLE_DUPLICATE: " + target)
+            if any(semantic_field_kind(section, concern, field) == "typed" for field in fields):
+                raise ValueError("WORKSHEET_FIELD_ROLE_TYPED_OVERLAP: " + target)
+    return sum(
+        semantic_field_kind(section, concern, field) != "typed"
+        for section, concerns in DETAIL_RECORDS.items()
+        for concern, fields in concerns.items()
+        for field in fields.split()
+    )
 
 
 # Semantic field intent is a relation between canonical columns, not a

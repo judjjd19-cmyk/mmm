@@ -203,6 +203,7 @@ def author_symbolic_expression(
         raise ValueError("WORKSHEET_SYMBOLIC_NONEXPRESSION_FIELD")
     siblings, excluded = stable_sibling_evidence(
         record, field=field, transport_bounds=transport_bounds,
+        section=request.section, concern=concern,
     )
     from .worksheet_row_identity import semantic_repair_row_scope
     if dict(record) != dict(all_rows[row_index]):
@@ -213,6 +214,7 @@ def author_symbolic_expression(
             accepted_siblings=[
                 stable_sibling_evidence(
                     r, field=field, transport_bounds=transport_bounds,
+                    section=request.section, concern=concern,
                 )[0] for r in all_rows
             ],
             transport_bounds=transport_bounds,

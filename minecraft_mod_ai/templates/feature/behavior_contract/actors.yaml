@@ -12,12 +12,18 @@ record_schema:
     name:
       type: string
       minLength: 1
+      x-mmm-semantic-role: literal
+      description: Stable identity of the actor in this behavior contract.
     role:
       type: string
       minLength: 1
+      x-mmm-semantic-role: prose
+      description: Describe what this actor does in the behavior.
     authority:
       type: string
       minLength: 1
+      x-mmm-semantic-role: prose
+      description: Describe which decisions this actor controls and which decisions are delegated.
   required:
   - name
   - role

@@ -312,7 +312,10 @@ def _reauthor_unfinished_literal(
     prior: str,
 ) -> str:
     """Use one canonical exact-scalar transport instead of a prose-tail retry."""
-    from .authored_structured_design import _feature_original_source_text
+    from .authored_structured_design import (
+        _feature_original_source_text,
+        _unresolved_authored_page,
+    )
     from .fixed_template_generation import generate_fixed_template_value
     import json
 
@@ -350,9 +353,15 @@ def _reauthor_unfinished_literal(
     )
     value = response["value"]
     max_length = canonical_field.get("maxLength")
+    authored_schema = {"properties": {concern: {"items": {
+        "required": [field], "properties": {field: canonical_field},
+    }}}}
     if (not isinstance(value, str) or not value.strip()
             or value != value.strip() or value == prior
-            or (type(max_length) is int and len(value) >= max_length - 4)):
+            or (type(max_length) is int and len(value) >= max_length - 4)
+            or _unresolved_authored_page(
+                {concern: [{field: value}]}, authored_schema, section=request.section,
+            )):
         raise ValueError(
             f"WORKSHEET_LITERAL_ATOM_UNRESOLVED: {request.section}.{concern}.{field}"
         )
@@ -369,6 +378,7 @@ def complete_saturated_concern_rows(
     *,
     adaptive_transport: bool = False,
     full_row_authored: bool = False,
+    first_page_infers_count: bool = False,
 ) -> tuple[list[dict[str, Any]], list[tuple[int, dict[str, Any]]]]:
     """Return full source-owned rows and same-order checkpoint projections.
 
@@ -392,52 +402,49 @@ def complete_saturated_concern_rows(
     for index, projection in pages:
         if index not in by_index:
             raise ValueError("WORKSHEET_SEMANTIC_COMPLETION_PAGE_MISSING")
+        # The first page may have been sized for several rows, even if the
+        # model later returned one. Its original wire ceiling still applies.
+        wire_count = None if first_page_infers_count and index == pages[0][0] else len(output_rows)
         if adaptive_transport:
             from .worksheet_atomic_chunker import (
                 worksheet_adaptive_semantic_page_schema,
             )
             transport = worksheet_adaptive_semantic_page_schema(
                 request.section, projection,
-                record_counts={concern: len(output_rows)},
+                record_counts={concern: wire_count},
             )
         else:
             transport = worksheet_chunk_schema(
                 request.section, projection,
-                record_counts={concern: len(output_rows)},
+                record_counts={concern: wire_count},
             )
         canonical = worksheet_chunk_schema(
             request.section, projection,
             record_counts={concern: len(output_rows)},
             model_transport=False,
         )
-        page_specs[index] = (transport, canonical)
         tfields = transport["properties"][concern]["items"]["properties"]
         cfields = canonical["properties"][concern]["items"]["properties"]
-        for name, contract in (cfields if full_row_authored else tfields).items():
+        if full_row_authored:
+            from .worksheet_concern_batch_author import full_concern_page_fields
+
+            tfields = full_concern_page_fields(request.section, concern, tfields, cfields)
+        page_specs[index] = (tfields, canonical)
+        for name, contract in tfields.items():
             if (contract.get("type") == "string"
                     and isinstance(contract.get("maxLength"), int)):
                 transport_bounds[name] = contract["maxLength"]
 
     for index, projection in pages:
-        transport, canonical = page_specs[index]
+        tfields, canonical = page_specs[index]
         visible = by_index[index].get(concern)
         if not isinstance(visible, list) or len(visible) != len(output_rows):
             raise ValueError("WORKSHEET_SEMANTIC_COMPLETION_ROW_DRIFT")
-        tfields = transport["properties"][concern]["items"]["properties"]
         cfields = canonical["properties"][concern]["items"]["properties"]
         for row_index, row in enumerate(output_rows):
             for field in tfields:
                 prior = row.get(field)
-                # A full-row author might already have supplied longer text;
-                # never change it or treat it as an invalid 160-char page.
-                # Newly generated full-record responses use the canonical
-                # decoder envelope, not the narrow page envelope. At the
-                # actual 512-char maximum an unfinished thought MUST be
-                # checked; previously max-length full-row prose could slip
-                # through because the host kept comparing it to 160 chars.
-                observed_transport = (
-                    cfields[field] if full_row_authored else tfields[field]
-                )
+                observed_transport = tfields[field]
                 # server_action is string | typed metadata. The generic
                 # prose gate otherwise sees no top-level type/maxLength.
                 if (request.section, concern, field) == ("resources_and_ui", "interactions", "server_action"):

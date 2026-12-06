@@ -1558,6 +1558,7 @@ def _generate_concern_pages(
         saved_initial = results
     field_pages_authored = False
     fresh_full_results = False
+    first_page_infers_count = fixed_count is None
     if saved_initial is not None:
         results = saved_initial
         for _, value in results:
@@ -1642,6 +1643,7 @@ def _generate_concern_pages(
             request, concern, pages, authored_rows, results,
             adaptive_transport=field_pages_authored,
             full_row_authored=fresh_full_results,
+            first_page_infers_count=field_pages_authored and first_page_infers_count,
         )
     # Only fully assembled rows have identities. A single repeated field
     # (such as a common source-evidence ID) is NOT an identity collision.

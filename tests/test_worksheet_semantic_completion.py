@@ -118,6 +118,76 @@ def test_complete_full_record_prose_at_storage_boundary_keeps_all_effects():
     ) == (rows, projections)
 
 
+def test_actor_completion_repairs_role_and_keeps_closed_authority(monkeypatch):
+    import json
+    from minecraft_mod_ai import fixed_template_generation
+
+    clipped_role = (
+        "The player submits the operation from this screen, selects an eligible target, "
+        "confirms their desired change, and sends the resulting request to the server when"
+    )
+    authority = (
+        "Player requests the operation. The server retains authority over every state "
+        "transition (it validates the existing permissions before committing modifications)."
+    )
+    assert len(clipped_role) == len(authority) == 160
+    request = _request()
+    request.section = "behavior_contract"
+    request.router = SimpleNamespace(generate_text=lambda *_a, **_k: "")
+    row = {"name": "player", "role": clipped_role, "authority": authority}
+    page = WorksheetConcernChunk(("actors",), {"actors": ("name", "role", "authority")})
+    calls = []
+
+    def author(_router, _role, messages, *, response_schema, **kwargs):
+        evidence = json.loads(messages[-1]["content"])
+        calls.append(evidence["field"])
+        assert response_schema["properties"]["basis"]["enum"] == ["name"]
+        assert response_schema["properties"]["subject"]["enum"] == ["player"]
+        assert evidence["accepted_sibling_candidates"]["authority"] == authority
+        return {"basis": "name", "subject": "player", "relation": "submits",
+                "object": "the confirmed request to the authority for validation"}
+
+    monkeypatch.setattr(fixed_template_generation, "generate_fixed_template_value", author)
+    before = [(0, {"actors": [row]})]
+    after, projections = complete_saturated_concern_rows(
+        request, "actors", [(0, page)], [row], before,
+    )
+    assert calls == ["role"]
+    assert after == [{"name": "player", "authority": authority,
+                      "role": "player submits the confirmed request to the authority for validation."}]
+    assert projections[0][1]["actors"] == after
+    assert before[0][1]["actors"][0]["role"] == clipped_role
+
+
+def test_first_page_repair_uses_the_bound_before_cardinality_was_known(monkeypatch):
+    from minecraft_mod_ai import fixed_template_generation
+    from minecraft_mod_ai.worksheet_atomic_chunker import worksheet_adaptive_semantic_page_schema
+
+    page = WorksheetConcernChunk(("outputs",), {"outputs": ("side_effect",)})
+    wire = worksheet_adaptive_semantic_page_schema(
+        "behavior_contract", page, record_counts={"outputs": None},
+    )
+    cap = wire["properties"]["outputs"]["items"]["properties"]["side_effect"]["maxLength"]
+    unfinished = (
+        "The server updates the selected record and publishes the recorded result "
+        "to the requesting player after validating the stored result " * 2
+    )[:cap].rstrip()
+    assert cap - 4 <= len(unfinished) <= cap < 512
+    assert unfinished[-1].isalpha()
+    request = _request()
+    request.section = "behavior_contract"
+    request.router = SimpleNamespace(generate_text=lambda *_a, **_k: "")
+    monkeypatch.setattr(fixed_template_generation, "generate_fixed_template_value",
+        lambda *a, **k: {"basis": "original_user_source", "subject": "The server",
+                        "relation": "publishes", "object": "the recorded result"})
+    rows, _ = complete_saturated_concern_rows(
+        request, "outputs", [(0, page)], [{"side_effect": unfinished}],
+        [(0, {"outputs": [{"side_effect": unfinished}]})],
+        adaptive_transport=True, first_page_infers_count=True,
+    )
+    assert rows == [{"side_effect": "The server publishes the recorded result."}]
+
+
 @pytest.mark.parametrize("ending", (" because.", " (incomplete.", "...", ",."))
 def test_sentence_marker_cannot_close_a_broken_full_record(ending):
     from minecraft_mod_ai.worksheet_semantic_completion import _needs_completion
