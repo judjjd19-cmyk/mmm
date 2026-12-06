@@ -150,19 +150,20 @@ class _DecisionFrontierStalled(ValueError):
 
 class _DecisionBudget:
     """Stop repeated semantic requests; never escape to raw Java generation."""
-    def __init__(self, router, maximum=192):
+    def __init__(self, router, maximum=None):
         self.router = router
         self.remaining = maximum
         self.seen = set()
 
     def generate_structured_data(self, role, messages, *, data_name, parameters, **kwargs):
         identity = _hash([role, messages, data_name, parameters])
-        if self.remaining <= 0:
+        if self.remaining is not None and self.remaining <= 0:
             raise _DecisionFrontierStalled("CONSTRUCTION_TYPED_DECISION_BUDGET")
         if identity in self.seen:
             raise _DecisionFrontierStalled("CONSTRUCTION_TYPED_DECISION_NO_PROGRESS: " + data_name)
         self.seen.add(identity)
-        self.remaining -= 1
+        if self.remaining is not None:
+            self.remaining -= 1
         return self.router.generate_structured_data(
             role, messages, data_name=data_name, parameters=parameters, **kwargs)
 
@@ -614,7 +615,6 @@ class HostTypedMemberCompiler:
                         if frame.get("host_source_record_payload") else []),
                     "construction_declaration_ids": [ref for ref, row in symbols.items()
                         if row.get("owner") == symbols[key]["owner"] and row.get("kind") != "CLASS"],
-                    "operation_step_budget": 256,
                     "checkpoint_transaction": lambda *args: None,
                     "completion_validator": validate_completion,
                 }

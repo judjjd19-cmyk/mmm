@@ -451,7 +451,8 @@ def _recover_local_auxiliary_field_call(source, error, frame, declarations):
     return (encoded[:start] + owner.encode("utf-8") + encoded[end:]).decode("utf-8")
 
 
-def author_scoped_source_body(router, messages, *, data_name, frame, require_effect=True):
+def author_scoped_source_body(router, messages, *, data_name, frame, require_effect=True,
+                              source_validator=None):
     """Author one real Java body inside an immutable host-owned source member.
 
     The source-body path uses the existing member validator and project javac
@@ -548,7 +549,24 @@ def author_scoped_source_body(router, messages, *, data_name, frame, require_eff
             body = raw["implementation"]
             raw = {**raw, "implementation": body if body.startswith(prelude) else prelude + body}
         response = validate_complete_source_member(raw, frame, require_effect)
-        return frame["prefix"] + response["implementation"] + frame["suffix"]
+        source = frame["prefix"] + response["implementation"] + frame["suffix"]
+        if source_validator is not None:
+            source_validator(source)
+        return source
+
+    # Preserve the rejected *body* and actual failure separately from
+    # accepted inference rows. The same immutable member can resume repair
+    # even when the previous journal stopped before publishing an answer.
+    failure_path = None
+    failure_identity = None
+    if isinstance(router, JournaledConstructionRouter):
+        from .construction_direct_writer import _digest, _read_checkpoint, _save_checkpoint
+        from .construction_journal import _canonical_messages
+        failure_identity = _digest({
+            "name": data_name, "messages": _canonical_messages(scoped),
+            "schema": schema, "prefix": frame["prefix"], "suffix": frame["suffix"],
+        })
+        failure_path = router.path.parent / "rejected_members" / (failure_identity + ".json")
 
     def infer(backend):
         def generate(prompt, suffix):
@@ -566,12 +584,25 @@ def author_scoped_source_body(router, messages, *, data_name, frame, require_eff
         decode_recovered = False
         retrying_decode = False
         body_repaired = False
+        if failure_path is not None:
+            rejected = _read_checkpoint(failure_path, failure_identity)
+            if rejected:
+                prompt = [*scoped, {"role": "user", "content": json.dumps({
+                    "diagnostic": rejected["diagnostic"],
+                    "previous_implementation": json.loads(rejected["response_json"]),
+                    "immutable_signature": frame["prefix"],
+                    "instruction": "Correct this exact rejected member; retain the working statements and original responsibility.",
+                }, ensure_ascii=False)}]
+                suffix = "_body_resume_repair"
         while True:
             raw = None
             try:
                 with repair_reasoning_scope(body_repaired):
                     raw = generate(prompt, suffix)
-                return raw, validate(raw)
+                accepted = validate(raw)
+                if failure_path is not None:
+                    failure_path.unlink(missing_ok=True)
+                return raw, accepted
             except (StructuredOutputValidationError, ModelBackendError, json.JSONDecodeError) as exc:
                 if decode_recovered:
                     raise
@@ -613,6 +644,11 @@ def author_scoped_source_body(router, messages, *, data_name, frame, require_eff
                             exc, getattr(exc, "failed_source", None),
                             kind=frame["kind"], name=data_name,
                             owner="MmmSourceFrame", phase=suffix)
+                if raw is not None and failure_path is not None:
+                    _save_checkpoint(failure_path, failure_identity, {
+                        "diagnostic": str(exc) or type(exc).__name__,
+                        "response_json": json.dumps(raw, ensure_ascii=False, default=str),
+                    })
                 if raw is None or body_repaired:
                     raise
                 diagnostic = str(exc)

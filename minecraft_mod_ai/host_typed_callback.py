@@ -125,11 +125,22 @@ class CallbackTypedBackend:
             expr = _single_return(source)
             if validate is not None:
                 validate(expr)
-        source = self.compiler.author(
-            router, messages, data_name=data_name, frame=view, owner=self.owner,
-            purpose=purpose, declarations=self.declarations, class_headers=self.headers,
-            graph_validator=_single_value_graph, source_validator=check,
-            validation_identity="callback-value-v1:" + java_type, operation_scope="single_value")
+        from .host_callback_body import parse_expression
+        from .host_java_member_escalation import author_scoped_source_body
+        def checked(source):
+            expr = parse_expression(_single_return(source), predicate=java_type == "boolean")
+            if validate is not None:
+                validate(expr)
+        # The host still owns the signature and enforces a single expression.
+        # Compose the whole expression once rather than generating each
+        # receiver, operator and argument in a separate model turn.
+        scoped = [*messages, {"role": "user", "content": json.dumps({
+            "current_unit_purpose": purpose,
+            "declared_member_api": self.declarations,
+            "instruction": "Return exactly one Java return statement with the requested typed value. Do not mutate state or dispatch events.",
+        }, ensure_ascii=False, default=str)}]
+        source = author_scoped_source_body(router, scoped, data_name=data_name + "_scoped_value",
+            frame=view, require_effect=False, source_validator=checked)
         return _single_return(source)
 
     def predicate(self, router, messages, *, data_name, frame, rejected=None):
@@ -172,11 +183,25 @@ class CallbackTypedBackend:
             if rejected is not None and _same_compiled_member(result, rejected):
                 raise ValueError("CALLBACK_COMPILER_REJECTED_MEMBER_REPEATED")
             return result
-        source = self.compiler.author(router, messages, data_name=data_name + "_typed_effect",
-            frame=view, owner=self.owner, purpose=str(behavior.get("effects") or behavior.get("intent") or "Implement the original callback effect"),
-            declarations=self.declarations, class_headers=self.headers, require_effect=True,
-            graph_validator=_effect_graph, source_validator=lower,
-            validation_identity="callback-effect-v1:" + str(receipt), operation_scope="callback_effect")
+        from .host_java_member_escalation import author_scoped_source_body
+        def checked(source):
+            raw, body = _body(source)
+            pending = list(body.named_children)
+            while pending:
+                node = pending.pop()
+                if node.type in {"return_statement", "lambda_expression", "class_declaration",
+                                 "class_body", "method_declaration"}:
+                    raise ValueError("CALLBACK_TYPED_EFFECT_RETURN_HOST_OWNED")
+                pending.extend(node.named_children)
+            lower(source)
+        scoped = [*messages, {"role": "user", "content": json.dumps({
+            "current_unit_purpose": str(behavior.get("effects") or behavior.get("intent") or "Implement the original callback effect"),
+            "declared_member_api": self.declarations,
+            "instruction": "Write the complete callback effect body. The host owns the return receipt. Use braces for every control-flow body; no return, lambda or nested type declarations.",
+            "previous_implementation": rejected,
+        }, ensure_ascii=False, default=str)}]
+        source = author_scoped_source_body(router, scoped, data_name=data_name + "_scoped_effect",
+            frame=view, require_effect=True, source_validator=checked)
         return lower(source)
 
 def compile_standalone_value(router, messages, *, symbols, parameters, java_type,

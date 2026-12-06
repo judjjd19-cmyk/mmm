@@ -647,15 +647,6 @@ def author_task_operations(router, task, context):
                 continue
             checkpoint_graph('validated')
             return tuple(nodes)
-        if max(len(state.requests), state.operation_reads) >= MAX_OPERATION_EVIDENCE_READS:
-            # Migrate in-progress checkpoints captured during the historic
-            # 240-page browsing loop to a fresh, operation-specific window.
-            # Keep the selected operation and accepted nodes unchanged.
-            state.reconsider_operation()
-            print('CONSTRUCTION EVIDENCE WINDOW RESET: ' + json.dumps({
-                'node_id': slot, 'operation': action,
-                'reason': 'legacy_or_exhausted_preselection_navigation',
-            }, ensure_ascii=False), flush=True)
         if (state.selection_goal or {}).get('revising'):
             choice = {**choice, 'purpose': state.selection_goal['purpose']}
         state.operation_goal = dict(choice)

@@ -176,9 +176,8 @@ MAX_OPERATION_EVIDENCE_READS = 4
 
 def operation_context_branches(state, *, nodes, source_units, pinned_source,
                                api_resolution=False, resolve_symbols=None):
-    # Count memory/index reads as evidence navigation as well.
-    if max(len(state.requests), state.operation_reads) >= MAX_OPERATION_EVIDENCE_READS:
-        return []
+    # The visible frontier and already-read cursor identities bound
+    # navigation. Four page reads cannot prove that a callable is absent.
     branches = binding_lookup_schemas(state)
     if (api_resolution if resolve_symbols is None else resolve_symbols):
         branches.extend(symbol_lookup_schemas(state))

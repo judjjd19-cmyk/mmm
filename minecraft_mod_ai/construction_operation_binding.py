@@ -517,11 +517,6 @@ def bind_operation(router, state, *, goal, payload, nodes, source_units, pinned_
             shown = {row['symbol_id'] for row in matches}
             matches.extend(symbol_record(key, state.symbols[key]) for key in sorted(required_types - shown)
                            if state.symbols.get(key, {}).get('kind') == 'CLASS' and state.evidence_index.accessible(key))
-        if op in API_KINDS and not matches and max(len(state.requests), state.operation_reads) >= MAX_OPERATION_EVIDENCE_READS:
-            # No verified API found in this evidence window. Return to the
-            # operation selector instead of reading 484,405 candidates forever.
-            # The author checkpoints this rejection and tries another operation.
-            return None
         if retained_api and not matches:
             return None
         branches = operation_context_branches(state, nodes=nodes, source_units=source_units,
