@@ -63,19 +63,16 @@ _SOURCE_DATA_PAGE_SCHEMA = {
     "properties": {
         "root_kind": _SOURCE_DATA_NODE_SCHEMA["properties"]["root_kind"],
         "root_text": _SOURCE_DATA_NODE_SCHEMA["properties"]["root_text"],
-        "nodes": {
-            "type": "array", "minItems": 0, "maxItems": 3,
-            "items": {
-                "type": "object",
-                "properties": {
-                    "key": token_budgeted_text({"type": "string"}),
-                    "kind": _SOURCE_DATA_NODE_SCHEMA["properties"]["root_kind"],
-                    "text": token_budgeted_text({"type": "string"}),
-                },
-                "required": ["key", "kind", "text"],
-                "additionalProperties": False,
+        "nodes": token_budgeted_array({
+            "type": "object",
+            "properties": {
+                "key": token_budgeted_text({"type": "string"}),
+                "kind": _SOURCE_DATA_NODE_SCHEMA["properties"]["root_kind"],
+                "text": token_budgeted_text({"type": "string"}),
             },
-        },
+            "required": ["key", "kind", "text"],
+            "additionalProperties": False,
+        }),
         "has_more": {"type": "boolean"},
     },
     "required": ["root_kind", "root_text", "nodes", "has_more"],
@@ -113,17 +110,11 @@ def _child_page_schema(kind, depth, *, accepted_keys=()):
     props["root_kind"] = {"type": "string", "const": kind}
     props["root_text"] = _source_atom_text_schema(kind)
     if kind in {"map", "list"}:
-        children["minItems"] = 0 if depth else 1
+        children["minItems"] = 0
         key = (token_budgeted_text({"type": "string", "minLength": 1})
                if kind == "map" else {"type": "string", "const": ""})
-        if kind == "map":
-            # Each map key owns exactly one value. Author one new entry at a
-            # time, excluding already allocated keys in the sampler itself.
-            # A three-row page cannot express cross-row key uniqueness in
-            # the native structural grammar. Lists retain their batch size.
-            children["maxItems"] = 1
-            if accepted_keys:
-                key["not"] = {"enum": list(accepted_keys)}
+        # Resolve key ownership in host assembly, not a growing decoder grammar.
+        # Exact duplicates are idempotent; conflicting values require correction.
         choices = kinds
         children["items"] = {"anyOf": [
             {"type": "object", "properties": {
@@ -133,6 +124,7 @@ def _child_page_schema(kind, depth, *, accepted_keys=()):
             }, "required": ["key", "kind", "text"], "additionalProperties": False}
             for choice in choices]}
     else:
+        children.pop("x-mmm-token-budgeted-array", None)
         children["maxItems"] = 0
         props["has_more"] = {"type": "boolean", "const": False}
     return schema
@@ -196,8 +188,8 @@ def _collect_source_data_pages(
                     "and visits every nested map/list separately. For a "
                     "container child, text is empty. has_more means more "
                      "siblings in this container, not descendants. "
-                     "Map pages allocate at most one new entry; the existing keys "
-                    "are excluded from the available key choices. List pages may batch entries. "
+                     "Return immediate siblings that fit the available response budget. "
+                    "Do not repeat keys already accepted; the host owns key identity. "
                     "If this container "
                      "is complete, return nodes=[] and has_more=false. "
                      "Never add another value merely to close a container."
@@ -251,6 +243,8 @@ def _collect_source_data_pages(
                             if not key:
                                 raise ValueError("SOURCE_DATA_EMPTY_MAP_KEY")
                         if key in staged:
+                            if staged[key] == row:
+                                continue
                             raise ValueError("SOURCE_DATA_PAGE_CONFLICTING_KEY")
                         if key in siblings:
                             if siblings[key] == row:
@@ -262,10 +256,8 @@ def _collect_source_data_pages(
                                       "kind": row["kind"], "text": row["text"]})
                         if row["kind"] in {"map", "list"}:
                             children.append((parts, row["kind"]))
-                    # Empty nested containers and an explicit final empty
-                    # continuation are valid values, not failed inference.
-                    # The root still requires a concrete authored datum.
-                    if not fresh and (page["has_more"] or (not parent and not siblings)):
+                    # Empty containers are valid at any depth, including the root.
+                    if not fresh and page["has_more"]:
                         raise ValueError("SOURCE_DATA_PAGE_NO_NEW_KEY")
                     # An explicit terminal map page containing only identical
                     # already-accepted values is an idempotent close. Any
@@ -406,9 +398,6 @@ def _source_data_from_nodes(response: Mapping):
         return _source_atom(kind, wire["root_text"])
     if wire["root_text"]:
         raise ValueError("SOURCE_DATA_CONTAINER_TEXT_FORBIDDEN")
-    if not rows:
-        raise ValueError("SOURCE_DATA_EMPTY_COLLECTION")
-
     root = _source_atom(kind, "")
     # Placeholder values are never published: any missing array index is fatal.
     missing = object()

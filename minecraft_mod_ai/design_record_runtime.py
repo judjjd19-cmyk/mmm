@@ -356,7 +356,7 @@ def _relation_selector(
                 "role": "system",
                 "content": (
                     instruction
-                    + " The host owns cardinality, endpoints, ordering, and termination. "
+                    + " The host owns endpoint identities and serialization. "
                     "Choose only identifiers present in the supplied candidate lists."
                 ),
             },
@@ -919,152 +919,126 @@ def _run_relations(router, identifier, context, progress, checkpoint):
         checkpoint=safe_checkpoint,
     )
     def run_source(source_id):
-        # Every admissible edge is still considered. The model answers one
-        # schema-closed boolean per edge in a shared page instead of spending
-        # a count request (and then one request per relation) on every pair.
-        candidates = []
+        from .token_budgeted_text import token_budgeted_array
+        from .llama_finish_reason_contract import (
+            CONTEXT_PRESSURE, OUTPUT_EXHAUSTED, completion_boundary_error,
+        )
+        source_entity = entity_by_id[source_id]
+        native_event = {"block": "block_break", "entity": "entity_death"}.get(
+            source_entity["kind"])
+        targets = []
+        pair_contexts = {}
         for target_id in entity_ids:
-            if source_id == target_id:
+            if target_id == source_id:
                 continue
-            for relation_type in relation_types:
+            kinds = [
+                kind for kind in relation_types
                 if relation_type_supported_for_content_pair(
-                    relation_type, entity_kind_by_id[source_id], entity_kind_by_id[target_id],
-                ):
-                    candidates.append({"id": f"r{len(candidates)}",
-                                       "source_id": source_id, "target_id": target_id,
-                                       "relation_type": relation_type})
-        if not candidates:
+                    kind, entity_kind_by_id[source_id], entity_kind_by_id[target_id])
+            ]
+            if not kinds:
+                continue
+            targets.append({"id": target_id, "allowed_relations": kinds,
+                            "entity": entity_by_id[target_id]})
+            pair_contexts[target_id] = _pair_relation_prompt_context(
+                normalized, source_entity, entity_by_id[target_id], entity_by_id)
+        if not targets:
             return []
 
-        def schema_for(rows):
-            return {"type": "object", "additionalProperties": False,
-                    "properties": {row["id"]: {"type": "boolean"} for row in rows},
-                    "required": [row["id"] for row in rows]}
-
-        pair_contexts = {
-            target_id: _pair_relation_prompt_context(
-                normalized, entity_by_id[source_id], entity_by_id[target_id], entity_by_id,
-            ) for target_id in dict.fromkeys(row["target_id"] for row in candidates)
-        }
-
-        def context_for(rows):
-            targets = list(dict.fromkeys(row["target_id"] for row in rows))
+        def resolve_page(rows):
             combined = {"requirements": [], "design_contexts": []}
             for key in combined:
                 seen = set()
-                for target in targets:
-                    for value in pair_contexts[target].get(key, ()):
+                for target in rows:
+                    for value in pair_contexts[target["id"]].get(key, ()):
                         identity = _record_key(value)
                         if identity not in seen:
                             seen.add(identity)
                             combined[key].append(value)
-            return {**combined, "source_entity": entity_by_id[source_id],
-                    "target_entities": [entity_by_id[target] for target in targets],
-                    "relation_candidates": rows}
-
-        # Page by the actual closed schema capacity; this never limits how
-        # many relationships or entities the user may request.
-        from .execution_contract_policy import PLANNER_RECORD_PAGE_OUTPUT_TOKEN_CEILING
-        input_capacity = None
-        registry = getattr(router, "registry", None)
-        if registry is not None:
-            from .model_context_budget import request_message_budget
-            config = registry.role(router.profile, "planner")
-            input_capacity = request_message_budget(config)
-        from .llama_finish_reason_contract import (
-            CONTEXT_PRESSURE, completion_boundary_error,
-        )
-
-        def resolve_page(rows):
-            """Retry only actual context-pressure failures by exact source splits.
-
-            Every original edge is still decided once in a successful leaf.
-            Unrelated backend failures and indivisible single-edge requests
-            remain errors, not fabricated false decisions.
-            """
-            schema = schema_for(rows)
+            evidence = _item_transfer_evidence(normalized, combined)
+            witnesses = {row["id"]: row for row in evidence}
+            # Author only actual edges, including the cause of any item transfer.
+            # No subsequent semantic review or independent cardinality decision.
+            ordinary, transfers = {}, {}
+            for target in rows:
+                for kind in target["allowed_relations"]:
+                    if kind == "drops":
+                        if native_event and witnesses:
+                            transfers["t" + str(len(transfers))] = target["id"]
+                    else:
+                        ordinary["r" + str(len(ordinary))] = (kind, target["id"])
+            branches = []
+            if ordinary:
+                branches.append({"type": "object", "properties": {
+                    "edge": {"type": "string", "enum": list(ordinary)},
+                }, "required": ["edge"], "additionalProperties": False})
+            if transfers:
+                branches.append({"type": "object", "properties": {
+                    "edge": {"type": "string", "enum": list(transfers)},
+                    "event": {"type": "string", "enum": [native_event, "runtime_item_output"]},
+                    "evidence_id": {"type": "string", "enum": list(witnesses)},
+                }, "required": ["edge", "event", "evidence_id"], "additionalProperties": False})
+            if not branches:
+                return []
+            schema = {"type": "object", "properties": {
+                "relations": token_budgeted_array(
+                    branches[0] if len(branches) == 1 else {"anyOf": branches}),
+            }, "required": ["relations"], "additionalProperties": False}
             try:
                 value = _relation_selector(
                     router, template, normalized,
-                    selector_id=(
-                        f"relation-matrix-v3:{source_id}:"
-                        f"{rows[0]['id']}:{rows[-1]['id']}"
-                    ),
-                    selector_context=context_for(rows),
-                    response_schema=schema,
-                    progress=progress, checkpoint=safe_checkpoint,
+                    selector_id=f"relation-sparse-v1:{source_id}:{rows[0]['id']}:{rows[-1]['id']}",
+                    selector_context={
+                        **combined, "source_entity": source_entity,
+                        "target_entities": [row["entity"] for row in rows],
+                        "ordinary_edges": {key: {"relation_type": kind, "target_id": target}
+                                           for key, (kind, target) in ordinary.items()},
+                        "item_transfer_edges": transfers,
+                        "transfer_evidence": evidence,
+                    },
+                    response_schema=schema, progress=progress, checkpoint=safe_checkpoint,
                     instruction=(
-                        "For EVERY supplied relation candidate, choose whether "
-                        "the original requirements explicitly require that "
-                        "directed relationship. Return exactly its host-owned "
-                        "id with a boolean value. True selects that exact edge; "
-                        "false means it is not required. Consider every "
-                        "candidate independently. Never invent or omit edges."
+                        "Return only actual directed relationships established by the "
+                        "source requirements and the content roles. An empty list is valid. "
+                        "Do not infer dependencies, upgrades, unlocks or UI relations just "
+                        "because two objects participate in the same feature. For an item "
+                        "transfer, select its edge, its actual event and the source evidence ID "
+                        "together. Block destruction or entity death is loot; crafting, "
+                        "interaction, rewards, and inventory overflow are runtime outputs. "
+                        "If both events are genuinely required, return both. Do not copy "
+                        "the evidence text. Do not add a speculative relationship to fill "
+                        "the list. The requested count is determined by actual relationships."
                     ),
                 )
             except Exception as exc:
                 boundary = completion_boundary_error(exc)
-                if (
-                    boundary is None
-                    or boundary.kind != CONTEXT_PRESSURE
-                    or len(rows) <= 1
-                ):
+                if (boundary is None or boundary.kind not in {CONTEXT_PRESSURE, OUTPUT_EXHAUSTED}
+                        or len(rows) <= 1):
                     raise
                 midpoint = len(rows) // 2
-                return [
-                    *resolve_page(rows[:midpoint]),
-                    *resolve_page(rows[midpoint:]),
-                ]
-            Draft202012Validator(schema).validate(value)
-            return [
-                {
-                    "relation_type": row["relation_type"],
-                    "source_id": row["source_id"],
-                    "target_id": row["target_id"],
-                }
-                for row in rows if value[row["id"]]
-            ]
+                return [*resolve_page(rows[:midpoint]), *resolve_page(rows[midpoint:])]
+            selected = {}
+            for item in value["relations"]:
+                key = item["edge"]
+                if key in ordinary:
+                    kind, target = ordinary[key]
+                    edge = {"relation_type": kind, "source_id": source_id, "target_id": target}
+                else:
+                    target = transfers[key]
+                    event = item["event"]
+                    witness = witnesses[item["evidence_id"]]
+                    edge = {
+                        "relation_type": "drops" if event == native_event else "runtime_item_output",
+                        "source_id": source_id, "target_id": target,
+                        "transfer_evidence": {"event": event,
+                                              "requirement_id": witness["requirement_id"],
+                                              "source_clause": witness["text"]},
+                    }
+                identity = (edge["relation_type"], source_id, target)
+                selected.setdefault(identity, edge)
+            return list(selected.values())
 
-        selected = []
-        offset = 0
-        while offset < len(candidates):
-            page = []
-            for row in candidates[offset:]:
-                proposed = [*page, row]
-                projected = schema_for(proposed)
-                too_large = effective_structured_output_token_ceiling(
-                    projected, absolute_ceiling=None,
-                ) > PLANNER_RECORD_PAGE_OUTPUT_TOKEN_CEILING
-                if input_capacity is not None:
-                    too_large = too_large or len(json.dumps(
-                        context_for(proposed), ensure_ascii=False,
-                    ).encode("utf-8")) > input_capacity
-                if too_large and page:
-                    break
-                page = proposed
-                if too_large:
-                    # Let the normal schema/context checker diagnose a single
-                    # unrepresentable obligation; never silently omit it.
-                    break
-            selected.extend(resolve_page(page))
-            offset += len(page)
-
-        # Revalidate even checkpointed v3 boolean proposals: those proposals
-        # never established whether a transfer was loot or a runtime action.
-        admitted = []
-        for edge in selected:
-            if edge["relation_type"] == "drops":
-                edge = _classify_selected_drop(
-                    router, template, normalized, edge=edge,
-                    source_entity=entity_by_id[source_id],
-                    target_entity=entity_by_id[edge["target_id"]],
-                    pair_context=pair_contexts[edge["target_id"]],
-                    progress=progress, checkpoint=safe_checkpoint,
-                )
-                if edge is None:
-                    continue
-            admitted.append(edge)
-        return admitted
+        return resolve_page(targets)
 
     pair_results = deterministic_model_map(
         router,
