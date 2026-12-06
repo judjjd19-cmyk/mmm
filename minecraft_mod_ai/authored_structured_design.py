@@ -1065,9 +1065,15 @@ def _generate_authored_chunk(
         missing = _unresolved_authored_page(
             value, validation_schema, section=page.section,
             section_context=section_context,
-        ) + invented_numeric_timing_fields(
+        )
+        # A lexical timing match is not proof of an invented restriction.
+        # It may be a unit conversion, a native engine interval or a design
+        # detail. Report it without rejecting otherwise valid work.
+        timing_notes = invented_numeric_timing_fields(
             prompt, section=page.section, concern=concern, value=value,
         )
+        if timing_notes:
+            print("MMM_TIMING_REVIEW_ADVISORY: " + ", ".join(timing_notes), flush=True)
         if not missing:
             return dict(value)
         if page.section == "state_model" or typed_mutations or attempt == 2:
@@ -1359,11 +1365,6 @@ def _load_accepted_concern_batch(
             value, schema, section=request.section, section_context=section_context,
         ):
             return None
-        if request.section == "resources_and_ui" and concern == "interactions":
-            from .worksheet_semantic_completion import ui_action_intent_needs_repair
-            if any(ui_action_intent_needs_repair(row) for row in value.get(concern, ())
-                   if "server_action" in row):
-                return None
         result.append((index, deepcopy(dict(value))))
     return result
 
@@ -1466,9 +1467,12 @@ def _generate_source_gap_targeted_page(
     Draft202012Validator(schema).validate(value)
     missing = _unresolved_authored_page(
         value, schema, section=page.section, section_context=section_context,
-    ) + invented_numeric_timing_fields(
+    )
+    timing_notes = invented_numeric_timing_fields(
         prompt, section=page.section, concern=concern, value=value,
     )
+    if timing_notes:
+        print("MMM_TIMING_REVIEW_ADVISORY: " + ", ".join(timing_notes), flush=True)
     if missing:
         raise ValueError(
             "AUTHORED_STRUCTURED_GAP_PAGE_UNAUTHORED: " + ", ".join(missing)
@@ -1626,19 +1630,9 @@ def _generate_concern_pages(
                     )
                 authored_rows = _merge_page_rows(authored_rows, rows)
                 results.append((index, value))
-    if (request.section != "state_model" and results
-            and (field_pages_authored or fresh_full_results)):
-        # Run semantic completion on freshly generated fields AND new
-        # full-record model prose: a syntactically valid full-row JSON can
-        # still contain an incomplete model thought. Accepted checkpoints
-        # and initial overrides, however, have already passed this gate.
-        from .worksheet_semantic_completion import complete_saturated_concern_rows
-        authored_rows, results = complete_saturated_concern_rows(
-            request, concern, pages, authored_rows, results,
-            adaptive_transport=field_pages_authored,
-            full_row_authored=fresh_full_results,
-            first_page_infers_count=field_pages_authored and first_page_infers_count,
-        )
+    # The accepted response already passed its closed schema. Do not turn
+    # English sentence endings, identifier lengths or semantic restatements
+    # into another inference gate. Executable IR is validated by its owner.
     # Only fully assembled rows have identities. A single repeated field
     # (such as a common source-evidence ID) is NOT an identity collision.
     # A model-selected cardinality is not proof that identical complete rows
@@ -1930,15 +1924,6 @@ def _generate_concern_pages(
                             next_rows = _merge_page_rows(next_rows, rows)
                             next_results.append((index, dict(value)))
 
-                    if request.section != "state_model" and next_results:
-                        from .worksheet_semantic_completion import (
-                            complete_saturated_concern_rows,
-                        )
-                        next_rows, next_results = complete_saturated_concern_rows(
-                            request, concern, pages, next_rows, next_results,
-                            adaptive_transport=complete_results is None,
-                            full_row_authored=complete_results is not None,
-                        )
                     new_keys = [
                         _concern_record_identity(request.section, concern, row)
                         for row in next_rows

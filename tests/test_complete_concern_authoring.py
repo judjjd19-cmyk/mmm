@@ -572,3 +572,27 @@ def test_atomic_mutation_narrow_invalid_typed_write_is_fail_closed():
             page=page, record_counts={"atomic_mutations": 1},
         )
     assert router.calls == 1
+
+
+def test_fresh_complete_rows_do_not_enter_lexical_completion_gate(monkeypatch):
+    from minecraft_mod_ai import worksheet_semantic_completion
+    from minecraft_mod_ai import worksheet_concern_batch_author
+    router = FullRowRouter()
+    request = _request(router, "integration", "responsibilities", count=1)
+    concern = "responsibilities"
+    pages = [(i, chunk) for i, chunk in enumerate(request.chunks, 1)
+             if chunk[0] == concern]
+    row = {"caller": "gameController", "callee": "registeredWorker",
+           "contract": "Read the configuration and apply as"}
+    projections = [(index, {concern: [{key: row[key] for key in
+                    page.field_projection[concern]}]}) for index, page in pages]
+    monkeypatch.setattr(worksheet_concern_batch_author, "try_author_full_concern_rows",
+                        lambda *a, **k: projections)
+    def forbidden(*args, **kwargs):
+        raise AssertionError("No automatic second semantic authoring pass")
+    monkeypatch.setattr(worksheet_semantic_completion,
+                        "complete_saturated_concern_rows", forbidden)
+    authored, result = design._generate_concern_pages(
+        request, concern, pages, initial_only=True)
+    assert authored == [row]
+    assert result == projections

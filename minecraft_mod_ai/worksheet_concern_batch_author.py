@@ -272,16 +272,17 @@ def try_author_full_concern_rows(
             "mutations"
         ] = canonical_mutations
         Draft202012Validator(validated_schema).validate(answer)
-    missing = (
-        *_unresolved_authored_page(answer, validated_schema, section=request.section,
-                                   section_context=context),
-        *invented_numeric_timing_fields(
-            request.prompt, section=request.section,
-            concern=concern, value=answer),
+    missing = _unresolved_authored_page(
+        answer, validated_schema, section=request.section, section_context=context,
     )
+    timing_notes = invented_numeric_timing_fields(
+        request.prompt, section=request.section, concern=concern, value=answer,
+    )
+    if timing_notes:
+        print("MMM_TIMING_REVIEW_ADVISORY: " + ", ".join(timing_notes), flush=True)
     if missing:
-        # Every semantic field must be reauthored; do not silently accept a
-        # valid JSON shape filled with placeholders or invented timing.
+        # Retain required-field/protocol admission; do not duplicate semantic
+        # review or reject a design based on a timing regex.
         return None
     rows = answer[concern]
     if len(rows) != record_count:

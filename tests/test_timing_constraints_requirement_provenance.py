@@ -112,3 +112,22 @@ def test_explicit_numeric_timing_can_be_authored(duration, monkeypatch):
     )
     assert len(calls) == 1
     assert result["ordering_and_timing"][0]["cooldown"] == duration
+
+
+def test_lexical_timing_diagnostic_does_not_reject_schema_valid_ui_action(monkeypatch, capsys):
+    concern = "interactions"
+    page = WorksheetConcernChunk((concern,), {concern: ("server_action",)})
+    request = design._PlannerPageRequest(
+        "resources_and_ui", 1, 1, page, {}, (),
+    )
+    calls = []
+    def fake_value(*args, **kwargs):
+        calls.append(kwargs["response_schema"])
+        return {concern: [{"server_action": "Read the configured 10 seconds interval."}]}
+    monkeypatch.setattr(
+        "minecraft_mod_ai.fixed_template_generation.generate_fixed_template_value", fake_value)
+    result = design._generate_authored_chunk(
+        object(), ORIGINAL, page=request, record_counts={concern: 1})
+    assert result[concern][0]["server_action"] == "Read the configured 10 seconds interval."
+    assert len(calls) == 1
+    assert "MMM_TIMING_REVIEW_ADVISORY" in capsys.readouterr().out

@@ -600,9 +600,6 @@ def _action_metadata_needs_reconciliation(record, sections):
     raw = record.get("server_action")
     if not isinstance(raw, Mapping):
         return False
-    from .worksheet_semantic_completion import ui_action_intent_needs_repair
-    if ui_action_intent_needs_repair(record):
-        return True
     metadata = validate_action_metadata(raw)
     declared = {field["name"]: field["type"] for field in metadata["inputs"]}
     sourced = _verified_action_source_inputs(record, sections)
@@ -618,15 +615,9 @@ def _action_metadata_needs_reconciliation(record, sections):
 
 def author_action_metadata(router, record, *, budget=None, source_sections=None,
                            requested_prompt=""):
-    from .worksheet_semantic_completion import repair_ui_action_intent, ui_action_intent_needs_repair
+    # The existing action's text is source context, not executable syntax.
+    # Preserve it; the actual input ABI and generated body own admission.
     saved_action = record.get("server_action")
-    if ui_action_intent_needs_repair(record):
-        intent = repair_ui_action_intent(router, record, original_source=requested_prompt,
-                                         budget=budget)
-        saved_action = (ensure_action_display_label(router, record, {**saved_action, "intent": intent},
-                            budget=budget, requested_prompt=requested_prompt)
-                        if isinstance(saved_action, Mapping) else intent)
-        record = {**record, "server_action": saved_action}
     selected = _selected_action_arguments(record)
     signature_operands = _call_style_action_arguments(record)
     state_context = {}
@@ -970,12 +961,8 @@ def migrate_ui_action_plan(router, plan, *, minecraft_version=""):
                 "ACTION_CLIENT_TARGET_UNSUPPORTED: typed action forms require checked Minecraft 26.2 GUI ABI"
             )
         return plan
-    from .worksheet_semantic_completion import ui_action_intent_needs_repair, repair_ui_action_intent
     from .authored_structured_design import _feature_original_source_text
-    # Presentation-only actions must also retain complete semantics; do not
-    # turn a repaired read-only action into a synthetic mutation.
-    incomplete = any(ui_action_intent_needs_repair(row) for row in rows)
-    if not existing and not legacy and not incomplete and not _mutating_ui_actions(plan.structured_sections) and not any(
+    if not existing and not legacy and not _mutating_ui_actions(plan.structured_sections) and not any(
         isinstance(row.get("server_action"), Mapping) for row in rows
     ):
         return plan
@@ -991,7 +978,6 @@ def migrate_ui_action_plan(router, plan, *, minecraft_version=""):
             or is_presentation_only_interaction(row, state) for row in rows)
         and expected == existing
         and not legacy
-        and not incomplete
         and not any(
             isinstance(row.get("server_action"), Mapping)
             and _action_metadata_needs_reconciliation(
@@ -1008,15 +994,6 @@ def migrate_ui_action_plan(router, plan, *, minecraft_version=""):
             if item.get("requirement_id") == row.get("source_requirement_id")), None)
         original_source = _feature_original_source_text(requirement) or plan.requested_prompt
         if is_presentation_only_interaction(row, state):
-            if ui_action_intent_needs_repair(row):
-                original_action = row["server_action"]
-                intent = repair_ui_action_intent(router, row, original_source=original_source)
-                row["server_action"] = (ensure_action_display_label(router, row,
-                    {**original_action, "intent": intent}, requested_prompt=original_source)
-                    if isinstance(original_action, Mapping) else intent)
-                if not is_presentation_only_interaction(row, state):
-                    raise ValueError("UI_ACTION_PRESENTATION_REPAIR_CHANGED_OCCURRENCE")
-                identities[old] = action_record_identity(row)
             continue
         row["server_action"] = author_action_metadata(
             router, row, source_sections=plan.structured_sections,

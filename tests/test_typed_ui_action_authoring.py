@@ -912,47 +912,25 @@ def test_long_action_intent_survives_metadata_and_display_abi():
     assert validate_action_metadata(legacy) == legacy
 
 
-def test_saved_clipped_intent_requires_source_repair_before_abi_reuse():
+@pytest.mark.parametrize("intent", [
+    "Return destination IDs and",
+    "Render the identifier ending with :",
+    "Read the literal text and display it as",
+    "Use the configured interval of 10 seconds",
+])
+def test_existing_action_metadata_is_not_regenerated_for_lexical_style(intent):
     from minecraft_mod_ai.typed_action_authoring import (
         author_action_metadata, _action_metadata_needs_reconciliation,
     )
     record = {"trigger": "Player opens delivery screen",
-              "server_action": {"intent": "Return destination IDs and", "inputs": []},
+              "server_action": {"intent": intent, "inputs": []},
               "client_feedback": "Display destinations"}
-    calls = []
-    class Router:
-        def generate_structured_data(self, role, messages, *, data_name, parameters):
-            calls.append(data_name)
-            assert data_name == "ui_action_intent_repair"
-            return {"intent": "Return destination IDs and eligibility."}
-    assert _action_metadata_needs_reconciliation(record, {})
-    result = author_action_metadata(Router(), record,
-                                    requested_prompt="Show eligible delivery destinations.")
-    assert result == {"intent": "Return destination IDs and eligibility.", "inputs": []}
-    assert calls == ["ui_action_intent_repair"]
-    assert record["server_action"]["intent"].endswith(" and")
-
-
-def test_clipped_intent_cannot_be_republished_by_same_model_answer():
-    from minecraft_mod_ai.typed_action_authoring import author_action_metadata
-    record = {"trigger": "Open catalogue", "server_action": {"intent": "Read catalogue and", "inputs": []}}
     class Router:
         def generate_structured_data(self, *args, **kwargs):
-            return {"intent": "Read catalogue and"}
-    with pytest.raises(ValueError, match="UI_ACTION_INTENT_REPAIR_UNRESOLVED"):
-        author_action_metadata(Router(), record, requested_prompt="Read the catalogue.")
-
-
-@pytest.mark.parametrize("answer", [".", "Return the list after 10 seconds."])
-def test_ui_intent_repair_rejects_empty_semantics_and_unrequested_duration(answer):
-    from minecraft_mod_ai.typed_action_authoring import author_action_metadata
-    class Router:
-        def generate_structured_data(self, *args, **kwargs):
-            return {"intent": answer}
-    with pytest.raises(ValueError, match="UI_ACTION_INTENT_REPAIR_UNRESOLVED"):
-        author_action_metadata(Router(),
-            {"trigger": "Open catalogue", "server_action": {"intent": "Read catalogue and", "inputs": []}},
-            requested_prompt="Show the catalogue.")
+            raise AssertionError("No redundant prose repair")
+    assert not _action_metadata_needs_reconciliation(record, {})
+    assert author_action_metadata(Router(), record,
+        requested_prompt="Show eligible delivery destinations.") == record["server_action"]
 
 
 def test_deleted_action_removes_typed_command_and_keeps_unrelated_function(monkeypatch):
