@@ -48,7 +48,7 @@ def test_record_roundtrip_uses_count_then_host_owned_record_jobs(monkeypatch):
     schema = count_calls[0]["response_schema"]
     assert schema["required"] == ["count"]
     assert set(schema["properties"]) == {"count"}
-    assert schema["properties"]["count"]["enum"] == list(range(17))
+    assert schema["properties"]["count"] == {"type": "integer", "minimum": 0}
     assert len(record_contexts) == 1
     assert record_contexts[0]["record_index"] == 0
     assert record_contexts[0]["record_ordinal"] == 1
@@ -134,5 +134,5 @@ def test_entry_condition_record_contract_exposes_only_bounded_count_decision():
     )
     assert schema["required"] == ["count"]
     assert set(schema["properties"]) == {"count"}
-    assert schema["properties"]["count"]["enum"] == list(range(17))
+    assert schema["properties"]["count"] == {"type": "integer", "minimum": 0}
     assert schema["additionalProperties"] is False

@@ -26,9 +26,8 @@ def test_behavior_contract_generation_uses_only_bounded_count_decision():
         assert schema["required"] == ["count"], path.name
         assert set(schema["properties"]) == {"count"}, path.name
         count = schema["properties"]["count"]
-        assert count["enum"] == list(range(17)), path.name
         assert count["minimum"] == 0, path.name
-        assert count["maximum"] == 16, path.name
+        assert "maximum" not in count and "enum" not in count, path.name
         assert "blocked_reason" not in schema["properties"], path.name
 
 

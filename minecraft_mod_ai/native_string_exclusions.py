@@ -88,12 +88,12 @@ def _character(excluded, maximum):
 def wire_string_schema(schema):
     if not supports_string_exclusions(schema):
         raise ValueError('NATIVE_STRING_EXCLUSION_SHAPE_UNSUPPORTED')
-    maximum_length = schema['maxLength']
+    maximum_length = schema.get('maxLength')
     minimum_length = schema.get('minLength', 0)
     maximum_point = 0xffff if schema.get('pattern') == BMP_SCALAR_PATTERN else 0x10ffff
     trie = {}
     for word in schema['not']['enum']:
-        if not minimum_length <= len(word) <= maximum_length:
+        if len(word) < minimum_length or (maximum_length is not None and len(word) > maximum_length):
             continue
         if any(ord(char) > maximum_point or 0xd800 <= ord(char) <= 0xdfff for char in word):
             continue
@@ -108,20 +108,26 @@ def wire_string_schema(schema):
         prefix, length, branch = pending.pop()
         if length >= minimum_length and None not in branch:
             alternatives.append(prefix)
-        if length == maximum_length:
+        if maximum_length is not None and length == maximum_length:
             continue
         children = {char for char in branch if char is not None}
         different = _character(children, maximum_point)
         if different is not None:
             lower = max(0, minimum_length - length - 1)
-            upper = maximum_length - length - 1
-            alternatives.append(prefix + different + any_character + '{' + str(lower) + ',' + str(upper) + '}')
+            if maximum_length is None:
+                required = any_character + '{' + str(lower) + '}' if lower else ''
+                alternatives.append(prefix + different + required + any_character + '*')
+            else:
+                upper = maximum_length - length - 1
+                alternatives.append(prefix + different + any_character + '{' + str(lower) + ',' + str(upper) + '}')
         for char in sorted(children, reverse=True):
             pending.append((prefix + _wire_character(char), length + 1, branch[char]))
     if not alternatives:
         raise ValueError('NATIVE_STRING_EXCLUSION_DOMAIN_EMPTY')
     result = {key: value for key, value in schema.items() if key not in {'not', 'pattern'}}
-    result.update(pattern='^(' + '|'.join(alternatives) + ')$', maxLength=6 * maximum_length)
+    result['pattern'] = '^(' + '|'.join(alternatives) + ')$'
+    if maximum_length is not None:
+        result['maxLength'] = 6 * maximum_length
     result[DECODED_SCHEMA_KEY] = dict(schema)
     return result
 

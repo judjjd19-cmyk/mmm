@@ -5,11 +5,12 @@ from collections.abc import Mapping, Sequence
 from copy import deepcopy
 import re
 from typing import Any
+from .token_budgeted_text import token_budgeted_text, token_budgeted_array
 
 IDENTIFIER = {"type": "string", "minLength": 1, "maxLength": 80,
               "pattern": "^[A-Za-z_$][A-Za-z0-9_$]*$"}
-TYPE = {"type": "string", "minLength": 1, "maxLength": 240}
-BODY = {"type": "string"}  # Source bodies are not model-bounded by a string cap.
+TYPE = token_budgeted_text()
+BODY = token_budgeted_text({"type": "string"})
 MEMBER_KINDS = ("field", "method", "constructor", "class", "record", "enum")
 
 
@@ -19,17 +20,17 @@ def _object(properties: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _array(items: Mapping[str, Any]) -> dict[str, Any]:
-    return {"type": "array", "maxItems": 32, "items": deepcopy(dict(items))}
+    return token_budgeted_array(deepcopy(dict(items)))
 
 
 PARAMETER = _object({"type": TYPE, "name": IDENTIFIER})
 VISIBILITY = {"type": "string", "enum": ["public", "protected", "private", ""]}
 FLAG = {"type": "boolean"}
-ANNOTATIONS = _array({"type": "string", "maxLength": 240})
+ANNOTATIONS = _array(token_budgeted_text({"type": "string"}))
 FIELD = _object({"name": IDENTIFIER, "visibility": VISIBILITY, "static": FLAG,
                  "final": FLAG, "type": TYPE, "initializer": BODY})
 METHOD = _object({"name": IDENTIFIER, "visibility": VISIBILITY, "static": FLAG,
-                  "return_type": TYPE, "type_parameters": {"type": "string", "maxLength": 240},
+                  "return_type": TYPE, "type_parameters": token_budgeted_text({"type": "string"}),
                   "parameters": _array(PARAMETER), "throws": _array(TYPE),
                   "annotations": ANNOTATIONS, "body": BODY})
 CONSTRUCTOR = _object({"visibility": VISIBILITY, "parameters": _array(PARAMETER),
@@ -51,12 +52,12 @@ def declaration_schema(kind: str, name: str) -> dict[str, Any]:
             "constructors": _array(CONSTRUCTOR), "methods": _array(METHOD),
         }
         if kind == "class":
-            properties["superclass"] = {"type": "string", "maxLength": 240}
+            properties["superclass"] = token_budgeted_text({"type": "string"})
         elif kind == "record":
             properties["components"] = _array(PARAMETER)
         else:
             properties["constants"] = _array(_object({
-                "name": IDENTIFIER, "arguments": {"type": "string", "maxLength": 240},
+                "name": IDENTIFIER, "arguments": token_budgeted_text({"type": "string"}),
             }))
         schema = _object(properties)
     else:

@@ -7,11 +7,12 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from .model_reasoning import repair_reasoning_scope
+from .token_budgeted_text import token_budgeted_text
 
 _MEMBER_SCHEMA = {
     "type": "object",
     "properties": {
-        "implementation": {"type": "string", "minLength": 1, "maxLength": 16000},
+        "implementation": token_budgeted_text(),
     },
     "required": ["implementation"],
     "additionalProperties": False,
@@ -524,7 +525,7 @@ def author_scoped_source_body(router, messages, *, data_name, frame, require_eff
     # Keep the model request bounded to one existing method. The same schema
     # is validated at the journal boundary and by the existing source checks.
     schema = {**_MEMBER_SCHEMA, "properties": {"implementation": {
-        **_MEMBER_SCHEMA["properties"]["implementation"], "maxLength": 8000,
+        **_MEMBER_SCHEMA["properties"]["implementation"],
         "minLength": 0 if field and "empty_value" in frame else 1}}}
 
     def validate(raw):
@@ -578,8 +579,7 @@ def author_scoped_source_body(router, messages, *, data_name, frame, require_eff
                     # Schema errors can quote the entire rejected response.
                     diagnostic = (
                         "INVALID_MEMBER_ENVELOPE: the previous response did not fit the "
-                        "single implementation field "
-                        f"(maximum {schema['properties']['implementation']['maxLength']} characters)."
+                        "single implementation string required by the source frame."
                     )
                 elif isinstance(exc, json.JSONDecodeError):
                     diagnostic = "INVALID_MEMBER_JSON: return a complete JSON object with one implementation string."

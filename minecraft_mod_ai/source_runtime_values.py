@@ -191,8 +191,6 @@ def _java_literal(value, *, depth=0, budget=None):
     if budget is None:
         budget = [0]
     budget[0] += 1
-    if budget[0] > 512 or depth > 10:
-        raise ValueError("SOURCE_RUNTIME_DATA_REQUIRES_DECOMPOSITION")
     if value is None:
         raise ValueError("SOURCE_RUNTIME_DATA_NULL_UNSUPPORTED")
     if type(value) is bool:
@@ -207,8 +205,6 @@ def _java_literal(value, *, depth=0, budget=None):
             raise ValueError("SOURCE_RUNTIME_DATA_NONFINITE")
         return java_literal(value, "double")
     if isinstance(value, str):
-        if len(value) > 2048:
-            raise ValueError("SOURCE_RUNTIME_DATA_STRING_TOO_LARGE")
         return java_literal(value, "java.lang.String")
     if isinstance(value, list):
         if not value and depth == 0:

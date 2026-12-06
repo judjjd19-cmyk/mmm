@@ -9,7 +9,7 @@ from jsonschema import Draft202012Validator
 
 from .deadline_executor import iter_completed_with_deadlines
 from .design_generation_schema import context_bound_record_schema
-from .execution_contract_policy import PLANNER_RECORD_COUNT_OUTPUT_TOKEN_CEILING
+from .model_output_atomicity_contract import effective_structured_output_token_ceiling
 from .fixed_template_generation import generate_fixed_template_value
 from .model_concurrency import raise_if_model_execution_cancelled
 from .parallel_model_tasks import serialized_callback
@@ -18,15 +18,11 @@ from .task_template_catalog import load_record_template
 from .task_template_input import task_binding, task_context
 
 _EMPTY_REASON = "No applicable records in the supplied context."
-_MAX_RECORD_SET_ITEMS = 16
 
 
 def _validated_minimum_count(minimum_count: int) -> int:
-    if type(minimum_count) is not int or not 0 <= minimum_count <= _MAX_RECORD_SET_ITEMS:
-        raise ValueError(
-            f"TEMPLATE_RECORD_SET_MINIMUM: {minimum_count!r} is outside "
-            f"0..{_MAX_RECORD_SET_ITEMS}"
-        )
+    if type(minimum_count) is not int or minimum_count < 0:
+        raise ValueError(f"TEMPLATE_RECORD_SET_MINIMUM: {minimum_count!r}")
     return minimum_count
 
 
@@ -45,8 +41,6 @@ def record_cardinality_response_schema(
             "count": {
                 "type": "integer",
                 "minimum": minimum,
-                "maximum": _MAX_RECORD_SET_ITEMS,
-                "enum": list(range(minimum, _MAX_RECORD_SET_ITEMS + 1)),
             },
         },
         "required": ["count"],
@@ -240,11 +234,6 @@ def run_bounded_record_template(
                 f"TEMPLATE_RECORD_SET_SAVED_SHAPE: {identifier} contains a non-object record"
             )
         records = [deepcopy(item) for item in raw_records]
-        if len(records) > _MAX_RECORD_SET_ITEMS:
-            raise ValueError(
-                f"TEMPLATE_RECORD_SET_COUNT: {identifier} saved {len(records)} records "
-                f"exceeds {_MAX_RECORD_SET_ITEMS}"
-            )
         if len(records) < minimum:
             raise ValueError(
                 f"TEMPLATE_RECORD_SET_CARDINALITY_DRIFT: {identifier} requires at least "
@@ -274,6 +263,7 @@ def run_bounded_record_template(
         if isinstance(saved, dict) and type(saved.get("count")) is int:
             count = int(saved["count"])
         else:
+            count_schema = record_cardinality_response_schema(template, minimum_count=minimum)
             count_value = generate_fixed_template_value(
                 router,
                 "planner",
@@ -283,23 +273,19 @@ def run_bounded_record_template(
                     normalized_context,
                     minimum_count=minimum,
                 ),
-                response_schema=record_cardinality_response_schema(
-                    template,
-                    minimum_count=minimum,
-                ),
+                response_schema=count_schema,
                 enable_tools=False,
                 tool_name="submit_record_count_" + identifier.replace("/", "_"),
-                output_token_ceiling=PLANNER_RECORD_COUNT_OUTPUT_TOKEN_CEILING,
+                output_token_ceiling=effective_structured_output_token_ceiling(count_schema),
             )
             count = int(count_value["count"])
             if checkpoint is not None:
                 raise_if_model_execution_cancelled()
                 checkpoint(binding, {"count": count})
 
-        if count < minimum or count > _MAX_RECORD_SET_ITEMS:
+        if count < minimum:
             raise ValueError(
-                f"TEMPLATE_RECORD_SET_COUNT: {identifier} count {count} is outside "
-                f"{minimum}..{_MAX_RECORD_SET_ITEMS}"
+                f"TEMPLATE_RECORD_SET_COUNT: {identifier} count {count} is below {minimum}"
             )
 
         safe_checkpoint = serialized_callback(checkpoint)

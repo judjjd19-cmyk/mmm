@@ -613,23 +613,6 @@ def _author_content_entity_records(records, context: dict) -> list[dict]:
         raise SlotFillError("CONTENT_ENTITY_INVALID_MINIMUM")
 
     def visit(scoped: dict) -> list[dict]:
-        remaining = scoped.get("source_records")
-        # This is the maximum NUMBER OF INPUT ROWS per cardinality transport,
-        # not a ceiling on the number of game objects in the final mod. Split
-        # independent authored sources before the 16-record count schema could
-        # silently cap a larger resource set.
-        from .bounded_record_template import _MAX_RECORD_SET_ITEMS
-        rows_per_page = max(1, _MAX_RECORD_SET_ITEMS // 2)
-        if isinstance(remaining, list) and len(remaining) > rows_per_page:
-            base = {**scoped, "minimum_entity_count": 0}
-            return [
-                node
-                for offset in range(0, len(remaining), rows_per_page)
-                for node in visit({
-                    **base,
-                    "source_records": remaining[offset:offset + rows_per_page],
-                })
-            ]
         try:
             return records("design/content_entity", scoped)
         except BaseException as exc:

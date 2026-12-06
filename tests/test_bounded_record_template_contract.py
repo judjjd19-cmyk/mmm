@@ -66,10 +66,6 @@ class _PlannerRouter:
         assert kwargs["force_non_thinking"] is True
         schema = kwargs["response_schema"]
         assert kwargs["output_token_ceiling"] == structured_output_token_ceiling(schema)
-        assert (
-            kwargs["output_token_ceiling"]
-            <= PLANNER_RECORD_COUNT_OUTPUT_TOKEN_CEILING
-        )
         assert set(schema["properties"]) == {"count"}
         assert schema["required"] == ["count"]
         assert "records" not in schema["properties"]
@@ -478,12 +474,13 @@ def test_zero_count_performs_no_record_generation(monkeypatch) -> None:
     assert router.tool_calls == 0
 
 
-def test_record_cardinality_schema_is_finite_enum() -> None:
+def test_record_cardinality_schema_has_no_content_ceiling() -> None:
+    from jsonschema import Draft202012Validator
     schema = bounded.record_cardinality_response_schema()
     count = schema["properties"]["count"]
     assert count["minimum"] == 0
-    assert count["maximum"] == 16
-    assert count["enum"] == list(range(17))
+    assert "maximum" not in count and "enum" not in count
+    assert Draft202012Validator(schema).is_valid({"count": 300})
 
 
 def test_duplicate_ordinal_records_are_rejected(monkeypatch) -> None:
@@ -523,7 +520,7 @@ def test_duplicate_ordinal_records_are_rejected(monkeypatch) -> None:
             context={"requirement": "make two distinct items"},
         )
 
-def test_saved_record_set_cannot_bypass_fresh_cardinality_limit(monkeypatch) -> None:
+def test_saved_record_set_can_exceed_old_cardinality_limit(monkeypatch) -> None:
     monkeypatch.setattr(
         bounded,
         "load_record_template",
@@ -548,17 +545,15 @@ def test_saved_record_set_cannot_bypass_fresh_cardinality_limit(monkeypatch) -> 
         }
     }
 
-    with pytest.raises(ValueError, match="TEMPLATE_RECORD_SET_COUNT"):
-        bounded.run_bounded_record_template(
-            object(),
-            "feature/test/items",
-            context={"requirement": "resume an oversized record set"},
-            progress=progress,
-        )
+    result = bounded.run_bounded_record_template(
+        object(), "feature/test/items",
+        context={"requirement": "resume a complete record set"}, progress=progress)
+    assert result["records"] == records
 
-def test_record_minimum_above_host_bound_is_rejected() -> None:
+def test_record_minimum_can_exceed_old_bound() -> None:
+    assert bounded.record_cardinality_response_schema(minimum_count=17)["properties"]["count"]["minimum"] == 17
     with pytest.raises(ValueError, match="TEMPLATE_RECORD_SET_MINIMUM"):
-        bounded.record_cardinality_response_schema(minimum_count=17)
+        bounded.record_cardinality_response_schema(minimum_count=-1)
 
 def test_resumed_duplicate_records_are_rejected(monkeypatch) -> None:
     monkeypatch.setattr(

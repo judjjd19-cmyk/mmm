@@ -15,6 +15,7 @@ from collections.abc import Mapping
 
 from .source_runtime_values import _configuration_value
 from .java_region_parser import _parse
+from .token_budgeted_text import token_budgeted_text, token_budgeted_array
 
 _SOURCE_TABLE = "__mmmSourceData"
 _SOURCE_GETTER = "mmmSourceRecordData"
@@ -31,23 +32,20 @@ _SOURCE_DATA_NODE_SCHEMA = {
             "type": "string",
             "enum": ["map", "list", "string", "integer", "number", "boolean"],
         },
-        "root_text": {"type": "string", "maxLength": 128},
-        "nodes": {
-            "type": "array", "maxItems": 512,
-            "items": {
+        "root_text": token_budgeted_text({"type": "string"}),
+        "nodes": token_budgeted_array({
                 "type": "object",
                 "properties": {
-                    "path": {"type": "string", "minLength": 1, "maxLength": 970},
+                    "path": token_budgeted_text({"type": "string", "minLength": 1}),
                     "kind": {
                         "type": "string",
                         "enum": ["map", "list", "string", "integer", "number", "boolean"],
                     },
-                    "text": {"type": "string", "maxLength": 64},
+                    "text": token_budgeted_text({"type": "string"}),
                 },
                 "required": ["path", "kind", "text"],
                 "additionalProperties": False,
-            },
-        },
+        }),
     },
     "required": ["root_kind", "root_text", "nodes"],
     "additionalProperties": False,
@@ -70,9 +68,9 @@ _SOURCE_DATA_PAGE_SCHEMA = {
             "items": {
                 "type": "object",
                 "properties": {
-                    "key": {"type": "string", "maxLength": 48},
+                    "key": token_budgeted_text({"type": "string"}),
                     "kind": _SOURCE_DATA_NODE_SCHEMA["properties"]["root_kind"],
-                    "text": {"type": "string", "maxLength": 64},
+                    "text": token_budgeted_text({"type": "string"}),
                 },
                 "required": ["key", "kind", "text"],
                 "additionalProperties": False,
@@ -97,7 +95,7 @@ def _source_atom_text_schema(kind):
     if kind == "number":
         return {"type": "string", "maxLength": 64,
                 "pattern": r"^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?$"}
-    return {"type": "string", "maxLength": 64}
+    return token_budgeted_text({"type": "string"})
 
 
 def _child_page_schema(kind, depth, *, accepted_keys=()):
@@ -116,7 +114,7 @@ def _child_page_schema(kind, depth, *, accepted_keys=()):
     props["root_text"] = _source_atom_text_schema(kind)
     if kind in {"map", "list"}:
         children["minItems"] = 0 if depth else 1
-        key = ({"type": "string", "minLength": 1, "maxLength": 48}
+        key = (token_budgeted_text({"type": "string", "minLength": 1})
                if kind == "map" else {"type": "string", "const": ""})
         if kind == "map":
             # Each map key owns exactly one value. Author one new entry at a
@@ -126,8 +124,7 @@ def _child_page_schema(kind, depth, *, accepted_keys=()):
             children["maxItems"] = 1
             if accepted_keys:
                 key["not"] = {"enum": list(accepted_keys)}
-        choices = [choice for choice in kinds
-                   if depth < 9 or choice not in {"map", "list"}]
+        choices = kinds
         children["items"] = {"anyOf": [
             {"type": "object", "properties": {
                 "key": deepcopy(key),
@@ -274,8 +271,6 @@ def _collect_source_data_pages(
                     # already-accepted values is an idempotent close. Any
                     # conflicting value was rejected above; no content is
                     # fabricated or removed.
-                    if len(nodes) + len(fresh) > 512:
-                        raise ValueError("SOURCE_DATA_REQUIRES_DECOMPOSITION")
                 except ValueError as exc:
                     rejected = {"error": str(exc)}
                     continue
@@ -356,8 +351,6 @@ def _source_pointer(pointer: str) -> tuple[str, ...]:
     if not pointer.startswith("/") or pointer == "/":
         raise ValueError("SOURCE_DATA_POINTER_INVALID")
     raw = pointer[1:].split("/")
-    if len(raw) > 10:
-        raise ValueError("SOURCE_DATA_DEPTH_REQUIRES_DECOMPOSITION")
     parts = []
     for part in raw:
         if not part or re.search(r"~(?![01])", part):
@@ -374,8 +367,6 @@ def _validate_source_data_delta(response: Mapping) -> None:
     declared list can never have a non-canonical or out-of-range index.
     """
     rows = response["nodes"]
-    if len(rows) > 512:
-        raise ValueError("SOURCE_DATA_REQUIRES_DECOMPOSITION")
     kind = response["root_kind"]
     _source_atom(kind, response["root_text"])
     shapes = {(): kind}
@@ -401,8 +392,6 @@ def _validate_source_data_delta(response: Mapping) -> None:
                 leaf = path[depth]
                 if not _INTEGER.fullmatch(leaf) or leaf.startswith("-") or leaf != str(int(leaf)):
                     raise ValueError("SOURCE_DATA_ARRAY_INDEX_INVALID")
-                if int(leaf) >= 512:
-                    raise ValueError("SOURCE_DATA_ARRAY_REQUIRES_DECOMPOSITION")
 
 
 def _source_data_from_nodes(response: Mapping):
@@ -449,8 +438,10 @@ def _source_data_from_nodes(response: Mapping):
             if not _INTEGER.fullmatch(leaf) or leaf.startswith("-") or leaf != str(int(leaf)):
                 raise ValueError("SOURCE_DATA_ARRAY_INDEX_INVALID")
             index = int(leaf)
-            if index >= 512:
-                raise ValueError("SOURCE_DATA_ARRAY_REQUIRES_DECOMPOSITION")
+            # A complete tree cannot have more direct list slots than
+            # its total node count. Reject impossible indices before allocating.
+            if index >= len(rows):
+                raise ValueError("SOURCE_DATA_ARRAY_GAP_OR_EMPTY")
             while len(parent) <= index:
                 parent.append(missing)
             if parent[index] is not missing:

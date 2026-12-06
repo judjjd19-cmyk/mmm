@@ -30,6 +30,7 @@ from .fixed_template_generation import (
     _validate_native_arguments,
 )
 from .model_output_atomicity_contract import assert_atomic_model_schema
+from .token_budgeted_text import token_budgeted_array, token_budgeted_text
 from .direct_feature_source import (
     behavior_registrar_name, direct_feature_mode, member_implementation_instruction,
     plan_direct_support, support_plan_instruction,
@@ -43,24 +44,19 @@ from .source_platform_data_compiler import (
 _PLAN_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
-        "imports": {"type": "array", "maxItems": 24, "items": {"type": "string", "maxLength": 240}},
-        "superclass": {"type": "string", "maxLength": 240},
-        "interfaces": {"type": "string", "maxLength": 480},
-        "units": {
-            "type": "array",
-            "minItems": 1,
-            "maxItems": 10,
-            "items": {
+        "imports": token_budgeted_array(token_budgeted_text()),
+        "superclass": token_budgeted_text({"type": "string"}),
+        "interfaces": token_budgeted_text({"type": "string"}),
+        "units": token_budgeted_array({
                 "type": "object",
                 "properties": {
                     "kind": {"type": "string", "enum": list(MEMBER_KINDS)},
                     "name": IDENTIFIER,
-                    "purpose": {"type": "string", "maxLength": 160},
+                    "purpose": token_budgeted_text(),
                 },
                 "required": ["kind", "name", "purpose"],
                 "additionalProperties": False,
-            },
-        },
+        }, min_items=1),
     },
     "required": ["imports", "superclass", "interfaces", "units"],
     "additionalProperties": False,
@@ -197,10 +193,12 @@ def _one_structured_action(
         )
         return _validate_native_arguments({field: value}, schema)
     if page_structure and child.get("type") == "array":
-        maximum = int(child["maxItems"])
+        maximum = child.get("maxItems")
         minimum = int(child.get("minItems", 0))
-        count_schema = {"type": "object", "properties": {"count": {
-            "type": "integer", "enum": list(range(minimum, maximum + 1))}},
+        cardinality = {"type": "integer", "minimum": minimum}
+        if maximum is not None:
+            cardinality["maximum"] = int(maximum)
+        count_schema = {"type": "object", "properties": {"count": cardinality},
             "required": ["count"], "additionalProperties": False}
         count = (minimum if minimum == maximum else _one_structured_action(
             router, [*messages, {"role": "user", "content":
@@ -477,7 +475,7 @@ def compose_first_pass_java(
                 + support_plan_instruction(direct_feature)
                 + "Host presentation recipient classes are already allocated. "
                 "Do not duplicate them; plan only other necessary supporting members. "
-                + "Plan only real necessary supporting members, at most ten; "
+                + "Plan all real necessary supporting members; "
                 "each planned unit is one complete declaration with one coherent "
                 "responsibility. No code in the plan units."
             ),

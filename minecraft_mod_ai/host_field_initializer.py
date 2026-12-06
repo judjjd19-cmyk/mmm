@@ -14,12 +14,13 @@ from typing import Any
 from .first_pass_java_declarations import validate_source_frame
 from .fixed_template_generation import _validate_native_arguments
 from .host_callback_body import parse_expression
+from .token_budgeted_text import token_budgeted_text
 
 
 _FIELD_VALUE = {
     "type": "object",
     "properties": {
-        "initializer": {"type": "string", "maxLength": 1024},
+        "initializer": token_budgeted_text({"type": "string"}),
     },
     "required": ["initializer"],
     "additionalProperties": False,

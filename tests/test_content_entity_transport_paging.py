@@ -87,12 +87,12 @@ def test_requirement_minimum_checked_after_all_partitions():
         })
 
 
-def test_large_source_list_is_transport_paged_before_cardinality_can_cap_it():
+def test_large_source_list_is_not_paged_without_actual_context_pressure():
     rows = _rows(70)
     accepted = []
     def generate(_identifier, context):
         source = context["source_records"]
-        assert 1 <= len(source) <= 8
+        assert len(source) == len(rows)
         accepted.extend(r["source_id"] for r in source)
         return [{"entity_id": r["source_id"], "kind": "item", "role": r["purpose"]}
                 for r in source]
