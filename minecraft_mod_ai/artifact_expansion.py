@@ -553,6 +553,23 @@ def expand_facts_to_jobs(
             )
         registry_port_by_subject[registry_fact.subject] = registry_port
 
+    # One loot table belongs to one registered owner, not one edge. Validate
+    # every atomic fact before any owner-level job is constructed, so an
+    # invalid later target cannot disappear behind an earlier valid one.
+    loot_types = {FactType.BLOCK_DROP, FactType.ENTITY_LOOT}
+    loot_by_owner: dict[tuple[FactType, str], dict[str, Any]] = {}
+    for loot_fact in facts:
+        if loot_fact.fact_type not in loot_types:
+            continue
+        item = _require_declared_loot_binding(loot_fact, registry_port_by_subject)
+        group = loot_by_owner.setdefault((loot_fact.fact_type, loot_fact.subject), {})
+        if item in group and group[item] != loot_fact.value:
+            raise ArtifactExpansionError(
+                f"ARTIFACT_DROP_RULE_CONFLICT: {loot_fact.subject} -> {item}"
+            )
+        group[item] = loot_fact.value
+
+    expanded_loot_owners: set[tuple[FactType, str]] = set()
     jobs: list[ArtifactJob] = []
     seen_jobs: dict[str, ArtifactJob] = {}
     main_class_val = (
@@ -560,6 +577,12 @@ def expand_facts_to_jobs(
     )
 
     for fact in facts:
+        loot_key = (fact.fact_type, fact.subject)
+        if fact.fact_type in loot_types:
+            if loot_key in expanded_loot_owners:
+                continue
+            expanded_loot_owners.add(loot_key)
+
         # Relations describe module topology, not a material artifact. They are
         # already lowered into ProductionModule.depends_on/executable_relations
         # before this stage and must never be reinterpreted as item integration.
@@ -718,10 +741,10 @@ def expand_facts_to_jobs(
                 deterministic_inputs["display_name"] = getattr(
                     fact, "display_name", ""
                 ) or " ".join(part.capitalize() for part in subject.split("_"))
-            if fact.fact_type in {FactType.BLOCK_DROP, FactType.ENTITY_LOOT}:
-                deterministic_inputs["drop_item"] = _require_declared_loot_binding(
-                    fact, registry_port_by_subject
-                )
+            if fact.fact_type in loot_types:
+                drop_items = sorted(loot_by_owner[loot_key])
+                deterministic_inputs["drop_item"] = drop_items[0]
+                deterministic_inputs["drop_items"] = drop_items
 
             template = load_template(template_id)
             version_context.admit_template(template)
@@ -755,6 +778,15 @@ def expand_facts_to_jobs(
                     "kind": "REGISTRY_ID",
                     "target_type": "Item",
                 }
+            if fact.fact_type in loot_types:
+                for item in deterministic_inputs["drop_items"]:
+                    port_name = f"{item}.registry_id"
+                    if port_name not in requires:
+                        requires.append(port_name)
+                    required_types[port_name] = {
+                        "kind": "REGISTRY_ID",
+                        "target_type": "Item",
+                    }
             for ref in resource_values.get("resource_references", []):
                 namespace, local_subject = ref.split(":", 1)
                 if namespace != mod_id:

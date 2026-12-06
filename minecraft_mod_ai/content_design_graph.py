@@ -481,10 +481,10 @@ def _lower_drop_relation(
         raise SlotFillError(f"CONTENT_RELATION_UNSUPPORTED: {edge}")
     if any(
         fact.fact_type in {FactType.BLOCK_DROP, FactType.ENTITY_LOOT}
-        and fact.subject == source
+        and fact.subject == source and fact.object == target
         for fact in facts
     ):
-        raise SlotFillError(f"CONTENT_DROP_CONFLICT: {source}")
+        raise SlotFillError(f"CONTENT_DROP_CONFLICT: {source} -> {target}")
     proof = edge.get("transfer_evidence")
     if proof is not None:
         expected_event = "block_break" if source_type == FactType.BLOCK_EXISTS else "entity_death"
@@ -492,7 +492,7 @@ def _lower_drop_relation(
                 or not str(proof.get("source_clause") or "").strip()):
             raise SlotFillError(f"CONTENT_DROP_CAUSE_INVALID: {source} -> {target}")
     return ImplementationFact(
-        fact_id=f"{source}.drop",
+        fact_id=f"{source}.drop.{target}",
         fact_type=(
             FactType.BLOCK_DROP
             if source_type == FactType.BLOCK_EXISTS
@@ -1542,7 +1542,15 @@ def compile_content_graph(
             # Keep entity and block loot templates distinct.
             facts.append(_lower_drop_relation(edge, capabilities, facts))
             if source in module_by_id:
-                module_by_id[source].config["drop"] = target
+                config = module_by_id[source].config
+                drops = config.setdefault("drops", [])
+                drops.append(target)
+                # Retain the legacy scalar only when it represents the complete
+                # authored set. Never let the last edge overwrite prior drops.
+                if len(drops) == 1:
+                    config["drop"] = target
+                else:
+                    config.pop("drop", None)
 
         elif rel_type == "runtime_item_output":
             proof = edge.get("transfer_evidence")

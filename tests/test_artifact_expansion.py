@@ -191,3 +191,96 @@ def test_block_drop_cannot_invent_a_drop_target():
             [PromptFact(fact_id="drop", fact_type=FactType.BLOCK_DROP, subject="ore")],
             mod_id="sample", package_name="org.sample",
         )
+
+
+@pytest.mark.parametrize("owner_type, drop_type, template_id, table_type, directory", [
+    (FactType.BLOCK_EXISTS, FactType.BLOCK_DROP,
+     "fabric/loot/block_drop", "minecraft:block", "blocks"),
+    (FactType.ENTITY_EXISTS, FactType.ENTITY_LOOT,
+     "fabric/loot/entity_drop", "minecraft:entity", "entities"),
+])
+def test_multi_loot_one_owner_job_all_item_ports_and_independent_pools(
+        owner_type, drop_type, template_id, table_type, directory):
+    import json
+    from minecraft_mod_ai.task_template_catalog import load_template
+    from minecraft_mod_ai.implementation_template_renderer import render_template
+    from minecraft_mod_ai.artifact_template_runner import _validate_loot_target_ports
+    from minecraft_mod_ai.artifact_ports import PortRegistry, PortKind
+
+    targets = [f"reward_{i}" for i in range(9)]
+    facts = [PromptFact("owner", owner_type, "owner")]
+    facts.extend(PromptFact(f"item_{item}", FactType.ITEM_EXISTS, item)
+                 for item in targets)
+    facts.extend(PromptFact(f"drop_{item}", drop_type, "owner", object=item)
+                 for item in reversed(targets))
+    # Equivalent repeat evidence must not create a duplicate pool or file.
+    facts.append(PromptFact("repeat", drop_type, "owner", object=targets[0]))
+    version = host_target("auto").version_context
+    jobs = expand_facts_to_jobs(facts, mod_id="space", package_name="com.foo.space",
+                               version_context=version)
+    loot = [job for job in jobs if job.template_id == template_id]
+    assert len(loot) == 1
+    job = loot[0]
+    assert job.target_path.endswith(f"/{directory}/owner.json")
+    assert job.deterministic_inputs["drop_items"] == sorted(targets)
+    assert len(job.produces) == 1
+    assert {f"{item}.registry_id" for item in targets} <= set(job.requires)
+    ports = {port["name"]: port for port in job.required_ports}
+    for item in targets:
+        assert ports[f"{item}.registry_id"]["target_type"] == "Item"
+
+    template = load_template(template_id)
+    rendered = render_template(template, job.deterministic_inputs)
+    table = json.loads(rendered)
+    assert table["type"] == table_type
+    assert len(table["pools"]) == len(targets)
+    assert all(pool["rolls"] == 1 and len(pool["entries"]) == 1
+               for pool in table["pools"])
+    assert {pool["entries"][0]["name"] for pool in table["pools"]} == {
+        f"space:{item}" for item in targets
+    }
+    if owner_type == FactType.BLOCK_EXISTS:
+        assert all(pool["conditions"] == [{"condition": "minecraft:survives_explosion"}]
+                   for pool in table["pools"])
+    else:
+        assert all("conditions" not in pool for pool in table["pools"])
+    version.validate_artifact(template, rendered)
+
+    registry = PortRegistry()
+    for item in targets[:-1]:
+        registry.register(f"{item}.registry_id", f"space:{item}", PortKind.REGISTRY_ID, "Item")
+    with pytest.raises(ValueError, match="PORT_MISSING"):
+        _validate_loot_target_ports(job, job.deterministic_inputs, registry)
+    registry.register(f"{targets[-1]}.registry_id", f"space:{targets[-1]}",
+                      PortKind.REGISTRY_ID, "Item")
+    _validate_loot_target_ports(job, job.deterministic_inputs, registry)
+    # Reordered source facts produce the same table and dependency list.
+    reordered = expand_facts_to_jobs(list(reversed(facts)), mod_id="space",
+                                    package_name="com.foo.space", version_context=version)
+    other = next(j for j in reordered if j.template_id == template_id)
+    assert other.to_dict() == job.to_dict()
+
+
+def test_all_drop_targets_are_validated_before_grouping():
+    facts = [
+        PromptFact("owner", FactType.BLOCK_EXISTS, "ore"),
+        PromptFact("valid", FactType.ITEM_EXISTS, "gem"),
+        PromptFact("good_drop", FactType.BLOCK_DROP, "ore", object="gem"),
+        PromptFact("bad_drop", FactType.BLOCK_DROP, "ore", object="missing"),
+    ]
+    with pytest.raises(ArtifactExpansionError, match="ARTIFACT_DROP_TARGET_UNREGISTERED"):
+        expand_facts_to_jobs(facts, mod_id="space", package_name="com.foo.space")
+
+
+def test_grouped_loot_render_rejects_duplicate_and_unbound_targets():
+    from minecraft_mod_ai.task_template_catalog import load_template
+    from minecraft_mod_ai.implementation_template_renderer import render_template, TemplateRenderError
+    template = load_template("fabric/loot/block_drop")
+    values = dict(template["fixture"]["input"])
+    for bad in ([values["drop_item"], values["drop_item"]], ["foreign:item"], []):
+        with pytest.raises(TemplateRenderError, match="RENDER_LOOT_ITEMS_INVALID"):
+            render_template(template, {**values, "drop_items": bad})
+    # A single grouped entry is byte-identical to the existing admitted mold.
+    assert render_template(template, values) == render_template(
+        template, {**values, "drop_items": [values["drop_item"]]}
+    )

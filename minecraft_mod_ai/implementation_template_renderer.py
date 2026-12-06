@@ -49,6 +49,44 @@ def _substitute_json_data(data: Any, values: Mapping[str, Any]) -> Any:
     return data
 
 
+_LOOT_TEMPLATES = frozenset({"fabric/loot/block_drop", "fabric/loot/entity_drop"})
+
+
+def loot_items_for_render(values: Mapping[str, Any]) -> tuple[str, ...]:
+    """Read the host-owned, complete target set. Old single-drop jobs still work."""
+    items = values.get("drop_items", [values.get("drop_item")])
+    if (
+        not isinstance(items, (list, tuple)) or not items
+        or any(not isinstance(item, str) or not re.fullmatch(r"[a-z0-9_.-]+", item)
+               for item in items)
+        or len(items) != len(set(items))
+        or values.get("drop_item") != items[0]
+    ):
+        raise TemplateRenderError("RENDER_LOOT_ITEMS_INVALID")
+    return tuple(items)
+
+
+def _render_loot_table(body: Mapping[str, Any], values: Mapping[str, Any]) -> dict:
+    """Compose one independent pool set per item from the admitted single-drop mold.
+
+    One pool with several entries and rolls=1 would choose just one item.
+    Reusing the exact mold for every item keeps the block explosion conditions
+    and the entity/block table distinction, without a second template authority.
+    """
+    table = None
+    for item in loot_items_for_render(values):
+        part = _substitute_json_data(body, {**values, "drop_item": item})
+        pools = part.pop("pools", None)
+        if not isinstance(pools, list) or not pools:
+            raise TemplateRenderError("RENDER_LOOT_TEMPLATE_POOLS_INVALID")
+        if table is None:
+            table = {**part, "pools": []}
+        elif part != {key: value for key, value in table.items() if key != "pools"}:
+            raise TemplateRenderError("RENDER_LOOT_TEMPLATE_METADATA_CONFLICT")
+        table["pools"].extend(pools)
+    return table
+
+
 def render_template(template: Mapping[str, Any], values: Mapping[str, Any]) -> str:
     validate_template_contract(template)
     has_resolved_context = "resolved_version_context" in values
@@ -100,7 +138,13 @@ def render_template(template: Mapping[str, Any], values: Mapping[str, Any]) -> s
 
     if language == "json":
         if isinstance(body, (Mapping, list)):
-            substituted = _substitute_json_data(body, render_values)
+            if (template.get("id") in _LOOT_TEMPLATES
+                    and "drop_items" in render_values):
+                if not isinstance(body, Mapping):
+                    raise TemplateRenderError("RENDER_LOOT_TEMPLATE_BODY_INVALID")
+                substituted = _render_loot_table(body, render_values)
+            else:
+                substituted = _substitute_json_data(body, render_values)
             return json.dumps(
                 substituted, indent=2, sort_keys=True, ensure_ascii=False
             ) + "\n"

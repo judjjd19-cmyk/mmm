@@ -36,7 +36,7 @@ def test_entity_drop_compiles_to_entity_loot_with_registered_item_id() -> None:
     assert fact.fact_type is FactType.ENTITY_LOOT
     assert fact.subject == "space_alien"
     assert fact.object == "alien_crystal"
-    assert fact.fact_id == "space_alien.drop"
+    assert fact.fact_id == "space_alien.drop.alien_crystal"
 
 
 def test_block_drop_compiles_as_block_drop_not_entity_loot() -> None:
@@ -97,3 +97,20 @@ def test_fully_declared_entity_loot_has_bound_item_and_entity_owner() -> None:
         entity_loot,
         {"space_alien": "entity_registry_id", "alien_crystal": "registry_id"},
     ) == "alien_crystal"
+
+
+@pytest.mark.parametrize("owner_type, drop_type", [
+    (FactType.BLOCK_EXISTS, FactType.BLOCK_DROP),
+    (FactType.ENTITY_EXISTS, FactType.ENTITY_LOOT),
+])
+def test_distinct_drops_keep_each_target_and_stable_fact_id(owner_type, drop_type):
+    capabilities = {"owner": owner_type, "first": FactType.ITEM_EXISTS,
+                    "second": FactType.ITEM_EXISTS}
+    first = _lower_drop_relation(_edge("owner", "first"), capabilities, [])
+    second = _lower_drop_relation(_edge("owner", "second"), capabilities, [first])
+    assert first.fact_type == second.fact_type == drop_type
+    assert first.object == "first" and second.object == "second"
+    assert first.fact_id != second.fact_id
+    assert second == _lower_drop_relation(_edge("owner", "second"), capabilities, [])
+    with pytest.raises(SlotFillError, match="CONTENT_DROP_CONFLICT"):
+        _lower_drop_relation(_edge("owner", "second"), capabilities, [first, second])

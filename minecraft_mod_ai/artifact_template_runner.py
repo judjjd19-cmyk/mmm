@@ -50,6 +50,20 @@ def _bind_job_dependencies(
         values[alias] = port.value
 
 
+def _validate_loot_target_ports(job: ArtifactJob, values: Mapping[str, Any], port_registry: Any) -> None:
+    """A persisted or repaired job must not inject a drop without its actual item port."""
+    from .implementation_template_renderer import loot_items_for_render
+
+    items = loot_items_for_render(values)
+    for item in items:
+        name = f"{item}.registry_id"
+        if name not in job.requires or port_registry is None:
+            raise ValueError(f"TEMPLATE_LOOT_ITEM_DEPENDENCY_REQUIRED: {name}")
+        port = port_registry.resolve(name, "REGISTRY_ID", "Item")
+        if port.value != f"{values['mod_id']}:{item}":
+            raise ValueError(f"TEMPLATE_LOOT_ITEM_ID_MISMATCH: {name} -> {port.value}")
+
+
 def _logical_port(
     logical_name: Mapping[str, Any],
     published_name: str,
@@ -196,6 +210,8 @@ def prepare_artifact_template(job: ArtifactJob, *, context, port_registry, autho
 
     validate_artifact_target(template, values.get("minecraft_version", ""))
     _bind_job_dependencies(job, values, port_registry)
+    if template_id in {"fabric/loot/block_drop", "fabric/loot/entity_drop"}:
+        _validate_loot_target_ports(job, values, port_registry)
     for required in tuple(template.get("requires", ()) or ()):
         if required not in values:
             raise ValueError(
