@@ -151,7 +151,8 @@ def test_missing_logical_state_cannot_invent_a_source_span():
         bind_source_ui_behavior_scope(Bad(), plan, package="demo")
 
 
-def test_action_result_is_not_an_external_dependency_for_exact_trigger_match():
+@pytest.mark.parametrize("local_access", ["read", "write", "read_write"])
+def test_action_result_is_not_an_external_dependency_for_exact_trigger_match(local_access):
     plan, record = fixture()
     record["server_action"]["intent"] = "Assemble the trip summary from the delivery quota"
     base = plan.request_scope["behavior_requirements"][0]
@@ -163,7 +164,7 @@ def test_action_result_is_not_an_external_dependency_for_exact_trigger_match():
                 role, messages, data_name=data_name, parameters=parameters)
             if json.loads(messages[-1]["content"])["source_clause_index"] == 1:
                 answer["dependencies"].append({
-                    "source_quote": "trip summary", "access": "read", "binding": "action_local",
+                    "source_quote": "trip summary", "access": local_access, "binding": "action_local",
                 })
             return answer
 
@@ -172,6 +173,9 @@ def test_action_result_is_not_an_external_dependency_for_exact_trigger_match():
     receipt = bound.request_scope[PLAN_KEY][key]
     assert receipt["behavior_id"] == base["behavior_id"]
     assert bound.request_scope["behavior_requirements"][0]["state_reads"] == ["quota"]
+    assert not bound.request_scope["behavior_requirements"][0]["state_writes"]
+    assert not bound.request_scope["behavior_requirements"][0].get("runtime_state_writes")
+    assert all(d["name"] != "trip summary" for d in receipt["decisions"])
     assert receipt["baseline_behavior"] == base
 
 

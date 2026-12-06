@@ -263,7 +263,9 @@ def _plan_action(router, plan, record, behavior_rows, row):
                 "result, is action_local. Its implementation belongs in the action body. "
                 "Use new_data only for an actual input or persistent mutation target with "
                 "no existing binding. A past event is not an input unless the action "
-                "actually consumes its stored result. Write requires a state mutation. "
+                "actually consumes its stored result. For existing data and new_data, write "
+                "means an external state mutation. For action_local, read, write and read_write "
+                "describe temporary values inside the action and never require shared state. "
                 "Do not repeat already selected dependencies unless adding another access mode. "
                 "An empty array is appropriate if this clause has no additional data dependency.")},
                 {"role": "user", "content": json.dumps(context, ensure_ascii=False,
@@ -290,8 +292,10 @@ def _plan_action(router, plan, record, behavior_rows, row):
                      if key in {_identifier_parts(alias) for alias in
                                 item.get("original_names", [item["name"]])}]
             if dependency["binding"] == "action_local":
-                if access != "read":
-                    raise ValueError("SOURCE_UI_ACTION_LOCAL_MUTATION: " + quote)
+                # Local computation may initialize, assign, or update a
+                # temporary result. None of those operations requires a
+                # persistent declaration or an external state permission.
+                # The original action intent remains the source for its body.
                 continue
             if len(exact) == 1:
                 selected = exact[0]
