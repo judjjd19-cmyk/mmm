@@ -1127,6 +1127,8 @@ def _mutation_value_source_choices(
         values = ["context", "true", "false", "null"]
     elif target_family == "string":
         values = ["context", "string", "null"]
+    elif target_family in {"map", "list"}:
+        values = ["context", "empty_" + target_family]
     else:
         values = [
             "context",
@@ -1196,6 +1198,8 @@ def _author_mutation_value(
     )
     source = str(raw_source["source"])
 
+    if source in {"empty_map", "empty_list"}:
+        return {"kind": source}
     if source == "true":
         return {"kind": "literal", "value": True}
     if source == "false":

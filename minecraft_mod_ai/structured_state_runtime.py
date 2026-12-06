@@ -127,8 +127,16 @@ def state_variable_default_schema(
         schema["minLength"] = 2
         schema.pop("pattern", None)
         schema["enum"] = ["[]", "empty_list", "empty_set"]
-    elif family in {"", "string"}:
+    elif family == "string":
         schema = token_budgeted_text(schema, allow_pattern=True)
+    elif not family:
+        # An aggregate worksheet or a checkpoint does not yet have a
+        # fixed type at its field-schema boundary. Map/list defaults must
+        # survive this boundary. The declared type is checked by
+        # validate_state_concern, and per-variable authoring selects the
+        # exact family schema above.
+        schema.pop("pattern", None)
+        schema = token_budgeted_text(schema)
     return schema
 
 
@@ -185,7 +193,8 @@ def constrain_state_record_schema(
                 "pattern": _STATE_IDENTIFIER_PATTERN,
                 "description": (
                     "Stable ASCII identifier for exactly one independently mutable state value. "
-                    "Do not pack multiple logical fields into one object-shaped variable."
+                    "Use map/list when the requirement owns a real keyed or ordered collection; "
+                    "do not encode collections in scalar text."
                 ),
             })
         if isinstance(properties.get("type"), dict):
@@ -194,8 +203,7 @@ def constrain_state_record_schema(
                 "type": "string",
                 "enum": list(_STATE_SCALAR_TYPES),
                 "description": (
-                    "Canonical scalar state type. No aliases or aggregate compatibility "
-                    "types are accepted."
+                    "Canonical state type, including map and list collections."
                 ),
             })
         if isinstance(properties.get("default"), dict):
@@ -206,8 +214,8 @@ def constrain_state_record_schema(
                 str(description)
                 if description
                 else (
-                    "Scalar default matching this variable's declared type; never encode a JSON "
-                    "object or array inside this string field."
+                    "Default matching the declared type. Map defaults are {} or empty_map; "
+                    "list defaults are [] or empty_list. Scalars use their own typed defaults."
                 )
             )
     for field in _STATE_EXECUTABLE_FIELDS.get(concern, ()):

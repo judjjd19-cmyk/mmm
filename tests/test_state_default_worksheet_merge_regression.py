@@ -133,3 +133,46 @@ def test_not_an_exception_for_untyped_or_other_fields():
     assert not is_explicit_unselected_string_state_default(
         "none", {"type": "string", "name": "planet_mine", "default": []},
     )
+
+
+
+@pytest.mark.parametrize("kind,default,java_default", [
+    ("map", "{}", "java.util.Map.of()"),
+    ("map", "empty_map", "java.util.Map.of()"),
+    ("list", "[]", "java.util.List.of()"),
+    ("list", "empty_list", "java.util.List.of()"),
+])
+def test_collection_default_survives_page_checkpoint_merge_and_java_lowering(
+        kind, default, java_default, tmp_path, monkeypatch):
+    from jsonschema import Draft202012Validator
+    from minecraft_mod_ai.structured_state_runtime import (
+        _default_value, state_variable_default_schema,
+        validate_state_concern,
+    )
+    from minecraft_mod_ai.planner_state_authoring import _mutation_value_source_choices
+    monkeypatch.setenv("MMM_PLAN_CHECKPOINT_DIR", str(tmp_path))
+    variable = {**_variable(default, kind=kind), "unit": "unitless"}
+    chunks, pages = _state_pages(variable)
+    assert Draft202012Validator(state_variable_default_schema(kind)).is_valid(default)
+    assert Draft202012Validator(state_variable_default_schema()).is_valid(default)
+    indexed, by_concern, _ = design._index_concern_pages(chunks)
+    checkpoint = PlannerCheckpoint(prompt="Store keyed or ordered data.", model_id="collection-test")
+    request = design._PlannerSectionRequest(
+        None, "Store keyed or ordered data.", "state_model", {}, (), chunks, 1,
+        checkpoint=checkpoint, feature={"requirement_id": "collection", "statement": "Store data."},
+    )
+    stage, inputs = "state_model::variables::batch:0", {"count": 1}
+    variable_pages = by_concern["variables"]
+    saved = [(index, pages[index - 1]) for index, _ in variable_pages]
+    design._save_accepted_concern_batch(request, stage=stage, inputs=inputs, pages=saved)
+    assert design._load_accepted_concern_batch(
+        request, "variables", variable_pages, stage=stage, inputs=inputs, expected_count=1,
+    ) == saved
+    result = merge_worksheet_section_chunks(
+        "state_model", pages, set(), page_specs=[projection for _, projection in indexed],
+    )
+    assert result["specification"]["variables"] == [variable]
+    assert _default_value(variable) == java_default
+    assert "empty_" + kind in _mutation_value_source_choices(kind, has_compatible_state=False)
+    with pytest.raises(ValueError, match="STRUCTURED_STATE_VARIABLE_DEFAULT"):
+        validate_state_concern("variables", [{**variable, "default": "invalid"}])

@@ -604,27 +604,9 @@ def worksheet_chunk_schema(
             if "owner" in field_schemas:
                 from .structured_state_runtime import model_callback_state_owner_schema
                 field_schemas["owner"] = model_callback_state_owner_schema(field_schemas["owner"])
-            if "name" in field_schemas:
-                field_schemas["name"]["description"] = (
-                    "One independently mutable state value. Split compound objects into "
-                    "separate variables instead of encoding maps/JSON in one variable."
-                )
-            if "type" in field_schemas:
-                field_schemas["type"] = {
-                    "type": "string",
-                    "enum": ["number", "boolean", "string"],
-                    "description": (
-                        "Canonical scalar value family. Compound maps/lists are not authored "
-                        "as one planner variable; split their mutable fields into separate "
-                        "scalar state records."
-                    ),
-                }
-            if "default" in field_schemas:
-                field_schemas["default"]["pattern"] = r"^[^{}\[\]]*$"
-                field_schemas["default"]["description"] = (
-                    "Scalar default matching the previously authored value family. "
-                    "Never serialize JSON, maps, or arrays into this string."
-                )
+            # The canonical state contract below owns the complete type
+            # catalogue and defaults. Do not reintroduce a scalar-only
+            # restriction at the worksheet projection boundary.
         item_schema: dict[str, Any] = {
             "type": "object",
             "properties": field_schemas,

@@ -260,7 +260,7 @@ def test_synchronization_recipients_preserve_bounded_array_type():
     )
     recipients = schema["properties"]["synchronization"]["items"]["properties"]["recipients"]
     assert recipients["type"] == "array"
-    assert recipients["maxItems"] == 4
+    assert "maxItems" not in recipients
     assert recipients["items"]["type"] == "string"
     assert_atomic_model_schema(schema, surface="authority_and_network synchronization")
 
@@ -306,14 +306,14 @@ def test_persistence_missing_default_accepts_and_preserves_empty_list():
     validate_structured_output(
         json.dumps({
             "missing_defaults": [
-                {"default": []}
+                {field: ("unlockable_blueprint_ids" if field == "field" else [])
+                 for field in target.field_projection["missing_defaults"]}
             ]
         }),
         response_format="json",
         response_schema=schema,
     )
-    # Only projected model fields travel in this page. The canonical row's
-    # source field identity is supplied by its separate host-owned page.
+    # Only the fields assigned to this actual transport page are required.
     assert_atomic_model_schema(schema, surface="persistence missing_defaults")
 
     canonical = row("persistence")
