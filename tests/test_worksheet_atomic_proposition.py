@@ -77,6 +77,30 @@ def test_each_independent_atom_has_strict_decoder_bound(part):
     ) is None
 
 
+def test_closed_object_at_its_exact_bound_is_preserved():
+    schema = atomic_proposition_schema(["original_user_source"])
+    value = (
+        "the verified record to the requesting player and keeps the saved version available "
+        "for any later lookup by the same player through the permitted read-only view."
+    )
+    assert len(value) == schema["properties"]["object"]["maxLength"]
+    field = {"type": "string", "maxLength": 512}
+    assert render_atomic_proposition(_atom(relation="publishes", object=value), schema, field) == (
+        f"The authoritative game server publishes {value}"
+    )
+    assert render_atomic_proposition(
+        _atom(relation="publishes", object=value[:-1] + ","), schema, field,
+    ) is None
+
+
+@pytest.mark.parametrize("part", ["subject", "relation", "object"])
+def test_punctuation_only_is_a_semantic_failure(part):
+    schema = atomic_proposition_schema(["original_user_source"])
+    assert render_atomic_proposition(
+        _atom(**{part: "."}), schema, {"type": "string", "maxLength": 512},
+    ) is None
+
+
 @pytest.mark.parametrize("part", ["subject", "relation", "object"])
 @pytest.mark.parametrize("bad", ["TODO", "TBD", "</think>", "<|im_start|>"])
 def test_model_internals_and_placeholders_never_survive_composition(part, bad):
@@ -143,6 +167,7 @@ def test_absent_original_user_source_never_becomes_a_model_summary():
 
 def test_atomic_proposition_is_a_single_bounded_model_call(monkeypatch):
     from minecraft_mod_ai import fixed_template_generation
+    from minecraft_mod_ai.model_reasoning import repair_reasoning_metadata
     from minecraft_mod_ai.worksheet_atomic_proposition import (
         generate_atomic_semantic_field,
     )
@@ -157,6 +182,8 @@ def test_atomic_proposition_is_a_single_bounded_model_call(monkeypatch):
     calls = []
     def generate(*args, **kwargs):
         calls.append(kwargs["response_schema"])
+        assert kwargs["allow_repair_reasoning"] is True
+        assert repair_reasoning_metadata() == {"mmm_repair_reasoning": True}
         return _atom(basis="owner")
     monkeypatch.setattr(
         fixed_template_generation, "generate_fixed_template_value",

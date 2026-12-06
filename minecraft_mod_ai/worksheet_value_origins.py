@@ -56,10 +56,13 @@ def render_value_origin(
     for key in ("reference", "derivation"):
         value = answer[key]
         cap = schema["properties"][key]["maxLength"]
-        if (value != value.strip() or len(value) == cap
+        # Reference is an identity, so leave its exact-cap guard in place.
+        # Derivation is prose and can show closure at its own transport bound.
+        is_reference = key == "reference"
+        if ((is_reference and len(value) == cap)
                 or value.casefold() in _UNAUTHORED_TEXT
                 or _is_model_protocol_contamination(value)
-                or not _is_closed_reauthored_prose(value, cap + 4)):
+                or not _is_closed_reauthored_prose(value, cap + 4 if is_reference else cap)):
             return None
     reference = answer["reference"]
     derivation = answer["derivation"]

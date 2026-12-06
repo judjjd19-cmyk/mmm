@@ -18,10 +18,6 @@ from jsonschema import Draft202012Validator
 
 _EFFECT_MAX_CHARS = 112
 _EFFECT_MAX_ITEMS = 4
-_END_CONNECTIVES = frozenset({
-    "and", "or", "not", "because", "while", "when", "if",
-    "is", "are", "was", "were", "a", "an", "the", "to", "of", "by",
-})
 
 
 def causal_effects_schema(anchor: str) -> dict[str, Any]:
@@ -72,22 +68,16 @@ def render_causal_effects(
     from .authored_structured_design import (
         _is_model_protocol_contamination, _UNAUTHORED_TEXT,
     )
+    from .worksheet_semantic_completion import _is_closed_reauthored_prose
+
     normalized_antecedent = " ".join(antecedent.casefold().split()).rstrip(".!?。！？")
     effects: list[str] = []
     known: set[str] = set()
     for effect in response["effects"]:
-        if not isinstance(effect, str) or not effect or effect != effect.strip():
+        if not _is_closed_reauthored_prose(effect, _EFFECT_MAX_CHARS):
             return None
-        if len(effect) == _EFFECT_MAX_CHARS:
-            return None
-        if effect.endswith((",", ":", ";", "-", "/", "(", "[", "{", "\\")):
-            return None
-        clean = effect.rstrip(".!?。！？").strip()
-        if not clean:
-            return None
-        last = clean.rsplit(None, 1)[-1].casefold()
-        if (last in _END_CONNECTIVES
-                or clean.casefold() in _UNAUTHORED_TEXT
+        clean = effect.rstrip(".!?。！？").rstrip()
+        if (clean.casefold() in _UNAUTHORED_TEXT
                 or _is_model_protocol_contamination(clean)):
             return None
         normalized = " ".join(clean.casefold().split())

@@ -81,7 +81,12 @@ def test_finished_and_non_saturated_values_have_zero_extra_model_calls(monkeypat
         raise AssertionError("do not reauthor a completed or short field")
     monkeypatch.setattr(fixed_template_generation,
                         "generate_fixed_template_value", refuse)
-    for prior in ("Committed successfully.", "A"*159 + "."):
+    finished_at_cap = (
+        "The server transfers the approved stored items to the selected destination after validation "
+        "and records the updated counts for the caller to inspect afterwards."
+    )
+    assert len(finished_at_cap) == 160
+    for prior in ("Committed successfully.", finished_at_cap):
         source = [{"commit": prior}]
         rows, results = complete_saturated_concern_rows(
             _request(), "atomic_mutations", [(0, _page())], source,
@@ -89,6 +94,37 @@ def test_finished_and_non_saturated_values_have_zero_extra_model_calls(monkeypat
         )
         assert rows[0]["commit"] == prior
         assert results[0][1]["atomic_mutations"] == source
+
+
+def test_complete_full_record_prose_at_storage_boundary_keeps_all_effects():
+    text = (
+        "When an authorized caller submits a valid request, the server reads the reservation "
+        "and confirms that the account can still receive the inventory update. It transfers "
+        "the reserved items to the selected destination, records the transfer for later "
+        "inspection, and releases the reservation after the destination acknowledges it. "
+        "The server queues a notification for the caller with the updated inventory summary. "
+        "If the transfer does not complete, the server restores the reservation and records "
+        "the pending status."
+    )
+    assert len(text) == 512
+    request = _request()
+    request.section = "behavior_contract"
+    rows = [{"name": "transfer", "side_effect": text}]
+    page = WorksheetConcernChunk(("outputs",), {"outputs": ("side_effect",)})
+    projections = [(1, {"outputs": [{"side_effect": text}]})]
+
+    assert complete_saturated_concern_rows(
+        request, "outputs", [(1, page)], rows, projections, full_row_authored=True,
+    ) == (rows, projections)
+
+
+@pytest.mark.parametrize("ending", (" because.", " (incomplete.", "...", ",."))
+def test_sentence_marker_cannot_close_a_broken_full_record(ending):
+    from minecraft_mod_ai.worksheet_semantic_completion import _needs_completion
+
+    text = "The server records the authorized action" + ending
+    contract = {"type": "string", "maxLength": len(text)}
+    assert _needs_completion(text, contract, contract)
 
 
 def test_incomplete_tail_is_rejected_without_mutating_original(monkeypatch):

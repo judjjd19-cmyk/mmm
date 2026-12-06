@@ -54,6 +54,18 @@ def test_deterministic_and_seeded_sources_render_as_compact_machine_identifiable
     assert Draft202012Validator(_CANONICAL).is_valid(rng)
 
 
+def test_origin_derivation_accepts_closed_text_at_transport_bound():
+    schema = value_origin_schema("seed_owner")
+    derivation = (
+        "Use the authorized selection from the input receipt and look up its validated "
+        "entry in the active configuration before planning."
+    )
+    assert len(derivation) == schema["properties"]["derivation"]["maxLength"]
+    assert render_value_origin(
+        _answer(derivation=derivation), schema, _CANONICAL, owner_evidence=_OWNER,
+    ) == "kind=deterministic_state; origin=active_season; derivation=" + derivation
+
+
 @pytest.mark.parametrize("bad", [
     _answer(derivation=_OWNER),
     _answer(reference=_OWNER),

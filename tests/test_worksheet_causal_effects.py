@@ -67,6 +67,18 @@ def test_korean_causal_effects_are_not_forced_into_english_svo_grammar():
     ) == "작업을 거절한다; 기존 상태를 유지한다; 오류 이유를 표시한다."
 
 
+def test_closed_effect_at_transport_bound_keeps_its_content():
+    schema = causal_effects_schema("condition")
+    effect = (
+        "Store the verified record into the ledger and report the transfer status "
+        "to the caller for later reconciliation."
+    )
+    assert len(effect) == schema["properties"]["effects"]["items"]["maxLength"]
+    assert render_causal_effects(
+        _candidate([effect]), schema, _CANONICAL, antecedent=_GUARD,
+    ) == effect
+
+
 @pytest.mark.parametrize("response", [
     _candidate([_GUARD]),
     _candidate(["caller requests a state change"]),

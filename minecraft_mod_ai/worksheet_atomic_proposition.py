@@ -101,31 +101,36 @@ def render_atomic_proposition(
     from .authored_structured_design import (
         _is_model_protocol_contamination, _UNAUTHORED_TEXT,
     )
+    from .worksheet_semantic_completion import _is_closed_reauthored_prose
+
     pieces = []
     for name, cap in _ATOM_CAPS.items():
         value = response[name]
         if not isinstance(value, str) or value != value.strip() or not value:
             return None
-        # The JSON decoder already enforces maxLength. A field exactly at the
-        # hard decoder cap is still suspicious, but near-cap is not proof of
-        # truncation. Do not invent a three-character safety margin.
-        if len(value) == cap:
+        text = value.rstrip(".!?。！？").rstrip()
+        if not text or text.endswith((",", ":", ";", "-", "/", "(", "[", "{", "\\")):
+            return None
+        # Subject and relation are fragments whose right edge is not the
+        # sentence boundary. The final object can prove lexical closure.
+        if name == "object":
+            if not _is_closed_reauthored_prose(value, cap):
+                return None
+        elif len(value) == cap:
             return None
         # Long repeated decoder fill is not a semantic fact. This gate is
         # independent of field name, prompt, language and the three-character
         # margin that falsely rejected complete linked relations.
         if re.search(r"(.)\1{23,}", value):
             return None
-        if value.endswith((",", ":", ";", "-", "/", "(", "[", "{", "\\")):
-            return None
-        last = value.rstrip(".!?。！？").rsplit(None, 1)[-1].casefold()
+        last = text.rsplit(None, 1)[-1].casefold()
         if (name != "relation" and last in _TRAILING_CONNECTIVES
                 or value.casefold() in _UNAUTHORED_TEXT
                 or _is_model_protocol_contamination(value)):
             return None
         # Only the final object must close a proposition. A relation is
         # deliberately open at its right edge because its object follows.
-        pieces.append(value.rstrip(".!?。！？"))
+        pieces.append(text)
     candidate = " ".join(pieces)
     if not candidate.endswith((".", "!", "?", "。", "！", "？")):
         candidate += "."
@@ -288,6 +293,7 @@ def generate_atomic_semantic_field(
     from .model_output_atomicity_contract import (
         effective_structured_output_token_ceiling,
     )
+    from .model_reasoning import repair_reasoning_scope
     from .planning_timing_provenance import invented_numeric_timing_fields
     from .structured_output import StructuredOutputValidationError
     from .authored_structured_design import _unresolved_authored_page
@@ -352,26 +358,28 @@ def generate_atomic_semantic_field(
             "design, never proof that the user requested it."
         )
     try:
-        answer = generate_fixed_template_value(
-            request.router, "planner", (
-                {"role": "system", "content": (
-                    semantic_instruction
-                    + " Never invent external API facts or numeric gameplay "
-                    "constraints. Return only the constrained JSON object."
-                )},
-                {"role": "user", "content": json.dumps(
-                    evidence, ensure_ascii=False, sort_keys=True,
-                    default=str,
-                )},
-            ),
-            response_schema=schema,
-            media_paths=getattr(request, "media_paths", ()),
-            enable_tools=False,
-            description="Author one typed bounded semantic fact.",
-            output_token_ceiling=effective_structured_output_token_ceiling(
-                schema, absolute_ceiling=None,
-            ),
-        )
+        with repair_reasoning_scope():
+            answer = generate_fixed_template_value(
+                request.router, "planner", (
+                    {"role": "system", "content": (
+                        semantic_instruction
+                        + " Never invent external API facts or numeric gameplay "
+                        "constraints. Return only the constrained JSON object."
+                    )},
+                    {"role": "user", "content": json.dumps(
+                        evidence, ensure_ascii=False, sort_keys=True,
+                        default=str,
+                    )},
+                ),
+                response_schema=schema,
+                media_paths=getattr(request, "media_paths", ()),
+                enable_tools=False,
+                description="Author one typed bounded semantic fact.",
+                output_token_ceiling=effective_structured_output_token_ceiling(
+                    schema, absolute_ceiling=None,
+                ),
+                allow_repair_reasoning=True,
+            )
     except StructuredOutputValidationError as exc:
         raise ValueError(
             "WORKSHEET_ATOM_UNRESOLVED: invalid structured model result"

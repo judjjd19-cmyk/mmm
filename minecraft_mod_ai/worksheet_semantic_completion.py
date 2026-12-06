@@ -8,6 +8,7 @@ length, punctuation, or the presence of JSON alone.
 """
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping, Sequence
 from copy import deepcopy
 from typing import Any
@@ -19,7 +20,8 @@ from .worksheet_atomic_chunker import worksheet_chunk_schema
 # This only handles unconstrained prose strings. Enumerated source hooks,
 # state DSL, exact IDs, Java ABI selectors and original user literals never
 # pass this predicate. Both lengths come from the existing schema contracts.
-_END_MARKERS = (".", "!", "?", ";", "。", "！", "？")
+_SENTENCE_ENDINGS = ".!?。！？"
+_END_MARKERS = (*_SENTENCE_ENDINGS, ";")
 def _require_source_anchored_tail(
     source_text: str, accepted_prefix: str, suffix: str,
 ) -> None:
@@ -86,37 +88,42 @@ def _needs_completion(
     maximum = canonical.get("maxLength")
     if not isinstance(cap, int) or not isinstance(maximum, int):
         return False
-    # At the wire limit a syntactically complete clause might still be
-    # shortened. Do not rewrite finished clauses. Very near the limit, an
-    # unterminated sentence is strong evidence of truncation pressure.
-    # Transport saturation is not the only failure shape: a model may
-    # stop in the middle of a sentence well below its configured limit.
-    # Only natural-language columns enter this predicate. A dangling
-    # preposition, comparison or connective cannot be accepted as a full
-    # mutation/condition even when JSON syntax is valid.
-    at_decoder_cap = (cap <= maximum
-                      and cap - 4 <= len(value) <= cap
-                      and not value.rstrip().endswith(_END_MARKERS))
-    return at_decoder_cap or not _is_closed_reauthored_prose(value, maximum)
+    # A completed canonical row can be wider than the narrow page used for
+    # another transport. Compare against the limit that can apply to this value.
+    limit = cap if len(value) <= cap < maximum else maximum
+    return not _is_closed_reauthored_prose(value, limit)
 
 
-def _is_closed_reauthored_prose(value: str, canonical_max: int) -> bool:
-    """Reject obvious open output; punctuation is not semantic proof.
+def _balanced_prose_delimiters(text: str) -> bool:
+    pairs = {")": "(", "]": "[", "}": "{"}
+    opened = []
+    for character in text:
+        if character in "([{":
+            opened.append(character)
+        elif character in pairs and (not opened or opened.pop() != pairs[character]):
+            return False
+    return not opened
 
-    Predicate expressions, identifiers and natural-language descriptions
-    need not end with a full stop. A result that again reaches its true
-    canonical bound is suspect, as are dangling delimiters or connectives.
-    """
+
+def _is_closed_reauthored_prose(value: str, maximum: int) -> bool:
+    """Check lexical closure within a field's capacity, independently of provenance."""
     if not isinstance(value, str) or not value or value != value.strip():
         return False
-    if len(value) >= canonical_max - 4:
+    if len(value) > maximum or value.endswith(("...", "…")):
         return False
-    if value.endswith((",", ":", ";", "-", "/", "(", "[", "{")):
+    text = value.rstrip(_SENTENCE_ENDINGS).rstrip()
+    if not text or text.endswith((",", ":", ";", "-", "/", "(", "[", "{", "\\")):
         return False
-    words = value.rstrip(".!?。！？").split()
-    if not words:
+    # Near a decoder boundary, require an explicit sentence end and reject
+    # its common false positives. Length alone cannot make a closed draft
+    # incomplete or certify an unterminated one.
+    if len(value) >= maximum - 4 and (
+        value[-1] not in _SENTENCE_ENDINGS
+        or not _balanced_prose_delimiters(text)
+        or re.search(r"(\S)\1{23,}", text)
+    ):
         return False
-    last = words[-1].lower()
+    last = text.rsplit(None, 1)[-1].casefold()
     return last not in {
         "and", "or", "not", "because", "while", "when", "if",
         "is", "are", "was", "were", "a", "an", "the", "to", "of", "by",
