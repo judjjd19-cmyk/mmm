@@ -1,32 +1,25 @@
-"""Unrelated source numbers are not evidence of unbounded record counts."""
+"""Cardinality is independent of wording, numerals and total source length."""
 import pytest
-
+from jsonschema import Draft202012Validator
 from minecraft_mod_ai.source_cardinality_authority import (
-    source_owned_record_limit, validate_source_record_total,
+    source_record_count_schema, validate_source_record_total,
 )
 
 
 @pytest.mark.parametrize("text", [
+    "Create seasonal crops.",
     "Give one item. Configuration serial number 900.",
-    "Give one item. Configuration serial number 1023.",
-    "Give one item. World height 600.",
-    "Give one item. Model revision 1000.",
+    "작물을 계절에 맞게 재배.",
 ])
-def test_unrelated_original_number_cannot_authorize_many_more_jobs(text):
-    assert source_owned_record_limit(text) < 512
-    with pytest.raises(ValueError, match="SOURCE_RECORD_WORK_EXCEEDS_ORIGINAL_SOURCE"):
-        validate_source_record_total(text, 512, existing_count=1)
+@pytest.mark.parametrize("count", [0, 15, 60, 512, 1025, 10000])
+def test_semantic_counts_are_not_capped_by_source_length(text, count):
+    assert validate_source_record_total(text, count, existing_count=1) == count
+    schema = source_record_count_schema()
+    assert "maxLength" not in schema
+    Draft202012Validator(schema).validate(str(count))
 
 
-def test_more_original_concepts_allow_more_work_without_using_a_scalar_number():
-    small = "Give one item."
-    large = (
-        "Create a sword, shield, inventory, progress dialog, crafting recipe, "
-        "sleep system, warp gate, sprint, and player stamina mechanic."
-    )
-    assert source_owned_record_limit(large) > source_owned_record_limit(small)
-
-
-def test_exact_small_bounded_batch_remains_accepted():
-    text = "Create an original player item and register it in the game."
-    assert validate_source_record_total(text, 2, existing_count=1) == 2
+@pytest.mark.parametrize("count", [-1, True, 1.5, "5"])
+def test_invalid_counts_rejected(count):
+    with pytest.raises(ValueError, match="SOURCE_RECORD_COUNT_INVALID"):
+        validate_source_record_total("Create crops.", count)

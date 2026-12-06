@@ -55,15 +55,14 @@ def test_batched_count_reduces_independent_model_calls_and_retains_source_author
 
 
 
-def test_false_positive_extra_count_is_stopped_before_second_row_generation(monkeypatch):
+def test_coverage_and_count_are_decided_in_one_call(monkeypatch):
     from minecraft_mod_ai import fixed_template_generation
     calls = []
     def author(_router, _role, messages, *, response_schema, **kwargs):
-        if "gap_status" in response_schema["properties"]:
-            calls.append(("source_review", messages[-1]["content"]))
-            return {"gap_status": "covered", "source_quote": "", "missing_action": ""}
+        assert "gap_status" not in response_schema["properties"]
+        assert "Evaluate source coverage in this same call" in messages[0]["content"]
         calls.append(("count", messages[-1]["content"]))
-        return {name: "1" for name in response_schema["required"]}
+        return {name: "0" for name in response_schema["required"]}
 
     monkeypatch.setattr(
         fixed_template_generation, "generate_fixed_template_value", author)
@@ -82,7 +81,7 @@ def test_false_positive_extra_count_is_stopped_before_second_row_generation(monk
     result = design._batched_concern_additional_record_totals(
         request, initial, [name])
     assert result[name] == 0
-    assert [kind for kind, _ in calls] == ["count", "source_review"]
+    assert [kind for kind, _ in calls] == ["count"]
 
 
 def test_proven_extra_rows_remain_available_without_prompt_specific_limits(monkeypatch):
@@ -137,3 +136,19 @@ def test_regular_section_uses_first_pass_exactly_once_and_no_extra_authoring_whe
     assert len(output) == len(indexed)
     assert all(calls.count((name, "initial")) == 1 for name in order)
     assert all(calls.count((name, "continuation")) == 1 for name in order)
+
+
+def test_short_source_preserves_large_counts_without_extra_model_review(monkeypatch):
+    from minecraft_mod_ai import fixed_template_generation
+    calls = []
+    def author(_router, _role, messages, *, response_schema, **kwargs):
+        calls.append(response_schema)
+        assert all("maxLength" not in field for field in response_schema["properties"].values())
+        return {"steps": "15", "branches": "60"}
+    monkeypatch.setattr(fixed_template_generation, "generate_fixed_template_value", author)
+    request = _request(model=object(), section="algorithm",
+                       feature={"requirement_id": "r", "source_span": {"text": "Build complex crops."}})
+    initial = {name: ([{"value": name}], []) for name in ("steps", "branches")}
+    assert design._batched_concern_additional_record_totals(
+        request, initial, ["steps", "branches"]) == {"steps": 15, "branches": 60}
+    assert len(calls) == 1

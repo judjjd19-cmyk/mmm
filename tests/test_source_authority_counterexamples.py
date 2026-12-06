@@ -11,7 +11,7 @@ from minecraft_mod_ai.runtime_source_graph import RuntimeSourceWorkRequired
 from minecraft_mod_ai.runtime_source_scheduler import _source_member_has_semantic_evidence
 from minecraft_mod_ai.source_runtime_values import plan_runtime_value
 from minecraft_mod_ai.source_cardinality_authority import (
-    source_owned_record_limit, validate_source_record_total,
+    validate_source_record_total,
 )
 from minecraft_mod_ai.worksheet_semantic_completion import (
     _require_source_anchored_tail,
@@ -153,10 +153,12 @@ def test_source_grounded_suffix_preserves_a_known_original_action():
     )
 
 
-def test_model_cannot_authorize_18_digit_extra_generation_jobs():
+def test_source_cardinality_is_not_a_source_length_execution_budget():
     original = "A player joins once and receives one welcome item."
-    ceiling = source_owned_record_limit(original)
-    assert 1 <= ceiling <= 1024
-    with pytest.raises(ValueError, match="SOURCE_RECORD_WORK_EXCEEDS_ORIGINAL_SOURCE"):
-        validate_source_record_total(original, 999999999999999999, existing_count=1)
-    assert validate_source_record_total(original, 1, existing_count=1) == 1
+    assert validate_source_record_total(original, 2048, existing_count=1) == 2048
+    # The explicit runtime budget, not a guessed textual count, owns call limits.
+    from minecraft_mod_ai.planner_budget import PlannerBudget
+    budget = PlannerBudget(max_calls=1)
+    budget.consume("first")
+    with pytest.raises(ValueError, match="PLANNER_BUDGET_EXCEEDED"):
+        budget.consume("second")

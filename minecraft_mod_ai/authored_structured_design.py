@@ -462,20 +462,12 @@ def _generate_concern_additional_record_total(
     from .task_template_catalog import load_record_template
 
     from .source_cardinality_authority import (
-        source_owned_record_limit, validate_source_record_total,
+        source_record_count_schema, validate_source_record_total,
     )
     source_request = str(original_source_text or prompt).strip()
-    max_records = source_owned_record_limit(source_request)
-    digits = len(str(max_records))
     schema = {
         "type": "object",
-        "properties": {
-            "additional_records": {
-                "type": "string",
-                "pattern": r"^(0|[1-9][0-9]{0," + str(digits - 1) + r"})$",
-                "maxLength": digits,
-            },
-        },
+        "properties": {"additional_records": source_record_count_schema()},
         "required": ["additional_records"],
         "additionalProperties": False,
     }
@@ -568,6 +560,8 @@ def _reconcile_duplicate_concern_continuation(
     if not source:
         raise ValueError("AUTHORED_STRUCTURED_DESIGN_SOURCE_REQUIRED")
 
+    from .token_budgeted_text import token_budgeted_text
+
     concern_template = load_record_template(f"feature/{section}/{concern}")
     schema = {
         "type": "object",
@@ -580,8 +574,8 @@ def _reconcile_duplicate_concern_continuation(
                     "missing_other_concern",
                 ],
             },
-            "source_quote": {"type": "string", "maxLength": 300},
-            "missing_action": {"type": "string", "maxLength": 300},
+            "source_quote": token_budgeted_text({"type": "string"}),
+            "missing_action": token_budgeted_text({"type": "string"}),
         },
         "required": ["gap_status", "source_quote", "missing_action"],
         "additionalProperties": False,
@@ -1778,9 +1772,8 @@ def _generate_concern_pages(
                 request.minimum_action_count
                 - prior_transitions - len(accepted),
             )
-        # Batched overrides were source-authorized by the count planner.
-        # This method owns transport pages; direct/cached counts still
-        # require a source cardinality check here.
+        # Count admission checks only the type and source presence, not a
+        # guessed semantic limit. Transport capacity applies to each page.
         if additional_total_override is None:
             from .source_cardinality_authority import validate_source_record_total
             validate_source_record_total(
@@ -2128,10 +2121,8 @@ def _batched_concern_additional_record_totals(
     }
     source_request = _feature_original_source_text(request.feature) or request.prompt
     from .source_cardinality_authority import (
-        source_owned_record_limit, validate_source_record_total,
+        source_record_count_schema, validate_source_record_total,
     )
-    max_records = source_owned_record_limit(source_request)
-    digits = len(str(max_records))
     totals: dict[str, int] = {}
     # Three short independent counts fit the same small-model decoder budget
     # without handing it a whole worksheet. No cardinality limit is imposed on
@@ -2155,15 +2146,12 @@ def _batched_concern_additional_record_totals(
         schema = {
             "type": "object",
             "properties": {
-                name: {"type": "string",
-                       "pattern": r"^(0|[1-9][0-9]{0," + str(digits - 1) + r"})$",
-                       "maxLength": digits}
-                for name in names
+                name: source_record_count_schema() for name in names
             },
             "required": names,
             "additionalProperties": False,
         }
-        stage = request.section + "::batched-additional-count-v3:" + str(offset)
+        stage = request.section + "::batched-additional-count-v4:" + str(offset)
         saved = (
             request.checkpoint.load_request_design_stage(
                 request.feature, request.shared_state_variables, stage, evidence)
@@ -2186,9 +2174,13 @@ def _batched_concern_additional_record_totals(
                         "distinct source-required records absent from its "
                         "already accepted first page. A missing action for a "
                         "different concern does not imply another record here. "
-                        "Return one count per named concern; no authoring or "
-                        "continuation is delegated to the model. The host owns "
-                        "all row identity, generation and verification."
+                        "Evaluate source coverage in this same call. Return zero "
+                        "when the accepted records cover the concern or any "
+                        "remaining work belongs to a different concern. Count "
+                        "the distinct records needed to implement the source, "
+                        "not its words or the length of its text. Return one "
+                        "finite count per named concern; the host pages the "
+                        "chosen total and tracks row identities."
                     )},
                     {"role": "user", "content": json.dumps(
                         evidence, ensure_ascii=False, sort_keys=True,
@@ -2200,43 +2192,10 @@ def _batched_concern_additional_record_totals(
             )
             Draft202012Validator(schema).validate(response)
             selected = {name: int(response[name]) for name in names}
-            # A count is a proposal, not source proof. The old planner took
-            # any positive estimate as a new obligation and immediately
-            # authored whole records, even when its first record already
-            # covered the only user requirement. This caused the 9B to fill
-            # unrelated worksheet fields with truncated invented rules.
-            # Review all positive estimates *before* invoking a field author;
-            # the reviewer must cite an exact original-source span, not
-            # another model-generated plan or an unverified paraphrase.
-            # A standalone planner request is itself original source.
-            # A decomposed feature, by contrast, must carry an explicit
-            # original source span; its model-authored focused prompt is not
-            # an admissible substitute for missing source provenance.
-            source_span = (
-                str(request.prompt).strip()
-                if request.feature is None
-                else _feature_original_source_text(request.feature)
-            )
-            if request.section != "state_model":
-                for name in names:
-                    if selected[name] <= 0:
-                        continue
-                    proof = (
-                        _reconcile_duplicate_concern_continuation(
-                            request.router, request.prompt,
-                            section=request.section, concern=name,
-                            accepted=initial[name][0], rejected=(),
-                            remaining=selected[name],
-                            original_source_text=source_span,
-                        ) if source_span else None
-                    )
-                    if proof is None:
-                        selected[name] = 0
-                        print(
-                            "AUTHORED_STRUCTURED_UNPROVEN_EXTRA_ROWS_SUPPRESSED: "
-                            + request.section + "." + name,
-                            flush=True,
-                        )
+            # Coverage and count are decided together. Do not spend another
+            # model call rechecking every positive estimate before authoring.
+            # Actual duplicate/no-progress pages still use the existing
+            # concern-specific reconciliation path.
             if request.checkpoint is not None and request.feature is not None:
                 request.checkpoint.save_request_design_stage(
                     request.feature, request.shared_state_variables, stage,
