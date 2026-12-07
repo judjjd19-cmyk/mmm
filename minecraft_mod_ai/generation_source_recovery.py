@@ -137,7 +137,9 @@ def approved_source_job_edges(jobs):
     """
     from .implementation_identity import ExecutorType
     from .task_template_catalog import canonical_specification_input
+    from .artifact_java_dependencies import validate_java_dependency_sides
     jobs = tuple(jobs)
+    validate_java_dependency_sides(jobs)
     producers = {}
     for job in jobs:
         for port in job.produces:

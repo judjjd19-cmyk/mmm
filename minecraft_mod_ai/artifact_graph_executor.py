@@ -45,7 +45,8 @@ def _producer_index(jobs: list[ArtifactJob]) -> dict[str, str]:
 def _declared_java_source_ports(jobs: list[ArtifactJob]) -> dict[str, str]:
     """Map admitted producer ports to actual Java paths, not guessed class names."""
     from .implementation_identity import ExecutorType
-    from .task_template_catalog import load_template, canonical_specification_input
+    from .artifact_java_dependencies import java_code_port_paths
+    from .task_template_catalog import canonical_specification_input
 
     paths: dict[str, str] = {}
     for job in jobs:
@@ -58,26 +59,11 @@ def _declared_java_source_ports(jobs: list[ArtifactJob]) -> dict[str, str]:
         inputs = job.deterministic_inputs.get("_canonical_inputs")
         if not isinstance(inputs, dict):
             continue
-        manifest = load_template(job.canonical_leaf)
-        if len(job.produces) != len(manifest["outputs"]):
-            raise ArtifactGraphError(
-                "ARTIFACT_GENERATOR_OUTPUT_PORT_ARITY: " + job.job_id
-                + f" expected={len(manifest['outputs'])} actual={len(job.produces)}"
-            )
-        # Published paths must use the same canonical specification authority
-        # as approved_source_job_edges; no separate permissive port reader.
         try:
             spec = canonical_specification_input(job.canonical_leaf, inputs)
+            paths.update(java_code_port_paths(job, spec))
         except ValueError as exc:
             raise ArtifactGraphError(str(exc)) from exc
-        if spec.get("language") != "java":
-            continue
-        for name, output in zip(job.produces, manifest["outputs"], strict=True):
-            if output["type"] == "code_fragment":
-                path = spec.get("target_path")
-                if not isinstance(path, str) or not path.endswith(".java"):
-                    raise ArtifactGraphError("ARTIFACT_JAVA_SOURCE_PATH_MISSING: " + job.job_id)
-                paths[name] = path
     return paths
 
 
