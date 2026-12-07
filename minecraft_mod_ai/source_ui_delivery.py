@@ -15,7 +15,7 @@ from collections.abc import Mapping
 _TYPES = {"boolean", "int", "long", "double", "string", "list", "map"}
 _MEMBERSHIP = {"world", "dimension", "team", "custom_team"}
 _GLOBAL = {"server", "system", "global"}
-_UI = {"ui", "ui_contract", "screen_contract"}
+from .source_presentation_kinds import PRESENTATION_KINDS as _UI
 _IDENTIFIER = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*")
 RECIPIENT_BINDING_KEY = "_source_ui_recipient_bindings"
 _RESERVED_RECIPIENTS = {"owner", "all", "player"}

@@ -33,6 +33,8 @@ def _assert_source_presentation(source: str, bindings: Mapping[str, Any]) -> Non
     from .java_region_parser import _name, _parse, _walk_named
 
     records = json.loads(bindings["source_platform_records_json"])
+    from .source_presentation_kinds import is_hud_record
+    requires_hud = any(is_hud_record(item["record"]) for item in records)
     if not records or "MMM:HOST_26_SCREEN_SHELL" in source:
         raise ValueError("SOURCE_PRESENTATION_IMPLEMENTATION_REQUIRED")
     raw, root = _parse(source)
@@ -122,9 +124,19 @@ def _assert_source_presentation(source: str, bindings: Mapping[str, Any]) -> Non
                    None) if owning_class is not None else None
     reachable = []
     registered = []
+    hud_reachable = []
+    hud_registered = []
+    hud_registry = "net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry"
+    hud_imported = any(
+        node.type == "import_declaration"
+        and node.text.decode().strip() == "import " + hud_registry + ";"
+        for node in root.named_children
+    )
+    hud_registration_methods = {"addFirst", "addLast", "attachElementBefore", "attachElementAfter"}
+    active_hud = False
     # Queue bodies, not entire classes. Only a constructed, registered UI
     # object's render lifecycle is admitted from a deferred client hook.
-    pending = [(startup.child_by_field_name("body"), False)] if startup is not None else []
+    pending = [(startup.child_by_field_name("body"), False, False)] if startup is not None else []
     visited = set()
     active_render_methods = {"render", "renderBackground", "extractRenderState",
                              "init", "tick", "onClose", "removed"}
@@ -137,7 +149,7 @@ def _assert_source_presentation(source: str, bindings: Mapping[str, Any]) -> Non
             if (member.type == "constructor_declaration"
                     or activated and member.type == "method_declaration"
                     and _name(member, raw) in active_render_methods):
-                pending.append((member.child_by_field_name("body"), False))
+                pending.append((member.child_by_field_name("body"), False, active_hud))
 
     def enclosing_callable(node):
         while node is not None:
@@ -261,7 +273,7 @@ def _assert_source_presentation(source: str, bindings: Mapping[str, Any]) -> Non
             if type_node is not None:
                 enqueue_class(type_node.text.decode().rsplit(".", 1)[-1], activated=True)
         elif value.type == "lambda_expression":
-            pending.append((value.child_by_field_name("body"), True))
+            pending.append((value.child_by_field_name("body"), True, active_hud))
         elif value.type == "method_reference":
             # The constructor token 'new' is anonymous in tree-sitter.
             pieces = value.text.decode().split("::", 1)
@@ -271,7 +283,7 @@ def _assert_source_presentation(source: str, bindings: Mapping[str, Any]) -> Non
                     enqueue_class(receiver.rsplit(".", 1)[-1], activated=True)
                 else:
                     for target in local_methods(value, receiver, method):
-                        pending.append((target.child_by_field_name("body"), True))
+                        pending.append((target.child_by_field_name("body"), True, active_hud))
         elif value.type in {"identifier", "field_access"}:
             for definition in reaching_values(value):
                 activate_value(definition, seen)
@@ -280,7 +292,7 @@ def _assert_source_presentation(source: str, bindings: Mapping[str, Any]) -> Non
             args = value.child_by_field_name("arguments")
             for target in local_methods(value, receiver.text.decode() if receiver else None,
                                         _name(value, raw), len(args.named_children) if args else 0):
-                pending.append((target.child_by_field_name("body"), True))
+                pending.append((target.child_by_field_name("body"), True, active_hud))
         elif value.type in {"parenthesized_expression", "cast_expression", "ternary_expression"}:
             if value.type == "ternary_expression":
                 condition = value.child_by_field_name("condition")
@@ -294,10 +306,10 @@ def _assert_source_presentation(source: str, bindings: Mapping[str, Any]) -> Non
                     activate_value(child, seen)
 
     while pending:
-        unit, factory = pending.pop()
-        if unit is None or (unit.id, factory) in visited:
+        unit, factory, active_hud = pending.pop()
+        if unit is None or (unit.id, factory, active_hud) in visited:
             continue
-        visited.add((unit.id, factory))
+        visited.add((unit.id, factory, active_hud))
         if factory and unit.type != "block":
             activate_value(unit)
         for node in reachable_nodes(unit):
@@ -312,13 +324,23 @@ def _assert_source_presentation(source: str, bindings: Mapping[str, Any]) -> Non
                 arguments = args.named_children if args is not None else ()
                 called = local_methods(node, receiver_text, name, len(arguments))
                 reachable.append(node)
+                if active_hud:
+                    hud_reachable.append(node)
                 for method in called:
-                    pending.append((method.child_by_field_name("body"), False))
+                    pending.append((method.child_by_field_name("body"), False, active_hud))
                 if (name in registrations and not called and receiver_text is not None
                         and receiver_text != "this" and receiver_text not in classes):
                     registered.append(node)
+                    is_hud_hook = (name in hud_registration_methods
+                                   and (receiver_text == hud_registry or
+                                        receiver_text == "HudElementRegistry" and hud_imported))
+                    if is_hud_hook:
+                        hud_registered.append(node)
+                    previous_hud = active_hud
+                    active_hud = is_hud_hook or active_hud
                     for argument in arguments:
                         activate_value(argument)
+                    active_hud = previous_hud
             elif node.type == "object_creation_expression":
                 type_node = node.child_by_field_name("type")
                 if type_node is not None:
@@ -327,6 +349,8 @@ def _assert_source_presentation(source: str, bindings: Mapping[str, Any]) -> Non
                     enqueue_class(type_node.text.decode().rsplit(".", 1)[-1])
     if not registered:
         raise ValueError("SOURCE_PRESENTATION_CLIENT_HOOK_REQUIRED")
+    if requires_hud and not hud_registered:
+        raise ValueError("SOURCE_PRESENTATION_HUD_HOOK_REQUIRED")
     endpoints = json.loads(bindings.get("source_presentation_delivery_json") or "[]")
     if endpoints:
         from .source_ui_delivery_verification import verify_named_ui_consumers
@@ -354,7 +378,7 @@ def _assert_source_presentation(source: str, bindings: Mapping[str, Any]) -> Non
         else:
             split_live |= any(atom["mode"] in {"snapshot", "unresolved"}
                               for atom in read_bindings["atoms"].values())
-    if not split_live and not any(item["record_ref"].startswith(
+    if not requires_hud and not split_live and not any(item["record_ref"].startswith(
             "resources_and_ui.displayed_state[") for item in records):
         return
 
@@ -433,14 +457,21 @@ def _assert_source_presentation(source: str, bindings: Mapping[str, Any]) -> Non
         return any(reads_value(child, seen) for child in node.named_children)
 
     text_draws = {"text", "drawString", "drawText", "drawCenteredString", "centeredText", "drawTextWithShadow"}
-    for node in reachable:
-        name = _name(node, raw)
-        args = node.child_by_field_name("arguments").named_children
-        displayed = (args[1:2] if name in text_draws else args[:1] if name == "setMessage"
-                     else args if name in {"fill", "blit", "blitSprite"} else ())
-        if any(reads_value(value) for value in displayed):
-            return
-    raise ValueError("SOURCE_PRESENTATION_LIVE_VALUE_REQUIRED")
+    def renders_live_value(calls, *, hud=False):
+        for node in calls:
+            name = _name(node, raw)
+            args = node.child_by_field_name("arguments").named_children
+            displayed = (args[1:2] if name in text_draws
+                         else args[:1] if name == "setMessage" and not hud
+                         else args if name in {"fill", "blit", "blitSprite"} and not hud else ())
+            if any(reads_value(value) for value in displayed):
+                return True
+        return False
+
+    if requires_hud and not renders_live_value(hud_reachable, hud=True):
+        raise ValueError("SOURCE_PRESENTATION_HUD_LIVE_VALUE_REQUIRED")
+    if not renders_live_value(reachable):
+        raise ValueError("SOURCE_PRESENTATION_LIVE_VALUE_REQUIRED")
 
 
 def assert_canonical_java_target(source: str, spec: Mapping[str, Any]) -> None:

@@ -36,6 +36,9 @@ def validate_partition(record, partition):
     if "read_bindings" in partition:
         from .source_cross_side_reads import validate_read_bindings
         validate_read_bindings(record, partition)
+    from .source_presentation_kinds import is_hud_record
+    if is_hud_record(record) and "CLIENT" not in partition_sides(partition):
+        raise ValueError("SOURCE_HUD_CLIENT_PARTITION_REQUIRED")
     if "source_value" in record and partition["routes"] != ["COMMON"]:
         raise ValueError("SOURCE_PLATFORM_IMMUTABLE_DATA_SIDE_INVALID")
     return partition
@@ -157,6 +160,12 @@ def author_asset_partitions(router, plan, *, prior=None, budget=None):
                     or any(response[key] not in _ROUTES for key in keys)):
                 raise ValueError("SOURCE_PLATFORM_PARTITION_DECISION_INVALID: " + ref)
             routes.extend(response[key] for key in keys)
+        from .source_presentation_kinds import is_hud_record
+        if is_hud_record(record) and not any("CLIENT" in _ROUTES[r] for r in routes):
+            # A HUD cannot be implemented solely in common code. Preserve
+            # every selected common responsibility and add its mandatory
+            # client counterpart rather than deleting a source clause.
+            routes = ["COMMON_CLIENT" for _ in routes]
         result[ref] = validate_partition(record, {
             "record_sha256": record_digest(record), "routes": routes})
     return result

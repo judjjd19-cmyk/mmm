@@ -76,7 +76,8 @@ def _source_side(concern: str, row: Mapping) -> str | None:
     # Dispatch only these declared kinds. A texture, model, sound, recipe or tag
     # still needs its own resource producer and cannot be covered by Java glue.
     kind = re.sub(r"[^a-z0-9]+", "_", str(row.get("kind") or "").casefold()).strip("_")
-    if kind in {"ui", "ui_contract", "screen_contract"}:
+    from .source_presentation_kinds import PRESENTATION_KINDS
+    if kind in PRESENTATION_KINDS:
         return "CLIENT"
     if kind in {"registry", "data"} or kind.endswith("_registry"):
         return "COMMON"

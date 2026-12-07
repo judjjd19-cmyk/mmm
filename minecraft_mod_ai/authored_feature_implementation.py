@@ -702,6 +702,16 @@ def _compile_presentation_job(plan, features, records, producers, runtime_module
         "current values as they change. Keep server writes on the authoritative owner. "
         "A planned-text screen, hard-coded values or an unrelated command cannot implement this contract."
     )
+    from .source_presentation_kinds import is_hud_record
+    if any(is_hud_record(row.record) for row in records):
+        bindings["java_implementation_requirements"] += (
+            " HUD records require a persistent in-game HUD rendering callback registered "
+            "from onInitializeClient using the actually inspected Fabric HUD registry ABI. "
+            "Do not replace a HUD with an opened Screen, an unrelated tick callback or "
+            "static text. Render the live current state through the registered HUD callback "
+            "and preserve all source-owned label, icon and value obligations. Use only "
+            "materialized or verified existing resource identifiers; do not invent sprite files."
+        )
     if endpoints:
         bindings["java_implementation_requirements"] += (
             " Implement each exact named UI recipient using its host-allocated class_name (a nested class is allowed). "
