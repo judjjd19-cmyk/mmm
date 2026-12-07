@@ -931,7 +931,7 @@ def author_callback_body(router, messages, *, data_name, frame, predicate=False,
     from .runtime_mutation_author import mutation_targets
     runtime_targets = (mutation_targets(frame.get("host_behavior_contract"))
                        if effect_receipt else ())
-    statements, blocks, locals_ = [], [], []
+    statements = []
     semantic_statements = []
     verified_calls = verified_callback_choices(scoped, frame, predicate=False)
     native_verified_calls, typed_mutation_candidates = _native_callback_choices(
@@ -942,23 +942,6 @@ def author_callback_body(router, messages, *, data_name, frame, predicate=False,
         raise ValueError(
             "CALLBACK_RUNTIME_MUTATION_VERIFIED_API_UNAVAILABLE: "
             + ", ".join(runtime_targets))
-    # An inspected callback already has a concrete receiver/argument ABI.
-    # Free-form receiver+method JSON cannot be trusted as a gameplay call:
-    # production log 34 invented ItemEvents.register(... UseOnCallback ...).
-    # In this mode only host-assembled, bytecode-indexed call IDs are admitted.
-    evidence_bound = False
-    for message in scoped:
-        if message.get("role") != "user":
-            continue
-        try:
-            payload = json.loads(message.get("content") or "{}")
-        except (ValueError, TypeError):
-            continue
-        if isinstance(payload, dict) and isinstance(
-            payload.get("verified_event_callback"), dict
-        ):
-            evidence_bound = True
-            break
     receipt_name = "__mmmHostEffectApplied"
     while receipt_name in frame["prefix"]:
         receipt_name += "_"

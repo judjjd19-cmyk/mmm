@@ -163,8 +163,8 @@ def test_retired_image_assets_cannot_load_flux_or_alpha_worker(
             raise AssertionError("FLUX image session must not be created")
 
     proposal = SimpleNamespace(assets=(object(),))
+    assert not hasattr(assets, "generate_assets")
     with pytest.raises(ValueError, match="AI_TEXTURE_GENERATION_REMOVED"):
-        assets.generate_assets(
-            Router(), proposal, tmp_path / "project", tmp_path / "run",
-            package_resource_pack=False,
-        )
+        assets.attach_generation_plan(Router(), proposal)
+    assert not (tmp_path / "project").exists()
+    assert not (tmp_path / "run").exists()

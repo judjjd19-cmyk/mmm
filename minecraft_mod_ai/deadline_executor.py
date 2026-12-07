@@ -376,3 +376,29 @@ __all__ = [
     "collect_completed_with_deadlines",
     "iter_completed_with_deadlines",
 ]
+
+class SerialExternalWorkExecutor:
+    """Own one external work unit with its own subprocess deadline.
+
+    Unlike model fan-out, a snapshot Gradle build must finish writing its
+    receipt before its workspace can be reclaimed. Reject overlapping work
+    instead of silently queuing another mutable publication.
+    """
+
+    def __init__(self, *, stage: str) -> None:
+        self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix=stage)
+        self._active: Future | None = None
+        self._closed = False
+
+    def submit(self, worker, *args, **kwargs) -> Future:
+        if self._closed:
+            raise RuntimeError("SERIAL_EXTERNAL_EXECUTOR_CLOSED")
+        if self._active is not None and not self._active.done():
+            raise RuntimeError("SERIAL_EXTERNAL_EXECUTOR_BUSY")
+        self._active = self._pool.submit(worker, *args, **kwargs)
+        return self._active
+
+    def close(self) -> None:
+        if not self._closed:
+            self._closed = True
+            self._pool.shutdown(wait=True, cancel_futures=False)

@@ -127,10 +127,6 @@ class CallbackTypedBackend:
 
     def value(self, router, messages, *, data_name, frame, java_type, purpose, extra=(), validate=None):
         view = self._view(frame, java_type, extra=extra)
-        def check(source):
-            expr = _single_return(source)
-            if validate is not None:
-                validate(expr)
         from .host_callback_body import parse_expression
         from .host_java_member_escalation import author_scoped_source_body
         def checked(source):

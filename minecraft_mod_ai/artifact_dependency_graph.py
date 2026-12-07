@@ -191,7 +191,6 @@ def _infer_namespace_and_logical_id(
     """Infer namespace, logical ID and execution environment from standard paths."""
 
     norm = rel_path.replace("\\", "/").strip("/")
-    low = norm.lower()
 
     _, env = _infer_source_set_and_env(norm)
 
