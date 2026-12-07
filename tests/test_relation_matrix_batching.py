@@ -7,6 +7,7 @@ from minecraft_mod_ai import design_record_runtime as runtime
 def test_relation_pages_preserve_all_candidates_and_resume_without_model_calls(monkeypatch):
     names = [f"panel_{i}" for i in range(12)]
     context = {
+        "requirement": "Only panel_0 requires panel_11.",
         "requirements": [], "design_contexts": [], "entity_ids": names,
         "entities": [{"entity_id": name, "kind": "gui",
                       "implementation_obligations": []} for name in names],
@@ -15,11 +16,18 @@ def test_relation_pages_preserve_all_candidates_and_resume_without_model_calls(m
 
     def generate(_router, _role, messages, *, response_schema, **_kwargs):
         payload = json.loads(messages[-1]["content"])
-        candidates = payload["relation_candidates"]
+        if "edge_adjudication" in payload:
+            return {r["candidate_id"]: "accepted:" + next(iter(r["evidence"]))
+                    for r in payload["edge_adjudication"]}
+        source = payload["source_entity"]["entity_id"]
+        candidates = payload["ordinary_edges"]
         calls.append(candidates)
-        observed.extend((row["source_id"], row["target_id"], row["relation_type"])
-                        for row in candidates)
-        assert set(response_schema["required"]) == {row["id"] for row in candidates}
+        observed.extend((source, row["target_id"], row["relation_type"])
+                        for row in candidates.values())
+        assert response_schema["required"] == ["relations"]
+        return {"relations": [{"edge": key} for key, row in candidates.items()
+                              if source == "panel_0" and row["target_id"] == "panel_11"
+                              and row["relation_type"] == "requires"]}
         return {row["id"]: (row["source_id"] == "panel_0"
                                 and row["target_id"] == "panel_11"
                                 and row["relation_type"] == "requires")
@@ -39,8 +47,9 @@ def test_relation_pages_preserve_all_candidates_and_resume_without_model_calls(m
     }
     assert len(observed) == len(set(observed))
     assert set(observed) == expected
-    assert records == [{"relation_type": "requires", "source_id": "panel_0",
-                        "target_id": "panel_11"}]
+    assert [{k: v for k, v in row.items() if k != "relation_evidence"} for row in records] == [
+        {"relation_type": "requires", "source_id": "panel_0", "target_id": "panel_11"}]
+    assert records[0]["relation_evidence"]["source_clause"] == context["requirement"]
     assert len(calls) < len(names) * (len(names) - 1)
     first_count = len(calls)
     resumed, _ = runtime._run_relations(
@@ -75,6 +84,7 @@ def test_live_context_pressure_bisects_relation_page_without_dropping_edges(monk
 
     names = [f"gui_{i}" for i in range(6)]
     context = {
+        "requirement": "Synthetic fixture: all admitted GUI relation candidates are required.",
         "requirements": [],
         "design_contexts": [],
         "entity_ids": names,
@@ -88,9 +98,13 @@ def test_live_context_pressure_bisects_relation_page_without_dropping_edges(monk
     error_params = inspect.signature(LlamaCompletionBoundaryError)
 
     def generate(_router, _role, messages, *, response_schema, **_kw):
-        records = json.loads(messages[-1]["content"])["relation_candidates"]
-        calls.append(len(records))
-        if len(records) > 1:
+        payload = json.loads(messages[-1]["content"])
+        if "edge_adjudication" in payload:
+            return {r["candidate_id"]: "accepted:" + next(iter(r["evidence"]))
+                    for r in payload["edge_adjudication"]}
+        candidates = payload["ordinary_edges"]
+        calls.append(len(payload["target_entities"]))
+        if len(payload["target_entities"]) > 1:
             # Use a typed transport error, not a generic failure or a
             # guessed prompt-size boundary. Adapt to the constructor contract.
             kwargs = {}
@@ -106,9 +120,10 @@ def test_live_context_pressure_bisects_relation_page_without_dropping_edges(monk
                 elif error_params.parameters[key].default is inspect._empty:
                     kwargs[key] = "test"
             raise LlamaCompletionBoundaryError(**kwargs)
-        row = records[0]
-        seen.append((row["source_id"], row["target_id"], row["relation_type"]))
-        return {row["id"]: True}
+        source = payload["source_entity"]["entity_id"]
+        seen.extend((source, row["target_id"], row["relation_type"])
+                    for row in candidates.values())
+        return {"relations": [{"edge": key} for key in candidates]}
 
     monkeypatch.setattr(runtime, "generate_fixed_template_value", generate)
     monkeypatch.setattr(runtime, "deterministic_model_map",
@@ -140,18 +155,23 @@ def test_proposed_drops_distinguish_destructive_loot_from_live_item_output(monke
 
     def generate(_router, _role, messages, *, response_schema, **_kwargs):
         payload = json.loads(messages[-1]["content"])
-        if "relation_candidates" in payload:
-            return {row["id"]: row["relation_type"] == "drops"
-                    for row in payload["relation_candidates"]}
-        edge = payload["proposed_edge"]
-        observed.append(edge["target_id"])
-        event = "block_break" if edge["target_id"] == "core" else "runtime_item_output"
-        quote = ("Breaking the machine drops its core." if event == "block_break"
-                 else "A machine grants products A and B on activation.")
-        witness = next(row for row in payload["evidence"]
-                       if row["requirement_id"] == "r" and quote in row["text"])
-        assert set(response_schema["properties"]) == {"selection"}
-        return {"selection": f"{event}:{witness['id']}"}
+        if "edge_adjudication" not in payload:
+            return {"relations": [
+                {"edge": key, "event": "block_break",
+                 "evidence_id": payload["transfer_evidence"][0]["id"]}
+                for key in payload["item_transfer_edges"]
+            ]}
+        result = {}
+        for edge in payload["edge_adjudication"]:
+            observed.append(edge["target_id"])
+            event = "block_break" if edge["target_id"] == "core" else "runtime_item_output"
+            quote = ("Breaking the machine drops its core." if event == "block_break"
+                     else "A machine grants products A and B on activation.")
+            witness = next(local for local, digest in edge["evidence"].items()
+                           if payload["evidence_catalog"][digest]["requirement_id"] == "r"
+                           and quote in payload["evidence_catalog"][digest]["text"])
+            result[edge["candidate_id"]] = f"{event}:{witness}"
+        return result
 
     monkeypatch.setattr(runtime, "generate_fixed_template_value", generate)
     monkeypatch.setattr(runtime, "deterministic_model_map",
