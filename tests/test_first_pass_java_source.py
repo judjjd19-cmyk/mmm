@@ -132,20 +132,7 @@ def test_first_pass_builds_complete_java_from_typed_metadata_and_fixed_source(mo
     assert source.count("public boolean isReady() {") == 1
     assert source.count("return true;") == 1
     assert source.rstrip().endswith("}")
-    expected = [
-        "submit_java_construction_plan_imports_count",
-        *(["submit_java_construction_plan_scalar_superclass_interfaces"] if grouped else [
-            "submit_java_construction_plan_superclass",
-            "submit_java_construction_plan_interfaces",
-        ]),
-        "submit_java_construction_plan_units_count",
-        *(["submit_java_construction_plan_units_1_value_scalar_kind_name_purpose"] if grouped else [
-            "submit_java_construction_plan_units_1_value_kind",
-            "submit_java_construction_plan_units_1_value_name",
-            "submit_java_construction_plan_units_1_value_purpose",
-        ]),
-        "submit_java_declaration_1",
-    ]
+    expected = ["submit_java_construction_plan", "submit_java_declaration_1"]
     assert _data_names(router) == expected
     assert _source_names(router) == ["submit_java_implementation_1"]
     assert router.source_calls[0][1]["prefix"] == "public boolean isReady() {\n"
@@ -202,11 +189,8 @@ def test_superclass_interfaces_and_imports_are_rendered_by_host():
         "import java.util.Map;\n\npublic class Gate "
     )
     assert "extends BaseScreen implements Runnable, AutoCloseable {" in source
-    assert _data_names(router)[:3] == [
-        "submit_java_construction_plan_imports_count",
-        "submit_java_construction_plan_imports_1",
-        "submit_java_construction_plan_imports_2",
-    ]
+    assert _data_names(router)[0] == "submit_java_construction_plan"
+    assert "imports" in dict(router.data_calls)["submit_java_construction_plan"]["properties"]
 
 
 def test_invalid_superclass_clause_is_rejected_before_member_generation():
@@ -244,7 +228,7 @@ def test_invalid_import_suggestion_cannot_inject_java_or_trigger_retry():
     source = compose_first_pass_java(router, SPEC, [])
     assert "public class Injected" not in source
     assert "import java.util.List;" in source
-    assert _data_names(router).count("submit_java_construction_plan_imports_count") == 1
+    assert _data_names(router).count("submit_java_construction_plan") == 1
     assert _source_names(router) == ["submit_java_implementation_1"]
 
 
@@ -260,8 +244,8 @@ def test_client_entrypoint_is_host_owned_and_not_redeclared_by_model():
         "submit_java_implementation_1",
         "submit_java_entrypoint_source",
     ]
-    assert not any("superclass" in name or "interfaces" in name
-                   for name in _data_names(router) if name.startswith("submit_java_construction_plan_"))
+    fields = dict(router.data_calls)["submit_java_construction_plan"]["properties"]
+    assert "superclass" not in fields and "interfaces" not in fields
 
 
 @pytest.mark.parametrize("plain_header", [False, True])
@@ -585,8 +569,8 @@ def test_plain_registry_owner_header_cannot_be_model_invented():
     assert "public class Gate {" in source
     assert "implements net.minecraft.world.entity.EntityType" not in source
     assert "extends java.lang.Object" not in source
-    assert not any("superclass" in name or "interfaces" in name
-                   for name in _data_names(router) if name.startswith("submit_java_construction_plan_"))
+    fields = dict(router.data_calls)["submit_java_construction_plan"]["properties"]
+    assert "superclass" not in fields and "interfaces" not in fields
     assert "return true;" in source
 
 
@@ -739,7 +723,7 @@ def test_grouped_plan_rejects_missing_required_field_before_java(monkeypatch):
         def generate_structured_data(self, role, messages, *, data_name, parameters):
             result = super().generate_structured_data(
                 role, messages, data_name=data_name, parameters=parameters)
-            if data_name == "submit_java_construction_plan_scalar_superclass_interfaces":
+            if data_name == "submit_java_construction_plan":
                 del result["interfaces"]
             return result
 

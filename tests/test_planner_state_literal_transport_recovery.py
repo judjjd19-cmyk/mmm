@@ -73,7 +73,8 @@ def test_literal_rhs_uses_grammar_safe_string_schema():
 
 def test_decoder_compatible_but_semantically_invalid_literal_is_rejected():
     router = _decisions("[not_a_scalar]")
-    with pytest.raises(ValueError):
+    from minecraft_mod_ai.structured_output import StructuredOutputValidationError
+    with pytest.raises(StructuredOutputValidationError):
         author_state_field_page(
             router,
             "Build a modular spaceship section",

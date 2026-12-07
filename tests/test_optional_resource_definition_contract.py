@@ -556,8 +556,8 @@ def test_source_recipe_collection_enters_actual_resource_lowering(monkeypatch):
             return {"count": 1}
         if "id" in fields:
             return {"id": "baked_apple"}
-        assert all(field["type"] == "boolean" for field in fields.values())
-        return dict.fromkeys(fields, False)
+        assert set(fields) == {"relations"}
+        return {"relations": []}
 
     monkeypatch.setattr(design_record_runtime, "generate_fixed_template_value", select_relation)
 

@@ -689,8 +689,11 @@ class ProgressiveBuildTests(unittest.TestCase):
             self.assertIsNone(manager.best_jar)
             manager.close()
 
-    def test_mode_respects_explicit_off_and_colab_default(self):
+    def test_mode_respects_explicit_opt_in_and_colab_default(self):
         with patch.dict(os.environ, {"MMM_COLAB_SETUP_RECEIPT": "yes"}, clear=True):
+            self.assertFalse(progressive_builds.progressive_builds_enabled())
+        with patch.dict(os.environ, {"MMM_COLAB_SETUP_RECEIPT": "yes",
+                                     "MMM_PROGRESSIVE_BUILDS": "1"}, clear=True):
             self.assertTrue(progressive_builds.progressive_builds_enabled())
         with patch.dict(os.environ, {"MMM_COLAB_SETUP_RECEIPT": "yes",
                                      "MMM_PROGRESSIVE_BUILDS": "off"}, clear=True):

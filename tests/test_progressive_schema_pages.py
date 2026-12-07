@@ -1,4 +1,4 @@
-"""Schema pagination should combine bounded scalar fields in progressive mode."""
+"""Coherent construction schemas remain atomic in either build mode."""
 from __future__ import annotations
 
 import os
@@ -28,7 +28,7 @@ class ScalarRouter:
         return result
 
 
-def test_grouped_schema_produces_exact_fields_in_two_calls():
+def test_coherent_schema_produces_exact_fields_in_one_call():
     router = ScalarRouter()
     fields = {
         "visibility": {"type": "string", "enum": ["public", "private"]},
@@ -50,12 +50,10 @@ def test_grouped_schema_produces_exact_fields_in_two_calls():
     assert list(result) == list(fields)
     assert result["visibility"] == "public"
     assert result["static"] is False
-    assert len(router.calls) == 2
-    assert len(router.calls[0][1]) == 4
-    assert len(router.calls[1][1]) == 2
+    assert router.calls == [("submit_java_declaration_1", list(fields))]
 
 
-def test_legacy_scalar_pages_remain_unchanged_when_disabled():
+def test_coherent_schema_is_independent_of_progressive_mode():
     router = ScalarRouter()
     fields = {"a": {"type": "string"}, "b": {"type": "boolean"},
               "c": {"type": "integer"}}
@@ -67,4 +65,4 @@ def test_legacy_scalar_pages_remain_unchanged_when_disabled():
             name="legacy", schema=schema, page_structure=True,
         )
     assert set(result) == set(fields)
-    assert len(router.calls) == 3
+    assert router.calls == [("legacy", list(fields))]

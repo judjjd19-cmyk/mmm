@@ -8,6 +8,15 @@ import re
 
 def plan_page_response(data_name, parameters, *, units, imports=(),
                        superclass="", interfaces=""):
+    if data_name == "submit_java_construction_plan":
+        fields = parameters["properties"]
+        assert parameters["additionalProperties"] is False
+        assert set(parameters["required"]) == set(fields)
+        unit_fields = fields["units"]["items"]["properties"]
+        values = {"imports": list(imports), "superclass": superclass,
+                  "interfaces": interfaces,
+                  "units": [{key: unit[key] for key in unit_fields} for unit in units]}
+        return {key: values[key] for key in fields}
     prefix = "submit_java_construction_plan_"
     if not data_name.startswith(prefix):
         return None
