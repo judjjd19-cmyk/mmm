@@ -2180,6 +2180,10 @@ class CompleteProductionOrchestrator:
                         "project_root": project_root, "base_dir": project_root,
                         "resolved_version_context": spec.platform.version_context.to_dict(),
                     }
+                    from .cross_graph_source_recovery import prior_recovery_project
+                    recovery_project = prior_recovery_project(run_root, project_root)
+                    if recovery_project is not None:
+                        generation_context["_cross_graph_recovery_project"] = str(recovery_project)
                     # Durable owner-scoped gameplay feedback survives a resume.
                     # The approved work ledger binds this file to one plan/graph.
                     from .runtime_gameplay_feedback import load_runtime_repair_intents
@@ -3632,6 +3636,7 @@ class CompleteProductionOrchestrator:
         if resolved.parent != parent:
             raise CompleteProductionError('Partial project path escaped its run-owned workspace.')
         revision = 1
+        recovery_parent = None
         while True:
             candidate = parent / f'{path.name}.incomplete-{revision}'
             if not candidate.exists():
@@ -3702,6 +3707,11 @@ class CompleteProductionOrchestrator:
                     except WorkGraphError as exc:
                         if 'different approved proposal' not in str(exc):
                             raise CompleteProductionError(f'Existing run ledger is invalid: {exc}') from exc
+                        # A changed approved graph receives a clean project and
+                        # ledger. Preserve only its explicitly restored origin.
+                        from .cross_graph_source_recovery import _read_origin
+                        if _read_origin(root) is not None:
+                            recovery_parent = root
                     else:
                         # Every revision is an independent approved run. The
                         # generation scheduler requeues its stopped work once.
@@ -3716,6 +3726,10 @@ class CompleteProductionOrchestrator:
                 continue
             ledger = DurableWorkLedger(ledger_path, proposal_hash=plan.proposal_hash, graph_hash=plan.graph_hash)
             ledger.sync_plan(plan)
+            if recovery_parent is not None:
+                from .cross_graph_source_recovery import inherit_recovery_origin
+                inherit_recovery_origin(recovery_parent, root)
+                print("CROSS_GRAPH_RECOVERY_ORIGIN:", recovery_parent.name, "->", root.name, flush=True)
             self._write_work_graph_summary(root, plan)
             return (root, ledger, False)
 

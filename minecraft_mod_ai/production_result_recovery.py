@@ -127,6 +127,9 @@ def restore_production_result(archive_path, *, workspace_root, run_name, output_
             # The orchestrator syncs the plan against the current implementation.
             if destination.exists():
                 raise ValueError("RECOVERY_DESTINATION_EXISTS")
+            from .cross_graph_source_recovery import write_recovery_origin
+            write_recovery_origin(stage, origin_run=run_name, project=project,
+                proposal_hash=proposal_hash, graph_hash=meta["graph_hash"])
             stage.rename(destination)
         finally:
             if stage.exists():

@@ -287,7 +287,57 @@ def execute_generator_job(job, *, context, router, port_registry=None, base_dir=
                         or not spec.get("bindings", {}).get("request_feature_entrypoint")):
                     raise ValueError("ARTIFACT_TIMEOUT_RECOVERY_SCOPE_INVALID")
                 extra_context["construction_context"]["artifact_timeout_recovery"] = timeout_recovery
-    output = generator(inputs, leaf_id=job.canonical_leaf, router=router, authority=authority, **extra_context)
+    recovered = context.get("_cross_graph_source_candidate")
+    replayed = False
+    output = None
+    if recovered is not None:
+        # Exact artifact input identity was checked under the target lock.
+        # Never inherit the old validators, ports, or output receipts.
+        try:
+            from .integrity_validators import validate_semantic_contract
+            from .implementation_identity import compute_json_schema_hash
+            from .canonical_java_target_contract import assert_canonical_java_target
+            import hashlib
+            source = recovered["source"]
+            if hashlib.sha256(source.encode("utf-8")).hexdigest() != recovered["sha256"]:
+                raise ValueError("RECOVERY_CANDIDATE_HASH_MISMATCH")
+            if spec["language"] != "java" or not context.get("java_classpath"):
+                raise ValueError("RECOVERY_CURRENT_CLASSPATH_REQUIRED")
+            validate_semantic_contract(source, contract=spec, context_id=resolved.context_id,
+                                       leaf_id=job.canonical_leaf)
+            assert_canonical_java_target(source, spec)
+            verify_candidate_content(job, resolved, context, spec, source)
+            target = resolved.to_dict()["target"]
+            prefix, suffix = spec.get("java_prefix", ""), spec.get("java_suffix", "")
+            validate_java_syntax(source, java_version=str(target["java_version"]),
+                filename=spec.get("java_filename", Path(spec["target_path"]).name),
+                prefix=prefix, suffix=suffix)
+            captured = source_capture.source_context(prefix + source + suffix,
+                project_root=base_dir, target_path=spec["target_path"], source_context=source_context)
+            validate_side(prefix + source + suffix, leaf_id=job.canonical_leaf,
+                side=spec["side"], classpath=context["java_classpath"],
+                java_version=str(target["java_version"]), classpath_sides=context.get("classpath_sides"),
+                project_root=base_dir, source_context=captured)
+            output = {port["name"]: source if port["type"] == "code_fragment" else {
+                "leaf_id": job.canonical_leaf, "context_id": resolved.context_id,
+                "content_sha256": compute_content_hash(source.encode()),
+                "contract_sha256": compute_json_schema_hash(spec)}
+                for port in manifest["outputs"]}
+            authority.types.validate_output(job.canonical_leaf + ":output", output)
+            replayed = True
+        except Exception as exc:
+            # Preserve cancellation and infrastructure failures. A rejected
+            # candidate alone is not a reason to terminate independent work.
+            from .model_concurrency import raise_if_model_execution_cancelled
+            raise_if_model_execution_cancelled()
+            print("CROSS_GRAPH_CANDIDATE_REJECTED:", job.job_id, type(exc).__name__,
+                  str(exc)[:500], flush=True)
+            output = None
+            source_capture = JavaSourceCapture()
+            if "construction_context" in extra_context:
+                extra_context["construction_context"]["_java_source_capture"] = source_capture
+    if output is None:
+        output = generator(inputs, leaf_id=job.canonical_leaf, router=router, authority=authority, **extra_context)
     source = output[next(p["name"] for p in manifest["outputs"] if p["type"] == "code_fragment")]
     verify_candidate_content(job, resolved, context, spec, source)
     if base_dir is not None and spec["language"] == "java":
@@ -296,6 +346,11 @@ def execute_generator_job(job, *, context, router, port_registry=None, base_dir=
             project_root=base_dir, target_path=spec["target_path"], source_context=source_context,
         )
     validations = []
+    if replayed:
+        validations.append({"validator": "cross_graph_source_revalidation",
+                            "status": "PASS", "source_sha256": recovered["sha256"],
+                            "runtime_verified": False})
+        print("CROSS_GRAPH_SOURCE_REUSED:", job.job_id, recovered["sha256"], flush=True)
     if repair_feedback is not None:
         from .runtime_gameplay_feedback import _digest as _runtime_evidence_digest
         validations.append({
@@ -384,6 +439,11 @@ def execute_generator_job(job, *, context, router, port_registry=None, base_dir=
             if retired:
                 materialization["retired_legacy_client_path"] = retired
     construction_coverage_path = None
+    if materialization is not None and replayed and recovered.get("authorship"):
+        from .construction_coverage import record_authored_source_calls
+        status = recovered["authorship"]["status"]
+        record_authored_source_calls(base_dir, spec["target_path"], source,
+            source_kind="direct" if status.startswith("DIRECT_") else "typed")
     if materialization is not None and spec.get("bindings", {}).get("construction_behaviors_json"):
         from .construction_coverage import record_constructed_requirement
         construction_coverage_path = record_constructed_requirement(
