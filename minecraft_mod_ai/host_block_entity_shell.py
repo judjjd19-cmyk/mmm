@@ -26,6 +26,7 @@ def basic_block_entity_candidate_contract(
     subject: str,
     minecraft_version: str,
     bound_block_subject: str | None = None,
+    bound_block_symbol: str | None = None,
 ) -> dict[str, Any]:
     """Generate an actual baseline registered block entity, with no AI calls."""
     if not _JAVA_FQCN.fullmatch(package_name) or not _JAVA_CLASS.fullmatch(class_name):
@@ -35,6 +36,10 @@ def basic_block_entity_candidate_contract(
     if not re.fullmatch(r"26\.(?:1|2)(?:\.[0-9]+)?", minecraft_version):
         raise ValueError("HOST_BLOCK_ENTITY_UNREVIEWED_API_EPOCH")
     if bound_block_subject is not None and not _REGISTRY_PART.fullmatch(bound_block_subject):
+        raise ValueError("HOST_BLOCK_ENTITY_BOUND_BLOCK_IDENTITY_INVALID")
+    if bound_block_symbol is not None and not _JAVA_FQCN.fullmatch(bound_block_symbol):
+        raise ValueError("HOST_BLOCK_ENTITY_BOUND_BLOCK_SYMBOL_INVALID")
+    if bound_block_symbol is not None and bound_block_subject is None:
         raise ValueError("HOST_BLOCK_ENTITY_BOUND_BLOCK_IDENTITY_INVALID")
     # Do not derive behavior from prose. Only the exact approved registry
     # namespace/path is injected, and the host owns all source code.
@@ -117,8 +122,14 @@ public final class {class_name} implements ModInitializer {{
         )
         if source.count(owned) != 1:
             raise ValueError("HOST_BLOCK_ENTITY_BINDING_MOLD_DRIFT")
-        source = source.replace(owned,
-            '        if (BLOCK == null) throw new IllegalStateException("Bound block was not registered: '
+        # Access the actual approved static block field before registering
+        # its type. This also initializes the registry if the loader has not
+        # called its bootstrap yet. The factory must return that same object.
+        init = ('        Block registeredBlock = ' + bound_block_symbol + ';\n'
+                '        if (BLOCK == null || BLOCK != registeredBlock) '
+                if bound_block_symbol is not None else '        if (BLOCK == null) ')
+        source = source.replace(owned, init +
+            'throw new IllegalStateException("Bound block was not registered: '
             + mod_id + ':' + bound_block_subject + '");')
         method = """    public static Block createBoundBlock(BlockBehaviour.Properties properties) {
         if (BLOCK != null) throw new IllegalStateException("Bound block constructed twice");

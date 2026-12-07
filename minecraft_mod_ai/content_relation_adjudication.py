@@ -1,0 +1,254 @@
+"""Source-scoped adjudication of proposed gameplay edges.
+
+A type-compatible pair is not evidence of a gameplay relation. In particular,
+a generated edge cannot authorize its own event classification or turn an
+interaction/inventory output into unconditional destructive loot.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+from copy import deepcopy
+
+RESOURCE_KINDS = frozenset({"crafting_recipe", "smelting_recipe", "registry_tag"})
+AUDIT_VERSION = "mmm/content-edge-adjudication-v2"
+
+
+def _digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False,
+                         separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+def audit_identity(design):
+    return _digest({"version": AUDIT_VERSION,
+                    "entities": design.get("_content_entities", []),
+                    "relations": design.get("_content_relations", [])})
+
+
+def needs_relation_audit(design):
+    if not isinstance(design, dict):
+        return False
+    entities = {e["entity_id"]: e for e in design.get("_content_entities", ())
+                if isinstance(e, dict) and "entity_id" in e}
+    ordinary = [e for e in design.get("_content_relations", ())
+                if entities.get(e.get("source_id"), {}).get("kind") not in RESOURCE_KINDS]
+    return bool(ordinary and design.get("_relation_audit") != audit_identity(design))
+
+
+def review_source_edges(router, template, normalized, candidates, *, entities, pair_contexts,
+                        progress=None, checkpoint=None):
+    """Independently adjudicate every proposed edge with a closed pair-local choice.
+
+    All proposals are accounted for, including negative decisions. Resource
+    definitions have a separate host-owned validation path. A rejected proposal
+    is not a rejected user requirement: the original endpoint obligations remain
+    in the graph for native behavior implementation.
+    """
+    from .design_record_runtime import _relation_selector, _item_transfer_evidence
+    from .llama_finish_reason_contract import (
+        CONTEXT_PRESSURE, OUTPUT_EXHAUSTED, completion_boundary_error,
+    )
+    if not candidates:
+        return []
+    payload, properties, choices = [], {}, {}
+    for i, edge in enumerate(candidates):
+        source, target = edge["source_id"], edge["target_id"]
+        source_entity, target_entity = entities[source], entities[target]
+        context = pair_contexts[(source, target)]
+        # Only evidence admitted for this exact pair; never the union of every
+        # target's source records on a multi-target authoring page.
+        evidence = _item_transfer_evidence(normalized, context)
+        # If a synthetic overall brief and owned clauses coexist, select only
+        # owned records as witnesses. The brief is still visible as context.
+        if any(row["requirement_id"] for row in evidence):
+            evidence = [row for row in evidence if row["requirement_id"]]
+        transfer = edge["relation_type"] in {"drops", "runtime_item_output"}
+        native = {"block": "block_break", "entity": "entity_death"}.get(source_entity["kind"])
+        events = ([native, "runtime_item_output"] if transfer and native
+                  else [] if transfer else ["accepted"])
+        selected = {"not_required": None}
+        for event in events:
+            for row in evidence:
+                selected[event + ":" + row["id"]] = (event, row)
+        key = "c" + str(i)
+        choices[key] = selected
+        properties[key] = {"type": "string", "enum": list(selected)}
+        # Do not show the first model's evidence/event as proof. The second
+        # decision sees actual endpoint roles and original pair source only.
+        payload.append({
+            "candidate_id": key,
+            "source_entity": source_entity,
+            "target_entity": target_entity,
+            "relation_family": "item_transfer" if transfer else edge["relation_type"],
+            "evidence": evidence,
+            "design_contexts": context.get("design_contexts", []),
+        })
+    if all(len(options) == 1 for options in choices.values()):
+        return []
+    schema = {"type": "object", "properties": properties,
+              "required": list(properties), "additionalProperties": False}
+    try:
+        result = _relation_selector(
+            router, template, normalized, selector_id=AUDIT_VERSION,
+            selector_context={"edge_adjudication": payload}, response_schema=schema,
+            progress=progress, checkpoint=checkpoint,
+            instruction=(
+                "Independently evaluate each proposed directed relation against the exact "
+                "two endpoint roles and its own evidence. Choose not_required when the "
+                "source does not perform this specific action on or with the target. "
+                "Shared feature membership, appearance together, or generic compatibility "
+                "is not a causal or dependency edge. A destructive loot transfer requires "
+                "evidence that destroying THIS source awards THIS target. An item consumed "
+                "by the source is not an output; an output from an interaction, recipe, "
+                "inventory transfer or overflow is runtime_item_output, not native loot. "
+                "For requires, distinguish a true prerequisite from incidental use. "
+                "For a block entity and block, the physical hosting relationship is a "
+                "prerequisite; unrelated blocks are not hosts. A GUI opens only from "
+                "its actual trigger; a target does not open its own observer merely "
+                "because it is displayed. Reject every unsupported candidate. "
+                "Use the original evidence ID from that candidate only."
+            ),
+        )
+    except Exception as exc:
+        boundary = completion_boundary_error(exc)
+        if (boundary is None or boundary.kind not in {CONTEXT_PRESSURE, OUTPUT_EXHAUSTED}
+                or len(candidates) <= 1):
+            raise
+        mid = len(candidates) // 2
+        return [*review_source_edges(router, template, normalized, candidates[:mid],
+                    entities=entities, pair_contexts=pair_contexts, progress=progress, checkpoint=checkpoint),
+                *review_source_edges(router, template, normalized, candidates[mid:],
+                    entities=entities, pair_contexts=pair_contexts, progress=progress, checkpoint=checkpoint)]
+    # Validate against the actual schema even if a provider or replay adapter
+    # bypasses constrained decoding.
+    from jsonschema import Draft202012Validator
+    Draft202012Validator(schema).validate(result)
+    output = {}
+    for i, original in enumerate(candidates):
+        verdict = choices["c" + str(i)][result["c" + str(i)]]
+        if verdict is None:
+            continue
+        event, witness = verdict
+        edge = {k: deepcopy(v) for k, v in original.items()
+                if k not in {"transfer_evidence", "relation_evidence"}}
+        proof = {"requirement_id": witness["requirement_id"],
+                 "source_clause": witness["text"]}
+        if event != "accepted":
+            edge["relation_type"] = "runtime_item_output" if event == "runtime_item_output" else "drops"
+            edge["transfer_evidence"] = {"event": event, **proof}
+        edge["relation_evidence"] = {"contract": AUDIT_VERSION, **proof}
+        output[(edge["relation_type"], edge["source_id"], edge["target_id"])] = edge
+    print("CONTENT_RELATION_ADJUDICATION:", "proposed=", len(candidates),
+          "accepted=", len(output), flush=True)
+    return list(output.values())
+
+
+def restore_saved_content_relations(router, plan):
+    """Re-adjudicate only stale relationship projections, not entity discovery.
+
+    The original authored entities, resource recipes, properties, behavior
+    scope, typed state and approved source requirements are retained. A new
+    compiled proposal must receive a new execution identity; stale Java/loot
+    receipts cannot be published under a changed graph.
+    """
+    from dataclasses import replace
+    from .content_design_graph import _lower_content_relations
+    from .content_design_contract import fact_type_for_content_kind
+    from .complete_spec import ProductionModule
+    from .implementation_fact import ImplementationFact
+    from .design_record_runtime import _pair_relation_prompt_context
+    from .task_template_catalog import load_record_template
+    from .parallel_model_tasks import deterministic_model_map
+
+    old = plan.content_design
+    if not needs_relation_audit(old):
+        return plan
+    design = deepcopy(old)
+    entities = {row["entity_id"]: row for row in design["_content_entities"]}
+    requirements = {}
+    for row in [*plan.request_scope.get("requirements", ()), *design.get("_request_requirements", ())]:
+        rid = row["requirement_id"]
+        requirements[rid] = {"requirement_id": rid, "requirement": row.get("statement", ""),
+                             "source_records": []}
+    for row in design.get("_content_requirements", ()):
+        rid = row["requirement_id"]
+        requirements[rid] = {"requirement_id": rid, "requirement": "",
+                             "source_records": deepcopy(row["source_records"])}
+    for row in plan.request_scope.get("behavior_requirements", ()):
+        rid = row.get("requirement_id")
+        if rid in requirements:
+            requirements[rid]["source_records"].append({
+                key: row[key] for key in ("trigger", "intent", "effects") if key in row})
+    # Old content IDs may refer to generated gameplay obligations; their exact
+    # saved source clauses remain in the entity ledger, not in the user's text.
+    for entity in entities.values():
+        for rid in entity.get("requirement_refs", ()):
+            if rid not in requirements:
+                requirements[rid] = {"requirement_id": rid, "requirement": "",
+                    "source_records": list(entity.get("source_clauses", ()))}
+    normalized = {"requirement": plan.requested_prompt,
+                  "requirements": list(requirements.values()), "design_contexts": []}
+    resource, groups = [], {}
+    pair_contexts = {}
+    for edge in design["_content_relations"]:
+        source, target = edge["source_id"], edge["target_id"]
+        if entities[source]["kind"] in RESOURCE_KINDS:
+            resource.append(edge)
+            continue
+        groups.setdefault(source, []).append(edge)
+        pair_contexts[(source, target)] = _pair_relation_prompt_context(
+            normalized, entities[source], entities[target], entities)
+
+    template = load_record_template("design/content_relation")
+    def audit(source):
+        return review_source_edges(router, template, normalized, groups[source],
+                                   entities=entities, pair_contexts=pair_contexts)
+    accepted = [edge for page in deterministic_model_map(router, tuple(groups), audit,
+                role="planner", thread_name_prefix="saved-relation-audit") for edge in page]
+
+    capabilities = {eid: fact_type_for_content_kind(row["kind"]) for eid, row in entities.items()}
+    # Generate the old relation projection into clean dummy modules. Remove
+    # precisely those fact IDs and config values; preserve any independent
+    # property/config/recipe obligations on the real saved module.
+    modules = [ProductionModule(**{**row, "depends_on": tuple(row.get("depends_on", ())),
+                     "required_gates": tuple(row.get("required_gates", ()))})
+               for row in design["modules"]]
+    old_projection = [ProductionModule(m.module_id, m.kind, {}) for m in modules]
+    old_facts = []
+    _lower_content_relations(old_projection, old_facts, design["_content_relations"], capabilities)
+    old_fact_ids = {f.fact_id for f in old_facts}
+    for m, projected in zip(modules, old_projection, strict=True):
+        for key, value in projected.config.items():
+            if key not in m.config:
+                continue
+            if m.config[key] == value:
+                del m.config[key]
+            elif isinstance(m.config[key], list) and isinstance(value, list):
+                m.config[key] = [v for v in m.config[key] if v not in value]
+                if not m.config[key]:
+                    del m.config[key]
+            else:
+                raise ValueError("CONTENT_RELATION_PROJECTION_DRIFT: " + m.module_id + "." + key)
+    facts = [ImplementationFact.from_dict(f) for f in design["_implementation_facts"]
+             if f.get("fact_id") not in old_fact_ids]
+    for edge in accepted:
+        proof = edge["relation_evidence"]
+        parents = list(dict.fromkeys(entities[edge["source_id"]].get("requirement_refs", [])
+                      + entities[edge["target_id"]].get("requirement_refs", [])))
+        rid = proof["requirement_id"]
+        if rid:
+            if rid not in requirements:
+                raise ValueError("CONTENT_RELATION_WITNESS_UNKNOWN")
+            if rid not in parents:
+                parents.append(rid)
+            edge["parent_requirement"] = rid
+        edge["requirement_refs"] = parents
+    relations = resource + accepted
+    _lower_content_relations(modules, facts, accepted, capabilities)
+    design["modules"] = [m.to_dict() for m in modules]
+    design["_implementation_facts"] = [f.to_dict() for f in facts]
+    design["_content_relations"] = relations
+    design["_relation_audit"] = audit_identity(design)
+    print("SAVED_CONTENT_RELATIONS_REPAIRED:", "old=", len(old["_content_relations"]),
+          "new=", len(relations), "preserved_entities=", len(entities), flush=True)
+    return replace(plan, content_design=design)

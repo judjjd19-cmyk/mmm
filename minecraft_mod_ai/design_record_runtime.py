@@ -957,8 +957,8 @@ def _run_relations(router, identifier, context, progress, checkpoint):
                             combined[key].append(value)
             evidence = _item_transfer_evidence(normalized, combined)
             witnesses = {row["id"]: row for row in evidence}
-            # Author only actual edges, including the cause of any item transfer.
-            # No subsequent semantic review or independent cardinality decision.
+            # The first pass proposes edges. A separate pair-local adjudication
+            # below owns acceptance, including destructive event classification.
             ordinary, transfers = {}, {}
             for target in rows:
                 for kind in target["allowed_relations"]:
@@ -1036,7 +1036,13 @@ def _run_relations(router, identifier, context, progress, checkpoint):
                     }
                 identity = (edge["relation_type"], source_id, target)
                 selected.setdefault(identity, edge)
-            return list(selected.values())
+            from .content_relation_adjudication import review_source_edges
+            return review_source_edges(
+                router, template, normalized, list(selected.values()),
+                entities=entity_by_id,
+                pair_contexts={(source_id, target): ctx for target, ctx in pair_contexts.items()},
+                progress=progress, checkpoint=safe_checkpoint,
+            )
 
         return resolve_page(targets)
 

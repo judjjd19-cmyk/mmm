@@ -335,6 +335,8 @@ def _canonical_candidate_inputs(
             subject=subject,
             minecraft_version=minecraft_version,
             bound_block_subject=bound_block_subject,
+            bound_block_symbol=(package_name + ".registry.ModBlocks." + _constant_name(bound_block_subject)
+                                if bound_block_subject is not None else None),
         )
     if screen_contract:
         bindings["host_screen_capability"] = screen_contract["capability"]

@@ -504,6 +504,231 @@ def _lower_drop_relation(
     )
 
 
+def _lower_content_relations(modules, facts, relations, capabilities):
+    """Shared projection for initial authoring and saved-graph repair."""
+    module_by_id = {m.module_id: m for m in modules}
+
+    def require_relation_codegen(module_id, relation_type, target_id):
+        module = module_by_id.get(module_id)
+        if module is None:
+            return
+        module.config["requires_custom_generation"] = True
+        binding = {"relation": relation_type, "target": target_id}
+        bindings = module.config.setdefault("executable_relations", [])
+        if binding not in bindings:
+            bindings.append(binding)
+
+    def preserve_relation_targets(module_id, plural_key, legacy_key, target_id):
+        module = module_by_id.get(module_id)
+        if module is None:
+            return
+        targets = module.config.setdefault(plural_key, [])
+        if target_id not in targets:
+            targets.append(target_id)
+        if len(targets) == 1:
+            module.config[legacy_key] = targets[0]
+        else:
+            # A scalar cannot accurately represent multiple valid targets.
+            module.config.pop(legacy_key, None)
+
+    for edge in relations:
+        source, target = edge["source_id"], edge["target_id"]
+        rel_type = edge["relation_type"]
+        src_cap = capabilities.get(source)
+        tgt_cap = capabilities.get(target)
+        if src_cap in {
+            FactType.CRAFTING_RECIPE,
+            FactType.SMELTING_RECIPE,
+            FactType.REGISTRY_TAG,
+        }:
+            continue
+
+        if rel_type == "drops":
+            # A loot resource is attached to an already registered entity; it
+            # cannot be authored as an independent identity without an item.
+            # Keep entity and block loot templates distinct.
+            facts.append(_lower_drop_relation(edge, capabilities, facts))
+            if source in module_by_id:
+                config = module_by_id[source].config
+                drops = config.setdefault("drops", [])
+                drops.append(target)
+                # Retain the legacy scalar only when it represents the complete
+                # authored set. Never let the last edge overwrite prior drops.
+                if len(drops) == 1:
+                    config["drop"] = target
+                else:
+                    config.pop("drop", None)
+
+        elif rel_type == "runtime_item_output":
+            proof = edge.get("transfer_evidence")
+            if (src_cap not in {FactType.BLOCK_EXISTS, FactType.ENTITY_EXISTS}
+                    or tgt_cap not in {FactType.ITEM_EXISTS, FactType.BLOCK_EXISTS}
+                    or not isinstance(proof, Mapping)
+                    or proof.get("event") != "runtime_item_output"
+                    or not str(proof.get("source_clause") or "").strip()):
+                raise SlotFillError(f"CONTENT_RUNTIME_ITEM_OUTPUT_INVALID: {edge}")
+            # Keep the concrete result and its source event for code generation.
+            # This is not a native loot artifact and does not discharge the
+            # original executable worksheet/runtime conversion obligations.
+            facts.append(ImplementationFact(
+                fact_id=f"{source}.runtime_item_output.{target}",
+                fact_type=FactType.CONTENT_RELATION,
+                subject=source,
+                object=target,
+                value={"relation": rel_type, "transfer_evidence": dict(proof)},
+                provenance=FactProvenance.DESIGN,
+                parent_requirement=edge["parent_requirement"],
+                source_clause=proof["source_clause"],
+            ))
+            if source in module_by_id:
+                module_by_id[source].config.setdefault("runtime_item_outputs", []).append(target)
+                require_relation_codegen(source, rel_type, target)
+
+        elif rel_type in {"requires", "upgrades"}:
+            facts.append(
+                ImplementationFact(
+                    fact_id=f"{source}.{rel_type}.{target}",
+                    fact_type=FactType.CONTENT_RELATION,
+                    subject=source,
+                    object=target,
+                    value={"relation": rel_type},
+                    provenance=FactProvenance.DESIGN,
+                    parent_requirement=edge["parent_requirement"],
+                )
+            )
+            if source in module_by_id:
+                module_by_id[source].config.setdefault(rel_type, []).append(target)
+                require_relation_codegen(source, rel_type, target)
+
+        elif rel_type == "unlocks":
+            facts.append(
+                ImplementationFact(
+                    fact_id=f"{source}.unlocks.{target}",
+                    fact_type=FactType.CONTENT_RELATION,
+                    subject=source,
+                    object=target,
+                    value={"relation": "unlocks"},
+                    provenance=FactProvenance.DESIGN,
+                    parent_requirement=edge["parent_requirement"],
+                )
+            )
+            if target in module_by_id:
+                module_by_id[target].config.setdefault("unlocked_by", []).append(source)
+                require_relation_codegen(target, "unlocked_by", source)
+
+        elif rel_type == "opens":
+            if tgt_cap != FactType.GUI_EXISTS:
+                raise SlotFillError(f"CONTENT_RELATION_UNSUPPORTED: {edge}")
+            facts.append(
+                ImplementationFact(
+                    fact_id=f"{source}.opens.{target}",
+                    fact_type=FactType.CONTENT_RELATION,
+                    subject=source,
+                    object=target,
+                    value={"relation": "opens"},
+                    provenance=FactProvenance.DESIGN,
+                    parent_requirement=edge["parent_requirement"],
+                )
+            )
+            if source in module_by_id:
+                preserve_relation_targets(source, "opens_guis", "opens_gui", target)
+                require_relation_codegen(source, "opens", target)
+
+        elif rel_type == "controls":
+            if tgt_cap not in {FactType.BLOCK_ENTITY_EXISTS, FactType.ENTITY_EXISTS}:
+                raise SlotFillError(f"CONTENT_RELATION_UNSUPPORTED: {edge}")
+            facts.append(
+                ImplementationFact(
+                    fact_id=f"{source}.controls.{target}",
+                    fact_type=FactType.CONTENT_RELATION,
+                    subject=source,
+                    object=target,
+                    value={"relation": "controls"},
+                    provenance=FactProvenance.DESIGN,
+                    parent_requirement=edge["parent_requirement"],
+                )
+            )
+            if source in module_by_id:
+                preserve_relation_targets(source, "controlled_targets", "controls", target)
+                require_relation_codegen(source, "controls", target)
+
+        elif rel_type == "spawns":
+            if tgt_cap != FactType.ENTITY_EXISTS:
+                raise SlotFillError(f"CONTENT_RELATION_UNSUPPORTED: {edge}")
+            facts.append(
+                ImplementationFact(
+                    fact_id=f"{source}.spawns.{target}",
+                    fact_type=FactType.CONTENT_RELATION,
+                    subject=source,
+                    object=target,
+                    value={"relation": "spawns"},
+                    provenance=FactProvenance.DESIGN,
+                    parent_requirement=edge["parent_requirement"],
+                )
+            )
+            if source in module_by_id:
+                preserve_relation_targets(source, "spawn_targets", "spawns", target)
+                require_relation_codegen(source, "spawns", target)
+
+        elif rel_type == "transports_to":
+            if tgt_cap not in {FactType.DIMENSION, FactType.BIOME}:
+                raise SlotFillError(f"CONTENT_RELATION_UNSUPPORTED: {edge}")
+            facts.append(
+                ImplementationFact(
+                    fact_id=f"{source}.transports_to.{target}",
+                    fact_type=FactType.CONTENT_RELATION,
+                    subject=source,
+                    object=target,
+                    value={"relation": "transports_to"},
+                    provenance=FactProvenance.DESIGN,
+                    parent_requirement=edge["parent_requirement"],
+                )
+            )
+            if source in module_by_id:
+                preserve_relation_targets(source, "transport_targets", "transports_to", target)
+                require_relation_codegen(source, "transports_to", target)
+
+        elif rel_type == "displays":
+            if src_cap != FactType.GUI_EXISTS:
+                raise SlotFillError(f"CONTENT_RELATION_UNSUPPORTED: {edge}")
+            facts.append(
+                ImplementationFact(
+                    fact_id=f"{source}.displays.{target}",
+                    fact_type=FactType.CONTENT_RELATION,
+                    subject=source,
+                    object=target,
+                    value={"relation": "displays"},
+                    provenance=FactProvenance.DESIGN,
+                    parent_requirement=edge["parent_requirement"],
+                )
+            )
+            if source in module_by_id:
+                module_by_id[source].config.setdefault("displays", []).append(target)
+                require_relation_codegen(source, "displays", target)
+
+        elif rel_type == "synchronizes":
+            if tgt_cap != FactType.NETWORK_PACKET:
+                raise SlotFillError(f"CONTENT_RELATION_UNSUPPORTED: {edge}")
+            facts.append(
+                ImplementationFact(
+                    fact_id=f"{source}.synchronizes.{target}",
+                    fact_type=FactType.CONTENT_RELATION,
+                    subject=source,
+                    object=target,
+                    value={"relation": "synchronizes"},
+                    provenance=FactProvenance.DESIGN,
+                    parent_requirement=edge["parent_requirement"],
+                )
+            )
+            if source in module_by_id:
+                preserve_relation_targets(source, "sync_packets", "sync_packet", target)
+                require_relation_codegen(source, "synchronizes", target)
+
+        else:
+            raise SlotFillError(f"CONTENT_RELATION_UNSUPPORTED: {edge}")
+
+
+
 def _strip_semantic_content_build_dependencies(
     modules,
     facts=(),
@@ -1412,226 +1637,7 @@ def compile_content_graph(
         # Keep gameplay modules and semantic visual hints, but never create a
         # FLUX task or standalone resource pack from them.
 
-    module_by_id = {m.module_id: m for m in modules}
-
-    def require_relation_codegen(module_id, relation_type, target_id):
-        module = module_by_id.get(module_id)
-        if module is None:
-            return
-        module.config["requires_custom_generation"] = True
-        binding = {"relation": relation_type, "target": target_id}
-        bindings = module.config.setdefault("executable_relations", [])
-        if binding not in bindings:
-            bindings.append(binding)
-
-    def preserve_relation_targets(module_id, plural_key, legacy_key, target_id):
-        module = module_by_id.get(module_id)
-        if module is None:
-            return
-        targets = module.config.setdefault(plural_key, [])
-        if target_id not in targets:
-            targets.append(target_id)
-        if len(targets) == 1:
-            module.config[legacy_key] = targets[0]
-        else:
-            # A scalar cannot accurately represent multiple valid targets.
-            module.config.pop(legacy_key, None)
-
-    for edge in relations:
-        source, target = edge["source_id"], edge["target_id"]
-        rel_type = edge["relation_type"]
-        src_cap = capabilities.get(source)
-        tgt_cap = capabilities.get(target)
-        if src_cap in {
-            FactType.CRAFTING_RECIPE,
-            FactType.SMELTING_RECIPE,
-            FactType.REGISTRY_TAG,
-        }:
-            continue
-
-        if rel_type == "drops":
-            # A loot resource is attached to an already registered entity; it
-            # cannot be authored as an independent identity without an item.
-            # Keep entity and block loot templates distinct.
-            facts.append(_lower_drop_relation(edge, capabilities, facts))
-            if source in module_by_id:
-                config = module_by_id[source].config
-                drops = config.setdefault("drops", [])
-                drops.append(target)
-                # Retain the legacy scalar only when it represents the complete
-                # authored set. Never let the last edge overwrite prior drops.
-                if len(drops) == 1:
-                    config["drop"] = target
-                else:
-                    config.pop("drop", None)
-
-        elif rel_type == "runtime_item_output":
-            proof = edge.get("transfer_evidence")
-            if (src_cap not in {FactType.BLOCK_EXISTS, FactType.ENTITY_EXISTS}
-                    or tgt_cap not in {FactType.ITEM_EXISTS, FactType.BLOCK_EXISTS}
-                    or not isinstance(proof, Mapping)
-                    or proof.get("event") != "runtime_item_output"
-                    or not str(proof.get("source_clause") or "").strip()):
-                raise SlotFillError(f"CONTENT_RUNTIME_ITEM_OUTPUT_INVALID: {edge}")
-            # Keep the concrete result and its source event for code generation.
-            # This is not a native loot artifact and does not discharge the
-            # original executable worksheet/runtime conversion obligations.
-            facts.append(ImplementationFact(
-                fact_id=f"{source}.runtime_item_output.{target}",
-                fact_type=FactType.CONTENT_RELATION,
-                subject=source,
-                object=target,
-                value={"relation": rel_type, "transfer_evidence": dict(proof)},
-                provenance=FactProvenance.DESIGN,
-                parent_requirement=edge["parent_requirement"],
-                source_clause=proof["source_clause"],
-            ))
-            if source in module_by_id:
-                module_by_id[source].config.setdefault("runtime_item_outputs", []).append(target)
-                require_relation_codegen(source, rel_type, target)
-
-        elif rel_type in {"requires", "upgrades"}:
-            facts.append(
-                ImplementationFact(
-                    fact_id=f"{source}.{rel_type}.{target}",
-                    fact_type=FactType.CONTENT_RELATION,
-                    subject=source,
-                    object=target,
-                    value={"relation": rel_type},
-                    provenance=FactProvenance.DESIGN,
-                    parent_requirement=edge["parent_requirement"],
-                )
-            )
-            if source in module_by_id:
-                module_by_id[source].config.setdefault(rel_type, []).append(target)
-                require_relation_codegen(source, rel_type, target)
-
-        elif rel_type == "unlocks":
-            facts.append(
-                ImplementationFact(
-                    fact_id=f"{source}.unlocks.{target}",
-                    fact_type=FactType.CONTENT_RELATION,
-                    subject=source,
-                    object=target,
-                    value={"relation": "unlocks"},
-                    provenance=FactProvenance.DESIGN,
-                    parent_requirement=edge["parent_requirement"],
-                )
-            )
-            if target in module_by_id:
-                module_by_id[target].config.setdefault("unlocked_by", []).append(source)
-                require_relation_codegen(target, "unlocked_by", source)
-
-        elif rel_type == "opens":
-            if tgt_cap != FactType.GUI_EXISTS:
-                raise SlotFillError(f"CONTENT_RELATION_UNSUPPORTED: {edge}")
-            facts.append(
-                ImplementationFact(
-                    fact_id=f"{source}.opens.{target}",
-                    fact_type=FactType.CONTENT_RELATION,
-                    subject=source,
-                    object=target,
-                    value={"relation": "opens"},
-                    provenance=FactProvenance.DESIGN,
-                    parent_requirement=edge["parent_requirement"],
-                )
-            )
-            if source in module_by_id:
-                preserve_relation_targets(source, "opens_guis", "opens_gui", target)
-                require_relation_codegen(source, "opens", target)
-
-        elif rel_type == "controls":
-            if tgt_cap not in {FactType.BLOCK_ENTITY_EXISTS, FactType.ENTITY_EXISTS}:
-                raise SlotFillError(f"CONTENT_RELATION_UNSUPPORTED: {edge}")
-            facts.append(
-                ImplementationFact(
-                    fact_id=f"{source}.controls.{target}",
-                    fact_type=FactType.CONTENT_RELATION,
-                    subject=source,
-                    object=target,
-                    value={"relation": "controls"},
-                    provenance=FactProvenance.DESIGN,
-                    parent_requirement=edge["parent_requirement"],
-                )
-            )
-            if source in module_by_id:
-                preserve_relation_targets(source, "controlled_targets", "controls", target)
-                require_relation_codegen(source, "controls", target)
-
-        elif rel_type == "spawns":
-            if tgt_cap != FactType.ENTITY_EXISTS:
-                raise SlotFillError(f"CONTENT_RELATION_UNSUPPORTED: {edge}")
-            facts.append(
-                ImplementationFact(
-                    fact_id=f"{source}.spawns.{target}",
-                    fact_type=FactType.CONTENT_RELATION,
-                    subject=source,
-                    object=target,
-                    value={"relation": "spawns"},
-                    provenance=FactProvenance.DESIGN,
-                    parent_requirement=edge["parent_requirement"],
-                )
-            )
-            if source in module_by_id:
-                preserve_relation_targets(source, "spawn_targets", "spawns", target)
-                require_relation_codegen(source, "spawns", target)
-
-        elif rel_type == "transports_to":
-            if tgt_cap not in {FactType.DIMENSION, FactType.BIOME}:
-                raise SlotFillError(f"CONTENT_RELATION_UNSUPPORTED: {edge}")
-            facts.append(
-                ImplementationFact(
-                    fact_id=f"{source}.transports_to.{target}",
-                    fact_type=FactType.CONTENT_RELATION,
-                    subject=source,
-                    object=target,
-                    value={"relation": "transports_to"},
-                    provenance=FactProvenance.DESIGN,
-                    parent_requirement=edge["parent_requirement"],
-                )
-            )
-            if source in module_by_id:
-                preserve_relation_targets(source, "transport_targets", "transports_to", target)
-                require_relation_codegen(source, "transports_to", target)
-
-        elif rel_type == "displays":
-            if src_cap != FactType.GUI_EXISTS:
-                raise SlotFillError(f"CONTENT_RELATION_UNSUPPORTED: {edge}")
-            facts.append(
-                ImplementationFact(
-                    fact_id=f"{source}.displays.{target}",
-                    fact_type=FactType.CONTENT_RELATION,
-                    subject=source,
-                    object=target,
-                    value={"relation": "displays"},
-                    provenance=FactProvenance.DESIGN,
-                    parent_requirement=edge["parent_requirement"],
-                )
-            )
-            if source in module_by_id:
-                module_by_id[source].config.setdefault("displays", []).append(target)
-                require_relation_codegen(source, "displays", target)
-
-        elif rel_type == "synchronizes":
-            if tgt_cap != FactType.NETWORK_PACKET:
-                raise SlotFillError(f"CONTENT_RELATION_UNSUPPORTED: {edge}")
-            facts.append(
-                ImplementationFact(
-                    fact_id=f"{source}.synchronizes.{target}",
-                    fact_type=FactType.CONTENT_RELATION,
-                    subject=source,
-                    object=target,
-                    value={"relation": "synchronizes"},
-                    provenance=FactProvenance.DESIGN,
-                    parent_requirement=edge["parent_requirement"],
-                )
-            )
-            if source in module_by_id:
-                preserve_relation_targets(source, "sync_packets", "sync_packet", target)
-                require_relation_codegen(source, "synchronizes", target)
-
-        else:
-            raise SlotFillError(f"CONTENT_RELATION_UNSUPPORTED: {edge}")
+    _lower_content_relations(modules, facts, relations, capabilities)
 
     for eid, fact_type in capabilities.items():
         if fact_type not in {
@@ -1787,7 +1793,7 @@ def compile_content_graph(
     request_requirements = [deepcopy(req) for req in requirements
                             if req.get("design_context", {}).get("source_section") == "request_scope"]
     content_bound_refs = {ref for node in entities.values() for ref in node["requirement_refs"]}
-    return {
+    design = {
         "title": prompt,
         "pitch": prompt,
         "core_loop": by_slot.get("core_loop", []),
@@ -1819,3 +1825,9 @@ def compile_content_graph(
         "_research_facts": research_facts,
         "_mod_id": effective_mod_id,
     }
+    from .content_relation_adjudication import AUDIT_VERSION, RESOURCE_KINDS, audit_identity
+    if all(entities[e["source_id"]]["kind"] in RESOURCE_KINDS
+           or e.get("relation_evidence", {}).get("contract") == AUDIT_VERSION
+           for e in relations):
+        design["_relation_audit"] = audit_identity(design)
+    return design

@@ -371,7 +371,20 @@ def _production_proposal(
             existing_input_sha256=existing_hash,
         )
     else:
-        compiled = proposal
+        # An archived execution snapshot predating edge adjudication must not
+        # reuse its unchecked derived loot/relations as an approved graph.
+        # Recompile the saved authored design, not the user's original prompt.
+        from .content_relation_adjudication import needs_relation_audit
+        authored = proposal.game_design.get("authored_plan")
+        if isinstance(authored, dict) and needs_relation_audit(authored.get("content_design")):
+            print("RECOVERY_RECOMPILE_STALE_RELATIONS: preserve authored entities and state", flush=True)
+            saved = AuthoredPlan.from_dict(authored)
+            compiled = session.planner.compile_for_production(
+                saved, media_paths=saved.media_paths,
+                existing_input_sha256=proposal.existing_input_sha256,
+            )
+        else:
+            compiled = proposal
 
     return compiled
 

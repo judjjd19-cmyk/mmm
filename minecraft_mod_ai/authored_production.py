@@ -1091,6 +1091,8 @@ def compile_authored_design(
         raise TypeError("compile_authored_design requires AuthoredPlan")
     if not getattr(plan, "typed_plan_ir", {}):
         raise ValueError("TYPED_PLAN_REQUIRED: AuthoredPlan must contain Typed PlanIR.")
+    from .content_relation_adjudication import restore_saved_content_relations
+    plan = restore_saved_content_relations(router, plan)
     structured = normalize_structured_sections(plan.structured_sections)
     if not structured:
         raise ValueError("TYPED_STRUCTURED_AUTHORITY_REQUIRED: canonical structured design is required.")
