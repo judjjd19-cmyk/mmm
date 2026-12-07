@@ -909,6 +909,126 @@ def _author_condition_right(
     return {"kind": "literal", "value": str(value)}
 
 
+def _validate_and_repair_complete_guard(expr, *, router, prompt, concern, field, index,
+                                        current, symbols):
+    """Repair only invalid ordered operands; retain the rest of the condition."""
+    from .structured_state_runtime import _state_expr_value_family, _validate_state_comparisons
+    def family(node):
+        if isinstance(node, Mapping) and node.get("kind") == "context_ref":
+            name = node.get("name")
+            if name in symbols.declared_names:
+                return _state_variable_value_kind(symbols.variables.get(name))
+        return _state_expr_value_family(node, symbols)
+    def walk(node):
+        if not isinstance(node, Mapping):
+            return
+        if node.get("kind") == "compare":
+            if node.get("left") == node.get("right"):
+                raise ValueError("STATE_GUARD_TAUTOLOGY: comparison operands are identical")
+            if node.get("op") in {"<", "<=", ">", ">="}:
+                for side in ("left", "right"):
+                    operand = node[side]
+                    kind = family(operand)
+                    if kind in {"number", "unknown"}:
+                        continue
+                    name = operand.get("name") if isinstance(operand, Mapping) else None
+                    if name in symbols.declared_names and _requires_numeric_state_type(symbols.variables[name]):
+                        raise ValueError("STATE_GUARD_NONNUMERIC_ORDERING: repair declared numeric state " + str(name))
+                    numeric_names = sorted(name for name in symbols.declared_names
+                            if _state_variable_value_kind(symbols.variables.get(name)) == "number")
+                    context_branch = {"type": "object", "properties": {
+                        "kind": {"const": "context_ref"},
+                        "name": {"type": "string", "minLength": 1,
+                                 "pattern": r"^[A-Za-z_$][A-Za-z0-9_$.]*$"},
+                    }, "required": ["kind", "name"], "additionalProperties": False}
+                    branches = [context_branch]
+                    if numeric_names:
+                        branches.insert(0, {"type": "object", "properties": {
+                            "kind": {"const": "state_ref"},
+                            "name": {"type": "string", "enum": numeric_names},
+                        }, "required": ["kind", "name"], "additionalProperties": False})
+                    schema = {"type": "object", "properties": {"operand": {"oneOf": branches}},
+                              "required": ["operand"], "additionalProperties": False}
+                    repaired = _author_condition_object(
+                        router, prompt, concern=concern, field=field, index=index,
+                        current={**current, "rejected_comparison": deepcopy(node), "repair_side": side},
+                        symbols=symbols, schema=schema,
+                        instruction="Replace only the invalid ordered operand with the actual numeric state or event value. "
+                                    "Keep the other operand, operator and every other condition unchanged. "
+                                    "Never alias a known nonnumeric state as runtime context.",
+                        description="Repair one invalid numeric operand of a complete condition.")
+                    candidate = repaired["operand"]
+                    if (family(candidate) not in {"number", "unknown"}
+                            or candidate.get("name") in {"true", "false"}
+                            or candidate == node["right" if side == "left" else "left"]):
+                        raise ValueError("STATE_GUARD_NUMERIC_OPERAND_REPAIR_FAILED: " + repr(candidate))
+                    validate_state_expr_ir(candidate, symbols=symbols)
+                    node[side] = candidate
+        for child in node.values():
+            if isinstance(child, Mapping):
+                walk(child)
+            elif isinstance(child, list):
+                for item in child:
+                    walk(item)
+    walk(expr)
+    _validate_state_comparisons(expr, symbols)
+    return expr
+
+
+def _authoring_mutations_schema(symbols):
+    """Closed complete-transaction decoder schema without direct no-op writes."""
+    result = deepcopy(mutations_schema(symbols))
+    branches = result.get("items", {}).get("oneOf", [])
+    if not branches:
+        return result
+    constrained = []
+    for original in branches:
+        props = original["properties"]
+        target = props["target"]["const"]
+        domain = finite_state_values(symbols.variables.get(target))
+        original = deepcopy(original)
+        if domain:
+            alternatives = []
+            for branch in original["properties"]["value"]["oneOf"]:
+                kind = branch["properties"]["kind"].get("const")
+                if kind == "literal":
+                    if branch["properties"]["value"].get("type") != "string":
+                        continue
+                    branch["properties"]["value"] = {"type": "string", "enum": list(domain)}
+                elif kind == "state_ref":
+                    names = [name for name in branch["properties"]["name"]["enum"]
+                             if finite_state_values(symbols.variables.get(name))
+                             and set(finite_state_values(symbols.variables.get(name))) <= set(domain)]
+                    if not names:
+                        continue
+                    branch["properties"]["name"]["enum"] = names
+                elif kind != "context_ref":
+                    continue
+                alternatives.append(branch)
+            original["properties"]["value"]["oneOf"] = alternatives
+        operators = original["properties"]["operator"]["enum"]
+        # Direct x = x is never a write. Dependent arithmetic may read x,
+        # and explicit compound operators retain their actual operands.
+        plain = deepcopy(original)
+        plain["properties"]["operator"]["enum"] = ["="]
+        choices = []
+        for branch in plain["properties"]["value"]["oneOf"]:
+            if branch["properties"]["kind"].get("const") == "state_ref":
+                names = [name for name in branch["properties"]["name"]["enum"] if name != target]
+                if not names:
+                    continue
+                branch["properties"]["name"]["enum"] = names
+            choices.append(branch)
+        plain["properties"]["value"]["oneOf"] = choices
+        constrained.append(plain)
+        other_ops = [op for op in operators if op != "="]
+        if other_ops:
+            original["properties"]["operator"]["enum"] = other_ops
+            constrained.append(original)
+    result["items"]["oneOf"] = constrained
+    return result
+
+
 def _author_state_condition(
     router: Any,
     prompt: str,
@@ -945,7 +1065,8 @@ def _author_state_condition(
     )
     result = _normalize_state_context_keywords(raw["expression"])
     validate_state_expr_ir(result, symbols=symbols)
-    return result
+    return _validate_and_repair_complete_guard(result, router=router, prompt=prompt,
+        concern=concern, field=field, index=index, current=current, symbols=symbols)
 
 
 def _normalize_state_context_keywords(value):
@@ -1281,7 +1402,7 @@ def _author_state_mutation(
         return []
     schema = {
         "type": "object",
-        "properties": {"assignments": mutations_schema(symbols)},
+        "properties": {"assignments": _authoring_mutations_schema(symbols)},
         "required": ["assignments"],
         "additionalProperties": False,
     }

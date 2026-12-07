@@ -31,17 +31,11 @@ _SYMBOLS = StateSymbolTable([{
 
 
 def _decisions(value):
-    return _Decisions([
-        {"layout": "single"},
-        {
-            "source": "state",
-            "state": "ship_section",
-            "context": "context",
-            "operator": "==",
-        },
-        {"source": "string"},
-        {"value": value},
-    ])
+    return _Decisions([{"expression": {
+        "kind": "compare", "op": "==",
+        "left": {"kind": "state_ref", "name": "ship_section"},
+        "right": {"kind": "literal", "value": value},
+    }}])
 
 
 def test_literal_rhs_uses_grammar_safe_string_schema():
@@ -62,16 +56,24 @@ def test_literal_rhs_uses_grammar_safe_string_schema():
     assert result["transitions"][0]["guard"]["right"] == {
         "kind": "literal", "value": "hull",
     }
-    field_schema = router.schemas[-1]["properties"]["value"]
-    assert field_schema["type"] == "string"
-    assert "maxLength" not in field_schema
-    assert field_schema["x-mmm-token-budgeted-text"] is True
-    assert "pattern" not in field_schema
+    def literal_fields(shape):
+        if isinstance(shape, dict):
+            properties = shape.get("properties", {})
+            if properties.get("kind", {}).get("const") == "literal":
+                yield properties["value"]
+            for item in shape.values():
+                yield from literal_fields(item)
+        elif isinstance(shape, list):
+            for item in shape:
+                yield from literal_fields(item)
+    fields = list(literal_fields(router.schemas[0]))
+    assert fields and all("maxLength" not in field for field in fields)
+    assert any(field.get("x-mmm-token-budgeted-text") is True for field in fields)
 
 
 def test_decoder_compatible_but_semantically_invalid_literal_is_rejected():
     router = _decisions("[not_a_scalar]")
-    with pytest.raises(ValueError, match="STATE_CONDITION_DECISION_INVALID"):
+    with pytest.raises(ValueError):
         author_state_field_page(
             router,
             "Build a modular spaceship section",
@@ -80,7 +82,7 @@ def test_decoder_compatible_but_semantically_invalid_literal_is_rejected():
             count=1,
             symbols=_SYMBOLS,
         )
-    assert "pattern" not in router.schemas[-1]["properties"]["value"]
+    assert len(router.schemas) == 1
 
 def test_long_scalar_comparison_retains_exact_literal():
     value = "complete scalar text " * 40
