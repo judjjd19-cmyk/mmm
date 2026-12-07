@@ -76,3 +76,50 @@ def test_filtered_source_owned_draft_is_preserved(monkeypatch):
     monkeypatch.setattr(repair, "generate_fixed_template_value",
                         lambda *a, **k: pytest.fail("deferred draft was regenerated"))
     assert repair.repair_state_identity_mutations(None, sections, checking, SCOPE) is sections
+
+
+def test_logged_cooking_noop_preserves_source_owned_gameplay_without_model(monkeypatch):
+    sections = fixture()
+    row = sections["state_model"]["specification"]["transitions"][1]
+    row["trigger"] = "player selects a recipe and confirms cook action"
+    row["to_state"] = "cooking_result_computed"
+    # The actual failure had only the season state available. A fake write
+    # to that state cannot implement consumption or production of dishes.
+    row["mutation"] = row["mutation"][:1]
+    sections["behavior_contract"] = {"specification": {"outputs": [{
+        "source_requirement_id": "season",
+        "side_effect": "Consume ingredients and produce a dish without advancing the world season.",
+    }]}}
+    scope = {"requested_prompt": "Cook with seasonal ingredients.", "requirements": [{
+        "requirement_id": "season", "statement": "Cook harvested ingredients.",
+        "implementation_role": "gameplay",
+    }]}
+    original = deepcopy(sections)
+    monkeypatch.setattr(repair, "generate_fixed_template_value",
+                        lambda *a, **k: pytest.fail("no-op must not become a fake mutation"))
+    result = repair.repair_state_identity_mutations(None, sections, sections, scope)
+    expected = deepcopy(original)
+    expected["state_model"]["specification"]["transitions"][1]["mutation"] = []
+    assert result == expected
+    assert sections == original
+
+
+def test_closed_domain_repair_schema_rejects_logged_wrong_literal():
+    from jsonschema import Draft202012Validator
+    symbols = repair.StateSymbolTable(fixture()["state_model"]["specification"]["variables"])
+    schema = repair._replacement_schema(symbols, "world_active_season")
+    validator = Draft202012Validator(schema)
+    assert not validator.is_valid({"value": {"kind": "literal", "value": "cooking_result_computed"}})
+    assert validator.is_valid({"value": {"kind": "literal", "value": "summer"}})
+    assert not validator.is_valid({"value": {"kind": "literal", "value": None}})
+
+
+def test_local_repair_actually_enables_repair_reasoning(monkeypatch):
+    sections = fixture()
+
+    def generate(*args, **kwargs):
+        assert kwargs["allow_repair_reasoning"] is True
+        return {"value": {"kind": "literal", "value": "summer"}}
+
+    monkeypatch.setattr(repair, "generate_fixed_template_value", generate)
+    repair.repair_state_identity_mutations(object(), sections, sections, SCOPE)

@@ -9,7 +9,7 @@ from .fixed_template_generation import generate_fixed_template_value
 from .model_output_atomicity_contract import effective_structured_output_token_ceiling
 from .model_reasoning import repair_reasoning_scope
 from .structured_state_runtime import (
-    StateSymbolTable, mutations_schema, validate_mutation_ir,
+    StateSymbolTable, finite_state_values, mutations_schema, validate_mutation_ir,
 )
 
 
@@ -31,12 +31,23 @@ def _replacement_schema(symbols, target):
     items = mutations_schema(symbols)["items"]["oneOf"]
     branch = next(item for item in items
                   if item["properties"]["target"]["const"] == target)
+    domain = finite_state_values(symbols.variables.get(target))
     alternatives = []
     for candidate in branch["properties"]["value"]["oneOf"]:
         candidate = deepcopy(candidate)
         props = candidate["properties"]
-        if props["kind"].get("const") == "state_ref":
-            names = [name for name in props["name"]["enum"] if name != target]
+        kind = props["kind"].get("const")
+        if domain and kind == "literal":
+            if props["value"].get("type") != "string":
+                continue
+            props["value"] = {"type": "string", "enum": list(domain)}
+        if domain and kind == "arithmetic":
+            continue
+        if kind == "state_ref":
+            names = [name for name in props["name"]["enum"] if name != target
+                     and (not domain or set(finite_state_values(
+                         symbols.variables.get(name))) <= set(domain)
+                         and finite_state_values(symbols.variables.get(name)))]
             if not names:
                 continue
             props["name"]["enum"] = names
@@ -51,7 +62,7 @@ def _replacement_schema(symbols, target):
 
 def repair_state_identity_mutations(router, sections, checking, request_scope, *,
                                     requested_prompt="", budget=None):
-    """Replace only diagnosed RHS expressions; never drop a write or its owner.
+    """Repair diagnosed RHS expressions or discard source-owned zero-effect drafts.
 
     The filtered checking worksheet defines which records are executable here.
     Deferred source-owned UI drafts remain untouched. The original worksheet
@@ -75,12 +86,45 @@ def repair_state_identity_mutations(router, sections, checking, request_scope, *
     features = {row.get("requirement_id"): row
                 for row in request_scope.get("requirements", ())
                 if isinstance(row, Mapping)}
-    if router is None or not source:
+    if not source:
         raise ValueError("STATE_IDENTITY_MUTATION: source-grounded repair unavailable")
     result = deepcopy(sections)
     state = result["state_model"]["specification"]
     symbols = StateSymbolTable(state.get("variables", ()))
+    # A self-assignment has no executable effect. For an actual source-owned
+    # gameplay row, retaining the original trigger, guard, source owner and
+    # observable output is more faithful than inventing a new state change.
+    # The existing runtime ownership pipeline will implement the original
+    # operation, including real inventory/world effects. This is not a
+    # success receipt and never removes a whole runtime record.
+    outputs = result.get("behavior_contract", {}).get("specification", {}).get("outputs", ())
+    source_output_owners = {
+        item.get("source_requirement_id") for item in outputs
+        if isinstance(item, Mapping) and str(item.get("side_effect") or "").strip()
+    }
+    deferred = set()
     for concern, field, i, j in jobs:
+        row = state[concern][i]
+        owner = row.get("source_requirement_id")
+        feature = features.get(owner, {})
+        if (concern in {"transitions", "updates"} and owner in source_output_owners
+                and feature.get("implementation_role", "gameplay") == "gameplay"
+                and str(feature.get("statement") or "").strip()
+                and str(row.get("trigger") or "").strip()):
+            deferred.add((concern, field, i))
+    for concern, field, i in sorted(deferred):
+        row = state[concern][i]
+        before = row[field]
+        row[field] = [assignment for assignment in before if not _identity_write(assignment)]
+        print(f"STATE_IDENTITY_SOURCE_OWNER: state_model.{concern}[{i}].{field} "
+              f"removed_no_effect={len(before) - len(row[field])} "
+              f"owner={row['source_requirement_id']} implementation_pending=true", flush=True)
+
+    for concern, field, i, j in jobs:
+        if (concern, field, i) in deferred:
+            continue
+        if router is None:
+            raise ValueError("STATE_IDENTITY_MUTATION: source-grounded repair unavailable")
         row = state[concern][i]
         assignment = row[field][j]
         target = assignment["target"]
@@ -119,6 +163,7 @@ def repair_state_identity_mutations(router, sections, checking, request_scope, *
                         router, "planner", messages,
                         response_schema=schema, enable_tools=False,
                         description="Repair one diagnosed state mutation value.",
+                        allow_repair_reasoning=True,
                         output_token_ceiling=effective_structured_output_token_ceiling(schema),
                     )
                 error = next(Draft202012Validator(schema).iter_errors(raw), None)
