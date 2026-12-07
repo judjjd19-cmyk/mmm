@@ -41,7 +41,9 @@ def preflight_state_guard_semantics(sections):
         if isinstance(row, Mapping) and isinstance(row.get("name"), str)
     }
 
-    from .state_source_draft_repair import guard_nonboolean_refs, overwritten_enum_targets
+    from .state_source_draft_repair import (
+        guard_nonboolean_refs, overwritten_enum_targets, incompatible_guard_comparisons,
+    )
     from .structured_state_runtime import StateSymbolTable
     symbols = StateSymbolTable(model.get("variables", ()))
 
@@ -83,6 +85,9 @@ def preflight_state_guard_semantics(sections):
             if invalid:
                 raise ValueError("STATE_GUARD_NONBOOLEAN: " + path + " " + ", ".join(invalid))
             visit(expr, path)
+            incompatible = incompatible_guard_comparisons(expr, symbols)
+            if incompatible:
+                raise ValueError("STATE_GUARD_INCOMPATIBLE_COMPARISON: " + path + " " + ", ".join(incompatible))
 
     # Reusing the same state ref on the right of a plain assignment leaves the
     # world unchanged. Such rows used to pass the typed state schema and later

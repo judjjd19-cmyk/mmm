@@ -2492,6 +2492,15 @@ def render_state_model_concern(
         for record in variables
     }
     parts: list[str] = [_COMMON] if include_runtime else []
+    # State declarations remain host-owned. Deferred native execution rows
+    # remain in the approved worksheet/behavior ABI, but must never become
+    # executable host transitions or empty no-op update callbacks.
+    from .state_source_draft_repair import validated_source_draft
+    symbols = StateSymbolTable(variables)
+    executable_records = [
+        (index, record) for index, record in enumerate(records)
+        if not validated_source_draft(record, symbols, concern)
+    ]
 
     def executable(index: int, record: Mapping[str, Any], field: str) -> str:
         del index
@@ -2536,7 +2545,7 @@ def render_state_model_concern(
         parts.append("\n".join(lines))
     elif concern == "transitions":
         lines = ["static {"]
-        for index, record in enumerate(records):
+        for index, record in executable_records:
             guard = executable(index, record, "guard")
             mutation = executable(index, record, "mutation")
             lines.append(
@@ -2597,7 +2606,7 @@ def render_state_model_concern(
         parts.append("\n".join(lines))
     elif concern == "updates":
         lines = ["static {"]
-        for index, record in enumerate(records):
+        for index, record in executable_records:
             action = executable(index, record, "mutation")
             lines.append(
                 "    $mmmUpdates.add(new $mmmTriggeredAction("

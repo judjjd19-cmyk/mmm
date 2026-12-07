@@ -85,21 +85,52 @@ def _scope_owners(sections, scope):
                 "statement") or "").strip()}
 
 
-def _draft_for(row, symbols):
+def incompatible_guard_comparisons(expr, symbols):
+    """Reject comparisons with statically disjoint families, not unknown event inputs.
+
+    Collection equality to a scalar is always false in the host comparator.
+    Ordered operands must be numeric. Null equality remains an explicit
+    existence/reset check, and comparisons of compatible families are retained.
+    """
+    from .structured_state_runtime import _state_expr_value_family
+    invalid = []
+    if isinstance(expr, Mapping):
+        if expr.get("kind") == "compare":
+            lhs = _state_expr_value_family(expr.get("left"), symbols)
+            rhs = _state_expr_value_family(expr.get("right"), symbols)
+            op = expr.get("op")
+            if op in {"==", "!="}:
+                if lhs != rhs and {lhs, rhs}.isdisjoint({"unknown", "null"}):
+                    invalid.append(f"{lhs} {op} {rhs}")
+            elif op in {"<", "<=", ">", ">="}:
+                if any(kind not in {"number", "unknown"} for kind in (lhs, rhs)):
+                    invalid.append(f"{lhs} {op} {rhs}")
+        for value in expr.values():
+            invalid.extend(incompatible_guard_comparisons(value, symbols))
+    elif isinstance(expr, (list, tuple)):
+        for child in expr:
+            invalid.extend(incompatible_guard_comparisons(child, symbols))
+    return invalid
+
+
+def _draft_for(row, symbols, *, legacy=False):
     types = {name: rec.get("type") for name, rec in symbols.variables.items()}
     guard = row.get("guard")
     mutations = row.get("mutation") or []
     bad = guard_nonboolean_refs(guard, types)
+    incompatible = [] if legacy else incompatible_guard_comparisons(guard, symbols)
     overwritten = overwritten_enum_targets(mutations, symbols)
     identities = [write for write in mutations if _identity(write)]
     # Do not strip arbitrary real writes merely because one redundant write
     # shares their transaction. Only standalone no-effect rows or structurally
     # invalid predicates/overwritten enum transactions need source execution.
-    if not (bad or overwritten or (identities and len(identities) == len(mutations))):
+    if not (bad or incompatible or overwritten or (identities and len(identities) == len(mutations))):
         return None
     diagnostics = []
     if bad:
         diagnostics.append("STATE_GUARD_NONBOOLEAN: " + ", ".join(bad))
+    if incompatible:
+        diagnostics.append("STATE_GUARD_INCOMPATIBLE_COMPARISON: " + ", ".join(incompatible))
     if overwritten:
         diagnostics.append("STATE_ENUM_OVERWRITTEN: " + ", ".join(overwritten))
     if identities:
@@ -136,6 +167,33 @@ def _draft_for(row, symbols):
     }
 
 
+def validated_source_draft(row, symbols, concern):
+    """Shared exact receipt boundary for planning AND host Java lowering.
+
+    A draft is not a true/false guard, an empty action or proof of runtime
+    completion. Reject forged/modified markers and never silently skip a bare
+    missing condition. Ownership is independently checked against the actual
+    request and native feature in assert_source_draft_owners.
+    """
+    if SOURCE_DRAFT not in row:
+        return False
+    marker = row[SOURCE_DRAFT]
+    if (concern not in {"transitions", "updates"}
+            or not isinstance(marker, Mapping)
+            or not str(row.get("source_requirement_id") or "").strip()
+            or not str(row.get("trigger") or "").strip()
+            or row.get("mutation") != []
+            or row.get("guard") is not None
+            or "rejected_guard" not in marker or "rejected_mutation" not in marker
+            or not isinstance(marker["rejected_mutation"], list)):
+        raise ValueError("STATE_SOURCE_DRAFT_RECEIPT_INVALID")
+    original = {**row, "guard": marker["rejected_guard"],
+                "mutation": marker["rejected_mutation"]}
+    if marker != _draft_for(original, symbols) and marker != _draft_for(original, symbols, legacy=True):
+        raise ValueError("STATE_SOURCE_DRAFT_RECEIPT_INVALID")
+    return True
+
+
 def _rows(sections):
     state = sections.get("state_model", {}).get("specification", {})
     for concern in ("transitions", "updates"):
@@ -156,13 +214,9 @@ def repair_source_state_drafts(sections, request_scope):
     changed = False
     for concern, index, row in _rows(result):
         if SOURCE_DRAFT in row:
-            original = {**row, "guard": row[SOURCE_DRAFT]["rejected_guard"],
-                        "mutation": row[SOURCE_DRAFT]["rejected_mutation"]}
-            # Recompute the receipt instead of trusting serialized assertions.
-            if (row.get("source_requirement_id") not in owners
-                    or row.get("mutation") or row.get("guard") is not None
-                    or _draft_for(original, symbols) != row[SOURCE_DRAFT]):
+            if row.get("source_requirement_id") not in owners:
                 raise ValueError("STATE_SOURCE_DRAFT_RECEIPT_INVALID")
+            validated_source_draft(row, symbols, concern)
             continue
         marker = _draft_for(row, symbols)
         if marker is None or row.get("source_requirement_id") not in owners:

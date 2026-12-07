@@ -126,3 +126,78 @@ def test_source_accesses_reach_actual_behavior_without_fake_writes():
     assert by_id["cook"]["state_writes"] == []
     assert by_id["dish"]["state_writes"] == []
     assert by_id["crop"]["state_reads"] == ["current_season"]
+
+
+
+def test_production_java_compiles_mixed_host_and_native_rows_without_noop_callbacks():
+    from minecraft_mod_ai.production_state_compiler import render_production_state_java
+    sections, scope = fixture()
+    repaired = repair_source_state_drafts(sections, scope)
+    owners = author_runtime_ownership(None, scope, repaired)
+    assert_source_draft_owners(repaired, scope, owners)
+    code = render_production_state_java(repaired["state_model"], package_name="proof.generated")
+    # Exact previously failing production compiler path, not just normalization.
+    spec = repaired["state_model"]["specification"]
+    for concern in ("transitions", "updates"):
+        for row in spec[concern]:
+            if SOURCE_DRAFT in row:
+                assert row["trigger"] not in code
+            else:
+                assert row["trigger"] in code
+    assert code.count("$mmmTransitions.add(new $mmmTransition(") == 2
+    assert code.count("$mmmUpdates.add(new $mmmTriggeredAction(") == 1
+    assert '$mmmDeclaredTypes.put("current_season", "string")' in code
+
+
+def test_all_native_rows_still_render_state_owner_and_no_executable_transition():
+    from minecraft_mod_ai.production_state_compiler import render_production_state_java
+    sections, scope = fixture()
+    repaired = repair_source_state_drafts(sections, scope)
+    spec = repaired["state_model"]["specification"]
+    for key in ("transitions", "updates"):
+        spec[key] = [row for row in spec[key] if SOURCE_DRAFT in row]
+    code = render_production_state_java(repaired["state_model"], package_name="proof.generated")
+    assert "$mmmTransitions.add(new $mmmTransition(" not in code
+    assert "$mmmUpdates.add(new $mmmTriggeredAction(" not in code
+    assert "getState(" in code and "setState(" in code
+
+
+def test_unmarked_null_and_forged_draft_never_compile():
+    from minecraft_mod_ai.production_state_compiler import render_production_state_java
+    sections, scope = fixture()
+    repaired = repair_source_state_drafts(sections, scope)
+    spec = repaired["state_model"]["specification"]
+    forged = deepcopy(repaired)
+    forged["state_model"]["specification"]["transitions"][0][SOURCE_DRAFT]["required_state_reads"] = []
+    with pytest.raises(ValueError, match="STATE_SOURCE_DRAFT_RECEIPT_INVALID"):
+        render_production_state_java(forged["state_model"], package_name="proof.generated")
+    del spec["transitions"][0][SOURCE_DRAFT]
+    with pytest.raises(ValueError, match="canonical condition must be an object"):
+        render_production_state_java(repaired["state_model"], package_name="proof.generated")
+
+
+def test_collection_scalar_equality_requires_native_owner_and_preserves_real_guard():
+    from minecraft_mod_ai.production_state_compiler import render_production_state_java
+    sections, scope = fixture()
+    spec = sections["state_model"]["specification"]
+    spec["variables"] = [{"name": "records", "owner": "server", "type": "map",
+                          "unit": "unitless", "default": "{}", "domain": "map of machine records"}]
+    bad = {"source_requirement_id": "crop", "from_state": "before", "to_state": "after",
+           "trigger": "Native update of one record", "guard": {
+               "kind": "compare", "op": "==", "left": ref("records"), "right": literal("active")},
+           "mutation": [{"target": "records", "operator": "=", "value": ref("event.records", "context_ref")}]}
+    valid = {**bad, "trigger": "Explicit absence check", "guard": {
+        "kind": "compare", "op": "==", "left": ref("records"), "right": literal(None)},
+        "mutation": []}
+    spec["transitions"], spec["updates"] = [bad, valid], []
+    with pytest.raises(ValueError, match="STATE_GUARD_INCOMPATIBLE_COMPARISON"):
+        preflight_state_guard_semantics(sections)
+    repaired = repair_source_state_drafts(sections, scope)
+    rows = repaired["state_model"]["specification"]["transitions"]
+    assert rows[0][SOURCE_DRAFT]["required_state_reads"] == ["records"]
+    assert rows[0][SOURCE_DRAFT]["required_state_writes"] == ["records"]
+    assert rows[1] == valid
+    preflight_state_guard_semantics(repaired)
+    code = render_production_state_java(repaired["state_model"], package_name="proof.generated")
+    assert "Native update of one record" not in code
+    assert "Explicit absence check" in code
