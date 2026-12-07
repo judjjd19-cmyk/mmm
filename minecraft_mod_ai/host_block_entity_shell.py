@@ -25,6 +25,7 @@ def basic_block_entity_candidate_contract(
     mod_id: str,
     subject: str,
     minecraft_version: str,
+    bound_block_subject: str | None = None,
 ) -> dict[str, Any]:
     """Generate an actual baseline registered block entity, with no AI calls."""
     if not _JAVA_FQCN.fullmatch(package_name) or not _JAVA_CLASS.fullmatch(class_name):
@@ -33,6 +34,8 @@ def basic_block_entity_candidate_contract(
         raise ValueError("HOST_BLOCK_ENTITY_REGISTRY_IDENTITY_INVALID")
     if not re.fullmatch(r"26\.(?:1|2)(?:\.[0-9]+)?", minecraft_version):
         raise ValueError("HOST_BLOCK_ENTITY_UNREVIEWED_API_EPOCH")
+    if bound_block_subject is not None and not _REGISTRY_PART.fullmatch(bound_block_subject):
+        raise ValueError("HOST_BLOCK_ENTITY_BOUND_BLOCK_IDENTITY_INVALID")
     # Do not derive behavior from prose. Only the exact approved registry
     # namespace/path is injected, and the host owns all source code.
     source = f"""package {package_name};
@@ -101,10 +104,36 @@ public final class {class_name} implements ModInitializer {{
     }}
 }}
 """
+    if bound_block_subject is not None:
+        # The pre-existing block/BlockItem registration owns its identity and
+        # resource files. It must construct this actual BaseEntityBlock,
+        # not a second, inaccessible registered block. The registry's type ID
+        # remains independent of the block ID. No reflection or runtime lookup.
+        owned = (
+            "        ResourceKey<Block> blockKey = ResourceKey.create(Registries.BLOCK, identifier);\n"
+            "        BLOCK = Registry.register(\n"
+            "                BuiltInRegistries.BLOCK, blockKey,\n"
+            "                new GeneratedBlock(BlockBehaviour.Properties.of().setId(blockKey)));"
+        )
+        if source.count(owned) != 1:
+            raise ValueError("HOST_BLOCK_ENTITY_BINDING_MOLD_DRIFT")
+        source = source.replace(owned,
+            '        if (BLOCK == null) throw new IllegalStateException("Bound block was not registered: '
+            + mod_id + ':' + bound_block_subject + '");')
+        method = """    public static Block createBoundBlock(BlockBehaviour.Properties properties) {
+        if (BLOCK != null) throw new IllegalStateException("Bound block constructed twice");
+        BLOCK = new GeneratedBlock(properties);
+        return BLOCK;
+    }
+
+"""
+        source = source.replace("    @Override\n    public void onInitialize()", 
+                                method + "    @Override\n    public void onInitialize()", 1)
     return {
         "render_mold": source,
         "slots": [],
-        "capability": "basic_block_entity_with_owned_block",
+        "capability": ("basic_block_entity_with_bound_block" if bound_block_subject is not None
+                       else "basic_block_entity_with_owned_block"),
         "entrypoint": package_name + "." + class_name,
     }
 

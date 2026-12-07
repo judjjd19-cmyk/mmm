@@ -284,7 +284,10 @@ def wire_completed_fabric_java(
             is_registry = (isinstance(leaf, str) and leaf.endswith("/registry")
                            and not _registry_key_only_template(template_id))
             expected_kind = ("client" if relative.startswith("src/client/java/") else "main")
-            if kind and kind != expected_kind:
+            # A client loader entrypoint may be in the main source set on
+            # unsplit Fabric targets. A dedicated-server entrypoint must
+            # never originate in the client-only source set.
+            if kind == "main" and expected_kind == "client":
                 raise ValueError("FABRIC_INIT_ENTRYPOINT_SOURCE_SIDE_MISMATCH: " + owner)
             if kind and is_registry:
                 if not _has_loader_registry_method(source, owner, kind):

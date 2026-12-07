@@ -235,6 +235,10 @@ def prepare_artifact_template(job: ArtifactJob, *, context, port_registry, autho
             )
 
     rendered_output = render_template(template, values)
+    if template_id == "fabric/block/register_basic" and "bound_block_factory" in det_inputs:
+        from .block_entity_owner_binding import lower_bound_block_factory
+        rendered_output = lower_bound_block_factory(rendered_output, values["java_constant"],
+                                                   det_inputs["bound_block_factory"])
     if template_id == "fabric/block/register_basic" and "authored_block_strength" in det_inputs:
         from .block_strength_lowering import lower_block_strength
 

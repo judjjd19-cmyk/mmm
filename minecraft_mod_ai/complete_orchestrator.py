@@ -2271,7 +2271,9 @@ class CompleteProductionOrchestrator:
                         binding = specification.get("bindings")
                         if not isinstance(binding, dict):
                             continue
-                        if binding.get("host_block_entity_capability") != "basic_block_entity_with_owned_block":
+                        if binding.get("host_block_entity_capability") not in {
+                            "basic_block_entity_with_owned_block", "basic_block_entity_with_bound_block",
+                        }:
                             continue
                         expected = str(binding.get("host_block_entity_entrypoint") or "")
                         if expected != (

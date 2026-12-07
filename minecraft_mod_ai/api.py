@@ -845,7 +845,6 @@ class CompleteModAISession:
         # Failure in content authoring must still leave a replayable proposal,
         # even when an older notebook does not pass plan_path to its logger.
         _save_build_proposal(input_snapshot, proposal)
-        needs_compilation = isinstance(proposal, AuthoredPlan)
 
         selected = options or CompleteExecutionOptions(source_only=source_only)
         if source_only and not selected.source_only:
@@ -874,7 +873,7 @@ class CompleteModAISession:
                 _preflight_production_construction(self, bound_platform)
 
             proposal = _production_proposal(self, proposal)
-        if needs_compilation and isinstance(proposal, CompleteProposal):
+        if isinstance(proposal, CompleteProposal):
             # Preserve the actual execution graph before the first job can fail.
             # An AuthoredPlan replay would redo content/IR authoring.
             try:

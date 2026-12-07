@@ -195,6 +195,7 @@ def _canonical_candidate_inputs(
     source_requirement: str = "",
     parent_requirement: str = "",
     source_presentation: bool = False,
+    bound_block_subject: str | None = None,
 ) -> dict[str, Any]:
     """Build the persisted host-owned input contract for a generator candidate."""
 
@@ -333,6 +334,7 @@ def _canonical_candidate_inputs(
             mod_id=mod_id,
             subject=subject,
             minecraft_version=minecraft_version,
+            bound_block_subject=bound_block_subject,
         )
     if screen_contract:
         bindings["host_screen_capability"] = screen_contract["capability"]
@@ -340,6 +342,9 @@ def _canonical_candidate_inputs(
     if block_entity_contract:
         bindings["host_block_entity_capability"] = block_entity_contract["capability"]
         bindings["host_block_entity_entrypoint"] = block_entity_contract["entrypoint"]
+        if bound_block_subject is not None:
+            bindings["bound_block_subject"] = bound_block_subject
+            bindings["bound_block_factory"] = block_entity_contract["entrypoint"] + ".createBoundBlock"
     host_contract = screen_contract or block_entity_contract
     spec = {
         "leaf_id": canonical_leaf,
@@ -553,6 +558,13 @@ def expand_facts_to_jobs(
             )
         registry_port_by_subject[registry_fact.subject] = registry_port
 
+    # Resolve actual typed graph endpoints, never the prompt, class-name
+    # resemblance or a guessed registry ID. One block cannot be constructed
+    # by two independent block-entity factories.
+    from .block_entity_owner_binding import resolve_block_entity_owners
+    entity_to_block = resolve_block_entity_owners(facts) if minecraft_version.startswith("26.") else {}
+    block_to_entity = {block: entity for entity, block in entity_to_block.items()}
+
     # One loot table belongs to one registered owner, not one edge. Validate
     # every atomic fact before any owner-level job is constructed, so an
     # invalid later target cannot disappear behind an earlier valid one.
@@ -676,6 +688,8 @@ def expand_facts_to_jobs(
                         subject=subject,
                         minecraft_version=minecraft_version,
                         context_id=version_context.context_id,
+                        bound_block_subject=(entity_to_block.get(subject)
+                            if canonical_leaf == "minecraft/block_entity/registry" else None),
                     ),
                 }
                 
@@ -778,6 +792,13 @@ def expand_facts_to_jobs(
                     "kind": "REGISTRY_ID",
                     "target_type": "Item",
                 }
+            if template_id == "fabric/block/register_basic" and subject in block_to_entity:
+                entity_owner = block_to_entity[subject]
+                port_name = entity_owner + ".block_entity_registry_artifact"
+                factory = package_name + ".generated." + _java_type_name(entity_owner) + "Registry.createBoundBlock"
+                deterministic_inputs["bound_block_factory"] = factory
+                requires.append(port_name)
+                required_types[port_name] = {"kind": "GENERIC", "target_type": "code_fragment"}
             if fact.fact_type in loot_types:
                 for item in deterministic_inputs["drop_items"]:
                     port_name = f"{item}.registry_id"
