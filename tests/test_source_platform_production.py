@@ -92,6 +92,23 @@ def test_bound_candidate_projects_all_owned_resource_rows_into_production(
     manifest = proposal.game_design["_authored_execution_manifest"]
     assert [unit["job_id"] for unit in manifest["request_feature_units"]] == [job.job_id for job in jobs]
 
+    # Legacy lowering also required the client output in the common callback.
+    # Loading its sealed design should reproduce the fresh graph exactly.
+    from copy import deepcopy
+    from minecraft_mod_ai.production_result_recovery import rebuild_incompatible_java_graph
+    stale_design = deepcopy(proposal.game_design)
+    common_job, client_job = parse_artifact_jobs(stale_design["_artifact_jobs"])
+    common_spec = canonical_specification_input(
+        common_job.canonical_leaf, common_job.deterministic_inputs["_canonical_inputs"])
+    client_spec = canonical_specification_input(
+        client_job.canonical_leaf, client_job.deterministic_inputs["_canonical_inputs"])
+    common_spec["bindings"]["required_content_source_paths_json"] = json.dumps([client_spec["target_path"]])
+    stale_design["_artifact_jobs"][0] = common_job.to_dict()
+    stale = replace(proposal, game_design=stale_design).with_hash()
+    rebuilt = rebuild_incompatible_java_graph(stale)
+    assert rebuilt.calculate_hash() == proposal.calculate_hash() != stale.calculate_hash()
+    assert rebuild_incompatible_java_graph(rebuilt) is rebuilt
+
     from minecraft_mod_ai.final_artifact import build_authored_design_coverage_receipt
 
     coverage = build_authored_design_coverage_receipt(

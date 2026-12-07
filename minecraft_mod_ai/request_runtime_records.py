@@ -134,17 +134,19 @@ def generated_owner_source_context(project_root, spec, *, required_paths=()):
     target = spec.get("target_path")
     target_portable = (checked_prerequisite_source_path(root, target)[0]
                        if isinstance(target, str) and target else None)
-    common = str(spec.get("side") or "").upper() == "COMMON"
+    from .artifact_java_dependencies import assert_source_visible, source_visible
+    side = spec.get("side")
     if target_portable is not None and target_portable in required:
         raise ValueError("RUNTIME_OWNER_SOURCE_SELF_DEPENDENCY")
-    if common and any(path.startswith("src/client/java/") for path in required):
-        raise ValueError("RUNTIME_OWNER_COMMON_CLIENT_DEPENDENCY")
+    if side:
+        for path in sorted(required):
+            assert_source_visible(side, path, consumer=target_portable or side)
     readable = []
     seen = set()
     for relative in (*optional_paths, *source_required, *required_paths):
         portable, path = checked_prerequisite_source_path(root, relative)
         if (portable in seen or portable == target_portable
-                or (common and portable.startswith("src/client/java/"))):
+                or (side and not source_visible(side, portable))):
             continue
         seen.add(portable)
         if not path.is_file() or path.stat().st_size > 512 * 1024:

@@ -384,7 +384,8 @@ def _production_proposal(
                 existing_input_sha256=proposal.existing_input_sha256,
             )
         else:
-            compiled = proposal
+            from .production_result_recovery import rebuild_incompatible_java_graph
+            compiled = rebuild_incompatible_java_graph(proposal)
 
     return compiled
 

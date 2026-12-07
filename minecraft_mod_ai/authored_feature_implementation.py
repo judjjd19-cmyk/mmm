@@ -13,6 +13,7 @@ from pathlib import PurePosixPath
 from typing import Any
 
 from .artifact_expansion import _canonical_candidate_inputs
+from .artifact_java_dependencies import producer_java_source, source_visible
 from .artifact_job import ArtifactJob
 from .authored_plan import AuthoredPlan
 from .authored_structured_design import active_concern_records
@@ -105,17 +106,8 @@ def _feature_runtime_bindings(plan, bindings, rid, package_name, *, requirement_
 
 def _materialized_producer_paths(jobs):
     """Use actual approved Java targets, even when a job publishes no port."""
-    paths = []
-    for job in jobs:
-        canonical = job.deterministic_inputs.get("_canonical_inputs")
-        if canonical is not None:
-            spec = canonical_specification_input(job.canonical_leaf, canonical)
-            target = spec.get("target_path") if spec.get("language") == "java" else None
-        else:
-            target = getattr(job, "target_path", "")
-        if isinstance(target, str) and target.endswith(".java"):
-            paths.append(target)
-    return tuple(dict.fromkeys(paths))
+    return tuple(dict.fromkeys(source[0] for job in jobs
+                               if (source := producer_java_source(job)) is not None))
 
 
 def _typed_runtime_java_paths(runtime_modules, *, package_name, mod_id, rendered_paths=None):
@@ -427,29 +419,27 @@ def compile_request_feature_jobs(
         for job in content_jobs:
             if job.owner_module not in module.depends_on:
                 continue
-            target_path = getattr(job, "target_path", "")
-            if target_path.endswith(".java"):
-                source_paths.append(target_path)
-                java_producer_paths.append(target_path)
-                producer_ports.extend(getattr(job, "produces", ()) or ())
-                relative = target_path.split("/java/", 1)[-1]
-                path = PurePosixPath(relative)
+            source = producer_java_source(job)
+            if source is None:
+                continue
+            target_path, producer_spec = source
+            if not source_visible(spec["side"], target_path, producer_spec.get("side")):
+                continue
+            java_producer_paths.append(target_path)
+            producer_ports.extend(getattr(job, "produces", ()) or ())
+            if producer_spec:
+                known = producer_spec.get("bindings", {})
+                declaration = {key: known[key] for key in (
+                    "package_name", "class_name", "registry_path", "fact_type",
+                ) if key in known}
+            else:
+                path = PurePosixPath(target_path.split("/java/", 1)[-1])
                 declaration = {"package_name": str(path.parent).replace("/", "."), "class_name": path.stem}
                 declaration.update({key: job.deterministic_inputs[key] for key in (
                     "java_constant", "registry_path",
                 ) if key in job.deterministic_inputs})
-                declarations.append(declaration)
-            canonical_inputs = job.deterministic_inputs.get("_canonical_inputs")
-            if canonical_inputs is not None:
-                specification = canonical_specification_input(job.canonical_leaf, canonical_inputs)
-                if specification.get("language") == "java":
-                    source_paths.append(specification["target_path"])
-                    java_producer_paths.append(specification["target_path"])
-                    producer_ports.extend(getattr(job, "produces", ()) or ())
-                    known = specification.get("bindings", {})
-                    declarations.append({key: known[key] for key in (
-                        "package_name", "class_name", "registry_path", "fact_type",
-                    ) if key in known})
+            declarations.append(declaration)
+        source_paths.extend(java_producer_paths)
         # Concrete producer paths include generator canonical inputs, whose
         # ArtifactJob.target_path is often intentionally empty.
         bindings["required_content_source_paths_json"] = json.dumps(
@@ -482,7 +472,8 @@ def compile_request_feature_jobs(
                 name = "".join(part.capitalize() for part in owner.module_id.split("_")) + "Entity"
                 source_paths.append(f"src/main/java/{package_name.replace('.', '/')}/entity/{name}.java")
         bindings["content_owner_classes_json"] = json.dumps(declarations, separators=(",", ":"))
-        bindings["content_dependency_paths_json"] = json.dumps(list(dict.fromkeys(source_paths)), separators=(",", ":"))
+        bindings["content_dependency_paths_json"] = json.dumps(list(dict.fromkeys(
+            path for path in source_paths if source_visible(spec["side"], path))), separators=(",", ":"))
         _feature_runtime_bindings(plan, bindings, rid, package_name, requirement_ids=member_ids)
         # An explicitly linked requirement can own the actual UI effect.
         # Expose its already-materialized public success event without asking
@@ -723,15 +714,18 @@ def _compile_presentation_job(plan, features, records, producers, runtime_module
     # Ports are not available in every generation shard, and some real
     # producers publish no ports. Bind their approved source paths as well.
     # Include only typed-host files the actual renderer has promised.
+    readable_producers = [producer for producer in producers
+                          if (source := producer_java_source(producer)) is None
+                          or source_visible(spec["side"], source[0], source[1].get("side"))]
     required_paths = list(dict.fromkeys([
-        *runtime_java_paths, *_materialized_producer_paths(producers),
+        *runtime_java_paths, *_materialized_producer_paths(readable_producers),
     ]))
     bindings["content_dependency_paths_json"] = json.dumps(required_paths, separators=(",", ":"))
     bindings["required_content_source_paths_json"] = json.dumps(required_paths, separators=(",", ":"))
     job = ArtifactJob(
         job_id=subject + ".implementation", template_id="", owner_module=subject,
         executor_type=ExecutorType.PYTHON_GENERATOR, operation="generate",
-        requires=tuple(dict.fromkeys(port for producer in producers for port in producer.produces)),
+        requires=tuple(dict.fromkeys(port for producer in readable_producers for port in producer.produces)),
         deterministic_inputs={"_canonical_inputs": inputs}, context_id=context.context_id,
         canonical_leaf=leaf, implementation_id=binding["implementation_id"],
     )

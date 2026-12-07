@@ -191,7 +191,8 @@ def _load_execution_proposal(
             existing_input_sha256=_sha256_file(existing_zip) if existing_zip else "",
         )
     else:
-        proposal = CompleteProposal.from_dict(data)
+        from .production_result_recovery import rebuild_incompatible_java_graph
+        proposal = rebuild_incompatible_java_graph(CompleteProposal.from_dict(data))
 
     return proposal
 

@@ -1102,7 +1102,6 @@ def compile_authored_design(
     effective_existing = str(existing_input_sha256 or plan.existing_input_sha256 or "").strip()
     content_design = plan.content_design if isinstance(plan.content_design, Mapping) else {}
     base = authored_base_proposal(plan)
-    acceptance = base.acceptance_tests
     design = {"authored_plan": plan.to_dict()}
     design = bind_existing_project(router, design)
     from .typed_platform_ir import PLATFORM_HOST_KINDS
@@ -1267,16 +1266,26 @@ def compile_authored_design(
             design_content.pop(RECIPIENT_BINDING_KEY, None)
         plan = replace(plan, content_design=design_content)
         design["authored_plan"] = plan.to_dict()
-    platform_work = source_platform_work(plan, adapter)
     # All expensive accepted content, typed IR, behavior and occurrence work
     # is now available. Preserve it before the host compiler can fail.
     from .prepared_plan_snapshot import persist_prepared_plan
     persist_prepared_plan(plan)
+    return lower_bound_authored_plan(plan, design=design, base=base, adapter=adapter,
+                                    production_state_section=production_state_section,
+                                    existing_input_sha256=effective_existing)
+
+
+def lower_bound_authored_plan(plan, *, design, base, adapter, production_state_section,
+                             existing_input_sha256, external_runtime_required=True):
+    """Lower finalized authored decisions against their pinned target without model calls."""
+    from .source_platform_work import fully_routed_source_platform_refs, source_platform_work
+
+    platform_work = source_platform_work(plan, adapter)
     modules, manifest = _compile_new_authored_modules(
         plan,
         mod_id=base.spec.mod_id,
         package_name=base.spec.package_name,
-        target=target,
+        target=_bound_target(design),
         production_state_section=production_state_section,
         deterministic_module_kinds=deterministic_backend_capabilities(adapter),
         source_platform_refs=fully_routed_source_platform_refs(plan, platform_work),
@@ -1319,6 +1328,8 @@ def compile_authored_design(
     manifest['manifest_sha256'] = _sha256_json(manifest)
     content_modules = (*content_modules, *feature_modules)
     artifact_jobs = (*artifact_jobs, *feature_jobs)
+    from .artifact_java_dependencies import validate_java_dependency_sides
+    validate_java_dependency_sides(artifact_jobs)
     typed_ids = {module.module_id for module in modules}
     duplicate_content_ids = sorted(
         typed_ids & {module.module_id for module in content_modules}
@@ -1346,7 +1357,7 @@ def compile_authored_design(
         result="PASS",
         details={
             "policy": manifest["policy"],
-            "existing_input": bool(effective_existing),
+            "existing_input": bool(existing_input_sha256),
             "module_ids": [module.module_id for module in modules],
             "source_text_sha256": manifest["source_text_sha256"],
             "manifest": manifest,
@@ -1357,8 +1368,8 @@ def compile_authored_design(
         design=design,
         modules=modules,
         assets=content_assets,
-        acceptance=acceptance,
-        extra_acceptance=content_design.get("acceptance_tests", ()),
+        acceptance=base.acceptance_tests,
+        extra_acceptance=plan.content_design.get("acceptance_tests", ()),
     )
 
     return complete_proposal_from_parts(
@@ -1368,5 +1379,6 @@ def compile_authored_design(
         modules=modules,
         assets=content_assets,
         acceptance_tests=compiled_acceptance,
-        existing_input_sha256=effective_existing,
+        existing_input_sha256=existing_input_sha256,
+        external_runtime_required=external_runtime_required,
     )

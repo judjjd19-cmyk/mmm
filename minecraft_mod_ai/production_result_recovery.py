@@ -18,6 +18,46 @@ import zipfile
 from pathlib import Path, PurePosixPath
 
 
+def rebuild_incompatible_java_graph(proposal):
+    """Re-lower a saved graph with an impossible source edge from its sealed authored decisions."""
+    from .artifact_java_dependencies import JavaSourceSideMismatch, validate_java_dependency_sides
+    from .artifact_job import parse_artifact_jobs
+
+    jobs = parse_artifact_jobs(proposal.game_design.get("_artifact_jobs") or ())
+    try:
+        validate_java_dependency_sides(jobs)
+    except JavaSourceSideMismatch as exc:
+        authored = proposal.game_design.get("authored_plan")
+        manifest = proposal.game_design.get("_authored_execution_manifest", {})
+        feature_ids = {unit["job_id"] for unit in manifest.get("request_feature_units", ())}
+        if not isinstance(authored, dict) or exc.consumer not in feature_ids:
+            raise
+        print("RECOVERY_RECOMPILE_SOURCE_SIDES:", exc, flush=True)
+    else:
+        return proposal
+
+    from .authored_plan import AuthoredPlan
+    from .authored_production import lower_bound_authored_plan
+    from .platform_catalog import adapter_for_lock_values
+    from .production_state_compiler import compile_production_state_section
+
+    plan = AuthoredPlan.from_dict(authored)
+    if plan.requested_prompt != proposal.requested_prompt:
+        raise ValueError("RECOVERY_AUTHORED_PROMPT_MISMATCH")
+    # Rebuild every derived identity, including port edges, dry-compiled host files,
+    # feature-unit hashes and the quality contract. Keep the prior ledger tied to its own graph.
+    derived = {"_authored_execution_manifest", "_production_state_section", "_artifact_jobs",
+               "_production_contract", "_resolved_version_context", "_artifact_version_contexts"}
+    design = {k: v for k, v in proposal.game_design.items() if k not in derived}
+    return lower_bound_authored_plan(
+        plan, design=design, base=proposal.base_proposal,
+        adapter=adapter_for_lock_values(proposal.base_proposal.spec.platform),
+        production_state_section=compile_production_state_section(plan),
+        existing_input_sha256=proposal.existing_input_sha256,
+        external_runtime_required=proposal.external_runtime_required,
+    )
+
+
 def _allowed_relative(name):
     parts = PurePosixPath(name).parts
     if not parts or name.startswith("/") or "\\" in name or ":" in name or any(x in {".", ".."} for x in parts):
