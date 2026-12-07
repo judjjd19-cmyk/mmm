@@ -1191,7 +1191,7 @@ def compile_content_graph(
             entities[edge["source_id"]]["requirement_refs"]
             + entities[edge["target_id"]]["requirement_refs"]
         ))
-        proof = edge.get("transfer_evidence")
+        proof = edge.get("relation_evidence") or edge.get("transfer_evidence")
         proof_owner = proof.get("requirement_id") if isinstance(proof, Mapping) else None
         if proof_owner and proof_owner not in requirement_ids:
             raise SlotFillError(f"CONTENT_RELATION_EVIDENCE_OWNER_UNKNOWN: {proof_owner}")

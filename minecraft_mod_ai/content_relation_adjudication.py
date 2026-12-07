@@ -51,6 +51,9 @@ def review_source_edges(router, template, normalized, candidates, *, entities, p
     if not candidates:
         return []
     payload, properties, choices = [], {}, {}
+    evidence_catalog = {}
+    entity_catalog = {}
+    context_catalog = {}
     for i, edge in enumerate(candidates):
         source, target = edge["source_id"], edge["target_id"]
         source_entity, target_entity = entities[source], entities[target]
@@ -67,6 +70,9 @@ def review_source_edges(router, template, normalized, candidates, *, entities, p
         events = ([native, "runtime_item_output"] if transfer and native
                   else [] if transfer else ["accepted"])
         selected = {"not_required": None}
+        for row in evidence:
+            identity = _digest({k: v for k, v in row.items() if k != "id"})
+            evidence_catalog.setdefault(identity, {"requirement_id": row["requirement_id"], "text": row["text"]})
         for event in events:
             for row in evidence:
                 selected[event + ":" + row["id"]] = (event, row)
@@ -75,13 +81,22 @@ def review_source_edges(router, template, normalized, candidates, *, entities, p
         properties[key] = {"type": "string", "enum": list(selected)}
         # Do not show the first model's evidence/event as proof. The second
         # decision sees actual endpoint roles and original pair source only.
+        entity_catalog[source] = source_entity
+        entity_catalog[target] = target_entity
+        contexts = context.get("design_contexts", [])
+        context_hashes = []
+        for item in contexts:
+            identity = _digest(item)
+            context_catalog[identity] = item
+            context_hashes.append(identity)
         payload.append({
             "candidate_id": key,
-            "source_entity": source_entity,
-            "target_entity": target_entity,
+            "source_id": source,
+            "target_id": target,
             "relation_family": "item_transfer" if transfer else edge["relation_type"],
-            "evidence": evidence,
-            "design_contexts": context.get("design_contexts", []),
+            "evidence": {row["id"]: _digest({k: v for k, v in row.items() if k != "id"})
+                         for row in evidence},
+            "design_context_refs": context_hashes,
         })
     if all(len(options) == 1 for options in choices.values()):
         return []
@@ -90,7 +105,9 @@ def review_source_edges(router, template, normalized, candidates, *, entities, p
     try:
         result = _relation_selector(
             router, template, normalized, selector_id=AUDIT_VERSION,
-            selector_context={"edge_adjudication": payload}, response_schema=schema,
+            selector_context={"edge_adjudication": payload, "entities": entity_catalog,
+                              "evidence_catalog": evidence_catalog, "design_context_catalog": context_catalog},
+            response_schema=schema,
             progress=progress, checkpoint=checkpoint,
             instruction=(
                 "Independently evaluate each proposed directed relation against the exact "
@@ -106,7 +123,9 @@ def review_source_edges(router, template, normalized, candidates, *, entities, p
                 "prerequisite; unrelated blocks are not hosts. A GUI opens only from "
                 "its actual trigger; a target does not open its own observer merely "
                 "because it is displayed. Reject every unsupported candidate. "
-                "Use the original evidence ID from that candidate only."
+                "Resolve source_id and target_id from entities. The candidate evidence "
+                "maps its local witness IDs to evidence_catalog entries; use only its "
+                "local witness ID in the decision."
             ),
         )
     except Exception as exc:
@@ -200,9 +219,31 @@ def restore_saved_content_relations(router, plan):
             normalized, entities[source], entities[target], entities)
 
     template = load_record_template("design/content_relation")
+    progress = {}
+    checkpoint = None
+    profile = getattr(router, "profile", "")
+    if profile:
+        from .planner_checkpoint import PlannerCheckpoint
+        from .root_cause_trace import repository_revision
+        target = getattr(router, "_mmm_target_adapter", None)
+        ledger = PlannerCheckpoint(
+            prompt=plan.requested_prompt, media_paths=getattr(plan, "media_paths", ()),
+            existing_input_sha256=getattr(plan, "existing_input_sha256", ""),
+            model_id=str(profile) + ":relation-recovery-v2", target_version=str(getattr(target, "minecraft_version", "")),
+            target_loader=str(getattr(target, "loader", "")),
+            source_revision=str(repository_revision().get("git_commit", "")),
+        )
+        catalog = {"relation_recovery": audit_identity(old), "version": AUDIT_VERSION}
+        progress = ledger.content_progress(catalog)
+        def checkpoint(binding, value):
+            progress[binding] = value
+            ledger.save_content_record(binding, value)
+    from .parallel_model_tasks import serialized_callback
+    persist = serialized_callback(checkpoint)
     def audit(source):
         return review_source_edges(router, template, normalized, groups[source],
-                                   entities=entities, pair_contexts=pair_contexts)
+                                   entities=entities, pair_contexts=pair_contexts,
+                                   progress=progress, checkpoint=persist)
     accepted = [edge for page in deterministic_model_map(router, tuple(groups), audit,
                 role="planner", thread_name_prefix="saved-relation-audit") for edge in page]
 
@@ -245,7 +286,11 @@ def restore_saved_content_relations(router, plan):
         edge["requirement_refs"] = parents
     relations = resource + accepted
     _lower_content_relations(modules, facts, accepted, capabilities)
-    design["modules"] = [m.to_dict() for m in modules]
+    design["modules"] = [
+        {"module_id": m.module_id, "kind": m.kind, "config": deepcopy(m.config),
+         "depends_on": list(m.depends_on), "required_gates": list(m.required_gates)}
+        for m in modules
+    ]
     design["_implementation_facts"] = [f.to_dict() for f in facts]
     design["_content_relations"] = relations
     design["_relation_audit"] = audit_identity(design)

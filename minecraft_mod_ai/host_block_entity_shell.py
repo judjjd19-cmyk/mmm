@@ -26,7 +26,7 @@ def basic_block_entity_candidate_contract(
     subject: str,
     minecraft_version: str,
     bound_block_subject: str | None = None,
-    bound_block_symbol: str | None = None,
+    bound_registry_owner: str | None = None,
 ) -> dict[str, Any]:
     """Generate an actual baseline registered block entity, with no AI calls."""
     if not _JAVA_FQCN.fullmatch(package_name) or not _JAVA_CLASS.fullmatch(class_name):
@@ -37,9 +37,9 @@ def basic_block_entity_candidate_contract(
         raise ValueError("HOST_BLOCK_ENTITY_UNREVIEWED_API_EPOCH")
     if bound_block_subject is not None and not _REGISTRY_PART.fullmatch(bound_block_subject):
         raise ValueError("HOST_BLOCK_ENTITY_BOUND_BLOCK_IDENTITY_INVALID")
-    if bound_block_symbol is not None and not _JAVA_FQCN.fullmatch(bound_block_symbol):
-        raise ValueError("HOST_BLOCK_ENTITY_BOUND_BLOCK_SYMBOL_INVALID")
-    if bound_block_symbol is not None and bound_block_subject is None:
+    if bound_registry_owner is not None and not _JAVA_FQCN.fullmatch(bound_registry_owner):
+        raise ValueError("HOST_BLOCK_ENTITY_BOUND_REGISTRY_OWNER_INVALID")
+    if bound_registry_owner is not None and bound_block_subject is None:
         raise ValueError("HOST_BLOCK_ENTITY_BOUND_BLOCK_IDENTITY_INVALID")
     # Do not derive behavior from prose. Only the exact approved registry
     # namespace/path is injected, and the host owns all source code.
@@ -122,12 +122,13 @@ public final class {class_name} implements ModInitializer {{
         )
         if source.count(owned) != 1:
             raise ValueError("HOST_BLOCK_ENTITY_BINDING_MOLD_DRIFT")
-        # Access the actual approved static block field before registering
-        # its type. This also initializes the registry if the loader has not
-        # called its bootstrap yet. The factory must return that same object.
-        init = ('        Block registeredBlock = ' + bound_block_symbol + ';\n'
-                '        if (BLOCK == null || BLOCK != registeredBlock) '
-                if bound_block_symbol is not None else '        if (BLOCK == null) ')
+        # The host's registry class exists before individual block jobs.
+        # Refer to its stable initialize ABI, not a static field that has not
+        # yet been generated (which would create a circular compile dependency).
+        # Class initialization constructs the exact block through createBoundBlock.
+        init = ('        ' + bound_registry_owner + '.initialize();\n'
+                '        if (BLOCK == null) '
+                if bound_registry_owner is not None else '        if (BLOCK == null) ')
         source = source.replace(owned, init +
             'throw new IllegalStateException("Bound block was not registered: '
             + mod_id + ':' + bound_block_subject + '");')

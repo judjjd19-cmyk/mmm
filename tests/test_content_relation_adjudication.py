@@ -28,7 +28,8 @@ def test_transfer_review_reclassifies_live_result_and_rejects_unrelated_pair(mon
                   for target in sources]
     def fake(*args, **kw):
         rows = kw["selector_context"]["edge_adjudication"]
-        assert [r["evidence"][0]["requirement_id"] for r in rows] == ["part", "fuel", "core"]
+        catalogue = kw["selector_context"]["evidence_catalog"]
+        assert [catalogue[r["evidence"]["e0"]]["requirement_id"] for r in rows] == ["part", "fuel", "core"]
         assert all(len(r["evidence"]) == 1 for r in rows)
         assert all("transfer_evidence" not in r for r in rows)
         return {"c0": "runtime_item_output:e0", "c1": "not_required", "c2": "block_break:e0"}
@@ -75,14 +76,16 @@ def test_saved_graph_repair_keeps_identities_and_independent_facts(monkeypatch):
                         "output": FactType.ITEM_EXISTS, "fuel": FactType.ITEM_EXISTS})
     design = {"_content_entities": entities, "_content_relations": edges,
               "_implementation_facts": [f.to_dict() for f in facts],
-              "modules": [m.to_dict() for m in modules]}
+              "modules": [{"module_id": m.module_id, "kind": m.kind, "config": m.config,
+                           "depends_on": list(m.depends_on), "required_gates": list(m.required_gates)}
+                          for m in modules]}
     plan = Plan(design, "Activate machine to grant output.", {"requirements": [
         {"requirement_id": "r", "statement": "Activate machine to grant output."}]})
     monkeypatch.setattr(parallel, "deterministic_model_map", lambda _r, ids, fn, **kw: [fn(i) for i in ids])
     def select(*a, **kw):
         rows = kw["selector_context"]["edge_adjudication"]
-        return {row["candidate_id"]: ("runtime_item_output:" + row["evidence"][0]["id"]
-                if row["target_entity"]["entity_id"] == "output" else "not_required") for row in rows}
+        return {row["candidate_id"]: ("runtime_item_output:" + next(iter(row["evidence"]))
+                if row["target_id"] == "output" else "not_required") for row in rows}
     monkeypatch.setattr(runtime, "_relation_selector", select)
     result = restore_saved_content_relations(object(), plan).content_design
     assert not needs_relation_audit(result)
