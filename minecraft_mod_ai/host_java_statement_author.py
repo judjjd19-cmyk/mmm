@@ -139,7 +139,7 @@ def _top_level_terminates_method(fragment: str) -> bool:
 
 def _executable_effect(source: str, *, source_connection: bool = False,
                        owned_method_effect=None, transfer_only: bool = False,
-                       owned_fields=()) -> bool:
+                       owned_fields=(), effect_spans=None) -> bool:
     """Require an external mutation on a syntactically reachable path.
 
     Traversal is in statement order: a direct return/throw makes subsequent
@@ -149,7 +149,14 @@ def _executable_effect(source: str, *, source_connection: bool = False,
     from .host_callback_body import _effect_operation
     from .java_effect_receivers import receiver_base
 
-    raw, root = _parse("class MmmEffectFrame { void f() {\n" + source + "\n} }")
+    wrapper = "class MmmEffectFrame { void f() {\n"
+    raw, root = _parse(wrapper + source + "\n} }")
+    offset = len(wrapper.encode("utf-8"))
+
+    def mark(node, proven=True):
+        if proven and effect_spans is not None:
+            effect_spans.add((node.start_byte - offset, node.end_byte - offset))
+        return proven, True
     method = root.named_children[0].child_by_field_name("body").named_children[0]
     fields = set(owned_fields)
     if fields:
@@ -271,7 +278,7 @@ def _executable_effect(source: str, *, source_connection: bool = False,
                         _text(raw, method) if method is not None else "",
                         len(args.named_children) if args is not None else 0)
                     if resolved is not None:
-                        return resolved, True
+                        return mark(node, resolved)
                 if local_receiver(receiver, locally_allocated):
                     # If it matters to the game, the new value must still be
                     # passed to an external owner via a separate observable call.
@@ -279,7 +286,7 @@ def _executable_effect(source: str, *, source_connection: bool = False,
             if expression.type == "assignment_expression":
                 target = expression.child_by_field_name("left")
                 if target is not None and target.type == "identifier" and _text(raw, target) in fields:
-                    return True, True
+                    return mark(node)
                 if target is not None and local_receiver(target, locally_allocated):
                     return False, True
             operation = {"method_invocation": "call",
@@ -299,12 +306,12 @@ def _executable_effect(source: str, *, source_connection: bool = False,
                     if target is None or target.type not in {"field_access", "array_access"}:
                         return False, True
                 if not source_connection:
-                    return True, True
+                    return mark(node)
                 if operation == "assign":
                     target = expression.child_by_field_name("left")
                     if (target is not None and target.type in {"field_access", "array_access"}
                             and not local_receiver(target, locally_allocated)):
-                        return True, True
+                        return mark(node)
                 else:
                     method = expression.child_by_field_name("name")
                     receiver = expression.child_by_field_name("object")
@@ -319,11 +326,11 @@ def _executable_effect(source: str, *, source_connection: bool = False,
                             and receiver is not None
                             and _text(raw, receiver) != "this"
                             and receiver.type != "object_creation_expression"):
-                        return True, True
+                        return mark(node)
             if (expression.type == "update_expression"
                     and expression.named_children
                     and expression.named_children[0].type in {"field_access", "array_access"}):
-                return not local_receiver(expression.named_children[0], locally_allocated), True
+                return mark(node, not local_receiver(expression.named_children[0], locally_allocated))
             return False, True
 
         possible = False
@@ -335,6 +342,13 @@ def _executable_effect(source: str, *, source_connection: bool = False,
     return visit(method.child_by_field_name("body"), set())[0]
 
 
+
+
+def reachable_effect_spans(body: str, **kwargs) -> set[tuple[int, int]]:
+    """Byte ranges of the same reachable external effects used for admission."""
+    spans: set[tuple[int, int]] = set()
+    _executable_effect(body, effect_spans=spans, **kwargs)
+    return spans
 
 
 def _validate_verified_prerequisite_calls(

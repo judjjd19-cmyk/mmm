@@ -95,7 +95,10 @@ def checked_prerequisite_source_path(project_root, relative):
     """Resolve a portable source path without allowing lexical or symlink aliases."""
     if not isinstance(relative, str):
         raise ValueError("RUNTIME_OWNER_SOURCE_PATH_INVALID")
-    portable = relative.replace("\\", "/")
+    # Windows separators can arrive doubled in persisted portable paths.
+    # Canonicalize them before de-duplication, but still reject traversal,
+    # absolute paths, empty POSIX segments and symlink aliases below.
+    portable = re.sub(r"\\+", "/", relative)
     segments = PurePosixPath(portable).parts
     if (not portable or "\x00" in portable
             or PureWindowsPath(relative).is_absolute() or PureWindowsPath(relative).drive

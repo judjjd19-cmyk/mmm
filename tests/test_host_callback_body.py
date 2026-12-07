@@ -542,3 +542,57 @@ def test_unmaterialized_canonical_state_owner_cannot_be_claimed():
             "private void apply() { System.out.println(\"colonized\"); }",
             frame,
         )
+
+
+def test_scoped_effect_receipt_requires_assigned_canonical_state_write():
+    from minecraft_mod_ai.host_typed_callback import _render_effect_receipt
+
+    actual = {
+        **frame("boolean"),
+        "host_behavior_contract": {"behavior_id": "assigned", "state_writes": ["count"]},
+        "host_state_access": [
+            {"owner": "example.State", "methods": [{"name": "writeState_count"}]},
+        ],
+    }
+    # A syntactically valid, non-logging mutation of another object still
+    # cannot discharge the required state write of this callback.
+    unrelated = frame()["prefix"] + "target.mutate();" + frame()["suffix"]
+    with pytest.raises(ValueError, match="CALLBACK_CANONICAL_STATE_WRITES_MISSING"):
+        _render_effect_receipt(unrelated, actual, receipt=True)
+
+    correct = frame()["prefix"] + "example.State.writeState_count(1);" + frame()["suffix"]
+    result = _render_effect_receipt(correct, actual, receipt=True)
+    assert "example.State.writeState_count(1);" in result
+    assert "__mmmTypedEffectApplied = true;" in result
+
+
+def test_scoped_receipt_does_not_count_detached_or_unreachable_changes():
+    from minecraft_mod_ai.host_typed_callback import _render_effect_receipt
+
+    f = frame("boolean")
+    for body in (
+        "if (false) { target.mutate(); }",
+        "java.util.Map local = new java.util.HashMap(); local.put(1, 2);",
+        "boolean __mmmTypedEffectApplied = true; target.mutate();",
+    ):
+        with pytest.raises(ValueError, match="CALLBACK_(TYPED_EFFECT_REQUIRED|EXPRESSION_HOST_OWNED_RECEIPT)"):
+            _render_effect_receipt(f["prefix"] + body + f["suffix"], f, receipt=True)
+
+    body = "java.util.Map local = new java.util.HashMap(); local.put(1, 2); if (target.ready) { target.mutate(); }"
+    result = _render_effect_receipt(f["prefix"] + body + f["suffix"], f, receipt=True)
+    assert result.count("__mmmTypedEffectApplied = true;") == 1
+    assert "target.mutate();\n__mmmTypedEffectApplied = true;" in result
+
+
+def test_required_canonical_write_must_be_reachable_and_declared():
+    from minecraft_mod_ai.host_callback_body import _require_canonical_state_effects
+
+    f = {**frame("boolean"), "host_behavior_contract": {"state_writes": ["count"]},
+         "host_state_access": [{"owner": "example.State", "methods": [{"name": "writeState_count"}]}]}
+    for body in (
+        "if (false) { example.State.writeState_count(1); }",
+        "return true; example.State.writeState_count(1);",
+        "Runnable deferred = () -> example.State.writeState_count(1);",
+    ):
+        with pytest.raises(ValueError, match="CALLBACK_CANONICAL_STATE_WRITES_MISSING"):
+            _require_canonical_state_effects(f["prefix"] + body + f["suffix"], f)

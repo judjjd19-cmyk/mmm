@@ -1570,9 +1570,6 @@ def _generate_concern_pages(
         # generation. Cardinality is now fixed by those exact accepted rows.
         fixed_count = len(authored_rows)
         saved_initial = results
-    field_pages_authored = False
-    fresh_full_results = False
-    first_page_infers_count = fixed_count is None
     if saved_initial is not None:
         results = saved_initial
         for _, value in results:
@@ -1585,13 +1582,11 @@ def _generate_concern_pages(
             context=base_context,
         )
         if full_results is not None:
-            fresh_full_results = True
             results = full_results
             for _, value in results:
                 authored_rows = _merge_page_rows(
                     authored_rows, value[concern])
         else:
-            field_pages_authored = True
             for i, (index, concerns) in enumerate(pages):
                 context = deepcopy(dict(base_context or {}))
                 if authored_rows:

@@ -831,7 +831,6 @@ def _author_content_entity_records(records, context: dict) -> list[dict]:
         CONTEXT_PRESSURE, completion_boundary_error,
     )
 
-    source_records = context.get("source_records")
     minimum = context.get("minimum_entity_count", 0)
     if type(minimum) is not int or minimum < 0:
         raise SlotFillError("CONTENT_ENTITY_INVALID_MINIMUM")

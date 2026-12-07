@@ -68,7 +68,8 @@ def parse_expression(value: str, *, predicate=False) -> str:
         node = pending.pop()
         if node.type in _FORBIDDEN:
             raise ValueError("CALLBACK_EXPRESSION_SIDE_EFFECT_OR_DECLARATION")
-        if node.type == "identifier" and _text(raw, node).startswith("__mmmHostEffectApplied"):
+        if node.type == "identifier" and _text(raw, node).startswith(
+                ("__mmmHostEffectApplied", "__mmmTypedEffectApplied")):
             raise ValueError("CALLBACK_EXPRESSION_HOST_OWNED_RECEIPT")
         if predicate and node.type == "field_access":
             field = node.child_by_field_name("field")
@@ -157,26 +158,40 @@ def _require_canonical_state_effects(source, frame):
     if not required:
         return
     contracts = frame.get("host_state_access") or ()
-    owners = {str(row["owner"]) for row in contracts}
-    owners.update(owner.rsplit(".", 1)[-1] for owner in tuple(owners))
-    if not owners:
+    from collections import defaultdict
+    methods = defaultdict(set)
+    aliases = defaultdict(set)
+    for row in contracts:
+        owner = str(row["owner"])
+        aliases[owner.rsplit(".", 1)[-1]].add(owner)
+        methods[owner].update(method.get("name") for method in row.get("methods", ()))
+    if not methods:
         raise ValueError(
             "CALLBACK_STATE_OWNER_UNAVAILABLE: "
             + ", ".join(sorted(required))
         )
-    raw, root = _parse("class MmmEffectCoverage {\n" + source + "\n}")
+    from .host_java_statement_author import reachable_effect_spans
+    from .host_typed_callback import _body
+    raw, body = _body(source)
+    start, end = body.start_byte + 1, body.end_byte - 1
+    reachable = reachable_effect_spans(raw[start:end].decode())
     applied = set()
-    pending = [root]
+    pending = [body]
     while pending:
         node = pending.pop()
-        if node.type == "method_invocation":
-            name = node.child_by_field_name("name")
-            receiver = node.child_by_field_name("object")
-            if name is not None and receiver is not None:
-                method = _text(raw, name)
-                if (method.startswith("writeState_")
-                        and _text(raw, receiver) in owners):
-                    applied.add(method.removeprefix("writeState_"))
+        if (node.type == "expression_statement" and node.named_children
+                and (node.start_byte - start, node.end_byte - start) in reachable):
+            expr = node.named_children[0]
+            if expr.type == "method_invocation":
+                name = expr.child_by_field_name("name")
+                receiver = expr.child_by_field_name("object")
+                if name is not None and receiver is not None:
+                    method, owner = _text(raw, name), _text(raw, receiver)
+                    if owner not in methods:
+                        matches = aliases.get(owner, set())
+                        owner = next(iter(matches)) if len(matches) == 1 else ""
+                    if method.startswith("writeState_") and method in methods.get(owner, ()):
+                        applied.add(method.removeprefix("writeState_"))
         pending.extend(node.named_children)
     missing = required - applied
     if missing:
@@ -917,6 +932,12 @@ def author_callback_body(router, messages, *, data_name, frame, predicate=False,
         "javac_diagnostic": compiler_diagnostic,
     } if rejected_compiler_member is not None else {}
     verified = verified_callback_choices(scoped, frame, predicate=predicate)
+    if correction:
+        # Scoped-body repair and the older host choice protocol must receive
+        # the same rejected member and actual compiler diagnostic.
+        scoped.append({"role": "user", "content": json.dumps({
+            **correction, "previous_implementation": rejected_compiler_member,
+        }, ensure_ascii=False)})
     if predicate:
         return _author_predicate(router, scoped, data_name, frame, correction,
                                  verified, rejected_compiler_member, typed_backend)
@@ -931,7 +952,7 @@ def author_callback_body(router, messages, *, data_name, frame, predicate=False,
     from .runtime_mutation_author import mutation_targets
     runtime_targets = (mutation_targets(frame.get("host_behavior_contract"))
                        if effect_receipt else ())
-    statements, blocks, locals_ = [], [], []
+    statements = []
     semantic_statements = []
     verified_calls = verified_callback_choices(scoped, frame, predicate=False)
     native_verified_calls, typed_mutation_candidates = _native_callback_choices(
@@ -942,23 +963,6 @@ def author_callback_body(router, messages, *, data_name, frame, predicate=False,
         raise ValueError(
             "CALLBACK_RUNTIME_MUTATION_VERIFIED_API_UNAVAILABLE: "
             + ", ".join(runtime_targets))
-    # An inspected callback already has a concrete receiver/argument ABI.
-    # Free-form receiver+method JSON cannot be trusted as a gameplay call:
-    # production log 34 invented ItemEvents.register(... UseOnCallback ...).
-    # In this mode only host-assembled, bytecode-indexed call IDs are admitted.
-    evidence_bound = False
-    for message in scoped:
-        if message.get("role") != "user":
-            continue
-        try:
-            payload = json.loads(message.get("content") or "{}")
-        except (ValueError, TypeError):
-            continue
-        if isinstance(payload, dict) and isinstance(
-            payload.get("verified_event_callback"), dict
-        ):
-            evidence_bound = True
-            break
     receipt_name = "__mmmHostEffectApplied"
     while receipt_name in frame["prefix"]:
         receipt_name += "_"

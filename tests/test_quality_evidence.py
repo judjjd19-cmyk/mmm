@@ -96,7 +96,7 @@ def _compile(
     )
 
 
-def _baseline_inputs(tmp_path: Path) -> dict:
+def _baseline_inputs(tmp_path: Path, *, acceptance_tests=()) -> dict:
     report = tmp_path / "gametest.xml"
     report.write_text(
         '<testsuite tests="2" failures="0" errors="0" skipped="0">'
@@ -106,7 +106,7 @@ def _baseline_inputs(tmp_path: Path) -> dict:
     )
     jar = tmp_path / "mod.jar"
     jar.write_bytes(b"independently validated jar")
-    return {
+    inputs = {
         "source_validation": {
             "status": "PASS",
             "checks_run": 18,
@@ -163,6 +163,24 @@ def _baseline_inputs(tmp_path: Path) -> dict:
             ],
         },
     }
+    if acceptance_tests:
+        playtest = inputs["playtest_receipt"]
+        # Every public acceptance claim must be tied to its own actual
+        # interaction and matched wait_for observation, not an overall PASS.
+        names = list(acceptance_tests)
+        interaction, assertion = playtest["results"][1:]
+        playtest["results"] = playtest["results"][:1]
+        playtest["acceptance_tests"] = names
+        playtest["covered_acceptance_tests"] = names
+        playtest["acceptance_test_results"] = []
+        for name in names:
+            observed = {**copy.deepcopy(assertion), "acceptance_test": name}
+            playtest["results"].extend([copy.deepcopy(interaction), observed])
+            playtest["acceptance_test_results"].append({
+                "test": name, "status": "PASS", "evidence": observed["result"],
+            })
+        playtest["interaction_count"] = playtest["assertion_count"] = len(names)
+    return inputs
 
 
 def _compile_call(compiled, design: dict, inputs: dict, **overrides):
@@ -249,7 +267,7 @@ def test_baseline_receipts_are_objective_stable_and_evaluator_compatible(
 ) -> None:
     design = _research_design()
     compiled = _compile(design, prompt="Research official Fabric compatibility, then add one independently tested item.")
-    inputs = _baseline_inputs(tmp_path)
+    inputs = _baseline_inputs(tmp_path, acceptance_tests=compiled.acceptance_tests)
     first = _compile_call(compiled, design, inputs)
     assert set(first) == {"correctness", "build", "research", "runtime"}
     assert all(value["status"] == "PASS" for value in first.values())
@@ -400,13 +418,13 @@ def test_runtime_quality_cannot_promote_failed_wait_for_with_overall_pass(
 ) -> None:
     design = _research_design()
     compiled = _compile(design)
-    inputs = _baseline_inputs(tmp_path)
+    inputs = _baseline_inputs(tmp_path, acceptance_tests=compiled.acceptance_tests)
 
     # Control: a real matched wait_for is eligible for runtime evidence.
     assert "runtime" in _compile_call(compiled, design, inputs)
 
     falsified = copy.deepcopy(inputs)
-    falsified["playtest_receipt"]["results"][2]["matched"] = False
+    falsified["playtest_receipt"]["results"][2]["result"]["matched"] = False
     assert falsified["playtest_receipt"]["status"] == "PASS"
     assert "runtime" not in _compile_call(compiled, design, falsified)
 
@@ -566,3 +584,16 @@ def test_gametest_quality_rejects_report_modified_after_successful_build(tmp_pat
     assert "correctness" not in _compile_call(compiled, design, inputs)
     inputs["build_report"].pop("gametest_report_sha256")
     assert "correctness" not in _compile_call(compiled, design, inputs)
+
+def test_runtime_evidence_accepts_verified_disconnect_not_failed_disconnect(tmp_path):
+    from minecraft_mod_ai.quality_evidence import _runtime_evidence
+
+    inputs = _baseline_inputs(tmp_path)
+    runtime = inputs["runtime_receipt"]
+    playtest = inputs["playtest_receipt"]
+    playtest["results"].append({
+        "action": "disconnect", "result": {"disconnected": True},
+    })
+    assert _runtime_evidence(runtime, playtest) is not None
+    playtest["results"][-1]["result"]["disconnected"] = False
+    assert _runtime_evidence(runtime, playtest) is None

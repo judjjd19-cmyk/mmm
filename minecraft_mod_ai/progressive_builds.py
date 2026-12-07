@@ -11,7 +11,8 @@ import json
 import os
 import shutil
 import zipfile
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import Future
+from .deadline_executor import SerialExternalWorkExecutor
 from pathlib import Path
 from collections.abc import Mapping, Sequence
 
@@ -497,7 +498,7 @@ class ProgressiveBuildManager:
         self.persistent_dir = (
             Path(persistent_dir).expanduser() if persistent_dir is not None else None
         )
-        self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mmm_progressive_gradle")
+        self._pool = SerialExternalWorkExecutor(stage="mmm_progressive_gradle")
         self._future: Future[dict] | None = None
         self._last_offered: tuple[str, ...] = ()
         self._number = 0
@@ -719,7 +720,7 @@ class ProgressiveBuildManager:
                 self.offer(completed_nodes)
         finally:
             self._closed = True
-            self._pool.shutdown(wait=True, cancel_futures=False)
+            self._pool.close()
             try:
                 self.poll()
             finally:

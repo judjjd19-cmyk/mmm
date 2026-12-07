@@ -86,8 +86,11 @@ def test_scoped_dependency_chain_has_no_fuzzy_selection():
     assert values["registry_id"] == "space:raw_lunite"
     template = load_template(model.template_id)
     rendered = render_template(template, model.deterministic_inputs)
-    assert "space:item/raw_lunite" in rendered
+    # The reviewed vanilla fallback is a texture reference, while the
+    # scoped model port still belongs to raw_lunite rather than the fallback.
+    assert "minecraft:item/iron_ingot" in rendered
     registry.publish(_logical_port(template["produces"][0], model.produces[0], values, model.template_id))
+    assert registry.resolve("raw_lunite.model_ref", PortKind.MODEL_REF, "Item").value == "space:item/raw_lunite"
     assert registry.has("raw_lunite.model_ref")
     assert not registry.has("model_ref")
 

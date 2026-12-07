@@ -260,6 +260,8 @@ def _valid_playtest_observation(
                     and all(type(position.get(axis)) in (int, float)
                             for axis in ("x", "y", "z")))
         return True
+    if action == "disconnect":
+        return result.get("disconnected") is True
     if action == "inventory":
         return isinstance(result.get("items"), list)
     if action == "interact_block":

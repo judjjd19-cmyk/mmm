@@ -120,10 +120,6 @@ def test_published_host_context_contains_no_executable_texture_leaves():
 
     target = host_target("26.2")
     bindings = target.version_context.facts["leaf_bindings"]
-    retired = (
-        "minecraft/item/texture", "minecraft/block/texture",
-        "minecraft/texture/",
-    )
     assert not any(
         name in {"minecraft/item/texture", "minecraft/block/texture"}
         or name.startswith("minecraft/texture/")
