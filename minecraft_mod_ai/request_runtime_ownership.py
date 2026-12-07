@@ -112,6 +112,9 @@ def _source_runtime_owner(ref, record, feature_ids, interactions):
         return None
     if not ref.startswith("state_model."):
         return source
+    from .state_source_draft_repair import SOURCE_DRAFT
+    if SOURCE_DRAFT in record:
+        return source
     actions = [action_record_identity(row) for row in interactions
                if same_action_source(record, row)]
     if len(actions) > 1:

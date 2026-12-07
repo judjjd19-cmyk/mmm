@@ -54,6 +54,8 @@ def prepare_production_actions(router, sections, request_scope, *, budget=None,
     from .source_ui_planning import validated_deferred_ui_interactions, production_checking_sections
 
     identifiers = {row["requirement_id"] for row in request_scope.get("requirements", ())}
+    from .state_source_draft_repair import repair_source_state_drafts
+    sections = repair_source_state_drafts(sections, request_scope)
     validated_deferred_ui_interactions(sections, request_scope)
     checking = production_checking_sections(sections, enabled=bool(identifiers))
     from .state_identity_repair import repair_state_identity_mutations
@@ -416,6 +418,8 @@ class CompleteGameDesignPlanner:
             )
             checkpoint.save_content_design(content_catalog, content_design)
         runtime_owners = content_design.get("_request_runtime_owners", ())
+        from .state_source_draft_repair import assert_source_draft_owners
+        assert_source_draft_owners(structured_sections, request_scope, runtime_owners)
 
         # When no target is bound yet, do not pre-filter semantic platform kinds
         # using speculative provider discovery. The canonical target binder later

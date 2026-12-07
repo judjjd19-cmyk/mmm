@@ -1,0 +1,223 @@
+"""Quarantine demonstrably invalid state drafts as explicit source work.
+
+A source obligation is not an executable state expression or a success
+receipt. Preserve the original source trigger, rejected IR and state access
+requirements; only the original gameplay owner may implement the obligation.
+"""
+from collections.abc import Mapping
+from copy import deepcopy
+
+from .structured_state_runtime import StateSymbolTable, finite_state_values
+
+SOURCE_DRAFT = "source_execution_required"
+
+
+def guard_nonboolean_refs(expr, types):
+    """Known nonboolean values in predicate positions, not comparison operands."""
+    if not isinstance(expr, Mapping):
+        return []
+    kind = expr.get("kind")
+    if kind in {"and", "or"}:
+        return [item for term in expr.get("terms", ())
+                for item in guard_nonboolean_refs(term, types)]
+    if kind == "not":
+        return guard_nonboolean_refs(expr.get("term") or expr.get("operand")
+                                     or expr.get("left"), types)
+    if kind == "state_ref":
+        name = expr.get("name")
+        return [name] if name in types and types[name] != "boolean" else []
+    if kind == "literal" and not isinstance(expr.get("value"), bool):
+        return ["nonboolean literal"]
+    if kind in {"number", "empty_map", "empty_list", "arithmetic"}:
+        return [kind]
+    return []
+
+
+def overwritten_enum_targets(mutations, symbols):
+    """Detect consecutive incompatible constant assignments in one transaction.
+
+    A sequence of different unconditional enum writes is not a guarded
+    state machine. Restrict detection to adjacent writes so independently
+    observable/intermediate arithmetic dependencies are not discarded.
+    """
+    result = set()
+    last_target = None
+    last_value = None
+    for write in mutations or ():
+        target = write.get("target")
+        value = write.get("value") or {}
+        domain = finite_state_values(symbols.variables.get(target))
+        if (domain and write.get("operator", "=") == "="
+                and value.get("kind") == "literal" and value.get("value") in domain):
+            if last_target == target and last_value != value["value"]:
+                result.add(target)
+            last_target, last_value = target, value["value"]
+        else:
+            last_target, last_value = None, None
+    return sorted(result)
+
+
+def _identity(write):
+    value = write.get("value") or {}
+    return (write.get("operator", "=") == "="
+            and value.get("kind") == "state_ref"
+            and value.get("name") == write.get("target"))
+
+
+def _reads(node):
+    if isinstance(node, Mapping):
+        if node.get("kind") == "state_ref":
+            return {node["name"]}
+        return set().union(*(_reads(value) for value in node.values()))
+    if isinstance(node, (tuple, list)):
+        return set().union(*(_reads(value) for value in node))
+    return set()
+
+
+def _scope_owners(sections, scope):
+    features = {row.get("requirement_id"): row for row in scope.get("requirements", ())}
+    outputs = sections.get("behavior_contract", {}).get("specification", {}).get("outputs", ())
+    return {item.get("source_requirement_id") for item in outputs
+            if isinstance(item, Mapping) and str(item.get("side_effect") or "").strip()
+            and features.get(item.get("source_requirement_id"), {}).get(
+                "implementation_role", "gameplay") == "gameplay"
+            and str(features.get(item.get("source_requirement_id"), {}).get(
+                "statement") or "").strip()}
+
+
+def _draft_for(row, symbols):
+    types = {name: rec.get("type") for name, rec in symbols.variables.items()}
+    guard = row.get("guard")
+    mutations = row.get("mutation") or []
+    bad = guard_nonboolean_refs(guard, types)
+    overwritten = overwritten_enum_targets(mutations, symbols)
+    identities = [write for write in mutations if _identity(write)]
+    # Do not strip arbitrary real writes merely because one redundant write
+    # shares their transaction. Only standalone no-effect rows or structurally
+    # invalid predicates/overwritten enum transactions need source execution.
+    if not (bad or overwritten or (identities and len(identities) == len(mutations))):
+        return None
+    diagnostics = []
+    if bad:
+        diagnostics.append("STATE_GUARD_NONBOOLEAN: " + ", ".join(bad))
+    if overwritten:
+        diagnostics.append("STATE_ENUM_OVERWRITTEN: " + ", ".join(overwritten))
+    if identities:
+        diagnostics.append("STATE_IDENTITY_MUTATION")
+    writes = set(overwritten)
+    for write in mutations:
+        value = write.get("value") or {}
+        if _identity(write):
+            continue
+        if (bad and write.get("operator", "=") == "="
+                and value.get("kind") == "context_ref"
+                and value.get("name") == write.get("target")):
+            # This apparent alias is not proof of a genuine runtime write.
+            # The source owner must establish whether a write is requested.
+            diagnostics.append("STATE_CONTEXT_ALIAS_WRITE_UNPROVEN")
+            continue
+        writes.add(write["target"])
+    reads = _reads(guard) | _reads(mutations) | set(overwritten)
+    return {
+        "diagnostics": diagnostics,
+        "rejected_guard": deepcopy(guard),
+        "rejected_mutation": deepcopy(mutations),
+        "required_state_reads": sorted(reads & symbols.declared_names),
+        "required_state_writes": sorted(writes),
+        "instruction": (
+            "Implement the original source trigger, conditions and observable effects "
+            "on the verified Minecraft event owner. Rejected expressions are evidence "
+            "of a failed draft, never executable instructions. Do not turn a missing "
+            "predicate into true or invent writes. For an overwritten enum transaction, "
+            "resolve the source-defined next value using the current value and actual "
+            "event boundary; perform only the appropriate update, never all literals "
+            "in sequence. Preserve real writes and all other source obligations."
+        ),
+    }
+
+
+def _rows(sections):
+    state = sections.get("state_model", {}).get("specification", {})
+    for concern in ("transitions", "updates"):
+        for index, row in enumerate(state.get(concern, ())):
+            yield concern, index, row
+
+
+def repair_source_state_drafts(sections, request_scope):
+    """Move invalid source-owned draft IR out of the executable worksheet.
+
+    Non-source-owned errors remain errors for the strict typed preflight.
+    No model call, guessed enum value or fake boolean is required.
+    """
+    result = deepcopy(sections)
+    state = result.get("state_model", {}).get("specification", {})
+    symbols = StateSymbolTable(state.get("variables", ()))
+    owners = _scope_owners(result, request_scope)
+    changed = False
+    for concern, index, row in _rows(result):
+        if SOURCE_DRAFT in row:
+            original = {**row, "guard": row[SOURCE_DRAFT]["rejected_guard"],
+                        "mutation": row[SOURCE_DRAFT]["rejected_mutation"]}
+            # Recompute the receipt instead of trusting serialized assertions.
+            if (row.get("source_requirement_id") not in owners
+                    or row.get("mutation") or row.get("guard") is not None
+                    or _draft_for(original, symbols) != row[SOURCE_DRAFT]):
+                raise ValueError("STATE_SOURCE_DRAFT_RECEIPT_INVALID")
+            continue
+        marker = _draft_for(row, symbols)
+        if marker is None or row.get("source_requirement_id") not in owners:
+            continue
+        if not str(row.get("trigger") or "").strip():
+            continue
+        row[SOURCE_DRAFT] = marker
+        if concern == "transitions":
+            row["guard"] = None
+        row["mutation"] = []
+        changed = True
+        print(f"STATE_SOURCE_EXECUTION_REQUIRED: state_model.{concern}[{index}] "
+              f"owner={row['source_requirement_id']} diagnostics={marker['diagnostics']} "
+              "implementation_pending=true", flush=True)
+    return result if changed else sections
+
+
+def assert_source_draft_owners(sections, scope, owners):
+    """A deferred draft must have exactly one real feature owner, never Typed UI."""
+    repair_source_state_drafts(sections, scope)
+    for concern, index, row in _rows(sections):
+        if SOURCE_DRAFT not in row:
+            continue
+        ref = f"state_model.{concern}[{index}]"
+        selected = [owner.get("feature_id") for owner in owners
+                    if ref in owner.get("worksheet_record_refs", ())]
+        if selected != [row.get("source_requirement_id")]:
+            raise ValueError("STATE_SOURCE_DRAFT_OWNER_UNBOUND: " + ref)
+
+
+def bind_source_draft_accesses(plan, router):
+    """Carry source-required state accesses into the actual behavior ABI."""
+    from dataclasses import replace
+    from .construction_ownership import assign_behavior_records
+
+    records = [(f"state_model.{concern}[{index}]", row)
+               for concern, index, row in _rows(plan.structured_sections)
+               if SOURCE_DRAFT in row]
+    if not records:
+        return plan
+    scope = deepcopy(plan.request_scope)
+    behaviors = scope.get("behavior_requirements", ())
+    grouped = {}
+    for ref, row in records:
+        grouped.setdefault(row["source_requirement_id"], []).append({
+            "record_ref": ref, "record": row})
+    by_id = {row["behavior_id"]: row for row in behaviors}
+    for owner, items in grouped.items():
+        candidates = [row for row in behaviors if row.get("requirement_id") == owner]
+        assignments = assign_behavior_records(router, candidates, items)
+        for item in items:
+            behavior = by_id[assignments[item["record_ref"]]]
+            marker = item["record"][SOURCE_DRAFT]
+            for field, required in (("state_reads", "required_state_reads"),
+                                    ("state_writes", "required_state_writes")):
+                behavior[field] = list(dict.fromkeys([
+                    *(behavior.get(field) or ()), *marker[required]]))
+    return replace(plan, request_scope=scope)

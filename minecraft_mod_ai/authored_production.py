@@ -1176,6 +1176,10 @@ def compile_authored_design(
         from .source_ui_state_planning import recover_source_ui_behavior_scope
         plan = recover_source_ui_behavior_scope(router, plan, package=base.spec.package_name)
         plan = replace(plan, request_scope=bind_behavior_scope(plan.request_scope, router))
+        from .state_source_draft_repair import assert_source_draft_owners, bind_source_draft_accesses
+        assert_source_draft_owners(plan.structured_sections, plan.request_scope,
+                                   plan.content_design.get("_request_runtime_owners", ()))
+        plan = bind_source_draft_accesses(plan, router)
         # Behavior planning occurs after the saved state model. Resolve its
         # state names NOW, before either the state owner or callback jobs are
         # frozen; Java body authoring cannot invent missing canonical storage.

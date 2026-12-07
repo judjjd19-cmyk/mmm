@@ -41,6 +41,10 @@ def preflight_state_guard_semantics(sections):
         if isinstance(row, Mapping) and isinstance(row.get("name"), str)
     }
 
+    from .state_source_draft_repair import guard_nonboolean_refs, overwritten_enum_targets
+    from .structured_state_runtime import StateSymbolTable
+    symbols = StateSymbolTable(model.get("variables", ()))
+
     def visit(node, section):
         if isinstance(node, Mapping):
             if node.get("kind") == "compare":
@@ -72,7 +76,13 @@ def preflight_state_guard_semantics(sections):
 
     for collection in ("transitions", "invariants"):
         for index, row in enumerate(model.get(collection, ())):
-            visit(row, f"state_model.{collection}[{index}]")
+            field = "guard" if collection == "transitions" else "condition"
+            expr = row.get(field)
+            path = f"state_model.{collection}[{index}].{field}"
+            invalid = guard_nonboolean_refs(expr, types)
+            if invalid:
+                raise ValueError("STATE_GUARD_NONBOOLEAN: " + path + " " + ", ".join(invalid))
+            visit(expr, path)
 
     # Reusing the same state ref on the right of a plain assignment leaves the
     # world unchanged. Such rows used to pass the typed state schema and later
@@ -87,6 +97,11 @@ def preflight_state_guard_semantics(sections):
         for index, row in enumerate(model.get(collection, ())):
             if not isinstance(row, Mapping):
                 continue
+            overwritten = overwritten_enum_targets(row.get(field, ()), symbols)
+            if overwritten:
+                raise ValueError("STATE_ENUM_OVERWRITTEN: "
+                                 f"state_model.{collection}[{index}].{field} "
+                                 + ", ".join(overwritten))
             for assignment in row.get(field, ()) or ():
                 if not isinstance(assignment, Mapping):
                     continue

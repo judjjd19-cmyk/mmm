@@ -13,6 +13,32 @@ def accumulated_record_schema(schema, concerns, *, section=None):
         records["items"]["properties"][SOURCE_REQUIREMENT] = {
             "type": "string", "minLength": 1,
         }
+        if section == "state_model" and concern in {"transitions", "updates"}:
+            # Host-only storage receipt, not part of model transport.
+            item = records["items"]
+            props = item["properties"]
+            from .state_source_draft_repair import SOURCE_DRAFT
+            props[SOURCE_DRAFT] = {
+                "type": "object",
+                "properties": {
+                    "diagnostics": {"type": "array", "minItems": 1,
+                                    "items": {"type": "string"}},
+                    "rejected_guard": {"type": ["object", "null"]},
+                    "rejected_mutation": {"type": "array", "items": {"type": "object"}},
+                    "required_state_reads": {"type": "array", "items": {"type": "string"}},
+                    "required_state_writes": {"type": "array", "items": {"type": "string"}},
+                    "instruction": {"type": "string"},
+                },
+                "required": ["diagnostics", "rejected_guard", "rejected_mutation",
+                             "required_state_reads", "required_state_writes", "instruction"],
+                "additionalProperties": False,
+            }
+            if concern == "transitions":
+                props["guard"] = {"anyOf": [props["guard"], {"type": "null"}]}
+                item.setdefault("allOf", []).append({
+                    "if": {"properties": {"guard": {"type": "null"}}, "required": ["guard"]},
+                    "then": {"required": [SOURCE_DRAFT, SOURCE_REQUIREMENT]},
+                })
         if section == "persistence" and concern == "transfers":
             # Verified by the host AFTER model authoring; not a field that
             # the model may invent inside a worksheet record. This array is

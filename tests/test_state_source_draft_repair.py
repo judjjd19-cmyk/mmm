@@ -1,0 +1,128 @@
+"""Replay the uploaded seasonal worksheet's structural failure classes."""
+from copy import deepcopy
+from types import SimpleNamespace
+from dataclasses import dataclass
+import pytest
+
+from minecraft_mod_ai.state_source_draft_repair import (
+    SOURCE_DRAFT, repair_source_state_drafts, assert_source_draft_owners,
+    bind_source_draft_accesses, guard_nonboolean_refs, overwritten_enum_targets,
+)
+from minecraft_mod_ai.structured_state_runtime import StateSymbolTable
+from minecraft_mod_ai.authored_structured_design import normalize_structured_sections
+from minecraft_mod_ai.typed_action_authoring import preflight_state_guard_semantics
+from minecraft_mod_ai.request_runtime_ownership import author_runtime_ownership
+from minecraft_mod_ai.planning_detail_slots import DETAIL_RECORDS
+
+
+def ref(name, kind="state_ref"):
+    return {"kind": kind, "name": name}
+
+
+def write(value):
+    return {"target": "current_season", "operator": "=", "value": value}
+
+
+def literal(value):
+    return {"kind": "literal", "value": value}
+
+
+def fixture():
+    spec = {key: [] for key in DETAIL_RECORDS["state_model"]}
+    spec["inapplicable_concerns"] = []
+    spec["variables"] = [{"name": "current_season", "owner": "world", "type": "string",
+                          "unit": "unitless", "default": "spring",
+                          "domain": "spring | summer | fall | winter"}]
+    def transition(owner, trigger, context, mutation):
+        return {"source_requirement_id": owner, "from_state": "idle", "to_state": "done",
+                "trigger": trigger, "guard": {"kind": "and", "terms": [
+                    ref(context, "context_ref"), ref("current_season")]}, "mutation": mutation}
+    spec["transitions"] = [
+        transition("crop", "Plant when seed season matches current season.", "held_seed_season_tag", []),
+        transition("crop", "Accept the matching seed.", "held_seed_season_tag",
+                   [write(ref("current_season", "context_ref"))]),
+        {"source_requirement_id": "crop", "from_state": "idle", "to_state": "rejected",
+         "trigger": "Reject mismatching seed", "guard": {"kind": "not", "term": ref("seed_matches", "context_ref")}, "mutation": []},
+        transition("cook", "Open recipes matching current season.", "player_interacts_cooking_station", []),
+        transition("cook", "Confirm cooking with evaluated seasonal ingredients.", "player_confirms_cook_action",
+                   [write(ref("current_season"))]),
+        {"source_requirement_id": "cook", "from_state": "done", "to_state": "idle",
+         "trigger": "View dish", "guard": literal(True), "mutation": []},
+    ]
+    spec["updates"] = [
+        {"source_requirement_id": "crop", "trigger": "Plant seed", "owner": "world", "mutation": []},
+        {"source_requirement_id": "clock", "trigger": "Every 8 game days advance to next season; interaction only checks eligibility",
+         "owner": "world", "mutation": [write(ref("current_season")), *[
+             write(literal(value)) for value in ("summer", "fall", "winter", "spring")]]},
+        {"source_requirement_id": "dish", "trigger": "Consume ingredients and produce dish", "owner": "world",
+         "mutation": [write(ref("current_season")), write(ref("current_season"))]},
+    ]
+    behavior = {key: [] for key in DETAIL_RECORDS["behavior_contract"]}
+    behavior["inapplicable_concerns"] = []
+    behavior["outputs"] = [{"name": owner, "type": "effect", "visibility": "public",
+                            "side_effect": owner + " source effect", "source_requirement_id": owner}
+                           for owner in ("crop", "cook", "clock", "dish")]
+    scope = {"requirements": [{"requirement_id": owner, "statement": owner + " feature",
+                               "implementation_role": "gameplay"}
+                              for owner in ("crop", "cook", "clock", "dish")]}
+    return {"state_model": {"specification": spec, "constraint_evidence_refs": []},
+            "behavior_contract": {"specification": behavior, "constraint_evidence_refs": []}}, scope
+
+
+def test_six_source_drafts_are_repaired_without_inference_and_survive_normalization():
+    sections, scope = fixture()
+    original = deepcopy(sections)
+    repaired = repair_source_state_drafts(sections, scope)
+    assert sections == original
+    s = repaired["state_model"]["specification"]
+    assert [i for i,row in enumerate(s["transitions"]) if SOURCE_DRAFT in row] == [0, 1, 3, 4]
+    assert [i for i,row in enumerate(s["updates"]) if SOURCE_DRAFT in row] == [1, 2]
+    assert s["transitions"][2] == original["state_model"]["specification"]["transitions"][2]
+    assert s["transitions"][5] == original["state_model"]["specification"]["transitions"][5]
+    assert s["updates"][1][SOURCE_DRAFT]["required_state_writes"] == ["current_season"]
+    assert s["transitions"][1][SOURCE_DRAFT]["required_state_writes"] == []
+    assert s["updates"][2][SOURCE_DRAFT]["required_state_writes"] == []
+    assert s["updates"][1]["mutation"] == []
+    assert s["transitions"][0]["guard"] is None
+    assert normalize_structured_sections(repaired) == repaired
+    preflight_state_guard_semantics(repaired)
+    assert repair_source_state_drafts(repaired, scope) is repaired
+    owners = author_runtime_ownership(None, scope, repaired)
+    assert_source_draft_owners(repaired, scope, owners)
+    with pytest.raises(ValueError, match="STATE_SOURCE_DRAFT_OWNER_UNBOUND"):
+        assert_source_draft_owners(repaired, scope, [])
+
+
+def test_non_source_predicate_and_overwritten_enum_remain_rejected():
+    sections, scope = fixture()
+    assert repair_source_state_drafts(sections, {"requirements": []}) is sections
+    with pytest.raises(ValueError, match="STATE_GUARD_NONBOOLEAN"):
+        preflight_state_guard_semantics(sections)
+    sections["state_model"]["specification"]["transitions"] = []
+    with pytest.raises(ValueError, match="STATE_ENUM_OVERWRITTEN"):
+        preflight_state_guard_semantics(sections)
+
+
+def test_boolean_and_comparison_not_rejected():
+    assert guard_nonboolean_refs(ref("enabled"), {"enabled": "boolean"}) == []
+    assert guard_nonboolean_refs({"kind": "compare", "op": "==", "left": ref("season"),
+                                  "right": literal("summer")}, {"season": "string"}) == []
+
+
+def test_source_accesses_reach_actual_behavior_without_fake_writes():
+    sections, scope = fixture()
+    sections = repair_source_state_drafts(sections, scope)
+    scope["behavior_requirements"] = [{"requirement_id": row["requirement_id"],
+                                      "behavior_id": row["requirement_id"], "state_reads": [],
+                                      "state_writes": []} for row in scope["requirements"]]
+    @dataclass
+    class Plan:
+        structured_sections: dict
+        request_scope: dict
+    result = bind_source_draft_accesses(Plan(sections, scope), None)
+    by_id = {row["behavior_id"]: row for row in result.request_scope["behavior_requirements"]}
+    assert by_id["clock"]["state_writes"] == ["current_season"]
+    assert by_id["crop"]["state_writes"] == []
+    assert by_id["cook"]["state_writes"] == []
+    assert by_id["dish"]["state_writes"] == []
+    assert by_id["crop"]["state_reads"] == ["current_season"]

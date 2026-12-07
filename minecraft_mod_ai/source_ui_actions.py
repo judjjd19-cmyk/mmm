@@ -186,9 +186,13 @@ def deferred_ui_interactions(sections, *, requirement_ids=None) -> list[dict]:
     state = _section_records(sections, "state_model")
     rows = _section_records(sections, "resources_and_ui").get("interactions", ())
     effects = _source_effects(state)
+    from .state_source_draft_repair import SOURCE_DRAFT
+    drafts = [row for concern in ("updates", "transitions")
+              for row in state.get(concern, ()) if SOURCE_DRAFT in row]
     return [
         deepcopy(row) for row in _eligible_interactions(rows, state, requirement_ids)
-        if not any(same_action_source(effect, row) for effect in effects)
+        if any(same_action_source(draft, row) for draft in drafts)
+        or not any(same_action_source(effect, row) for effect in effects)
     ]
 
 
