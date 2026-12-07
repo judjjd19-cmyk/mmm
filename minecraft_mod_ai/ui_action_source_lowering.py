@@ -57,10 +57,19 @@ def _selected_mutations(record, owned_refs, sections):
             if isinstance(row, Mapping)
             and isinstance(row.get("server_action"), Mapping)
         ]
-        if len(actions) == 1 and len(available) == 1:
-            candidate = available[0]
-            if candidate[1].get("trigger") and same_action_source(candidate[1], record):
-                selected = [candidate]
+        # Exact source/trigger identity can prove a unique legacy binding
+        # even when other, unrelated UI actions and mutations exist.
+        # Multiple actions sharing the same source event remain ambiguous.
+        matching_actions = [
+            action for action in actions if same_action_source(action, record)
+        ]
+        matching_mutations = [
+            candidate for candidate in available
+            if candidate[1].get("trigger")
+            and same_action_source(candidate[1], record)
+        ]
+        if len(matching_actions) == 1 and len(matching_mutations) == 1:
+            selected = matching_mutations
     if not selected:
         raise ValueError(
             "ACTION_HOST_LOWERING_UNAVAILABLE: no uniquely assigned canonical "

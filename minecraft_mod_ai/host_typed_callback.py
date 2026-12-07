@@ -50,30 +50,34 @@ def _effect_graph(nodes):
 
 
 def _render_effect_receipt(source, actual_frame, *, receipt, state_prelude=()):
-    from .host_callback_body import (
-        _effect_operation, _require_canonical_state_effects, _validate_state,
-    )
+    from .host_callback_body import _require_canonical_state_effects, _validate_state
+    from .host_java_statement_author import reachable_effect_spans
+    from .source_owned_producers import frame_source_owner_effect
     raw, body = _body(source)
+    start, end = body.start_byte + 1, body.end_byte - 1
+    content = raw[start:end]
+    spans = reachable_effect_spans(
+        content.decode(), source_connection=bool(actual_frame.get("host_single_source_record")),
+        owned_fields=actual_frame.get("host_source_owner_fields", ()),
+        owned_method_effect=frame_source_owner_effect(actual_frame),
+    )
     inserts = []
     pending = list(body.named_children)
     while pending:
         node = pending.pop()
         if node.type in {"lambda_expression", "class_body"}:
             continue
-        if node.type == "expression_statement" and node.named_children:
-            expr = node.named_children[0]
-            action = {"method_invocation": "call", "assignment_expression": "assign"}.get(expr.type)
-            if action and _effect_operation(action, _text(raw, node)):
-                # Renderer always braces control-flow bodies. Never append a
-                # receipt to a for-header or another unbraced expression.
-                if node.parent.type != "block":
-                    raise ValueError("CALLBACK_TYPED_EFFECT_STATEMENT_SCOPE")
-                inserts.append(node.end_byte)
+        if node.type == "identifier" and _text(raw, node).startswith(
+                ("__mmmHostEffectApplied", "__mmmTypedEffectApplied")):
+            raise ValueError("CALLBACK_EXPRESSION_HOST_OWNED_RECEIPT")
+        if (node.start_byte - start, node.end_byte - start) in spans:
+            # Do not insert a receipt in a for-header or unbraced branch.
+            if node.type != "expression_statement" or node.parent.type != "block":
+                raise ValueError("CALLBACK_TYPED_EFFECT_STATEMENT_SCOPE")
+            inserts.append(node.end_byte)
         pending.extend(node.named_children)
     if not inserts:
         raise ValueError("CALLBACK_TYPED_EFFECT_REQUIRED")
-    start, end = body.start_byte + 1, body.end_byte - 1
-    content = raw[start:end]
     if receipt:
         name = "__mmmTypedEffectApplied"
         while name.encode() in raw:
@@ -136,7 +140,10 @@ class CallbackTypedBackend:
         # The host still owns the signature and enforces a single expression.
         # Compose the whole expression once rather than generating each
         # receiver, operator and argument in a separate model turn.
-        scoped = [*messages, {"role": "user", "content": json.dumps({
+        # This backend authors one Java return statement, not the old
+        # operation-choice JSON. Preserve the authoritative user payloads.
+        scoped = [*(row for row in messages if row.get("role") != "system"),
+                  {"role": "user", "content": json.dumps({
             "current_unit_purpose": purpose,
             "declared_member_api": self.declarations,
             "instruction": "Return exactly one Java return statement with the requested typed value. Do not mutate state or dispatch events.",
@@ -196,7 +203,8 @@ class CallbackTypedBackend:
                     raise ValueError("CALLBACK_TYPED_EFFECT_RETURN_HOST_OWNED")
                 pending.extend(node.named_children)
             lower(source)
-        scoped = [*messages, {"role": "user", "content": json.dumps({
+        scoped = [*(row for row in messages if row.get("role") != "system"),
+                  {"role": "user", "content": json.dumps({
             "current_unit_purpose": str(behavior.get("effects") or behavior.get("intent") or "Implement the original callback effect"),
             "declared_member_api": self.declarations,
             "instruction": "Write the complete callback effect body. The host owns the return receipt. Use braces for every control-flow body; no return, lambda or nested type declarations.",
