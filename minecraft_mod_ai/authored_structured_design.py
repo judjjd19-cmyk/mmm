@@ -1027,17 +1027,33 @@ def _generate_authored_chunk(
         )
     # Recover exactly the missing bounded page rather than inventing defaults.
     # A typed write is NOT re-sampled with unconstrained prose on failure.
-    for attempt in range(1 if typed_mutations or page.section == "state_model" else 3):
-        value = _generate_authored_page_value(
-            router,
-            prompt,
-            messages,
-            page,
-            wire_schema,
-            state_symbols,
-            section_context=section_context,
-            on_additional_call=on_additional_call,
-        )
+    attempts = 1 if typed_mutations or page.section == "state_model" else 3
+    repetition_retried = False
+    for attempt in range(attempts):
+        try:
+            value = _generate_authored_page_value(
+                router,
+                prompt,
+                messages,
+                page,
+                wire_schema,
+                state_symbols,
+                section_context=section_context,
+                on_additional_call=on_additional_call,
+            )
+        except Exception as exc:
+            from .llama_completion_liveness_contract import is_degenerate_decode_error
+            if repetition_retried or attempt + 1 >= attempts or not is_degenerate_decode_error(exc):
+                raise
+            repetition_retried = True
+            if on_additional_call is not None:
+                on_additional_call()
+            messages = (*messages, {"role": "system", "content": (
+                "The preceding decode repeated a fragment without finishing this page. "
+                "Start the requested field values afresh, use one concise complete value "
+                "per field, then close the JSON object. Preserve the requested row count."
+            )})
+            continue
         value = _normalize_authored_nullable_absence(value, wire_schema)
         if typed_mutations:
             from .worksheet_mutation_effects import render_mutation_edits

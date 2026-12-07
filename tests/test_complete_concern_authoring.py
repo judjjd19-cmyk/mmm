@@ -596,3 +596,47 @@ def test_fresh_complete_rows_do_not_enter_lexical_completion_gate(monkeypatch):
         request, concern, pages, initial_only=True)
     assert authored == [row]
     assert result == projections
+
+
+@pytest.mark.parametrize("outcome", ["recovered", "still_repeating", "backend_unavailable"])
+def test_repetition_recovers_only_the_failed_projection(outcome):
+    from minecraft_mod_ai.llama_completion_liveness_contract import LlamaDegenerateOutputError
+    from minecraft_mod_ai.model_adapters.base import ModelBackendError
+
+    class RepeatingRouter(FullRowRouter):
+        def __init__(self):
+            super().__init__()
+            self.attempts = []
+
+        def generate_text(self, role, messages, **kwargs):
+            fields = tuple(kwargs["response_schema"]["properties"]["steps"]["items"]["properties"])
+            self.attempts.append(fields)
+            if len(self.attempts) == 1 and outcome == "backend_unavailable":
+                raise ConnectionError("server unavailable")
+            if len(self.attempts) == 1 or (
+                "next_step" in fields and (self.attempts.count(fields) == 1 or outcome == "still_repeating")
+            ):
+                raise ModelBackendError(role="planner", model_id="test",
+                    cause=LlamaDegenerateOutputError("periodic output"))
+            return super().generate_text(role, messages, **kwargs)
+
+    router = RepeatingRouter()
+    request = _request(router, "algorithm", "steps")
+    pages = [(i, page) for i, page in enumerate(request.chunks, 1) if page[0] == "steps"]
+    def generate():
+        return design._generate_concern_pages(request, "steps", pages, initial_only=True)
+
+    if outcome == "backend_unavailable":
+        with pytest.raises(ConnectionError):
+            generate()
+        assert len(router.attempts) == 1
+        return
+    if outcome == "still_repeating":
+        with pytest.raises(ModelBackendError):
+            generate()
+    else:
+        rows, projected = generate()
+        assert len(rows) == 1 and set(rows[0]) == set(DETAIL_RECORDS["algorithm"]["steps"].split())
+        assert len(projected) == len(pages)
+    projections = [tuple(page.field_projection["steps"]) for _, page in pages]
+    assert router.attempts == [tuple(DETAIL_RECORDS["algorithm"]["steps"].split()), *projections, projections[-1]]

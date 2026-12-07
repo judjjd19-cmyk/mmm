@@ -238,6 +238,10 @@ def try_author_full_concern_rows(
         # original pages; the invalid wide response is not checkpointed.
         return None
     except Exception as exc:
+        from .llama_completion_liveness_contract import is_degenerate_decode_error
+        if is_degenerate_decode_error(exc):
+            print(f"WORKSHEET_REPEATED_OUTPUT_SPLIT: {request.section}.{concern}", flush=True)
+            return None
         boundary = completion_boundary_error(exc)
         if boundary is not None and boundary.kind in {
             CONTEXT_PRESSURE, OUTPUT_EXHAUSTED,

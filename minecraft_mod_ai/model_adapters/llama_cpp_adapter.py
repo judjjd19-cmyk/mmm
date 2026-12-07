@@ -24,6 +24,7 @@ from ..llama_sse_protocol import (
 )
 from ..model_tool_aliases import resolve_exposed_model_tool
 from ..source_edit_scalar_protocol_contract import SOURCE_EDIT_PARAMETER_ALIASES
+from ..llama_completion_liveness_contract import is_degenerate_decode_error as _is_degenerate_decode_error
 from .base import (
     GenerationRequest,
     GenerationResponse,
@@ -76,24 +77,6 @@ def _transient_transport_failure(exc: BaseException) -> bool:
             return True
         next_exc = current.__cause__ or current.__context__
         current = next_exc if isinstance(next_exc, BaseException) else None
-    return False
-
-
-def _is_degenerate_decode_error(exc: BaseException) -> bool:
-    """Unwrap the stream watchdog error without matching unrelated failures."""
-    from ..llama_completion_liveness_contract import LlamaDegenerateOutputError
-
-    visited: set[int] = set()
-    current: Any = exc
-    while isinstance(current, BaseException) and id(current) not in visited:
-        if isinstance(current, LlamaDegenerateOutputError):
-            return True
-        visited.add(id(current))
-        current = (
-            getattr(current, "cause", None)
-            or current.__cause__
-            or current.__context__
-        )
     return False
 
 

@@ -57,6 +57,22 @@ class LlamaDegenerateOutputError(RuntimeError):
     """A decode is filling its grammar slot with a periodic, non-progressing string."""
 
 
+def is_degenerate_decode_error(exc: BaseException) -> bool:
+    """Unwrap the stream watchdog error without matching unrelated failures."""
+    visited: set[int] = set()
+    current: Any = exc
+    while isinstance(current, BaseException) and id(current) not in visited:
+        if isinstance(current, LlamaDegenerateOutputError):
+            return True
+        visited.add(id(current))
+        current = (
+            getattr(current, "cause", None)
+            or current.__cause__
+            or current.__context__
+        )
+    return False
+
+
 class _RepeatedOutputWatchdog:
     """Detect exact short-period loops across arbitrarily sliced SSE content deltas.
 
