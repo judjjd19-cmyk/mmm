@@ -92,6 +92,50 @@ def _entrypoint_kind(source: str, declaration: str) -> str | None:
 
 
 
+def _has_loader_registry_method(source: str, owner: str, kind: str) -> bool:
+    """Check a concrete public loader ABI on the exact top-level owner.
+
+    The already materialized registry may implement Fabric's instance entry
+    point directly. Requiring a second static entry point would either reject
+    valid source or register the same content twice.
+    """
+    from .java_region_parser import _parse, _name, _modifiers, _text
+    raw, root = _parse(source)
+    if root.has_error:
+        return False
+    expected = "onInitializeClient" if kind == "client" else "onInitialize"
+    name = owner.rsplit(".", 1)[-1]
+    for cls in root.named_children:
+        if cls.type != "class_declaration" or _name(cls, raw) != name:
+            continue
+        modifiers = _modifiers(cls, raw)
+        if "public" not in modifiers or "abstract" in modifiers:
+            return False
+        body = cls.child_by_field_name("body")
+        if body is None:
+            return False
+        constructors = [member for member in body.named_children
+                        if member.type == "constructor_declaration"]
+        if constructors and not any(
+            "public" in _modifiers(member, raw)
+            and not member.child_by_field_name("parameters").named_children
+            for member in constructors
+        ):
+            return False
+        for member in body.named_children:
+            if member.type != "method_declaration" or _name(member, raw) != expected:
+                continue
+            flags = _modifiers(member, raw)
+            params = member.child_by_field_name("parameters")
+            result = member.child_by_field_name("type")
+            if ("public" in flags and "static" not in flags
+                    and params is not None and not params.named_children
+                    and result is not None and _text(raw, result) == "void"
+                    and member.child_by_field_name("body") is not None):
+                return True
+    return False
+
+
 def _already_called_by_loader(root: Path, entrypoints: dict, kind: str,
                               owner: str, method: str) -> bool:
     """Check loader-registered startup bodies for an exact static call.
@@ -216,6 +260,7 @@ def wire_completed_fabric_java(
         if not isinstance(entrypoints, dict):
             raise ValueError("FABRIC_INIT_METADATA_ENTRYPOINTS_INVALID")
         mutations: list[tuple[str, str, str | None]] = []
+        registry_entrypoints = set()
         for record in sorted(set(approved)):
             if len(record) == 2:
                 relative, leaf = record
@@ -236,10 +281,22 @@ def wire_completed_fabric_java(
                     raise
                 continue
             kind = _entrypoint_kind(source, declaration["declaration"])
+            is_registry = (isinstance(leaf, str) and leaf.endswith("/registry")
+                           and not _registry_key_only_template(template_id))
+            expected_kind = ("client" if relative.startswith("src/client/java/") else "main")
+            if kind and kind != expected_kind:
+                raise ValueError("FABRIC_INIT_ENTRYPOINT_SOURCE_SIDE_MISMATCH: " + owner)
+            if kind and is_registry:
+                if not _has_loader_registry_method(source, owner, kind):
+                    raise ValueError("FABRIC_INIT_REGISTRY_ENTRYPOINT_MISSING: " + owner)
+                registry_entrypoints.add((kind, owner))
+                mutations.append((kind, owner, None))
+                # Fabric invokes this method directly. Never create another
+                # bootstrap for a static helper in the same registry.
+                continue
             if kind:
                 mutations.append((kind, owner, None))
-            if (isinstance(leaf, str) and leaf.endswith("/registry")
-                    and not _registry_key_only_template(template_id)):
+            if is_registry:
                 methods = [
                     _REGISTRATION.fullmatch(method)
                     for method in declaration["members"]
@@ -282,6 +339,7 @@ def wire_completed_fabric_java(
                     raise ValueError("FABRIC_INIT_BOOTSTRAP_SYMLINK")
                 if bootstrap_path.exists() and bootstrap_path.read_text(encoding="utf-8") != bootstrap_source:
                     raise ValueError("FABRIC_INIT_BOOTSTRAP_CONFLICT: " + bootstrap_owner)
+                registry_entrypoints.add((bootstrap_kind, bootstrap_owner))
                 mutations.append((bootstrap_kind, bootstrap_owner, bootstrap_source))
         new_sources = {}
         for kind, owner, source in mutations:
@@ -306,13 +364,16 @@ def wire_completed_fabric_java(
                     if previous != source:
                         raise ValueError("FABRIC_INIT_BOOTSTRAP_CONFLICT: " + owner)
             if owner not in existing:
-                if source is not None and kind in {"main", "client"}:
+                if (kind, owner) in registry_entrypoints:
                     # Keep the template's canonical main entrypoint first,
                     # then initialize registries before generated gameplay
                     # listeners. This also holds across separate graph shards.
                     position = 1 if collection else 0
                     while (position < len(collection)
-                           and "MmmRegistryBootstrap" in str(collection[position])):
+                           and ("MmmRegistryBootstrap" in str(collection[position])
+                                or (kind, collection[position].get("value")
+                                    if isinstance(collection[position], dict)
+                                    else collection[position]) in registry_entrypoints)):
                         position += 1
                     collection.insert(position, owner)
                 else:

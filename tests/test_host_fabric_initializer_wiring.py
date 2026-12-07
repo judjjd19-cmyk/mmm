@@ -369,3 +369,54 @@ def test_startup_publication_rolls_back_post_rename_failure(tmp_path, monkeypatc
         wire_completed_fabric_java(tmp_path, [(registry, "minecraft/entity/registry")])
     assert metadata.read_bytes() == before
     assert not list(tmp_path.rglob("MmmRegistryBootstrap*.java"))
+
+
+def test_real_block_entity_shell_direct_loader_registry_wires_once(tmp_path):
+    from minecraft_mod_ai.host_block_entity_shell import basic_block_entity_candidate_contract
+    _fixture(tmp_path)
+    relative = "src/main/java/proof/generated/CookingRegistry.java"
+    contract = basic_block_entity_candidate_contract(
+        package_name="proof.generated", class_name="CookingRegistry",
+        mod_id="proof", subject="cooking_station", minecraft_version="26.2")
+    _write(tmp_path, relative, contract["render_mold"])
+    approved = [(relative, "minecraft/block_entity/registry")]
+    result = wire_completed_fabric_java(tmp_path, approved)
+    assert result["wired"] == [{"entrypoint": "main", "owner": "proof.generated.CookingRegistry"}]
+    metadata = tmp_path / "src/main/resources/fabric.mod.json"
+    assert json.loads(metadata.read_text())["entrypoints"]["main"] == [
+        "proof.ExistingInitializer", "proof.generated.CookingRegistry"]
+    before = metadata.read_bytes()
+    wire_completed_fabric_java(tmp_path, approved)
+    assert metadata.read_bytes() == before
+    assert not list(tmp_path.rglob("MmmRegistryBootstrap*.java"))
+
+
+def test_direct_loader_registry_with_static_helper_is_not_double_registered(tmp_path):
+    _, feature, _ = _fixture(tmp_path)
+    wire_completed_fabric_java(tmp_path, [(feature, "minecraft/event/callback")])
+    relative = "src/main/java/proof/generated/DirectRegistry.java"
+    _write(tmp_path, relative, """package proof.generated;
+import net.fabricmc.api.ModInitializer;
+public final class DirectRegistry implements ModInitializer {
+    public static void register() {}
+    @Override public void onInitialize() { register(); }
+}
+""")
+    wire_completed_fabric_java(tmp_path, [(relative, "minecraft/block_entity/registry")])
+    entries = json.loads((tmp_path / "src/main/resources/fabric.mod.json").read_text())["entrypoints"]["main"]
+    assert entries == ["proof.ExistingInitializer", "proof.generated.DirectRegistry", "proof.actions.Feature"]
+    assert not list(tmp_path.rglob("MmmRegistryBootstrap*.java"))
+
+
+def test_direct_registry_requires_callable_loader_abi(tmp_path):
+    _fixture(tmp_path)
+    relative = "src/main/java/proof/generated/BadRegistry.java"
+    for body in (
+        "public void onInitialize(int x) {}",
+        "public static void onInitialize() {}",
+        "private BadRegistry() {} public void onInitialize() {}",
+    ):
+        _write(tmp_path, relative, "package proof.generated; import net.fabricmc.api.ModInitializer; "
+               "public final class BadRegistry implements ModInitializer { " + body + " }")
+        with pytest.raises(ValueError, match="FABRIC_INIT_REGISTRY_ENTRYPOINT_MISSING"):
+            wire_completed_fabric_java(tmp_path, [(relative, "minecraft/block_entity/registry")])
