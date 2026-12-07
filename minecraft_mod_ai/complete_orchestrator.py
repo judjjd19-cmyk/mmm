@@ -301,6 +301,8 @@ class CompleteExecutionOptions:
     source_only: bool = False
     run_jdt: bool = True
     run_gametest: bool = True
+    # Independently boot the exact packaged artifact, not the Gradle dev classpath.
+    run_final_jar_smoke: bool = False
     run_blockbench: bool = True
     run_runtime: bool = True
     run_client: bool = True
@@ -1191,6 +1193,29 @@ class CompleteProductionOrchestrator:
                 + (f' {summary}' if summary else '')
             )
         self._succeed_work_node(ledger, 'validate-jar', {'schema_version': 'mmm/work-node-receipt-v1', 'status': 'PASS', 'jar_sha256': jar_validation_input_sha256, 'checks_run': jar_validation.get('checks_run', 0)})
+        if options.run_final_jar_smoke and not options.run_runtime:
+            from .final_jar_runtime_smoke import verify_final_jar_server
+            memory = options.server_memory_mb or self.policy.runtime_heap_mb(
+                module_count=len(ordered),
+                entity_count=sum(1 for module in ordered if module.kind in ENTITY_PIPELINE_KINDS),
+                structure_count=0,
+            )
+            final_jar_smoke = verify_final_jar_server(
+                jar_path=jar_path, expected_sha256=str(artifact_receipt['sha256']),
+                platform=spec.platform, mod_id=spec.mod_id,
+                run_root=run_root, profile_path=self._runtime_profile(run_root, memory),
+                eula_accepted=options.eula_accepted,
+            )
+            build["final_jar_server_smoke"] = final_jar_smoke
+            module_receipts.append(final_jar_smoke)
+            (metadata_root / "final-jar-server-smoke.json").write_text(
+                json.dumps(final_jar_smoke, ensure_ascii=False, indent=2, sort_keys=True) + '\n',
+                encoding="utf-8",
+            )
+            if final_jar_smoke["status"] != "PASS":
+                unresolved.append("runtime:final-jar-server-smoke-failed")
+            print("FINAL_JAR_SERVER_SMOKE:", final_jar_smoke["status"],
+                  final_jar_smoke.get("artifact_sha256"), flush=True)
         runtime_manager: MinecraftRuntimeManager | None = None
         try:
             if options.run_runtime:
@@ -1228,6 +1253,11 @@ class CompleteProductionOrchestrator:
                     eula_accepted=True,
                     expected_mod_sha256=str(artifact_receipt['sha256']),
                 )
+                # Fabric API is a required separate installed mod, not an
+                # incidental Gradle compile dependency or part of our JAR.
+                from .final_jar_runtime_smoke import install_locked_fabric_api
+                if str(spec.platform.loader).lower() == "fabric":
+                    install_locked_fabric_api(spec.platform, Path(prepared["instance_root"]) / "mods")
                 server = runtime_manager.start_server(timeout_seconds=180)
                 client = runtime_manager.start_client() if options.run_client else None
                 runtime_receipt = {
@@ -3636,7 +3666,6 @@ class CompleteProductionOrchestrator:
         if resolved.parent != parent:
             raise CompleteProductionError('Partial project path escaped its run-owned workspace.')
         revision = 1
-        recovery_parent = None
         while True:
             candidate = parent / f'{path.name}.incomplete-{revision}'
             if not candidate.exists():
@@ -3691,6 +3720,7 @@ class CompleteProductionOrchestrator:
         if not run_name or any(character not in 'abcdefghijklmnopqrstuvwxyz0123456789_-' for character in run_name):
             raise CompleteProductionError('run_name must use lowercase letters, numbers, underscore or hyphen.')
         revision = 1
+        recovery_parent = None
         while True:
             suffix = '' if revision == 1 else f'-revision-{revision}'
             root = (self.workspace_root / f'{run_name}{suffix}').resolve()

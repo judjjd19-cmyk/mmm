@@ -106,8 +106,7 @@ def recover_source_candidate(origin, root, job, spec, *, approved_binding,
     from .construction_coverage import _authored_source_path
     from .artifact_job_checkpoint import _sidecar_publications
     if (not origin or spec.get("language") != "java"
-            or spec.get("operation") != "CREATE_FILE"
-            or not spec.get("slots")):
+            or spec.get("operation") != "CREATE_FILE"):
         return None
     origin, root = Path(origin).resolve(), Path(root).resolve()
     relative = spec["target_path"]

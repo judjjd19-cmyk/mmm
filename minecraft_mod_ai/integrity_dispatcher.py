@@ -299,6 +299,10 @@ def execute_generator_job(job, *, context, router, port_registry=None, base_dir=
             from .canonical_java_target_contract import assert_canonical_java_target
             import hashlib
             source = recovered["source"]
+            if not spec.get("slots"):
+                from .implementation_template_renderer import render_template
+                if render_template({"render": spec["render_mold"]}, spec["bindings"]) != source:
+                    raise ValueError("RECOVERY_HOST_RENDER_MISMATCH")
             if hashlib.sha256(source.encode("utf-8")).hexdigest() != recovered["sha256"]:
                 raise ValueError("RECOVERY_CANDIDATE_HASH_MISMATCH")
             if spec["language"] != "java" or not context.get("java_classpath"):
