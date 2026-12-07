@@ -50,7 +50,9 @@ def _effect_graph(nodes):
 
 
 def _render_effect_receipt(source, actual_frame, *, receipt, state_prelude=()):
-    from .host_callback_body import _effect_operation, _validate_state
+    from .host_callback_body import (
+        _effect_operation, _require_canonical_state_effects, _validate_state,
+    )
     raw, body = _body(source)
     inserts = []
     pending = list(body.named_children)
@@ -82,6 +84,10 @@ def _render_effect_receipt(source, actual_frame, *, receipt, state_prelude=()):
         content = ("boolean " + name + " = false;\n").encode() + content + ("\nreturn " + name + ";").encode()
     result = actual_frame["prefix"] + "\n".join(state_prelude) + "\n" + content.decode() + actual_frame["suffix"]
     _validate_state(result, actual_frame)
+    if receipt:
+        # Scoped source and typed callbacks share the same mandatory state
+        # coverage contract. An unrelated side effect cannot discharge it.
+        _require_canonical_state_effects(result, actual_frame)
     return validate_generated_java_source(result, actual_frame, actual_frame["prefix"], actual_frame["suffix"])
 
 

@@ -337,6 +337,8 @@ def test_owner_source_path_accepts_mixed_portable_separators(tmp_path):
     source.write_text("public final class Example { public void run() {} }")
     for relative in (
         "src/main/java/test/Example.java",
+        r"src\main\java\test\Example.java",
+        r"src\main/java\test/Example.java",
         "src\\\\main\\\\java\\\\test\\\\Example.java",
     ):
         actual = generated_owner_source_context(

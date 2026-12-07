@@ -542,3 +542,25 @@ def test_unmaterialized_canonical_state_owner_cannot_be_claimed():
             "private void apply() { System.out.println(\"colonized\"); }",
             frame,
         )
+
+
+def test_scoped_effect_receipt_requires_assigned_canonical_state_write():
+    from minecraft_mod_ai.host_typed_callback import _render_effect_receipt
+
+    actual = {
+        **frame("boolean"),
+        "host_behavior_contract": {"behavior_id": "assigned", "state_writes": ["count"]},
+        "host_state_access": [
+            {"owner": "example.State", "methods": [{"name": "writeState_count"}]},
+        ],
+    }
+    # A syntactically valid, non-logging mutation of another object still
+    # cannot discharge the required state write of this callback.
+    unrelated = frame()["prefix"] + "target.mutate();" + frame()["suffix"]
+    with pytest.raises(ValueError, match="CALLBACK_CANONICAL_STATE_WRITES_MISSING"):
+        _render_effect_receipt(unrelated, actual, receipt=True)
+
+    correct = frame()["prefix"] + "example.State.writeState_count(1);" + frame()["suffix"]
+    result = _render_effect_receipt(correct, actual, receipt=True)
+    assert "example.State.writeState_count(1);" in result
+    assert "__mmmTypedEffectApplied = true;" in result
