@@ -56,6 +56,12 @@ def prepare_production_actions(router, sections, request_scope, *, budget=None,
     identifiers = {row["requirement_id"] for row in request_scope.get("requirements", ())}
     validated_deferred_ui_interactions(sections, request_scope)
     checking = production_checking_sections(sections, enabled=bool(identifiers))
+    from .state_identity_repair import repair_state_identity_mutations
+    sections = repair_state_identity_mutations(
+        router, sections, checking, request_scope,
+        requested_prompt=requested_prompt, budget=budget,
+    )
+    checking = production_checking_sections(sections, enabled=bool(identifiers))
     preflight_state_guard_semantics(checking)
     preflight_ui_action_effects(checking, strict_source=True)
     result = promote_action_sections(router, sections, budget=budget,
