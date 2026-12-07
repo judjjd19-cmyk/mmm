@@ -141,3 +141,70 @@ def restore_production_result(archive_path, *, workspace_root, run_name, output_
     print("RECOVERY_WORKSPACE_RESTORED:", destination, "files=", count,
           "proposal=", proposal_hash, flush=True)
     return saved
+
+
+
+def restore_plan_or_result(archive_path, *, workspace_root, run_name, output_root):
+    """Resume a real result workspace, or the latest authored planning stage.
+
+    A production failure before a work graph exists has no ledger to restore.
+    Never fabricate one. Prefer the last fully authored snapshot over the
+    original input, but retain the original as the user's approval source.
+    """
+    from .authored_plan import AuthoredPlan
+    from .complete_spec import CompleteProposal
+    with zipfile.ZipFile(archive_path) as archive:
+        names = archive.namelist()
+        if len(names) != len(set(names)):
+            raise ValueError("RECOVERY_DUPLICATE_ARCHIVE_MEMBER")
+        if "recovery/.minecraft_ai/work-ledger.sqlite3" in names:
+            return restore_production_result(archive_path, workspace_root=workspace_root,
+                run_name=run_name, output_root=output_root)
+        candidates = ("plan/execution-proposal.json", "plan/prepared-proposal.json",
+                      "plan/production-input.json", "plan/proposal.json")
+        selected = next((name for name in candidates if name in names), None)
+        if selected is None:
+            raise ValueError("RECOVERY_PLAN_MISSING")
+        if archive.getinfo(selected).file_size > 128 * 1024 * 1024:
+            raise ValueError("RECOVERY_PLAN_TOO_LARGE")
+        raw = archive.read(selected)
+        parsed = json.loads(raw)
+        if parsed.get("schema_version") == "mmm/authored-plan-v2":
+            plan = AuthoredPlan.from_dict(parsed)
+            if selected == "plan/prepared-proposal.json" and not plan.typed_plan_ir:
+                raise ValueError("RECOVERY_PREPARED_PLAN_INVALID")
+        else:
+            plan = CompleteProposal.from_dict(parsed)
+        # Preserve the original input identity when selecting a later authored
+        # snapshot. No arbitrary archive entry becomes the approved prompt.
+        original = next((name for name in ("plan/production-input.json", "plan/proposal.json")
+                         if name in names), None)
+        if original is not None and original != selected:
+            if archive.getinfo(original).file_size > 128 * 1024 * 1024:
+                raise ValueError("RECOVERY_PLAN_TOO_LARGE")
+            prior = json.loads(archive.read(original))
+            if (prior.get("requested_prompt") != parsed.get("requested_prompt")
+                    or prior.get("existing_input_sha256", "") != parsed.get("existing_input_sha256", "")):
+                raise ValueError("RECOVERY_INPUT_IDENTITY_MISMATCH")
+        import hashlib
+        output = Path(output_root).expanduser().resolve()
+        output.mkdir(parents=True, exist_ok=True)
+        target = output / ("recovered-plan-" + hashlib.sha256(raw).hexdigest()[:16] + ".json")
+        if target.is_symlink():
+            raise ValueError("RECOVERY_DESTINATION_SYMLINK")
+        if target.exists():
+            if target.read_bytes() != raw:
+                raise ValueError("RECOVERY_DESTINATION_CONFLICT")
+        else:
+            with tempfile.NamedTemporaryFile(dir=output, prefix=".recovered-plan-",
+                                             delete=False) as handle:
+                temporary = Path(handle.name)
+                handle.write(raw)
+            try:
+                os.replace(temporary, target)
+            finally:
+                temporary.unlink(missing_ok=True)
+        print("RECOVERY_PLAN_RESTORED:", selected, "->", target,
+              "typed_ir=", bool(getattr(plan, "typed_plan_ir", None)),
+              "workspace_restored=False", flush=True)
+        return target

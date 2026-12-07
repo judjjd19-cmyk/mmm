@@ -256,6 +256,10 @@ def production_input_snapshot(output_root):
     return Path(output_root) / "diagnostics" / "production-input.json"
 
 
+def production_prepared_snapshot(output_root):
+    return Path(output_root) / "diagnostics" / "prepared-proposal.json"
+
+
 def production_execution_snapshot(output_root):
     return Path(output_root) / "diagnostics" / "execution-proposal.json"
 
@@ -264,6 +268,9 @@ def _write_execution_proposal(archive, output_root):
     path = production_execution_snapshot(output_root)
     if path.is_file() and not path.is_symlink():
         archive.write(path, arcname="plan/execution-proposal.json")
+    prepared = production_prepared_snapshot(output_root)
+    if prepared.is_file() and not prepared.is_symlink():
+        archive.write(prepared, arcname="plan/prepared-proposal.json")
 
 
 def download_failure_logs(

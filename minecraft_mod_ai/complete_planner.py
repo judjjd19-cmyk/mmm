@@ -569,6 +569,8 @@ class CompleteGameDesignPlanner:
                 assert_supported_transfer_coverage(plan.structured_sections)
         if not plan.typed_plan_ir:
             plan = self._author_for_production(plan)
+        from .prepared_plan_snapshot import persist_prepared_plan
+        persist_prepared_plan(plan)
         with trace_scope("production_preparation", trace_id=uuid.uuid4().hex):
             emit_root_cause(
                 "production_preparation_start", stage="production", result="START",

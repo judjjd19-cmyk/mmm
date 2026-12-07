@@ -837,8 +837,11 @@ class CompleteModAISession:
 
         input_snapshot = production_input_snapshot(self.output_root)
         execution_snapshot = production_execution_snapshot(self.output_root)
+        from .colab_run_modes import production_prepared_snapshot
+        prepared_snapshot = production_prepared_snapshot(self.output_root)
         input_snapshot.unlink(missing_ok=True)
         execution_snapshot.unlink(missing_ok=True)
+        prepared_snapshot.unlink(missing_ok=True)
         _validate_internal_engine_preflight()
 
         if isinstance(candidate, CompleteChatReply):
@@ -885,7 +888,9 @@ class CompleteModAISession:
                 validate_platform_toolchain_preflight(bound_platform, selected)
                 _preflight_production_construction(self, bound_platform)
 
-            proposal = _production_proposal(self, proposal)
+            from .prepared_plan_snapshot import prepared_plan_snapshot
+            with prepared_plan_snapshot(lambda accepted: _save_build_proposal(prepared_snapshot, accepted)):
+                proposal = _production_proposal(self, proposal)
         if isinstance(proposal, CompleteProposal):
             # Preserve the actual execution graph before the first job can fail.
             # An AuthoredPlan replay would redo content/IR authoring.

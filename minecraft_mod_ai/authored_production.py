@@ -1268,6 +1268,10 @@ def compile_authored_design(
         plan = replace(plan, content_design=design_content)
         design["authored_plan"] = plan.to_dict()
     platform_work = source_platform_work(plan, adapter)
+    # All expensive accepted content, typed IR, behavior and occurrence work
+    # is now available. Preserve it before the host compiler can fail.
+    from .prepared_plan_snapshot import persist_prepared_plan
+    persist_prepared_plan(plan)
     modules, manifest = _compile_new_authored_modules(
         plan,
         mod_id=base.spec.mod_id,
