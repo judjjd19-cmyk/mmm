@@ -127,6 +127,14 @@ def _new_feature(row: Mapping[str, Any], chunk: str, identities: set[tuple[str, 
     )
 
 
+def _source_action_families(chunk):
+    """Ignore artifact-request framing when counting gameplay obligations."""
+    from .request_requirements import detected_action_families
+    return set(detected_action_families(re.sub(
+        r"모드(?:를|을)?\s*만들\S*|\b(?:make|create|build)\s+(?:a|an|the)\s+mod\b",
+        "", chunk, flags=re.IGNORECASE)))
+
+
 def _requires_feature_ownership_review(chunk, row, prior):
     """A new paraphrase of an already claimed quote is not a new obligation.
 
@@ -146,10 +154,7 @@ def _requires_feature_ownership_review(chunk, row, prior):
     else:
         return False
     from .request_requirements import detected_action_families
-    # Artifact-request phrasing ("make a mod") is not a gameplay action.
-    source_actions = set(detected_action_families(re.sub(
-        r"모드(?:를|을)?\s*만들\S*|\b(?:make|create|build)\s+(?:a|an|the)\s+mod\b",
-        "", chunk, flags=re.IGNORECASE)))
+    source_actions = _source_action_families(chunk)
     covered = set().union(*(set(detected_action_families(x["statement"])) for x in prior))
     proposed = set(detected_action_families(row["statement"]))
     return not (proposed & source_actions - covered)
@@ -252,7 +257,7 @@ def _missing_action_families(chunk: str, prior: list[dict[str, Any]]) -> tuple[s
     """
     from .request_requirements import detected_action_families
 
-    expected = detected_action_families(chunk)
+    expected = sorted(_source_action_families(chunk))
     if not expected:
         return ()
     covered = set()

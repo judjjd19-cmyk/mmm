@@ -66,5 +66,35 @@ def test_overlapping_unsupported_feature_does_not_enter_ledger(monkeypatch):
     scope = request_scope.author_request_scope(object(), SOURCE)
     assert not any("forage" in r["statement"] or "custom seasonal recipes" in r["statement"]
                    for r in scope["requirements"])
-    assert [r["statement"] for r in scope["requirements"][:2]] == [
+    assert [r["statement"] for r in scope["requirements"]] == [
         FEATURE["statement"], "Cook seasonal crops"]
+
+
+def test_canonical_ledger_rejects_invalid_ordered_guard():
+    import pytest
+    from minecraft_mod_ai.structured_state_runtime import validate_state_concern
+    symbols = StateSymbolTable([{"name": "phase", "type": "string"}])
+    left = {"kind": "context_ref", "name": "item_count"}
+    for invalid in ({"kind": "literal", "value": True},
+                    {"kind": "state_ref", "name": "phase"},
+                    {"kind": "context_ref", "name": "phase"}):
+        expression = {"kind": "compare", "op": ">=", "left": left, "right": invalid}
+        with pytest.raises(ValueError, match="STATE_GUARD_NONNUMERIC_ORDERING"):
+            validate_state_concern("transitions", [{"guard": expression}], symbols=symbols)
+    validate_state_concern("transitions", [{"guard": {"kind": "compare", "op": ">=",
+        "left": left, "right": {"kind": "number", "value": "1"}}}], symbols=symbols)
+
+
+def test_positive_owned_gap_is_not_silently_discarded(monkeypatch):
+    answer = {"gap_status": "missing_current_concern", "source_quote": "재배하고",
+              "missing_action": "Harvest the mature planted crop"}
+    def generate(*args, **kwargs):
+        if "ownership" in kwargs["response_schema"]["properties"]:
+            return {"ownership": "active_feature_missing_record"}
+        return answer
+    monkeypatch.setattr(fixed_template_generation, "generate_fixed_template_value", generate)
+    result = design._reconcile_duplicate_concern_continuation(
+        object(), SOURCE, section="state_model", concern="transitions",
+        accepted=[], rejected=[], remaining=1, original_source_text=SOURCE,
+        feature=FEATURE)
+    assert result == {"source_quote": answer["source_quote"], "missing_action": answer["missing_action"]}
