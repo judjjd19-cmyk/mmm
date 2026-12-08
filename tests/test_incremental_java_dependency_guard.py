@@ -97,7 +97,8 @@ def test_generated_page_pagination_still_supports_many_helpers():
         "_default_constructor": lambda builder, owner: []})
     current = method("m3", "current", status="authoring")
     others = [method(f"m{i+4}", f"helper{i}") for i in range(30)]
-    b = builder(current, *others); b.catalog = [row(x) for x in others]
+    b = builder(current, *others)
+    b.catalog = [row(x) for x in others]
     receiver = SimpleNamespace(java_type="Feature")
     left, total = function(b, receiver, "METHOD", "", 0, {})
     right, _ = function(b, receiver, "METHOD", "", 10, {})
@@ -106,7 +107,6 @@ def test_generated_page_pagination_still_supports_many_helpers():
 
 def test_call_graph_helper_noop_never_certifies_observable_callback():
     import minecraft_mod_ai.incremental_java_history as history
-    from minecraft_mod_ai.incremental_java_dependency_guard import _resolved_target
     module = ast.parse((Path(__file__).parents[1] / "minecraft_mod_ai/incremental_java_author.py").read_text())
     names = {"_reachable_nodes", "_member_local_names", "_node_has_potential_effect",
              "_member_has_potential_effect", "_assert_live_behavior_entrypoints"}
@@ -145,7 +145,8 @@ def test_lookup_duplicate_is_memoized_and_stops_no_progress_search():
     lookup = _live_function("lookup", parent="IncrementalJavaBuilder",
         namespace={"SCHEMAS": {"lookup": {}}, "lookup_work": lambda *args: None,
                    "deepcopy": deepcopy})
-    lookup(b); lookup(b)
+    lookup(b)
+    lookup(b)
     assert b.api.calls == 1 and ("m3", 0) in b._exhausted_lookup_epochs
 
 

@@ -1,6 +1,5 @@
 """Exact-scalar recovery under the original finite-page planner contract."""
 import json
-from copy import deepcopy
 from types import SimpleNamespace
 
 import pytest

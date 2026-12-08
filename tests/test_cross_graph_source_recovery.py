@@ -1,9 +1,7 @@
 """Cross-graph recovery keeps source, not obsolete execution authority."""
 import hashlib
-import json
 import sqlite3
 from types import SimpleNamespace
-from pathlib import Path
 
 from minecraft_mod_ai.artifact_job_checkpoint import _write_record
 from minecraft_mod_ai.cross_graph_source_recovery import (

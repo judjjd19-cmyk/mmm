@@ -10,9 +10,6 @@ import pytest
 
 from minecraft_mod_ai import bounded_record_template as bounded
 from minecraft_mod_ai.deadline_executor import ParallelExecutionTimeout
-from minecraft_mod_ai.execution_contract_policy import (
-    PLANNER_RECORD_COUNT_OUTPUT_TOKEN_CEILING,
-)
 from minecraft_mod_ai.model_concurrency import (
     ModelExecutionBudget,
     ModelExecutionCancelled,
