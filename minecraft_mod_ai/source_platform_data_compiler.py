@@ -295,17 +295,24 @@ def _validated_source_data_inference(delegate, messages, data_name, validate):
     from .structured_output import StructuredOutputValidationError
     retry_budget = [1]
     attempt = 0
+    correction = None
     while True:
         try:
+            scoped = messages if correction is None else [
+                *messages, {"role": "user", "content": json.dumps({
+                    "rejected_tree_diagnostic": correction,
+                    "instruction": "Correct the original typed source data. Preserve all source obligations and do not repeat the rejected tree.",
+                }, ensure_ascii=False)}]
             combined = _collect_source_data_pages(
-                delegate, messages, data_name + "_attempt_" + str(attempt),
+                delegate, scoped, data_name + "_attempt_" + str(attempt),
                 transaction_retry_budget=retry_budget)
             return combined, validate(combined)
-        except (ValueError, StructuredOutputValidationError):
+        except (ValueError, StructuredOutputValidationError) as error:
             if retry_budget[0] <= 0:
                 raise
             retry_budget[0] -= 1
             attempt += 1
+            correction = str(error)
 
 
 

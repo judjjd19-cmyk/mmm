@@ -596,3 +596,28 @@ def test_required_canonical_write_must_be_reachable_and_declared():
     ):
         with pytest.raises(ValueError, match="CALLBACK_CANONICAL_STATE_WRITES_MISSING"):
             _require_canonical_state_effects(f["prefix"] + body + f["suffix"], f)
+
+
+def test_scoped_callback_projection_retains_directive_and_compiler_error():
+    from minecraft_mod_ai.construction_java_context import scoped_java_member_messages
+
+    f = frame("boolean")
+    messages = [{"role": "user", "content": json.dumps({
+        "response_source_frame": f,
+        "requirement": "Original callback requirement",
+        "assigned_behavior": {"behavior_id": "b", "intent": "Check target"},
+    })}, {"role": "user", "content": json.dumps({
+        "host_scoped_body_directive": "Correct the original callback",
+        "javac_diagnostic": "cannot find symbol: missing",
+        "javac_rejected_member": "return target.missing;",
+        "previous_implementation": "return target.missing;",
+    })}, {"role": "user", "content": json.dumps({
+        "host_scoped_body_directive": "Return exactly one Java return statement",
+        "current_unit_purpose": "Check target readiness",
+    })}]
+    task = json.loads(scoped_java_member_messages(messages, f)[-1]["content"])
+    assert task["requirement"] == "Original callback requirement"
+    assert task["host_scoped_body_directive"] == "Return exactly one Java return statement"
+    assert task["current_unit_purpose"] == "Check target readiness"
+    assert task["javac_diagnostic"] == "cannot find symbol: missing"
+    assert task["javac_rejected_member"] == "return target.missing;"
