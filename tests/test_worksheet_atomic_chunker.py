@@ -436,7 +436,7 @@ def test_adaptive_prose_uses_remaining_page_capacity_without_widening_contract(
     section, concern, fields, count,
 ):
     from minecraft_mod_ai.worksheet_atomic_chunker import (
-        WorksheetConcernChunk, worksheet_adaptive_semantic_page_schema,
+        worksheet_adaptive_semantic_page_schema,
         worksheet_chunk_schema,
     )
     from minecraft_mod_ai.model_output_atomicity_contract import (

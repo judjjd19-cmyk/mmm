@@ -681,20 +681,19 @@ def _finite_state_expression(expr, symbols):
     return ()
 
 
+def _ordered_operand_family(node, symbols):
+    if isinstance(node, Mapping) and node.get("kind") == "context_ref":
+        name = node.get("name")
+        if name in symbols.declared_names:
+            return _state_variable_value_kind(symbols.variables.get(name))
+    return _state_expr_value_family(node, symbols)
+
+
 def _validate_state_comparisons(expr, symbols):
     if not isinstance(symbols, StateSymbolTable) or not isinstance(expr, Mapping):
         return
-    if expr.get("kind") == "compare" and expr.get("op") in {"<", "<=", ">", ">="}:
-        for operand in (expr.get("left"), expr.get("right")):
-            # A context reference must not bypass a known declared state type.
-            name = operand.get("name") if isinstance(operand, Mapping) else None
-            family = (_state_variable_value_kind(symbols.variables.get(name))
-                      if name in symbols.declared_names
-                      else _state_expr_value_family(operand, symbols))
-            if family not in {"number", "unknown"}:
-                raise ValueError("STATE_GUARD_NONNUMERIC_ORDERING: " + repr(operand))
-        if expr.get("left") == expr.get("right"):
-            raise ValueError("STATE_GUARD_TAUTOLOGY: comparison operands are identical")
+    from .state_guard_contract import validate_ordered_comparison
+    validate_ordered_comparison(expr, symbols, _ordered_operand_family)
     if expr.get("kind") == "compare" and expr.get("op") == "==":
         left, right = expr.get("left"), expr.get("right")
         if any(isinstance(side, Mapping) and side.get("kind") == "state_ref" for side in (left, right)):

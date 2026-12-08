@@ -6,8 +6,7 @@ import json
 from .construction_author import ID, TEXT, ask, obj, operation_schema
 from .token_budgeted_text import token_budgeted_array
 from .construction_declaration_choices import action_schema, choice_actions, type_candidates
-from .construction_operation_choices import (operation_context_branches, MAX_OPERATION_EVIDENCE_READS,
-                                           dependency_revision_schema, dependency_revision_choices)
+from .construction_operation_choices import (operation_context_branches, dependency_revision_schema, dependency_revision_choices)
 from .construction_state import symbol_record, RECENT_SIZE, RESELECTABLE_OPERATIONS
 from .java_operation_ir import (ASSIGNMENT_OPERATORS, EXPRESSIONS, LEAVES, NON_NULL_LITERAL_TYPES, STATEMENTS,
                                 assignment_value_fits, is_final_field, is_null_literal,

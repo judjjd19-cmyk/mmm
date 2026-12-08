@@ -5,7 +5,6 @@ import json
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from .construction_source_repair import validate_generated_java_source
 from .java_region_parser import _parse, _text
 
 _COMMENT_NODES = frozenset({"line_comment", "block_comment"})

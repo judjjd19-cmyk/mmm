@@ -912,74 +912,19 @@ def _author_condition_right(
 def _validate_and_repair_complete_guard(expr, *, router, prompt, concern, field, index,
                                         current, symbols, on_additional_call=None):
     """Repair only invalid ordered operands; retain the rest of the condition."""
-    from .structured_state_runtime import _state_expr_value_family, _validate_state_comparisons
-    def family(node):
-        if isinstance(node, Mapping) and node.get("kind") == "context_ref":
-            name = node.get("name")
-            if name in symbols.declared_names:
-                return _state_variable_value_kind(symbols.variables.get(name))
-        return _state_expr_value_family(node, symbols)
-    def walk(node):
-        if not isinstance(node, Mapping):
-            return
-        if node.get("kind") == "compare":
-            if node.get("left") == node.get("right"):
-                raise ValueError("STATE_GUARD_TAUTOLOGY: comparison operands are identical")
-            if node.get("op") in {"<", "<=", ">", ">="}:
-                for side in ("left", "right"):
-                    operand = node[side]
-                    kind = family(operand)
-                    if kind in {"number", "unknown"}:
-                        continue
-                    name = operand.get("name") if isinstance(operand, Mapping) else None
-                    if name in symbols.declared_names and _requires_numeric_state_type(symbols.variables[name]):
-                        raise ValueError("STATE_GUARD_NONNUMERIC_ORDERING: repair declared numeric state " + str(name))
-                    numeric_names = sorted(name for name in symbols.declared_names
-                            if _state_variable_value_kind(symbols.variables.get(name)) == "number")
-                    context_branch = {"type": "object", "properties": {
-                        "kind": {"const": "context_ref"},
-                        "name": {"type": "string", "minLength": 1,
-                                 "pattern": r"^[A-Za-z_$][A-Za-z0-9_$.]*$"},
-                    }, "required": ["kind", "name"], "additionalProperties": False}
-                    # Include the canonical numeric constant, not only variable references.
-                    # A count threshold need not have a stored state symbol.
-                    number_branch = next(branch for branch in state_expr_schema(symbols)["oneOf"]
-                                         if branch.get("properties", {}).get("kind", {}).get("const") == "number")
-                    branches = [number_branch, context_branch]
-                    if numeric_names:
-                        branches.insert(0, {"type": "object", "properties": {
-                            "kind": {"const": "state_ref"},
-                            "name": {"type": "string", "enum": numeric_names},
-                        }, "required": ["kind", "name"], "additionalProperties": False})
-                    schema = {"type": "object", "properties": {"operand": {"oneOf": branches}},
-                              "required": ["operand"], "additionalProperties": False}
-                    if on_additional_call is not None:
-                        on_additional_call()
-                    repaired = _author_condition_object(
-                        router, prompt, concern=concern, field=field, index=index,
-                        current={**current, "rejected_comparison": deepcopy(node), "repair_side": side},
-                        symbols=symbols, schema=schema,
-                        instruction="Replace only the invalid ordered operand with the actual numeric threshold, "
-                                    "stored state or event value. For a fixed threshold use kind=number "
-                                    "with the numeric value as a decimal string. Never repeat the opposite "
-                                    "operand, invent an event value, or alias nonnumeric state as context. "
-                                    "Keep the operator and all other predicates unchanged.",
-                        description="Repair one invalid numeric operand of a complete condition.")
-                    candidate = repaired["operand"]
-                    if (not Draft202012Validator(schema).is_valid(repaired)
-                            or family(candidate) not in {"number", "unknown"}
-                            or candidate.get("name") in {"true", "false"}
-                            or candidate == node["right" if side == "left" else "left"]):
-                        raise ValueError("STATE_GUARD_NUMERIC_OPERAND_REPAIR_FAILED: " + repr(candidate))
-                    validate_state_expr_ir(candidate, symbols=symbols)
-                    node[side] = candidate
-        for child in node.values():
-            if isinstance(child, Mapping):
-                walk(child)
-            elif isinstance(child, list):
-                for item in child:
-                    walk(item)
-    walk(expr)
+    from functools import partial
+    from .state_guard_contract import OrderedGuardRepair, operand_schema
+    from .structured_state_runtime import _validate_state_comparisons, _ordered_operand_family
+
+    decide = partial(_author_condition_object, router, prompt, concern=concern,
+                     field=field, index=index, symbols=symbols)
+    numeric = sorted(name for name in symbols.declared_names
+                     if _state_variable_value_kind(symbols.variables.get(name)) == "number")
+    schema = operand_schema(state_expr_schema(symbols)["oneOf"], numeric)
+    OrderedGuardRepair(decide=decide, requires_numeric=_requires_numeric_state_type,
+                       symbols=symbols, context=current, charge=on_additional_call,
+                       family=_ordered_operand_family, schema=schema,
+                       validate_expr=validate_state_expr_ir).walk(expr)
     _validate_state_comparisons(expr, symbols)
     return expr
 

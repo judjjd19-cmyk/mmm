@@ -1,14 +1,12 @@
 """Replay the uploaded seasonal worksheet's structural failure classes."""
 from copy import deepcopy
-from types import SimpleNamespace
 from dataclasses import dataclass
 import pytest
 
 from minecraft_mod_ai.state_source_draft_repair import (
     SOURCE_DRAFT, repair_source_state_drafts, assert_source_draft_owners,
-    bind_source_draft_accesses, guard_nonboolean_refs, overwritten_enum_targets,
+    bind_source_draft_accesses, guard_nonboolean_refs,
 )
-from minecraft_mod_ai.structured_state_runtime import StateSymbolTable
 from minecraft_mod_ai.authored_structured_design import normalize_structured_sections
 from minecraft_mod_ai.typed_action_authoring import preflight_state_guard_semantics
 from minecraft_mod_ai.request_runtime_ownership import author_runtime_ownership

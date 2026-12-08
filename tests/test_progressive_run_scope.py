@@ -68,7 +68,6 @@ def test_missing_current_run_never_falls_back_to_older_run(tmp_path):
 
 
 def test_production_diagnostics_download_current_run_even_with_separate_output(tmp_path):
-    from minecraft_mod_ai.root_cause_trace import durable_trace_path
 
     workspace = tmp_path / "working"
     run_root = workspace / "complete-colab-run"

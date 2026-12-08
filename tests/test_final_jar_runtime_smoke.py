@@ -1,5 +1,4 @@
 """Do not confuse a packaged artifact's boot with a gameplay PASS."""
-import hashlib
 import json
 import zipfile
 from types import SimpleNamespace

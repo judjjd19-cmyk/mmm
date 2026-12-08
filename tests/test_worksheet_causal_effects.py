@@ -5,7 +5,6 @@ import json
 from types import SimpleNamespace
 
 import pytest
-from jsonschema import Draft202012Validator
 
 from minecraft_mod_ai.worksheet_causal_effects import (
     causal_effects_schema, render_causal_effects,

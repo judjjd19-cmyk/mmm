@@ -437,7 +437,7 @@ def generate_fixed_template_value(
         Draft202012Validator.check_schema(response_schema)
         effective_schema = effective_model_transport_schema(response_schema)
         assert_atomic_model_schema(
-            effective_schema, surface=f"fixed planner template",
+            effective_schema, surface="fixed planner template",
         )
         # Planner output is data, never an action. No semantic prelude,
         # native function call, or unconstrained source authoring.

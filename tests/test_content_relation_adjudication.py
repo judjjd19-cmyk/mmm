@@ -1,6 +1,4 @@
 """Independent edge evidence and saved relation projection recovery."""
-from types import SimpleNamespace
-import json
 import pytest
 
 from minecraft_mod_ai import design_record_runtime as runtime

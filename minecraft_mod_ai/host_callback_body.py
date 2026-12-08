@@ -11,7 +11,6 @@ import json
 
 from .construction_source_repair import validate_generated_java_source
 from .fixed_template_generation import _validate_native_arguments
-from .java_operation_ir import identifier
 from .java_region_parser import _parse, _text, class_body_token_identity
 from .structured_output import StructuredOutputValidationError
 from .host_verified_callback_ops import verified_callback_choices

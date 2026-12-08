@@ -25,10 +25,11 @@ def _context():
 def test_focused_repair_edits_only_one_method(tmp_path, monkeypatch):
     target = tmp_path / TARGET
     target.parent.mkdir(parents=True)
-    target.write_text(SOURCE, encoding="utf-8")
+    target.write_bytes(SOURCE.encode("utf-8"))
     invoked = []
 
-    def fake_compile(root, *, target_path, edit, max_repairs):
+    def fake_compile(root, *, target_path, edit, max_repairs, initial_diagnostics):
+        assert initial_diagnostics == ()
         updated = edit(SOURCE, ({"path": TARGET, "line": 4,
                                  "code": "cant.resolve", "message": "MissingAPI"},), 1)
         assert "MissingAPI" not in updated
@@ -36,7 +37,7 @@ def test_focused_repair_edits_only_one_method(tmp_path, monkeypatch):
         return {"status": "COMPILED", "source": updated}
 
     def typed(router, source, diagnostic, **context):
-        assert context["typed_source_members"] is True
+        assert "typed_source_members" not in context
         assert context["original_requirement"] == "Apply original attack"
         assert "Alien.java:4: error: MissingAPI" in diagnostic
         invoked.append(context)
@@ -53,7 +54,7 @@ def test_focused_repair_edits_only_one_method(tmp_path, monkeypatch):
 def test_missing_or_stale_typed_context_never_invokes_raw_model(tmp_path, monkeypatch):
     target = tmp_path / TARGET
     target.parent.mkdir(parents=True)
-    target.write_text(SOURCE, encoding="utf-8")
+    target.write_bytes(SOURCE.encode("utf-8"))
     def forbidden(*args, **kwargs):
         raise AssertionError("unscoped repair must not execute")
     monkeypatch.setattr(focused, "compile_and_repair_feature", forbidden)

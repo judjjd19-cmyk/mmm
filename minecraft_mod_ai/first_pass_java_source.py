@@ -985,7 +985,7 @@ def compose_first_pass_java(
                 if row.get("runtime_state_reads"):
                     from .host_rule_source_plan import RuntimeSourcePlanner
                     from .host_source_callback_values import (
-                        compile_callback_values, partition_callback_runtime_reads,
+                        compile_callback_values,
                     )
                     if runtime_source_planner is None:
                         runtime_source_planner = RuntimeSourcePlanner(symbol_index)
@@ -1013,13 +1013,12 @@ def compose_first_pass_java(
                                 "SOURCE_PREFLIGHT_MISSING_READ_CONTRACT_DRIFT"
                             )
                         if missing:
-                            from .host_rule_provenance import RuleMissingRuntimeProducer
                             from .feature_source_work_graph import (
                                 require_selected_callback_runtime_producers,
                                 require_runtime_observers,
                             )
                             from .source_runtime_values import (
-                                plan_runtime_value, runtime_value_local,
+                                runtime_value_local,
                             )
                             failures = [{"name": name, "reason": "no_inspected_semantic_source"}
                                         for name in missing]
@@ -1042,9 +1041,6 @@ def compose_first_pass_java(
                                 bindings.get("owned_runtime_records_json") or "[]")
                             for slot in planned_slots:
                                 name = slot["source_name"]
-                                from .runtime_source_graph import (
-                                    RuntimeSourceWorkRequired,
-                                )
                                 from .runtime_producer_preflight import (
                                     require_preflight_source,
                                 )
@@ -1813,7 +1809,6 @@ def compose_first_pass_java(
             # Source helpers have their own fixed signatures and are not
             # effect receipts. Their implementations remain subject to the
             # same parser, state-ownership gate and full project compiler.
-            from .construction_java_context import scoped_java_member_messages
             from .construction_source_repair import validate_generated_java_source
             focused = _scope_host_implementation_messages(
                 messages, behavior=None, purpose=purpose, for_body=True,
@@ -1924,7 +1919,6 @@ def compose_first_pass_java(
             # emits a lifecycle connection. A missing producer cannot be
             # concealed by a syntactically valid link to an invented class.
             from .source_platform_member_units import inspected_source_record_apis
-            from .construction_java_context import scoped_java_member_messages
             frame["host_single_source_record"] = producer_atom["atomic_ref"]
             frame["host_source_record_payload"] = dict(producer_atom["record"])
             frame["host_source_producer_owner"] = owner

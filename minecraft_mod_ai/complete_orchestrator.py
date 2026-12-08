@@ -4,12 +4,10 @@ import hashlib
 import json
 import os
 import re
-import shutil
 import struct
 import traceback
 import zlib
 import xml.etree.ElementTree as ET
-import zipfile
 from collections.abc import Callable, Iterable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, replace

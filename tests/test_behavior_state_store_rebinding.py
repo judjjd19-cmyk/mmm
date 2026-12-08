@@ -133,7 +133,10 @@ def test_new_scalar_rebinds_storage_migrations_and_generated_sources(tmp_path):
     assert store["schema_version"] in persistence_source
     assert old_config["schema_version"] not in persistence_source
     assert '"charge"' in persistence_source
-    assert '"charge"' in network_source
+    # Rebinding a local state declaration is not permission to publish it to clients.
+    # The source synchronization policy explicitly authorizes credits only.
+    assert '"credits"' in network_source
+    assert '"charge"' not in network_source
 
 
 @pytest.mark.parametrize("field,value", [
@@ -210,7 +213,7 @@ def test_state_store_rebinding_survives_checkpoint_and_saved_plan_restore(tmp_pa
 
 
 def test_captured_67_reference_replay_rejects_false_canonical_aliases():
-    fixture = json.loads((Path(__file__).parent / "fixtures/behavior-state-bindings-67.json").read_text())
+    fixture = json.loads((Path(__file__).parent / "fixtures/behavior-state-bindings-67.json").read_text(encoding="utf-8"))
     original = _persistent_plan(variables=fixture["variables"], behaviors=fixture["behaviors"])
     assert fixture["answers"]["Player health"] == {
         "binding": "canonical_state", "state_name": "player_credits",

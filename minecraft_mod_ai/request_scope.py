@@ -394,6 +394,33 @@ def _completed_scope_has_independent_residue(
     return response.get("remaining_source") != "supporting_context"
 
 
+def _collect_overlap_review(pending, chunk, row, prior, record):
+    if _requires_feature_ownership_review(chunk, row, prior):
+        pending.append((record["requirement_id"], chunk, dict(row), list(prior)))
+
+
+def _publish_reviewed_features(router, prompt, features, pending, index, budget):
+    if not pending:
+        return features
+    from .parallel_model_tasks import deterministic_model_map
+    # Independent judgments can use measured model slots, rather than imposing
+    # one extra blocking model turn on every candidate in the extraction loop.
+    def review(item):
+        identity, chunk, row, prior = item
+        return identity, _review_overlapping_feature(router, chunk, row, prior, budget)
+
+    verdicts = dict(deterministic_model_map(router, pending, review,
+                                           thread_name_prefix="request-overlap-review"))
+    approved = [row for row in features if verdicts.get(row["requirement_id"], True)]
+    # A rejected overlapping claim might have covered an independent clause.
+    # Re-establish action coverage against only the approved source ledger.
+    missing = _missing_action_families(prompt, approved)
+    if missing:
+        recovered = _recover_quoted_action_families(prompt, 0, prompt, missing, index)
+        approved.extend(recovered)
+    return approved
+
+
 def author_request_scope(router: Any, prompt: str, *, budget: Any = None) -> dict[str, Any]:
     """Identify requested features without making extraction a production gate."""
     try:
@@ -402,6 +429,7 @@ def author_request_scope(router: Any, prompt: str, *, budget: Any = None) -> dic
         index = None
         print(f"REQUEST_RAG: unavailable ({type(exc).__name__}); preserving request", flush=True)
     features: list[dict[str, Any]] = []
+    pending_reviews = []
     for start, chunk in _request_chunks(prompt):
         context = (
             "Original request (scope authority):\n" + chunk
@@ -472,9 +500,7 @@ def author_request_scope(router: Any, prompt: str, *, budget: Any = None) -> dic
                     "faithful verbatim quote in a new feature."
                 )
                 continue
-            if (not _new_feature(row, chunk, identities)
-                    or (_requires_feature_ownership_review(chunk, row, prior)
-                        and not _review_overlapping_feature(router, chunk, row, prior, budget))):
+            if not _new_feature(row, chunk, identities):
                 repeats += 1
                 if repeats < 3:
                     repair_note = (
@@ -486,12 +512,15 @@ def author_request_scope(router: Any, prompt: str, *, budget: Any = None) -> dic
                 features.extend(_source_recovery(prompt, start, chunk, prior, index))
                 break
             identities.add(_identity(row))
+            record = _feature_record(prompt, start, chunk, row, index)
+            _collect_overlap_review(pending_reviews, chunk, row, prior, record)
             prior.append(dict(row))
-            features.append(_feature_record(prompt, start, chunk, row, index))
+            features.append(record)
             repeats = 0
             repair_note = ""
         else:
             features.extend(_source_recovery(prompt, start, chunk, prior, index))
+    features = _publish_reviewed_features(router, prompt, features, pending_reviews, index, budget)
     recovered = sum(bool(row.get("source_recovery")) for row in features)
     print(f"REQUEST_SCOPE: features={len(features)} source_recovery={recovered}; original request preserved", flush=True)
     scope = {"schema_version": "mmm/request-scope-v1", "requested_prompt": prompt,

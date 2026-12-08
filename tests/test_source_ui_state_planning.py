@@ -327,7 +327,6 @@ def test_changed_action_identity_and_removed_action_do_not_reuse_old_graph():
 def test_stale_attached_owner_restores_exact_original_from_checkpoint(monkeypatch):
     from minecraft_mod_ai.source_ui_state_planning import recover_source_ui_behavior_scope
     from minecraft_mod_ai.construction_task import BehaviorRequirement
-    from minecraft_mod_ai.construction_behavior_checkpoint import BehaviorPlanningCheckpoint
     original, record = fixture()
     base = original.request_scope["behavior_requirements"][0]
     base["trigger"] = record["trigger"]
