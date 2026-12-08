@@ -910,7 +910,7 @@ def _author_condition_right(
 
 
 def _validate_and_repair_complete_guard(expr, *, router, prompt, concern, field, index,
-                                        current, symbols):
+                                        current, symbols, on_additional_call=None):
     """Repair only invalid ordered operands; retain the rest of the condition."""
     from .structured_state_runtime import _state_expr_value_family, _validate_state_comparisons
     def family(node):
@@ -941,7 +941,11 @@ def _validate_and_repair_complete_guard(expr, *, router, prompt, concern, field,
                         "name": {"type": "string", "minLength": 1,
                                  "pattern": r"^[A-Za-z_$][A-Za-z0-9_$.]*$"},
                     }, "required": ["kind", "name"], "additionalProperties": False}
-                    branches = [context_branch]
+                    # Include the canonical numeric constant, not only variable references.
+                    # A count threshold need not have a stored state symbol.
+                    number_branch = next(branch for branch in state_expr_schema(symbols)["oneOf"]
+                                         if branch.get("properties", {}).get("kind", {}).get("const") == "number")
+                    branches = [number_branch, context_branch]
                     if numeric_names:
                         branches.insert(0, {"type": "object", "properties": {
                             "kind": {"const": "state_ref"},
@@ -949,16 +953,21 @@ def _validate_and_repair_complete_guard(expr, *, router, prompt, concern, field,
                         }, "required": ["kind", "name"], "additionalProperties": False})
                     schema = {"type": "object", "properties": {"operand": {"oneOf": branches}},
                               "required": ["operand"], "additionalProperties": False}
+                    if on_additional_call is not None:
+                        on_additional_call()
                     repaired = _author_condition_object(
                         router, prompt, concern=concern, field=field, index=index,
                         current={**current, "rejected_comparison": deepcopy(node), "repair_side": side},
                         symbols=symbols, schema=schema,
-                        instruction="Replace only the invalid ordered operand with the actual numeric state or event value. "
-                                    "Keep the other operand, operator and every other condition unchanged. "
-                                    "Never alias a known nonnumeric state as runtime context.",
+                        instruction="Replace only the invalid ordered operand with the actual numeric threshold, "
+                                    "stored state or event value. For a fixed threshold use kind=number "
+                                    "with the numeric value as a decimal string. Never repeat the opposite "
+                                    "operand, invent an event value, or alias nonnumeric state as context. "
+                                    "Keep the operator and all other predicates unchanged.",
                         description="Repair one invalid numeric operand of a complete condition.")
                     candidate = repaired["operand"]
-                    if (family(candidate) not in {"number", "unknown"}
+                    if (not Draft202012Validator(schema).is_valid(repaired)
+                            or family(candidate) not in {"number", "unknown"}
                             or candidate.get("name") in {"true", "false"}
                             or candidate == node["right" if side == "left" else "left"]):
                         raise ValueError("STATE_GUARD_NUMERIC_OPERAND_REPAIR_FAILED: " + repr(candidate))
@@ -1062,7 +1071,10 @@ def _author_state_condition(
             "Include every actual predicate, together with its operands and operator. "
             "Use state_ref for a declared stored variable and context_ref only "
             "for a genuine event/runtime input. Use literal for fixed strings "
-            "and boolean constants. Do not compare a value with itself as a "
+            "and boolean constants. Use kind=number with a decimal-string value for fixed "
+            "numeric thresholds. Ordered comparisons require numeric operands; never "
+            "compare counts or measurements to booleans, null, or string literals. "
+            "Do not compare a value with itself as a "
             "substitute for a real condition. If there is no guard, use "
             "the literal true. Do not invent extra conditions."
         ),
@@ -1094,7 +1106,8 @@ def _author_state_condition(
             raise ValueError("STATE_GUARD_NONBOOLEAN_PREDICATE: " + repr(result))
     validate_state_expr_ir(result, symbols=symbols)
     return _validate_and_repair_complete_guard(result, router=router, prompt=prompt,
-        concern=concern, field=field, index=index, current=current, symbols=symbols)
+        concern=concern, field=field, index=index, current=current, symbols=symbols,
+        on_additional_call=on_additional_call)
 
 
 def _normalize_state_context_keywords(value):

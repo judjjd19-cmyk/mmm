@@ -684,6 +684,17 @@ def _finite_state_expression(expr, symbols):
 def _validate_state_comparisons(expr, symbols):
     if not isinstance(symbols, StateSymbolTable) or not isinstance(expr, Mapping):
         return
+    if expr.get("kind") == "compare" and expr.get("op") in {"<", "<=", ">", ">="}:
+        for operand in (expr.get("left"), expr.get("right")):
+            # A context reference must not bypass a known declared state type.
+            name = operand.get("name") if isinstance(operand, Mapping) else None
+            family = (_state_variable_value_kind(symbols.variables.get(name))
+                      if name in symbols.declared_names
+                      else _state_expr_value_family(operand, symbols))
+            if family not in {"number", "unknown"}:
+                raise ValueError("STATE_GUARD_NONNUMERIC_ORDERING: " + repr(operand))
+        if expr.get("left") == expr.get("right"):
+            raise ValueError("STATE_GUARD_TAUTOLOGY: comparison operands are identical")
     if expr.get("kind") == "compare" and expr.get("op") == "==":
         left, right = expr.get("left"), expr.get("right")
         if any(isinstance(side, Mapping) and side.get("kind") == "state_ref" for side in (left, right)):

@@ -586,6 +586,7 @@ def _reconcile_duplicate_concern_continuation(
     original_source_text: str | None = None,
     feature: Mapping[str, Any] | None = None,
     section_context: Mapping[str, Any] | None = None,
+    on_additional_call: Any = None,
 ) -> dict[str, str] | None:
     """Adjudicate a duplicate against the *named concern*, not all gameplay.
 
@@ -713,6 +714,45 @@ def _reconcile_duplicate_concern_continuation(
             flush=True,
         )
         return None
+    if scope_context:
+        # A verbatim quote alone proves provenance, not feature ownership.
+        # A second, narrowly scoped decision must approve a positive receipt.
+        if on_additional_call is not None:
+            on_additional_call()
+        ownership_schema = {
+            "type": "object", "properties": {
+                "ownership": {"type": "string", "enum": [
+                    "active_feature_missing_record", "outside_or_already_covered"]},
+            }, "required": ["ownership"], "additionalProperties": False,
+        }
+        ownership = generate_fixed_template_value(
+            router, "planner", (
+                {"role": "system", "content": (
+                    "Independently check ownership of this proposed extra record. "
+                    "The active feature statement is the exclusive work boundary; "
+                    "the original quote may include other independent user actions. "
+                    "Approve ONLY when this precise proposed action belongs to the "
+                    "active feature, is supported by the quote, is a separate record "
+                    "of the named concern, and is not already covered. Do not approve "
+                    "a neighboring feature, downstream consumer, optional mechanic, "
+                    "or an implementation detail of an existing record. If uncertain, "
+                    "choose outside_or_already_covered."
+                )},
+                {"role": "user", "content": json.dumps({
+                    "active_feature": scope_context["active_statement"],
+                    "original_quote": source_quote,
+                    "proposed_action": missing_action,
+                    "section": section, "concern": concern,
+                    "accepted_records": list(accepted),
+                }, ensure_ascii=False, sort_keys=True, default=str)},
+            ), response_schema=ownership_schema, enable_tools=False,
+            description=f"Verify independent feature ownership of {section}.{concern} gap.",
+        )
+        Draft202012Validator(ownership_schema).validate(ownership)
+        if ownership["ownership"] != "active_feature_missing_record":
+            print(f"AUTHORED_STRUCTURED_DESIGN_OUTSIDE_FEATURE_GAP_REJECTED: {section}.{concern}",
+                  flush=True)
+            return None
     return {"source_quote": source_quote, "missing_action": missing_action}
 
 
@@ -1384,7 +1424,7 @@ def _concern_batch_cache_input(
             for index, page in pages
         ],
         "count": count,
-        "semantic_contract_revision": "source_gap_receipts_v15",
+        "semantic_contract_revision": "source_gap_receipts_v16",
         "base_context": base_context,
         "prior_digest": prior_digest,
         "state_symbols": (
@@ -1779,7 +1819,7 @@ def _generate_concern_pages(
         # first page so a restarted run does not change its remaining count.
         total_stage = request.section + "::" + concern + "::additional-total"
         total_inputs = {
-            "semantic_contract_revision": "source_gap_receipts_v15",
+            "semantic_contract_revision": "source_gap_receipts_v16",
             "prompt": request.prompt,
             "completed": request.completed,
             "first_rows": deepcopy(accepted),
@@ -1928,6 +1968,9 @@ def _generate_concern_pages(
                         remaining=remaining, original_source_text=(
                             _feature_original_source_text(request.feature)
                         ), feature=request.feature, section_context=base_context,
+                        on_additional_call=(lambda: request.budget.consume(
+                            f"structured.{request.section}.gap_ownership_review"
+                        )) if request.budget is not None else None,
                     )
                     if request.checkpoint is not None and request.feature is not None:
                         request.checkpoint.save_request_design_stage(
@@ -2112,6 +2155,9 @@ def _generate_concern_pages(
                                 ),
                                 feature=request.feature,
                                 section_context=base_context,
+                                on_additional_call=(lambda: request.budget.consume(
+                                    f"structured.{request.section}.gap_ownership_review"
+                                )) if request.budget is not None else None,
                             )
                             # A model-estimated total must not silently override
                             # source-owned action count invariants.
@@ -2524,6 +2570,7 @@ def author_structured_sections(
                 if dependency in snapshot
             }
             checkpoint_prerequisites = dict(prerequisites)
+            checkpoint_prerequisites["_feature_gap_and_guard_contract"] = "v16"
             from .task_template_catalog import evidence_bound_worksheet_concerns
             if evidence_bound_worksheet_concerns(section, DETAIL_RECORDS[section]):
                 checkpoint_prerequisites["_source_evidence_contract"] = (
