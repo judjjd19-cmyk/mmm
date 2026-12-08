@@ -6,7 +6,6 @@ never emitted as a new Java member in the generated mod.
 """
 from __future__ import annotations
 
-import hashlib
 import json
 
 from .host_typed_member_author import _contract_from_declaration

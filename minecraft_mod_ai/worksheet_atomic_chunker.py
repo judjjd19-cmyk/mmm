@@ -921,9 +921,6 @@ def merge_worksheet_section_chunks(
                     continue
                 field_schema = record_field_schema(key, concern, field_name)
                 raw_type = field_schema.get("type")
-                array_capable = raw_type == "array" or (
-                    isinstance(raw_type, list) and "array" in raw_type
-                )
                 if isinstance(raw_value, list):
                     clean_item[field_name] = deepcopy(raw_value)
                     continue

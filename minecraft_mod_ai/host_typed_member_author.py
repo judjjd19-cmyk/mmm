@@ -269,7 +269,7 @@ class HostTypedMemberCompiler:
         from .source_consumer_inputs import source_input_bindings, source_input_prelude
         from .source_sync_callback import sync_value_prelude
         from .source_producer_abi import project_owned_members
-        from .java_region_parser import _parse, _text, _modifiers
+        from .java_region_parser import _text, _modifiers
         from .host_typed_state_access import verified_state_accessor_symbols, scoped_behavior_state_contracts
         scoped_state = scoped_behavior_state_contracts(
             frame.get("host_state_access") or (), frame.get("host_behavior_contract"))

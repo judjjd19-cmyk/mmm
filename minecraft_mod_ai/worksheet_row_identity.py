@@ -76,8 +76,9 @@ def semantic_repair_row_scope(
         raise ValueError("WORKSHEET_ROW_REPAIR_ADDRESS_INVALID")
     if len(rows) == 1:
         return {}
-    encode = lambda obj: json.dumps(obj, ensure_ascii=False, sort_keys=True,
-                                    default=str, separators=(",", ":"))
+    def encode(obj):
+        return json.dumps(obj, ensure_ascii=False, sort_keys=True,
+                          default=str, separators=(",", ":"))
     same = [
         index for index, sibling in enumerate(accepted_siblings)
         if index != row_index
