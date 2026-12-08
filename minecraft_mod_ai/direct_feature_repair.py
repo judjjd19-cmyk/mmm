@@ -8,10 +8,8 @@ import re
 from .java_member_diagnostics import (
     _failing_member, _first_compiler_error, member_compiler_errors, _host_declared_neighbor_signatures,
 )
-from .first_pass_java_declarations import validate_source_frame
 from .host_java_imports import host_add_verified_imports
 from .java_region_parser import _parse
-from .java_authoring_prompt import java_body_messages
 
 
 def _field_initializer(source, diagnostic, filename):

@@ -25,7 +25,6 @@ def ask(router, name, payload, schema, instruction):
     from .model_concurrency import raise_if_model_execution_cancelled
     raise_if_model_execution_cancelled()
     state = payload.get('construction_state', {})
-    selection = payload.get('selection_goal') or {}
     observation = payload.get('operation_observation') or {}
     # API browsing and choosing a different implementation strategy are
     # ordinary coding decisions, not a compiler-proven defect. Spending the
@@ -102,7 +101,7 @@ def author_task_operations(router, task, context):
     # Choice helpers import the shared schema primitives above; load them only
     # after this module is initialized, avoiding a declaration/author cycle.
     from .construction_operation_choices import (operation_next_schema, operation_context_branches,
-                                               MAX_OPERATION_EVIDENCE_READS, dependency_revision_choices)
+                                               dependency_revision_choices)
     from .construction_declaration_choices import choice_actions
     from .construction_operation_binding import bind_operation
     from .construction_operation_contracts import named_values, pending_input_contracts
