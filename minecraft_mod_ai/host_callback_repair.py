@@ -36,7 +36,7 @@ def repair_callback_body(router, *, raw, node, original, frame, diagnostic,
                          prerequisite_api, neighbor_signatures, attempt,
                          runtime_state_bindings=(), source_platform_records="[]",
                          owned_runtime_records="[]",
-                         runtime_value_producer_plans=None, typed_source_members=False,
+                         runtime_value_producer_plans=None,
                          outer_owner="", source_api_context=None, registry_collection_writes=None):
     """Return an operation-compiled replacement or None for other members."""
     name = _text(raw, node.child_by_field_name("name"))

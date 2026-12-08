@@ -36,7 +36,7 @@ def test_focused_repair_edits_only_one_method(tmp_path, monkeypatch):
         return {"status": "COMPILED", "source": updated}
 
     def typed(router, source, diagnostic, **context):
-        assert context["typed_source_members"] is True
+        assert "typed_source_members" not in context
         assert context["original_requirement"] == "Apply original attack"
         assert "Alien.java:4: error: MissingAPI" in diagnostic
         invoked.append(context)

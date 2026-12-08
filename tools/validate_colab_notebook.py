@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import hashlib
+import sys
 from pathlib import Path
 
 import nbformat
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
 NOTEBOOK_PATH = ROOT / "M.M.M_Make_Mincraft_Mode_Colab.ipynb"
 OBSOLETE_NOTEBOOK_PATH = ROOT / "Minecraft_Multimodal_Mod_AI_Architecture_v6.ipynb"
 EXPECTED_CELL_IDS = (
@@ -57,14 +59,18 @@ def validate_notebook() -> str:
     configuration = _source_by_id(notebook, "configuration")
     plan = _source_by_id(notebook, "plan")
     build = _source_by_id(notebook, "build")
-    if "KV_CACHE_AUTOTUNE = True" not in configuration:
-        raise SystemExit("Canonical Colab must default KV cache autotuning on")
-    if 'os.environ["MMM_LLAMA_KV_AUTOTUNE"]' not in plan:
-        raise SystemExit("Plan cell must apply KV autotune policy before session construction")
-    if plan.index('os.environ["MMM_LLAMA_KV_AUTOTUNE"]') > plan.index(
-        "session = CompleteModAISession("
-    ):
-        raise SystemExit("KV autotune policy must be applied before session construction")
+    # The runtime owns the fast-start and KV sweep defaults, not a
+    # stale notebook Boolean that can override a fixed model profile.
+    from minecraft_mod_ai.llama_vram_parallel_policy import _configure_benchmark_defaults
+    from unittest.mock import patch
+    import os
+
+    with patch.dict(os.environ, {}, clear=True):
+        _configure_benchmark_defaults()
+        if os.environ.get("MMM_LLAMA_KV_AUTOTUNE") != "0":
+            raise SystemExit("Fast startup must not cold-sweep KV cache")
+    if 'os.environ["MMM_LLAMA_KV_AUTOTUNE"]' in configuration + plan:
+        raise SystemExit("Colab must not override the runtime-owned KV cache policy")
 
     # Resumed build cells must preserve the setup receipt and core package
     # checks established in cell 2. FLUX/rembg were retired and are not

@@ -126,7 +126,7 @@ def repair_compiler_member(router, source: str, diagnostic: str, *,
                            runtime_value_producer_plans=None,
                            source_data_receipts=(), source_storage_plans=None,
                            source_api_context=None, source_recovery=None,
-                           source_sync_plans=None, typed_source_members=False,
+                           source_sync_plans=None,
                            original_requirement="", registry_collection_writes=None) -> str:
     from .host_java_imports import host_add_verified_imports
 
@@ -183,7 +183,7 @@ def repair_compiler_member(router, source: str, diagnostic: str, *,
         owned_runtime_records=owned_runtime_records,
         runtime_value_producer_plans=runtime_value_producer_plans,
         registry_collection_writes=registry_collection_writes,
-        typed_source_members=True, outer_owner=owner,
+        outer_owner=owner,
         source_api_context=source_api_context,
     )
     if callback_repair is not None:

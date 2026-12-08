@@ -48,7 +48,7 @@ def repair_staged_java_with_model(
                 "target_path": target_path, "runtime_verified": False}
     context = dict(typed_repair_context)
     context.pop("source_sha256")
-    context["typed_source_members"] = True
+    context.pop("typed_source_members", None)  # legacy persisted contexts
     validate = context.pop("_typed_validate_candidate", None)
     reauthor = context.pop("_typed_reauthor_candidate", None)
     context.pop("_typed_publish_candidate", None)

@@ -912,6 +912,5 @@ def _repair_context(spec, context, name, owner, prompt, state_access, behaviors,
             },
             "source_recovery": context.get("source_generation_recovery"),
             "source_sync_plans": context.get("incremental_state", {}).get("source_sync_callback_plans", {}),
-            "typed_source_members": True,
             "original_requirement": str(spec.get("requirement") or ""),
             "attempt": attempt + 1}
