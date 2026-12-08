@@ -29,7 +29,8 @@ _CURRENT_MEMBER_FIELDS = (
     "javac_diagnostic", "current_member", "host_declared_neighbor_signatures",
     "prerequisite_source", "repair_current_declaration", "repair_only_this_method",
     "diagnostic", "error", "previous_implementation", "previous_candidate",
-    "previous_source", "correction_obligation",
+    "previous_source", "correction_obligation", "javac_rejected_member",
+    "host_scoped_body_directive",
 )
 
 
@@ -298,6 +299,18 @@ def scoped_java_member_messages(
             current = parsed
     if current is None:
         return tuple(dict(m) for m in messages)
+    # The callback backend appends an authoritative value/effect directive
+    # AFTER the original member task. A second projection previously lost
+    # that directive and the compiler diagnostic, returning the wrong body
+    # ABI. Merge only the explicitly host-marked fields, never a new owner.
+    current = dict(current)
+    for parsed in _java_payloads(messages):
+        if parsed.get("host_scoped_body_directive"):
+            for key in ("host_scoped_body_directive", "current_unit_purpose",
+                        "javac_diagnostic", "javac_rejected_member",
+                        "previous_implementation", "correction_obligation"):
+                if key in parsed and parsed[key] is not None:
+                    current[key] = parsed[key]
     if _uses_direct_view(current) and not frame.get("host_single_source_record"):
         return _direct_view(messages, frame, current)
 

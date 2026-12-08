@@ -275,7 +275,7 @@ def _required_state_write_slots(frame):
 
 def _complete_required_state_effects(
     router, scoped, *, data_name, frame, statements, semantic_statements,
-    receipt_name, effect_receipt, slots, typed_values=False, typed_backend=None,
+    receipt_name, effect_receipt, slots, typed_backend=None,
 ):
     """Lower each missing mandatory write through one verified typed-value slot.
 
@@ -385,6 +385,12 @@ def _complete_required_state_effects(
             statement = lower_expression(expression)
         writes.append(statement)
         semantic_statements.append(statement)
+    # Validate the exact host-lowered writes before the host encloses them
+    # in its synchronous atomic transaction. Arbitrary model-authored lambdas
+    # remain ineligible as evidence of reachable state mutations.
+    coverage_source = frame["prefix"] + "\n".join(
+        [*statements, *context_code, *writes]) + frame["suffix"]
+    _require_canonical_state_effects(coverage_source, frame)
     statements.extend(context_code)
     owners = {slots[name]["owner"] for name in missing}
     if len(missing) > 1 and len(owners) == 1 and all(slots[name]["transaction"] for name in missing):
@@ -937,6 +943,7 @@ def author_callback_body(router, messages, *, data_name, frame, predicate=False,
         # the same rejected member and actual compiler diagnostic.
         scoped.append({"role": "user", "content": json.dumps({
             **correction, "previous_implementation": rejected_compiler_member,
+            "host_scoped_body_directive": "Correct the rejected callback without changing its original duty.",
         }, ensure_ascii=False)})
     if predicate:
         return _author_predicate(router, scoped, data_name, frame, correction,
@@ -981,7 +988,7 @@ def author_callback_body(router, messages, *, data_name, frame, predicate=False,
                 router, scoped, data_name=data_name, frame=frame,
                 statements=completed, semantic_statements=semantic_statements,
                 receipt_name=receipt_name, effect_receipt=True, slots=state_slots,
-                typed_values=True, typed_backend=typed_backend,
+                typed_backend=typed_backend,
             )
         if runtime_targets:
             from .runtime_mutation_author import author_runtime_mutation_calls
@@ -999,8 +1006,9 @@ def author_callback_body(router, messages, *, data_name, frame, predicate=False,
             source, rejected_compiler_member
         ):
             raise ValueError("CALLBACK_COMPILER_REJECTED_MEMBER_REPEATED")
-        if state_slots:
-            _require_canonical_state_effects(source, frame)
+        # Mandatory writes were validated before the host's synchronous
+        # transaction wrapper was assembled. Do not reinterpret that
+        # host-owned wrapper as a deferred, model-authored callback.
         return validate_generated_java_source(
             source, frame, frame["prefix"], frame["suffix"]
         )

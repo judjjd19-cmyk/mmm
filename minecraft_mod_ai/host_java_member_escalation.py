@@ -394,14 +394,6 @@ def validate_complete_source_member(raw: Any, frame: Mapping[str, Any],
     verify_source_input_body(body, frame)
     source = frame["prefix"] + body + frame["suffix"]
     validate_generated_java_source(source, frame, frame["prefix"], frame["suffix"])
-    if require_effect and frame.get("host_source_sync_callback"):
-        from .source_sync_callback import validate_sync_callback_body
-        validate_sync_callback_body(body, frame)
-    elif require_effect and frame.get("host_source_storage") is None and not _executable_effect(
-            body, source_connection=bool(frame.get("host_single_source_record")),
-            owned_fields=frame.get("host_source_owner_fields", ()),
-            owned_method_effect=frame_source_owner_effect(frame)):
-        raise ValueError("JAVA_MEMBER_RECOVERY_EFFECT_REQUIRED")
     if frame.get("host_source_storage") is not None:
         from .source_producer_abi import verify_storage_write
         verify_storage_write(body, frame["host_source_storage"],
@@ -421,6 +413,16 @@ def validate_complete_source_member(raw: Any, frame: Mapping[str, Any],
     validate_host_state_access(source, contracts)
     validate_behavior_state_provenance(
         source, contracts, frame.get("host_behavior_contract"))
+    # Validate exact API and ownership first. An invented dispatch key must
+    # produce its actionable ABI error, not just an unhelpful no-effect error.
+    if require_effect and frame.get("host_source_sync_callback"):
+        from .source_sync_callback import validate_sync_callback_body
+        validate_sync_callback_body(body, frame)
+    elif require_effect and frame.get("host_source_storage") is None and not _executable_effect(
+            body, source_connection=bool(frame.get("host_single_source_record")),
+            owned_fields=frame.get("host_source_owner_fields", ()),
+            owned_method_effect=frame_source_owner_effect(frame)):
+        raise ValueError("JAVA_MEMBER_RECOVERY_EFFECT_REQUIRED")
     return response
 
 
@@ -518,7 +520,11 @@ def author_scoped_source_body(router, messages, *, data_name, frame, require_eff
     # The previous typed path projected the current owner and actual callable
     # prerequisites. Preserve that view instead of dumping every declaration
     # and unrelated retrieval hit into a 9B decoder.
-    scoped = [*scoped_java_member_messages(messages, frame), instruction, *input_context]
+    # This scoped body transport has one authoritative protocol. Retain
+    # projected evidence, not older graph/operation-choice system prompts.
+    projected = scoped_java_member_messages(messages, frame)
+    scoped = [*(row for row in projected if row.get("role") != "system"),
+              instruction, *input_context]
     declarations = [
         row for payload in _java_payloads(scoped)
         for row in payload.get("declared_member_api", ()) if isinstance(row, Mapping)

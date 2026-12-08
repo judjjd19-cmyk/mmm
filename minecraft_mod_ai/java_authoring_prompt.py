@@ -30,6 +30,7 @@ _BODY = _SEMANTIC + (
     "previous_implementation", "previous_response", "rejected_member", "correction_obligation",
     "host_declared_neighbor_signatures", "source_platform_producer_owner",
     "source_storage_contract", "previous_source_failure",
+    "javac_rejected_member", "host_scoped_body_directive",
 )
 _ACCESSOR = re.compile(r"\b(?:readState_|writeState_)([A-Za-z_$][\w$]*)\s*\(")
 

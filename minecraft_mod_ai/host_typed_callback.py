@@ -146,7 +146,7 @@ class CallbackTypedBackend:
                   {"role": "user", "content": json.dumps({
             "current_unit_purpose": purpose,
             "declared_member_api": self.declarations,
-            "instruction": "Return exactly one Java return statement with the requested typed value. Do not mutate state or dispatch events.",
+            "host_scoped_body_directive": "Return exactly one Java return statement with the requested typed value. Do not mutate state or dispatch events.",
         }, ensure_ascii=False, default=str)}]
         source = author_scoped_source_body(router, scoped, data_name=data_name + "_scoped_value",
             frame=view, require_effect=False, source_validator=checked)
@@ -207,7 +207,7 @@ class CallbackTypedBackend:
                   {"role": "user", "content": json.dumps({
             "current_unit_purpose": str(behavior.get("effects") or behavior.get("intent") or "Implement the original callback effect"),
             "declared_member_api": self.declarations,
-            "instruction": "Write the complete callback effect body. The host owns the return receipt. Use braces for every control-flow body; no return, lambda or nested type declarations.",
+            "host_scoped_body_directive": "Write the complete callback effect body. The host owns the return receipt. Use braces for every control-flow body; no return, lambda or nested type declarations.",
             "previous_implementation": rejected,
         }, ensure_ascii=False, default=str)}]
         source = author_scoped_source_body(router, scoped, data_name=data_name + "_scoped_effect",
