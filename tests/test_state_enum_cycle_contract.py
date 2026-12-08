@@ -112,3 +112,29 @@ def test_checkpoint_normalization_uses_same_typed_schema_as_worksheet():
     section = _section(variable, _write(value))
     assert validate_worksheet_section(section, set(), "state_model", accumulated=True) == section
     assert normalize_structured_sections({"state_model": section}) == {"state_model": section}
+
+
+def test_logged_bare_string_guard_is_repaired_with_budget_accounting():
+    symbols = StateSymbolTable([_variable()])
+    router = Router([{"expression": {"kind": "state_ref", "name": "phase"}},
+                     {"expression": {"kind": "literal", "value": True}}])
+    repairs = []
+    page = author_state_field_page(router, "Advance phase on the scheduled event.",
+        concern="transitions", field="guard", count=1, symbols=symbols,
+        existing_rows=[{"trigger": "advance event"}],
+        on_additional_call=lambda: repairs.append("repair"))
+    assert page == {"transitions": [{"guard": {"kind": "literal", "value": True}}]}
+    assert repairs == ["repair"]
+
+
+def test_consecutive_enum_writes_are_not_a_cycle():
+    symbols = StateSymbolTable([_variable()])
+    bad = [_write({"kind": "literal", "value": "a"}), _write({"kind": "literal", "value": "b"})]
+    valid = [_write(_cycle())]
+    router = Router([{"assignments": bad}, {"assignments": valid}])
+    repairs = []
+    assert author_state_field_page(router, "Advance the phase in cyclic order.",
+        concern="transitions", field="mutation", count=1, symbols=symbols,
+        on_additional_call=lambda: repairs.append("repair")) == {
+            "transitions": [{"mutation": valid}]}
+    assert repairs == ["repair"]

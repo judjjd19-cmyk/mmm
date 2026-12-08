@@ -1266,6 +1266,7 @@ def _generate_authored_page_value(
                 count=concern_schema["minItems"],
                 symbols=state_symbols,
                 existing_rows=existing_rows,
+                on_additional_call=on_additional_call,
             )
 
         if concern_schema.get("minItems") == concern_schema.get("maxItems"):
@@ -1383,7 +1384,7 @@ def _concern_batch_cache_input(
             for index, page in pages
         ],
         "count": count,
-        "semantic_contract_revision": "source_gap_receipts_v14",
+        "semantic_contract_revision": "source_gap_receipts_v15",
         "base_context": base_context,
         "prior_digest": prior_digest,
         "state_symbols": (
@@ -1778,7 +1779,7 @@ def _generate_concern_pages(
         # first page so a restarted run does not change its remaining count.
         total_stage = request.section + "::" + concern + "::additional-total"
         total_inputs = {
-            "semantic_contract_revision": "source_gap_receipts_v14",
+            "semantic_contract_revision": "source_gap_receipts_v15",
             "prompt": request.prompt,
             "completed": request.completed,
             "first_rows": deepcopy(accepted),
