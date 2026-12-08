@@ -7,33 +7,24 @@ from .java_region_parser import _parse
 
 
 def _failing_member(source: str, diagnostic: str, *, filename: str):
-    patterns = (
-        rf"(?:^|\n)[^\n]*{re.escape(filename)}:(\d+):",
-        r"\bline\s+(\d+)\b",
-    )
-    lines = []
-    for pattern in patterns:
-        lines = [int(n) for n in re.findall(pattern, diagnostic)]
-        if lines:
-            # javac reports multiple independent errors in one build. The
-            # repair must target the FIRST diagnostic, not whichever method
-            # happens to have the fewest bytes among all error locations.
-            # Otherwise a later private-field error steals an earlier broken
-            # constructor and prevents the superclass repair from running.
-            lines = lines[:1]
-            break
-    if not lines:
-        raise ValueError("JAVA_HOST_REPAIR_NO_SOURCE_LINE")
+    first = next(_target_errors(diagnostic, filename), None)
+    if first:
+        line = first[0]
+    else:
+        # Older non-javac checks use a bare line number. Never apply a
+        # companion file's diagnostic to the same line in the target.
+        fallback = (re.search(rf"(?<![\w$]){re.escape(filename)}:(\d+):", diagnostic)
+                    or re.search(r"\bline\s+(\d+)\b", diagnostic))
+        if not fallback or _JAVAC_HEADER.search(diagnostic):
+            raise ValueError("JAVA_HOST_REPAIR_NO_SOURCE_LINE")
+        line = int(fallback[1])
     raw, root = _parse(source)
     candidates = []
 
     def visit(node):
         if node.type in {"method_declaration", "constructor_declaration"}:
             body = node.child_by_field_name("body")
-            if (body is not None and any(
-                node.start_point.row + 1 <= line <= node.end_point.row + 1
-                for line in lines
-            )):
+            if body is not None and node.start_point.row < line <= node.end_point.row + 1:
                 candidates.append((node, body))
         for child in node.named_children:
             visit(child)
@@ -49,24 +40,65 @@ def _failing_member(source: str, diagnostic: str, *, filename: str):
     frame = {"kind": kind, "prefix": prefix, "suffix": "\n}"}
     return raw, node, original, frame
 
-def _first_compiler_error(diagnostic: str, *, filename: str) -> str:
-    """Return one complete javac error including its required/found details.
 
-    A single javac run can describe failures in several different members.
-    Showing all of them to a fixed-frame repair causes the coder to edit the
-    wrong member (or repeat a forbidden assignment). Preserve the original
-    full diagnostic for the host's verified constructor repair; scope only
-    the model's task to the first actual error.
-    """
-    expression = re.compile(
-        rf"(?m)^[^\n]*{re.escape(filename)}:\d+:\s*error:"
-    )
-    matches = list(expression.finditer(diagnostic))
-    if not matches:
-        return diagnostic
-    start = matches[0].start()
-    end = matches[1].start() if len(matches) > 1 else len(diagnostic)
-    return diagnostic[start:end].strip()
+_JAVAC_HEADER = re.compile(
+    r"(?m)^(?:JAVA_PROJECT_ANALYSIS_FAILED: )?(?P<path>[^\n]+?\.java):"
+    r"(?P<line>\d+):\s*error:"
+)
+
+
+def _target_errors(diagnostic, filename):
+    headers = list(_JAVAC_HEADER.finditer(diagnostic))
+    for i, match in enumerate(headers):
+        path = match["path"].replace("\\", "/")
+        if path != filename and not path.endswith("/" + filename):
+            continue
+        end = headers[i + 1].start() if i + 1 < len(headers) else len(diagnostic)
+        yield int(match["line"]), diagnostic[match.start():end].strip()
+
+
+def _first_compiler_error(diagnostic: str, *, filename: str) -> str:
+    return next((text for _, text in _target_errors(diagnostic, filename)), diagnostic)
+
+
+def member_compiler_errors(diagnostic, filename, node):
+    """Keep each javac block whose line belongs to this declaration."""
+    return "\n".join(text for line, text in _target_errors(diagnostic, filename)
+                     if node.start_point.row < line <= node.end_point.row + 1) or diagnostic
+
+
+class MemberRepairBudget:
+    """A fixed allowance for each declaration present before the first repair."""
+
+    def __init__(self, limit):
+        self.limit = limit
+        self.remaining = None
+
+    def take(self, source, diagnostic, filename):
+        first = next(_target_errors(diagnostic, filename), None)
+        # Non-javac verifier errors keep the shared file allowance.
+        selected = None
+        members = []
+        if self.limit and (first or self.remaining is None):
+            _, root = _parse(source)
+            pending = [root]
+            while pending:
+                node = pending.pop()
+                if node.type in {"method_declaration", "constructor_declaration", "field_declaration"}:
+                    members.append(node)
+                else:
+                    pending.extend(reversed(node.named_children))
+            # A body-only repair may change line offsets and imports. The
+            # enclosing fixed declarations keep their source order.
+            selected = next((i for i, node in enumerate(members)
+                             if first and node.start_point.row < first[0] <= node.end_point.row + 1), None)
+        if self.remaining is None:
+            self.remaining = dict.fromkeys([None, *range(len(members))], self.limit)
+        if self.remaining.get(selected, 0) == 0:
+            return False
+        self.remaining[selected] -= 1
+        return True
+
 
 def _host_declared_neighbor_signatures(source: str, *, selected_name: str) -> list[str]:
     """Expose the actual generated owner ABI to a *single-member* compiler fix.

@@ -11,6 +11,7 @@ import os
 import subprocess
 import threading
 import uuid
+import zipfile
 from copy import deepcopy
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -201,6 +202,37 @@ def _load_compatible_legacy_checkpoint(
     return None
 
 
+PLANNING_ARCHIVE_MEMBER = "plan/planner-checkpoint.json"
+
+
+def _restore_planner_checkpoint(archive_path, destination, key):
+    from .checkpoint_transaction import checkpoint_file_lock
+
+    with zipfile.ZipFile(archive_path) as archive:
+        entries = [entry for entry in archive.infolist() if entry.filename == PLANNING_ARCHIVE_MEMBER]
+        if not entries:
+            raise ValueError("PLANNING_CHECKPOINT_MISSING: ZIP contains no accepted planner checkpoint")
+        if len(entries) != 1 or entries[0].file_size > 128 * 1024 * 1024:
+            raise ValueError("PLANNING_CHECKPOINT_ARCHIVE_INVALID")
+        raw = archive.read(entries[0])
+    saved = json.loads(raw)
+    if not isinstance(saved, dict) or saved.get("schema") != _SCHEMA or saved.get("identity_sha256") != key:
+        raise ValueError("PLANNING_CHECKPOINT_INPUT_MISMATCH: check prompt, model, target, inputs and planner version")
+    with checkpoint_file_lock(destination):
+        if destination.exists():
+            # A prior local run may have advanced past the downloaded snapshot.
+            existing = json.loads(destination.read_bytes())
+            if existing.get("schema") != _SCHEMA or existing.get("identity_sha256") != key:
+                raise ValueError("PLANNING_CHECKPOINT_DESTINATION_INVALID")
+            return
+        temp = destination.with_name("." + destination.name + "." + uuid.uuid4().hex + ".tmp")
+        try:
+            temp.write_bytes(raw)
+            os.replace(temp, destination)
+        finally:
+            temp.unlink(missing_ok=True)
+
+
 class PlannerCheckpoint:
     """Persist completed planner records across Colab cell/kernel reruns.
 
@@ -219,6 +251,7 @@ class PlannerCheckpoint:
         target_version: str = "",
         target_loader: str = "",
         source_revision: str = "",
+        recovery_archive: str | Path | None = None,
     ) -> None:
         self._lock = threading.RLock()
         # The source commit is diagnostic metadata, not a cache identity.
@@ -246,6 +279,10 @@ class PlannerCheckpoint:
         else:
             root = Path.cwd() / ".mmm" / "plan-checkpoints"
         self.path = root / (self._key + ".json")
+        if recovery_archive is not None:
+            if not self.enabled:
+                raise ValueError("PLANNING_CHECKPOINT_DISABLED")
+            _restore_planner_checkpoint(recovery_archive, self.path, self._key)
         self._data: dict[str, Any] = {
             "schema": _SCHEMA,
             "identity_sha256": self._key,

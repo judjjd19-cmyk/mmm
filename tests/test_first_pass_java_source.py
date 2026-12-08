@@ -75,6 +75,9 @@ class RecordingJavaRouter:
                 "throws": [],
                 "annotations": [],
             }
+        if data_name == "submit_java_implementation_1_scoped_member_body":
+            assert set(properties) == {"implementation"}
+            return {"implementation": "return true;"}
         raise AssertionError("Unexpected first-pass Java data page: " + data_name)
 
     def render_fixture_member(self, role, messages, *, data_name, source_frame):
@@ -517,23 +520,21 @@ def test_field_type_echo_is_normalized_in_actual_host_source_path():
                 "purpose": "Keep track of the actual event counter",
             }])
 
-        def generate_structured_data(self, role, messages, *, data_name, parameters):
+        supports_java_source_frame = True
+
+        def generate_structured_data(self, role, messages, *, data_name, parameters, java_source_frame=None):
             if data_name == "submit_java_declaration_1":
                 return {"visibility": "private", "static": False,
                         "final": False, "type": "int count"}
-            assert not data_name.startswith("submit_java_implementation_")
+            if data_name == "submit_java_implementation_1_scoped_member_body":
+                assert role == "coder"
+                assert java_source_frame["kind"] == "field"
+                assert java_source_frame["prefix"] == "private int count = "
+                assert java_source_frame["suffix"] == ";"
+                assert java_source_frame["empty_value"] == "private int count;"
+                return {"implementation": ""}
             return super().generate_structured_data(
                 role, messages, data_name=data_name, parameters=parameters)
-
-        def render_fixture_member(self, role, messages, *, data_name, source_frame):
-            assert role == "coder"
-            assert data_name == "submit_java_implementation_1"
-            assert source_frame["kind"] == "field"
-            assert source_frame["kind"] == "field"
-            assert source_frame["prefix"] == "private int count = "
-            assert source_frame["suffix"] == ";"
-            assert source_frame["empty_value"] == "private int count;"
-            return source_frame["empty_value"]
 
     source = compose_first_pass_java(
         FieldRouter(), {**SPEC, "side": "COMMON"}, [],

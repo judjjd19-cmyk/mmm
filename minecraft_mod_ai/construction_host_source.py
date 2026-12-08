@@ -150,7 +150,9 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                              behaviors=(), source_context=()) -> str:
     _verify_full_source = _verification_boundary()
     from .construction_implementation import construction_implementation_fingerprint
-    from .incremental_java_pipeline import (compose_source, candidate_data, load_candidate, compile_attempts, exhausted)
+    from itertools import count
+    from .incremental_java_pipeline import compose_source, candidate_data, load_candidate
+    from .java_member_diagnostics import MemberRepairBudget
     from .first_pass_java_source import compose_first_pass_java
 
     if str(context.get("target", {}).get("loader", "")).casefold() != "fabric":
@@ -592,9 +594,9 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
             # member against the latest compiler diagnostic.
             repair_router = router.router if isinstance(router, JournaledConstructionRouter) else router
             incremental_author = direct_feature and incremental_state.get("engine") != "host_members"
-            repair_switch_attempt = None
+            member_budget = MemberRepairBudget(budget)
             platform_proof = None
-            for attempt in compile_attempts(incremental_author, budget):
+            for attempt in count():
                 try:
                     verification_context = ({**context, "host_direct_feature_source": False}
                                             if incremental_state.get("engine") == "host_members" else context)
@@ -620,7 +622,6 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                         context["host_source_owned"] = True
                         context["source_owned_work_graph"] = graph
                         incremental_author = False
-                        repair_switch_attempt = attempt
                         rule_template_used = False
                         prompt["rejected_rule_strategy"] = str(compiler_error)[:2048]
                         source = compose_first_pass_java(
@@ -644,9 +645,8 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                         source, str(compiler_error) or type(compiler_error).__name__, incremental_state,
                         native_receipts=mutation_receipts if required_native else None,
                         source_owned_graph=context.get("source_owned_work_graph")))
-                    if (exhausted(incremental_author, attempt, budget)
-                            or (repair_switch_attempt is not None
-                                and attempt - repair_switch_attempt >= budget)):
+                    if not incremental_author and not member_budget.take(
+                            source, str(compiler_error), name + ".java"):
                         raise
                     repair_context = _repair_context(spec, context, name, owner, prompt,
                         state_access, behavior_rows, mutation_receipts, attempt)
@@ -683,7 +683,6 @@ def compose_host_java_source(router, spec: dict, context: dict, *,
                             context["host_source_owned"] = True
                             context["source_owned_work_graph"] = graph
                             incremental_author = False
-                            repair_switch_attempt = attempt
                             source = compose_first_pass_java(
                                 repair_router, effective_spec, [
                                     {"role": "system", "content": instructions},

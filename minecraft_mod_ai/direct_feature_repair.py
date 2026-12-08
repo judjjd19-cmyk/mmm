@@ -6,7 +6,7 @@ import json
 import re
 
 from .java_member_diagnostics import (
-    _failing_member, _first_compiler_error, _host_declared_neighbor_signatures,
+    _failing_member, _first_compiler_error, member_compiler_errors, _host_declared_neighbor_signatures,
 )
 from .first_pass_java_declarations import validate_source_frame
 from .host_java_imports import host_add_verified_imports
@@ -70,6 +70,7 @@ def repair_direct_feature_member(router, source, diagnostic, *, context):
         raw, node, original, frame = _field_initializer(source, focused, filename)
     if context.get("state_access"):
         frame["host_state_access"] = list(context["state_access"])
+    focused = member_compiler_errors(diagnostic, filename, node)
     payload = _repair_payload(context, source, original, frame, focused)
     from .host_typed_member_author import HostTypedMemberCompiler, parsed_member_inventory
     from .java_region_parser import _name

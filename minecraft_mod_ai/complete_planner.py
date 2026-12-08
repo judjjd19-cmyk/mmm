@@ -85,6 +85,8 @@ class CompleteGameDesignPlanner:
         adapter: Any = None,
         deterministic_module_kinds: Sequence[str] | frozenset[str] | None = None,
     ) -> None:
+        self.planning_recovery_archive: Path | None = None
+        self.active_planning_checkpoint: Path | None = None
         self.router = router
         self.adapter = adapter
         self.deterministic_module_kinds = (
@@ -129,7 +131,9 @@ class CompleteGameDesignPlanner:
             planner_model_id = str(getattr(role_config, "model_id", "") or "")
         except (AttributeError, KeyError, ValueError, TypeError):
             planner_model_id = str(getattr(self.router, "profile", "") or "")
+        self.active_planning_checkpoint = None
         checkpoint = PlannerCheckpoint(
+            recovery_archive=self.planning_recovery_archive,
             prompt=prompt,
             media_paths=media_paths,
             existing_input_sha256=existing_input_sha256,
@@ -138,6 +142,8 @@ class CompleteGameDesignPlanner:
             target_loader=target_loader,
             source_revision=str(repository_revision().get("git_commit", "")),
         )
+        self.active_planning_checkpoint = checkpoint.path if checkpoint.enabled else None
+        self.planning_recovery_archive = None
         from .request_scope import author_request_scope, request_scope_context
 
         request_scope = checkpoint.load_request_scope()

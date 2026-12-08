@@ -1,7 +1,6 @@
 """Production integration for incremental source programs and per-operation repairs."""
 from __future__ import annotations
 
-from itertools import count
 import json
 
 
@@ -457,17 +456,6 @@ def _load_candidate(pending, state, direct, *, source_owned_expected=False, spec
             return {}
         state["program"] = json.loads(pending["program_json"])
     return pending
-
-
-def compile_attempts(direct, legacy_budget):
-    # Independent operation errors do not consume one shared whole-feature retry.
-    # Cancellation/deadlines still bound model execution. Repeated failures of
-    # the same cell are counted in repair_member, without discarding other work.
-    return count() if direct else range(legacy_budget + 1)
-
-
-def exhausted(direct, attempt, legacy_budget):
-    return not direct and attempt == legacy_budget
 
 
 def repair_member(router, source, diagnostic, *, context):

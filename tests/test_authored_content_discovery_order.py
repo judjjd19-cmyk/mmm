@@ -532,3 +532,32 @@ def test_actionable_work_survives_request_scope_without_atomic_mutations():
     assert len(rows) == 2
     assert rows[0]["requirement_id"] == "doors"
     assert rows[1]["design_context"]["source_concern"] == "steps"
+
+
+def test_entrypoint_interaction_requires_exact_runtime_owner_and_material_identity():
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from minecraft_mod_ai.authored_production import _route_saved_interactions
+    from minecraft_mod_ai.implementation_fact import ImplementationFact
+    from minecraft_mod_ai.prompt_fact_types import FactType
+
+    integration = {name: [] for name in DETAIL_RECORDS["integration"]}
+    integration["inapplicable_concerns"] = []
+    integration["entry_points"] = [{"boundary": "panel", "trigger": "activate",
+                                    "owner": "controls", "source_requirement_id": "switch"}]
+    sections = {"integration": {"specification": integration, "constraint_evidence_refs": []}}
+    scope = {"requirements": [{"requirement_id": "switch", "statement": "Activate the panel"}]}
+    plan = SimpleNamespace(request_scope=scope, structured_sections=sections, requested_prompt="panel",
+                           content_design={"_request_runtime_owners": [{
+                               "feature_id": "switch", "owner_module": "controls",
+                               "worksheet_record_refs": ["integration.entry_points[0]"]}]})
+    _, entry = content_request_catalog(sections, requested_prompt="panel", request_scope=scope)["requirements"]
+    base = ImplementationFact("panel.exists", FactType.ITEM_EXISTS, "panel")
+    interaction = replace(base, fact_id="panel.action", fact_type=FactType.CUSTOM_ITEM_BEHAVIOR,
+                          parent_requirement=entry["requirement_id"], source_clause=entry["statement"])
+    separate = replace(interaction, fact_id="other.action", source_clause="Separate item interaction")
+    assert _route_saved_interactions(plan, (), (base, interaction, separate))[1] == (base, separate)
+    assert _route_saved_interactions(plan, (), (interaction,))[1] == (interaction,)
+    plan.content_design["_request_runtime_owners"][0]["worksheet_record_refs"] = ["integration.entry_points[1]"]
+    assert _route_saved_interactions(plan, (), (base, interaction))[1] == (base, interaction)

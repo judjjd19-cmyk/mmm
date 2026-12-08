@@ -606,11 +606,9 @@ def _defer_unbound_structured_content_assets(
     return tuple(rewritten), tuple(kept)
 
 
-def _route_saved_atomic_interactions(plan, modules, facts):
-    """Keep saved content identities and lower an owned transaction only once."""
-    from dataclasses import replace
-
-    from .authored_content_contract import _gameplay_content_requirements, runtime_owned_atomic_discovery
+def runtime_owned_interaction_facts(plan, facts):
+    """Identify interaction facts duplicating a feature's exact worksheet record."""
+    from .authored_content_contract import _gameplay_content_requirements
     from .implementation_fact import FactProvenance
     from .prompt_fact_types import FactType
     from .request_record_ownership import SOURCE_REQUIREMENT
@@ -619,26 +617,42 @@ def _route_saved_atomic_interactions(plan, modules, facts):
     material_kind = {FactType.CUSTOM_ITEM_BEHAVIOR: FactType.ITEM_EXISTS,
                      FactType.CUSTOM_BLOCK_BEHAVIOR: FactType.BLOCK_EXISTS}
     if not owners or not any(fact.fact_type in material_kind for fact in facts):
-        return modules, facts
-    owned = {(owner["feature_id"], ref) for owner in owners for ref in owner["worksheet_record_refs"]}
-    rows = _gameplay_content_requirements(plan.structured_sections, requested_prompt=plan.requested_prompt)
-    discoveries = runtime_owned_atomic_discovery(rows, plan.request_scope)
+        return {}
+    owned = {(owner["feature_id"], ref): owner["owner_module"]
+             for owner in owners for ref in owner["worksheet_record_refs"]}
+    gameplay = {row["requirement_id"] for row in plan.request_scope.get("requirements", ())
+                if row.get("implementation_role", "gameplay") == "gameplay"}
     clauses = {}
-    for requirement, row in discoveries.items():
+    for row in _gameplay_content_requirements(plan.structured_sections, requested_prompt=plan.requested_prompt):
         context = row["design_context"]
-        ref = f"algorithm.atomic_mutations[{context['source_index']}]"
-        if (context["gameplay_record"][SOURCE_REQUIREMENT], ref) in owned:
-            clauses[requirement] = row["statement"]
+        section, concern = context["source_section"], context["source_concern"]
+        if (section, concern) not in {("algorithm", "atomic_mutations"), ("integration", "entry_points")}:
+            continue
+        ref = f"{section}.{concern}[{context['source_index']}]"
+        feature = context["gameplay_record"].get(SOURCE_REQUIREMENT)
+        if feature in gameplay and (feature, ref) in owned:
+            clauses[row["requirement_id"], row["statement"]] = owned[feature, ref]
 
     identities = {(fact.subject, fact.fact_type) for fact in facts}
-    retained, moved = [], set()
-    for fact in facts:
-        if (fact.fact_type in material_kind and fact.provenance == FactProvenance.DESIGN
-                and (fact.subject, material_kind[fact.fact_type]) in identities
-                and clauses.get(fact.parent_requirement) == fact.source_clause):
-            moved.add(fact.subject)
-        else:
-            retained.append(fact)
+    return {
+        fact.fact_id: clauses[fact.parent_requirement, fact.source_clause]
+        for fact in facts if fact.fact_type in material_kind and fact.provenance == FactProvenance.DESIGN
+        and (fact.subject, material_kind[fact.fact_type]) in identities
+        and (fact.parent_requirement, fact.source_clause) in clauses
+    }
+
+
+def _route_saved_interactions(plan, modules, facts):
+    """Keep material identities and lower each runtime interaction once."""
+    from dataclasses import replace
+    from .prompt_fact_types import FactType
+
+    duplicates = runtime_owned_interaction_facts(plan, facts)
+    if not duplicates:
+        return modules, facts
+    material_kind = {FactType.CUSTOM_ITEM_BEHAVIOR, FactType.CUSTOM_BLOCK_BEHAVIOR}
+    retained = [fact for fact in facts if fact.fact_id not in duplicates]
+    moved = {fact.subject for fact in facts if fact.fact_id in duplicates}
     moved.difference_update(fact.subject for fact in retained if fact.fact_type in material_kind)
     return tuple(
         replace(module, config={key: value for key, value in module.config.items()
@@ -795,7 +809,7 @@ def _compile_content_artifact_graph(
                 f"CONTENT_DESIGN_INVALID: _implementation_facts[{index}] must be an object"
             )
         parsed_facts.append(ImplementationFact.from_dict(dict(item)))
-    modules, facts = _route_saved_atomic_interactions(plan, modules, tuple(parsed_facts))
+    modules, facts = _route_saved_interactions(plan, modules, tuple(parsed_facts))
     if modules and not facts:
         raise ValueError("CONTENT_ARTIFACT_FACTS_REQUIRED")
 
